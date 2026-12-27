@@ -1,0 +1,11 @@
+# 架构决策记录（ADR）
+
+本目录记录 **Kaguya（`unmbt/kaguya`）** 的核心架构决策及其权衡依据。如需变更已标记为 `Accepted` 的决策，必须新增递增编号的 ADR 进行替代或修订，**严禁直接篡改历史 ADR 结论**。
+
+| 编号 | 决策主题 | 状态 |
+| :--- | :--- | :--- |
+| [ADR-001](001-dual-mode-host-guest-architecture.md) | 双模式 Host/Guest 架构：Release 纯原生 AOT 静态链接 + Dev `mbt-v8` JS 热重载 | `Accepted` |
+| [ADR-002](002-pure-moonbit-with-dev-hmr-injector.md) | 纯 MoonBit 一等公民语法 + Dev-only 保留行号轻量 HMR 注入器（拒绝过早自造 DSL） | `Accepted` |
+| [ADR-003](003-v8buffer-binary-command-stream.md) | 基于 `mbt-v8` `V8Buffer` 的单源二进制批量命令流（取代逐调用 FFI 与 JSON） | `Accepted` |
+| [ADR-004](004-externalized-signal-store-and-subtree-hmr.md) | 宿主外置状态库 + `BodyHash` 局部子树热替换 + 阈值驱动静默 Context 轮转 | `Accepted` |
+| [ADR-005](005-retained-soa-engine-and-headless-first.md) | Run-once 细粒度响应式 + SoA 扁平 Arena + 位掩码脏更新 + 渲染线程弹簧动画 + Headless 优先 | `Accepted` |

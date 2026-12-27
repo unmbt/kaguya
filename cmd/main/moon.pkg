@@ -1,0 +1,5 @@
+// import {
+//   "unmbt/kaguya" @lib,
+// }
+
+pkgtype(kind: "executable")
