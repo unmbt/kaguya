@@ -1,0 +1,852 @@
+///|
+/// Opaque GC-managed handle to the OS native window and reusable BGRA presentation buffer.
+type RawWindow
+
+///|
+/// Preferred rendering backend strategy when creating a native window.
+#derive(Eq, Debug)
+pub(all) enum RenderBackendPreference {
+  /// Automatically probe the best hardware GPU 2D API for the host OS
+  /// (Windows: Direct3D 11 -> OpenGL 3.3 Core -> CPU; Linux: GLX OpenGL 3.3 Core -> EGL GLES 3.0 -> CPU)
+  /// and seamlessly fall back to CPU software rasterization when unavailable.
+  Auto
+  /// Request GPU acceleration using the OS probe chain, falling back to CPU if unavailable.
+  GpuOnlyOrFallback
+  /// Prefer Direct3D 11 on Windows (falls back to CPU when unavailable).
+  GpuD3D11
+  /// Prefer OpenGL 3.3 Core / OpenGL ES 3.0 (WGL on Windows, GLX/EGL on Linux; falls back to CPU).
+  GpuOpenGL
+  /// Force the deterministic CPU software rasterizer (Win32 GDI / Linux X11 XPutImage).
+  CpuSoftware
+}
+
+///|
+/// Convert `RenderBackendPreference` into its C FFI tag.
+fn RenderBackendPreference::to_c_tag(self : RenderBackendPreference) -> Int32 {
+  match self {
+    Auto => 0
+    GpuOnlyOrFallback => 1
+    GpuD3D11 => 2
+    GpuOpenGL => 3
+    CpuSoftware => 4
+  }
+}
+
+///|
+/// Active rendering backend chosen after runtime GPU capability probing and fallback.
+#derive(Eq, Debug)
+pub(all) enum ActiveRenderBackend {
+  Win32D3D11
+  Win32OpenGL3
+  LinuxGlxOpenGL3
+  LinuxEglGles3
+  CpuSoftware
+}
+
+///|
+fn active_backend_from_c_id(id : Int32) -> ActiveRenderBackend {
+  match id {
+    1 => Win32D3D11
+    2 => Win32OpenGL3
+    3 => LinuxGlxOpenGL3
+    4 => LinuxEglGles3
+    _ => CpuSoftware
+  }
+}
+
+///|
+/// Runtime diagnostics describing the active GPU/CPU renderer, adapter, atlas, and frame timing.
+#derive(Eq, Debug)
+pub(all) struct RendererInfo {
+  backend : ActiveRenderBackend
+  backend_name : String
+  gpu_adapter : String
+  is_gpu_accelerated : Bool
+  fallback_reason : String
+  atlas_width : Int32
+  atlas_height : Int32
+  atlas_glyph_count : Int32
+  last_quad_count : Int32
+  last_frame_ms : Float
+}
+
+///|
+/// Configuration for creating a cross-platform native interactive window shell.
+#derive(Eq, Debug)
+pub(all) struct WindowConfig {
+  title : String
+  width : Int32
+  height : Int32
+  /// When true, skips creating an OS display surface while preserving full event/present/IME plumbing
+  /// for deterministic headless CI verification.
+  headless : Bool
+  /// Preferred GPU/CPU rendering strategy (defaults to `Auto` with automatic CPU fallback).
+  renderer : RenderBackendPreference
+}
+
+///|
+/// Construct default window configuration (`800x600`, interactive, automatic GPU detection + CPU fallback).
+pub fn WindowConfig::default(
+  title~ : String = "Kaguya",
+  width~ : Int32 = 800,
+  height~ : Int32 = 600,
+  headless~ : Bool = false,
+  renderer~ : RenderBackendPreference = RenderBackendPreference::Auto,
+) -> WindowConfig {
+  { title, width, height, headless, renderer, }
+}
+
+///|
+/// Structured event emitted by the OS window shell.
+#derive(Eq, Debug)
+pub(all) enum WindowEvent {
+  Close
+  Resize(width~ : Int32, height~ : Int32)
+  PointerDown(x~ : Float, y~ : Float, modifiers~ : Byte)
+  PointerUp(x~ : Float, y~ : Float, modifiers~ : Byte)
+  PointerMove(x~ : Float, y~ : Float, modifiers~ : Byte)
+  Scroll(dx~ : Float, dy~ : Float, modifiers~ : Byte)
+  KeyDown(key_code~ : UInt32, modifiers~ : Byte)
+  KeyUp(key_code~ : UInt32, modifiers~ : Byte)
+  TextInput(content~ : String)
+  ImePreedit(preedit~ : String)
+  ImeCommit(content~ : String)
+  ImeEnd
+}
+
+///|
+extern "c" fn c_backend_name() -> Bytes = "kaguya_win_backend_name"
+
+///|
+#borrow(title_utf8)
+extern "c" fn c_win_create(
+  title_utf8 : Bytes,
+  width : Int32,
+  height : Int32,
+  headless : Bool,
+  render_pref : Int32,
+) -> RawWindow = "kaguya_win_create"
+
+///|
+#borrow(win)
+extern "c" fn c_win_render_backend_id(win : RawWindow) -> Int32 = "kaguya_win_render_backend_id"
+
+///|
+#borrow(win)
+extern "c" fn c_win_render_backend_name(win : RawWindow) -> Bytes = "kaguya_win_render_backend_name"
+
+///|
+#borrow(win)
+extern "c" fn c_win_gpu_adapter_name(win : RawWindow) -> Bytes = "kaguya_win_gpu_adapter_name"
+
+///|
+#borrow(win)
+extern "c" fn c_win_fallback_reason(win : RawWindow) -> Bytes = "kaguya_win_fallback_reason"
+
+///|
+#borrow(win)
+extern "c" fn c_win_last_frame_ms(win : RawWindow) -> Float = "kaguya_win_last_frame_ms"
+
+///|
+#borrow(win)
+extern "c" fn c_win_last_quad_count(win : RawWindow) -> Int32 = "kaguya_win_last_quad_count"
+
+///|
+#borrow(win)
+extern "c" fn c_win_gpu_atlas_reset(
+  win : RawWindow,
+  atlas_w : Int32,
+  atlas_h : Int32,
+) -> Bool = "kaguya_win_gpu_atlas_reset"
+
+///|
+#borrow(win, alpha)
+extern "c" fn c_win_gpu_atlas_upload(
+  win : RawWindow,
+  x : Int32,
+  y : Int32,
+  w : Int32,
+  h : Int32,
+  alpha : Bytes,
+) -> Bool = "kaguya_win_gpu_atlas_upload"
+
+///|
+#borrow(win, quad_bytes)
+extern "c" fn c_win_gpu_render_quads(
+  win : RawWindow,
+  phys_w : Int32,
+  phys_h : Int32,
+  bg_r : Float,
+  bg_g : Float,
+  bg_b : Float,
+  bg_a : Float,
+  quad_bytes : FixedArray[Byte],
+  quad_count : Int32,
+) -> Bool = "kaguya_win_gpu_render_quads"
+
+///|
+#borrow(win, reason_utf8)
+extern "c" fn c_win_force_cpu_fallback(
+  win : RawWindow,
+  reason_utf8 : Bytes,
+) -> Unit = "kaguya_win_force_cpu_fallback"
+
+///|
+#borrow(win)
+extern "c" fn c_win_capture_rgba(win : RawWindow) -> Bytes = "kaguya_win_capture_rgba"
+
+///|
+#borrow(path_utf8, data)
+extern "c" fn c_win_write_file(path_utf8 : Bytes, data : Bytes) -> Bool = "kaguya_win_write_file"
+
+///|
+#borrow(win)
+extern "c" fn c_win_close(win : RawWindow) -> Unit = "kaguya_win_close"
+
+///|
+#borrow(win)
+extern "c" fn c_win_is_open(win : RawWindow) -> Bool = "kaguya_win_is_open"
+
+///|
+#borrow(win)
+extern "c" fn c_win_scale_factor(win : RawWindow) -> Float = "kaguya_win_scale_factor"
+
+///|
+#borrow(win, rgba)
+extern "c" fn c_win_present_rgba(
+  win : RawWindow,
+  rgba : FixedArray[Byte],
+  width : Int32,
+  height : Int32,
+) -> Bool = "kaguya_win_present_rgba"
+
+///|
+#borrow(win)
+extern "c" fn c_win_present_count(win : RawWindow) -> Int32 = "kaguya_win_present_count"
+
+///|
+#borrow(win)
+extern "c" fn c_win_bgra_capacity(win : RawWindow) -> Int32 = "kaguya_win_bgra_capacity"
+
+///|
+#borrow(win)
+extern "c" fn c_win_set_ime_rect(
+  win : RawWindow,
+  x : Float,
+  y : Float,
+  w : Float,
+  h : Float,
+) -> Unit = "kaguya_win_set_ime_rect"
+
+///|
+#borrow(win, text_utf8)
+extern "c" fn c_win_inject_event(
+  win : RawWindow,
+  kind : Int32,
+  a : Float,
+  b : Float,
+  code : UInt32,
+  modifiers : Int32,
+  text_utf8 : Bytes,
+) -> Unit = "kaguya_win_inject_event"
+
+///|
+#borrow(win)
+extern "c" fn c_win_poll_event(win : RawWindow) -> Bytes = "kaguya_win_poll_event"
+
+///|
+#borrow(win)
+extern "c" fn c_win_wait_events(win : RawWindow, timeout_ms : Int32) -> Unit = "kaguya_win_wait_events"
+
+///|
+#borrow(cluster_utf8)
+extern "c" fn c_measure_cluster_native(
+  cluster_utf8 : Bytes,
+  font_size : Float,
+  weight : Int32,
+) -> Float = "kaguya_text_measure_cluster_native"
+
+///|
+#borrow(cluster_utf8)
+extern "c" fn c_rasterize_glyph_native(
+  cluster_utf8 : Bytes,
+  font_size : Float,
+  weight : Int32,
+) -> Bytes = "kaguya_text_rasterize_glyph_native"
+
+///|
+/// Return the active native OS window & text/IME backend identifier
+/// (`"win32-gdi-imm32"`, `"macos-cocoa-coretext"`, or `"linux-x11-freetype"`).
+pub fn platform_backend_name() -> String {
+  @utf8.decode_lossy(c_backend_name()[:])
+}
+
+///|
+/// Measure a single grapheme cluster advance width via the active OS native text backend.
+pub fn measure_cluster_native(
+  cluster : String,
+  font_size : Float,
+  weight : @ui_protocol.FontWeight,
+) -> Float {
+  c_measure_cluster_native(
+    @utf8.encode(cluster),
+    font_size,
+    weight.to_u16().to_int(),
+  )
+}
+
+///|
+/// Rasterize a single grapheme cluster via the OS native font rasterizer into an
+/// 8-bit anti-aliased grayscale coverage bitmap (`None` when unavailable on this host).
+pub fn rasterize_glyph_native(
+  cluster : String,
+  font_size : Float,
+  weight : @ui_protocol.FontWeight,
+) -> @engine_core.RasterizedGlyph? {
+  let raw = c_rasterize_glyph_native(
+    @utf8.encode(cluster),
+    font_size,
+    weight.to_u16().to_int(),
+  )
+  if raw.length() < 20 {
+    return None
+  }
+  let width = read_u32_le_bytes(raw, 0).reinterpret_as_int()
+  let height = read_u32_le_bytes(raw, 4).reinterpret_as_int()
+  let bearing_x = read_u32_le_bytes(raw, 8).reinterpret_as_int()
+  let bearing_y = read_u32_le_bytes(raw, 12).reinterpret_as_int()
+  let advance = read_f32_le_bytes(raw, 16)
+  let expected = 20 + width * height
+  if width < 0 || height < 0 || raw.length() < expected {
+    return None
+  }
+  let alpha = if width * height > 0 {
+    raw[20:expected].to_owned()
+  } else {
+    Bytes::make(0, b'\x00')
+  }
+  Some({ width, height, bearing_x, bearing_y, advance, alpha, })
+}
+
+///|
+/// Install the OS native anti-aliased glyph rasterizer (with unified glyph-cache advances)
+/// into `@engine_core` for crisp vector Chinese/English rendering in desktop windows.
+pub fn install_native_text_renderer() -> Unit {
+  @engine_core.set_native_cluster_measurer(None)
+  @engine_core.set_native_glyph_rasterizer(
+    Some(fn(cluster, font_size, weight) {
+      rasterize_glyph_native(cluster, font_size, weight)
+    }),
+  )
+}
+
+///|
+/// Restore `@engine_core`'s built-in deterministic bitmap text renderer (for Headless tests).
+pub fn clear_native_text_renderer() -> Unit {
+  @engine_core.set_native_glyph_rasterizer(None)
+  @engine_core.set_native_cluster_measurer(None)
+  @engine_core.set_native_glyph_scale(1.0)
+}
+
+///|
+/// Install the OS native text cluster measurer into `@engine_core`.
+pub fn install_native_text_measurer() -> Unit {
+  @engine_core.set_native_cluster_measurer(
+    Some(fn(cluster, font_size, weight) {
+      measure_cluster_native(cluster, font_size, weight)
+    }),
+  )
+}
+
+///|
+/// Restore the deterministic cross-platform text measurer inside `@engine_core`.
+pub fn clear_native_text_measurer() -> Unit {
+  @engine_core.set_native_cluster_measurer(None)
+}
+
+///|
+/// Safe native OS window shell presenting `engine_core` scenes via hardware GPU 2D
+/// (with automatic CPU software rasterizer fallback) and routing input/IME events.
+pub struct NativeWindow {
+  raw : RawWindow
+  gpu_compiler : @engine_core.GpuSceneCompiler
+  mut last_pointer_x : Float
+  mut last_pointer_y : Float
+}
+
+///|
+/// Create a native window shell (interactive or headless test mode).
+/// Automatically probes hardware GPU 2D APIs according to `config.renderer` and falls back
+/// cleanly to the CPU software rasterizer when GPU acceleration is unavailable.
+pub fn NativeWindow::create(
+  config~ : WindowConfig = WindowConfig::default(),
+) -> NativeWindow {
+  let raw = c_win_create(
+    @utf8.encode(config.title),
+    config.width,
+    config.height,
+    config.headless,
+    config.renderer.to_c_tag(),
+  )
+  {
+    raw,
+    gpu_compiler: @engine_core.GpuSceneCompiler::new(),
+    last_pointer_x: 0.0,
+    last_pointer_y: 0.0,
+  }
+}
+
+///|
+/// Return whether this window is currently rendering via a hardware GPU 2D backend.
+pub fn NativeWindow::is_gpu_accelerated(self : NativeWindow) -> Bool {
+  c_win_render_backend_id(self.raw) != 0
+}
+
+///|
+/// Query detailed runtime diagnostics for the active GPU/CPU renderer and glyph atlas.
+pub fn NativeWindow::renderer_info(self : NativeWindow) -> RendererInfo {
+  let id = c_win_render_backend_id(self.raw)
+  let backend = active_backend_from_c_id(id)
+  let backend_name = @utf8.decode_lossy(c_win_render_backend_name(self.raw)[:])
+  let gpu_adapter = @utf8.decode_lossy(c_win_gpu_adapter_name(self.raw)[:])
+  let fallback_reason = @utf8.decode_lossy(c_win_fallback_reason(self.raw)[:])
+  {
+    backend,
+    backend_name,
+    gpu_adapter,
+    is_gpu_accelerated: id != 0,
+    fallback_reason,
+    atlas_width: self.gpu_compiler.atlas_width,
+    atlas_height: self.gpu_compiler.atlas_height,
+    atlas_glyph_count: self.gpu_compiler.atlas_glyph_count(),
+    last_quad_count: c_win_last_quad_count(self.raw),
+    last_frame_ms: c_win_last_frame_ms(self.raw),
+  }
+}
+
+///|
+/// Force an active GPU window to tear down its GPU context and switch immediately to
+/// the CPU software rasterizer fallback (also used to verify mid-flight fallback).
+pub fn NativeWindow::force_cpu_fallback(
+  self : NativeWindow,
+  reason~ : String = "manually switched to CPU software rasterizer",
+) -> Unit {
+  c_win_force_cpu_fallback(self.raw, @utf8.encode(reason))
+  self.gpu_compiler.reset_atlas()
+}
+
+///|
+/// Render and present `app`'s current frame using the active backend:
+/// - In GPU 2D mode: compiles the flat `DisplayList` into instanced SDF/glyph quads, uploads
+///   only newly seen glyphs to the R8 GPU Glyph Atlas, and draws in a single instanced call.
+/// - In CPU fallback mode (or if GPU rendering fails mid-flight): seamlessly falls back to
+///   `app.render_framebuffer(bg~)` and presents the software RGBA framebuffer without flicker.
+pub fn NativeWindow::render_and_present(
+  self : NativeWindow,
+  app : @engine_core.HeadlessApp,
+  bg~ : @ui_protocol.Color = @ui_protocol.Color::hex(0xF8FAFCU),
+) -> Bool {
+  if !self.is_open() {
+    return false
+  }
+  if self.is_gpu_accelerated() {
+    let ops = app.build_display_list()
+    let batch = self.gpu_compiler.compile(
+      app.viewport_width(),
+      app.viewport_height(),
+      ops,
+      bg~,
+      scale_factor=app.scale_factor(),
+    )
+    let mut gpu_ok = true
+    if batch.atlas_reset {
+      gpu_ok = c_win_gpu_atlas_reset(
+        self.raw,
+        batch.atlas_width,
+        batch.atlas_height,
+      )
+    }
+    if gpu_ok {
+      for up in batch.atlas_uploads {
+        if !c_win_gpu_atlas_upload(
+            self.raw,
+            up.x,
+            up.y,
+            up.width,
+            up.height,
+            up.alpha,
+          ) {
+          gpu_ok = false
+          break
+        }
+      }
+    }
+    if gpu_ok {
+      let bg_r = Float::from_int(batch.bg.r.to_int()) / (255.0 : Float)
+      let bg_g = Float::from_int(batch.bg.g.to_int()) / (255.0 : Float)
+      let bg_b = Float::from_int(batch.bg.b.to_int()) / (255.0 : Float)
+      let bg_a = Float::from_int(batch.bg.a.to_int()) / (255.0 : Float)
+      if c_win_gpu_render_quads(
+          self.raw,
+          batch.phys_width,
+          batch.phys_height,
+          bg_r,
+          bg_g,
+          bg_b,
+          bg_a,
+          batch.quad_bytes,
+          batch.quad_count,
+        ) {
+        return true
+      }
+    }
+    // GPU path failed at runtime (e.g. device lost / surface error): reset atlas and
+    // immediately complete this frame on the CPU software rasterizer with zero blank frames.
+    self.gpu_compiler.reset_atlas()
+  }
+  self.present_framebuffer(app.render_framebuffer(bg~))
+}
+
+///|
+/// Explicitly close the OS window and release its native resources immediately.
+pub fn NativeWindow::close(self : NativeWindow) -> Unit {
+  c_win_close(self.raw)
+}
+
+///|
+/// Return true while the native window remains open.
+pub fn NativeWindow::is_open(self : NativeWindow) -> Bool {
+  c_win_is_open(self.raw)
+}
+
+///|
+/// Return the active display HiDPI scale factor for this window (e.g. `1.0`, `1.25`, `1.5`, `2.0`).
+pub fn NativeWindow::scale_factor(self : NativeWindow) -> Double {
+  c_win_scale_factor(self.raw).to_double()
+}
+
+///|
+/// Present an `engine_core.Framebuffer` directly into the native window surface (reusing BGRA buffer).
+pub fn NativeWindow::present_framebuffer(
+  self : NativeWindow,
+  fb : @engine_core.Framebuffer,
+) -> Bool {
+  c_win_present_rgba(self.raw, fb.raw_pixels(), fb.width(), fb.height())
+}
+
+///|
+/// Read back the active window surface as an RGBA8 `Framebuffer` directly from the framework:
+/// - In GPU 2D mode: reads back from the live GPU pipeline (D3D11 Staging Texture / OpenGL `glReadPixels`).
+/// - In CPU fallback mode: reads back the last presented software RGBA surface.
+/// Ideal for automated GPU-vs-CPU pixel-parity tests and AI Agent visual inspection.
+pub fn NativeWindow::capture_framebuffer(
+  self : NativeWindow,
+) -> @engine_core.Framebuffer? {
+  let raw = c_win_capture_rgba(self.raw)
+  if raw.length() < 8 {
+    return None
+  }
+  let width = read_u32_le_bytes(raw, 0).reinterpret_as_int()
+  let height = read_u32_le_bytes(raw, 4).reinterpret_as_int()
+  let pixel_len = width * height * 4
+  if width <= 0 || height <= 0 || raw.length() < 8 + pixel_len {
+    return None
+  }
+  let pixels = FixedArray::make(pixel_len, b'\x00')
+  for i in 0..<pixel_len {
+    pixels[i] = raw[8 + i]
+  }
+  Some(@engine_core.Framebuffer::from_rgba_pixels(width, height, pixels))
+}
+
+///|
+/// Read back the active window surface (GPU or CPU) and encode it directly to standard PNG bytes.
+pub fn NativeWindow::capture_png_bytes(self : NativeWindow) -> Bytes? {
+  match self.capture_framebuffer() {
+    Some(fb) => Some(@engine_core.encode_png(fb))
+    None => None
+  }
+}
+
+///|
+/// Write raw PNG (or binary) bytes directly to `path` on disk.
+pub fn write_png_file(path : String, png_bytes : Bytes) -> Bool {
+  c_win_write_file(@utf8.encode(path), png_bytes)
+}
+
+///|
+/// Total number of frames successfully presented through this window.
+pub fn NativeWindow::present_count(self : NativeWindow) -> Int32 {
+  c_win_present_count(self.raw)
+}
+
+///|
+/// Current allocated capacity in bytes of the reusable native BGRA presentation buffer.
+pub fn NativeWindow::bgra_capacity(self : NativeWindow) -> Int32 {
+  c_win_bgra_capacity(self.raw)
+}
+
+///|
+/// Inform the OS IME subsystem of the focused caret rectangle for candidate popup anchoring.
+pub fn NativeWindow::set_ime_candidate_rect(
+  self : NativeWindow,
+  rect : @engine_core.Rect,
+) -> Unit {
+  c_win_set_ime_rect(self.raw, rect.x, rect.y, rect.width, rect.height)
+}
+
+///|
+/// Inject a synthetic `WindowEvent` into the native window event queue (useful for deterministic tests).
+pub fn NativeWindow::inject_event(
+  self : NativeWindow,
+  event : WindowEvent,
+) -> Unit {
+  let empty = Bytes::make(0, b'\x00')
+  match event {
+    Close => c_win_inject_event(self.raw, 1, 0.0, 0.0, 0U, 0, empty)
+    Resize(width~, height~) =>
+      c_win_inject_event(
+        self.raw,
+        2,
+        Float::from_int(width),
+        Float::from_int(height),
+        0U,
+        0,
+        empty,
+      )
+    PointerDown(x~, y~, modifiers~) =>
+      c_win_inject_event(self.raw, 3, x, y, 0U, modifiers.to_int(), empty)
+    PointerUp(x~, y~, modifiers~) =>
+      c_win_inject_event(self.raw, 4, x, y, 0U, modifiers.to_int(), empty)
+    PointerMove(x~, y~, modifiers~) =>
+      c_win_inject_event(self.raw, 5, x, y, 0U, modifiers.to_int(), empty)
+    Scroll(dx~, dy~, modifiers~) =>
+      c_win_inject_event(self.raw, 6, dx, dy, 0U, modifiers.to_int(), empty)
+    KeyDown(key_code~, modifiers~) =>
+      c_win_inject_event(
+        self.raw,
+        7,
+        0.0,
+        0.0,
+        key_code,
+        modifiers.to_int(),
+        empty,
+      )
+    KeyUp(key_code~, modifiers~) =>
+      c_win_inject_event(
+        self.raw,
+        8,
+        0.0,
+        0.0,
+        key_code,
+        modifiers.to_int(),
+        empty,
+      )
+    TextInput(content~) =>
+      c_win_inject_event(self.raw, 9, 0.0, 0.0, 0U, 0, @utf8.encode(content))
+    ImePreedit(preedit~) =>
+      c_win_inject_event(self.raw, 10, 0.0, 0.0, 0U, 0, @utf8.encode(preedit))
+    ImeCommit(content~) =>
+      c_win_inject_event(self.raw, 11, 0.0, 0.0, 0U, 0, @utf8.encode(content))
+    ImeEnd => c_win_inject_event(self.raw, 12, 0.0, 0.0, 0U, 0, empty)
+  }
+}
+
+///|
+fn read_u32_le_bytes(b : Bytes, off : Int32) -> UInt32 {
+  b[off].to_uint() |
+  (b[off + 1].to_uint() << 8) |
+  (b[off + 2].to_uint() << 16) |
+  (b[off + 3].to_uint() << 24)
+}
+
+///|
+fn read_f32_le_bytes(b : Bytes, off : Int32) -> Float {
+  Float::reinterpret_from_uint(read_u32_le_bytes(b, off))
+}
+
+///|
+/// Poll a single queued OS `WindowEvent`, returning `None` when the queue is drained.
+pub fn NativeWindow::poll_event(self : NativeWindow) -> WindowEvent? {
+  let raw = c_win_poll_event(self.raw)
+  if raw.length() < 20 {
+    return None
+  }
+  let kind = read_u32_le_bytes(raw, 0).reinterpret_as_int()
+  let a = read_f32_le_bytes(raw, 4)
+  let b = read_f32_le_bytes(raw, 8)
+  let code = read_u32_le_bytes(raw, 12)
+  let mods = read_u32_le_bytes(raw, 16).reinterpret_as_int().to_byte()
+  let text = if raw.length() > 20 { @utf8.decode_lossy(raw[20:]) } else { "" }
+  match kind {
+    1 => Some(WindowEvent::Close)
+    2 => Some(WindowEvent::Resize(width=a.to_int(), height=b.to_int()))
+    3 => Some(WindowEvent::PointerDown(x=a, y=b, modifiers=mods))
+    4 => Some(WindowEvent::PointerUp(x=a, y=b, modifiers=mods))
+    5 => Some(WindowEvent::PointerMove(x=a, y=b, modifiers=mods))
+    6 => Some(WindowEvent::Scroll(dx=a, dy=b, modifiers=mods))
+    7 => Some(WindowEvent::KeyDown(key_code=code, modifiers=mods))
+    8 => Some(WindowEvent::KeyUp(key_code=code, modifiers=mods))
+    9 => Some(WindowEvent::TextInput(content=text))
+    10 => Some(WindowEvent::ImePreedit(preedit=text))
+    11 => Some(WindowEvent::ImeCommit(content=text))
+    12 => Some(WindowEvent::ImeEnd)
+    _ => None
+  }
+}
+
+///|
+/// Sleep efficiently until an OS window message arrives or `timeout_ms` elapses.
+pub fn NativeWindow::wait_events(
+  self : NativeWindow,
+  timeout_ms~ : Int32 = 16,
+) -> Unit {
+  c_win_wait_events(self.raw, timeout_ms)
+}
+
+///|
+/// Run an event-driven interactive desktop loop until the user closes the window.
+/// Wakes immediately on mouse/keyboard/IME/resize events and paces animations at ~60Hz.
+pub fn NativeWindow::run_loop(
+  self : NativeWindow,
+  app : @engine_core.HeadlessApp,
+  bg~ : @ui_protocol.Color = @ui_protocol.Color::hex(0xF8FAFCU),
+) -> Unit {
+  app.set_scale_factor(self.scale_factor())
+  app.advance(ms=0.0)
+  let _ = self.render_and_present(app, bg~)
+  while self.is_open() {
+    let wait_ms = if app.active_animation_count() > 0 { 8 } else { 33 }
+    self.wait_events(timeout_ms=wait_ms)
+    let mut keep_running = true
+    let mut had_event = false
+    let cur_scale = self.scale_factor()
+    if cur_scale != app.scale_factor() {
+      app.set_scale_factor(cur_scale)
+      had_event = true
+    }
+    while true {
+      match self.poll_event() {
+        None => break
+        Some(WindowEvent::Close) => {
+          self.close()
+          keep_running = false
+        }
+        Some(WindowEvent::Resize(width~, height~)) => {
+          had_event = true
+          app.resize(width, height)
+        }
+        Some(WindowEvent::PointerDown(x~, y~, ..)) => {
+          had_event = true
+          self.last_pointer_x = x
+          self.last_pointer_y = y
+          let _ = app.click(x, y)
+        }
+        Some(WindowEvent::PointerMove(x~, y~, ..)) => {
+          self.last_pointer_x = x
+          self.last_pointer_y = y
+        }
+        Some(WindowEvent::Scroll(dx~, dy~, ..)) => {
+          had_event = true
+          let _ = app.scroll(self.last_pointer_x, self.last_pointer_y, dx, dy)
+        }
+        Some(WindowEvent::KeyDown(key_code~, modifiers~)) => {
+          had_event = true
+          let _ = app.press_key(key_code, modifiers~)
+        }
+        Some(WindowEvent::TextInput(content~)) => {
+          had_event = true
+          let _ = app.type_text(content)
+        }
+        Some(WindowEvent::ImePreedit(preedit~)) => {
+          had_event = true
+          if app.ime_preedit(preedit) is Some(comp) {
+            self.set_ime_candidate_rect(comp.candidate_rect)
+          }
+        }
+        Some(WindowEvent::ImeCommit(content~)) => {
+          had_event = true
+          let _ = app.ime_commit(content)
+        }
+        Some(WindowEvent::ImeEnd) => {
+          had_event = true
+          app.ime_cancel()
+        }
+        Some(WindowEvent::PointerUp(..)) | Some(WindowEvent::KeyUp(..)) => ()
+      }
+    }
+    if !keep_running {
+      break
+    }
+    if had_event || app.active_animation_count() > 0 {
+      let dt = if app.active_animation_count() > 0 { 8.333 } else { 16.666 }
+      app.advance(ms=dt)
+      if app.ime_composition() is Some(comp) {
+        self.set_ime_candidate_rect(comp.candidate_rect)
+      }
+      let _ = self.render_and_present(app, bg~)
+    }
+  }
+}
+
+///|
+/// Drain all pending native OS events into `app`, sync OS IME candidate box placement,
+/// step the frame clock, and render/present the frame (GPU 2D with automatic CPU fallback).
+/// Returns `false` once the window has been closed.
+pub fn NativeWindow::pump_frame(
+  self : NativeWindow,
+  app : @engine_core.HeadlessApp,
+  dt_ms~ : Double = 16.666,
+  bg~ : @ui_protocol.Color = @ui_protocol.Color::hex(0xF8FAFCU),
+) -> Bool {
+  if !self.is_open() {
+    return false
+  }
+  let mut keep_running = true
+  while true {
+    match self.poll_event() {
+      None => break
+      Some(WindowEvent::Close) => {
+        self.close()
+        keep_running = false
+      }
+      Some(WindowEvent::Resize(width~, height~)) => app.resize(width, height)
+      Some(WindowEvent::PointerDown(x~, y~, ..)) => {
+        self.last_pointer_x = x
+        self.last_pointer_y = y
+        let _ = app.click(x, y)
+      }
+      Some(WindowEvent::PointerMove(x~, y~, ..)) => {
+        self.last_pointer_x = x
+        self.last_pointer_y = y
+      }
+      Some(WindowEvent::Scroll(dx~, dy~, ..)) => {
+        let _ = app.scroll(self.last_pointer_x, self.last_pointer_y, dx, dy)
+      }
+      Some(WindowEvent::KeyDown(key_code~, modifiers~)) => {
+        let _ = app.press_key(key_code, modifiers~)
+      }
+      Some(WindowEvent::TextInput(content~)) => {
+        let _ = app.type_text(content)
+      }
+      Some(WindowEvent::ImePreedit(preedit~)) =>
+        if app.ime_preedit(preedit) is Some(comp) {
+          self.set_ime_candidate_rect(comp.candidate_rect)
+        }
+      Some(WindowEvent::ImeCommit(content~)) => {
+        let _ = app.ime_commit(content)
+      }
+      Some(WindowEvent::ImeEnd) => app.ime_cancel()
+      Some(WindowEvent::PointerUp(..)) | Some(WindowEvent::KeyUp(..)) => ()
+    }
+  }
+  if !keep_running {
+    return false
+  }
+  app.advance(ms=dt_ms)
+  if app.ime_composition() is Some(comp) {
+    self.set_ime_candidate_rect(comp.candidate_rect)
+  }
+  let _ = self.render_and_present(app, bg~)
+  true
+}

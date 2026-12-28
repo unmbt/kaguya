@@ -7,6 +7,46 @@ import {
 }
 
 // Values
+pub const ANIM_BIT_ALL : UInt32 = 0xFFFF
+
+pub const ANIM_BIT_BG_COLOR : UInt32 = 128
+
+pub const ANIM_BIT_OPACITY : UInt32 = 32
+
+pub const ANIM_BIT_RADIUS : UInt32 = 64
+
+pub const ANIM_BIT_ROTATION : UInt32 = 16
+
+pub const ANIM_BIT_SX : UInt32 = 4
+
+pub const ANIM_BIT_SY : UInt32 = 8
+
+pub const ANIM_BIT_TX : UInt32 = 1
+
+pub const ANIM_BIT_TY : UInt32 = 2
+
+pub const ANIM_PROP_BG_A : Byte = b'\x0A'
+
+pub const ANIM_PROP_BG_B : Byte = b'\x09'
+
+pub const ANIM_PROP_BG_G : Byte = b'\x08'
+
+pub const ANIM_PROP_BG_R : Byte = b'\x07'
+
+pub const ANIM_PROP_OPACITY : Byte = b'\x05'
+
+pub const ANIM_PROP_RADIUS : Byte = b'\x06'
+
+pub const ANIM_PROP_ROTATION : Byte = b'\x04'
+
+pub const ANIM_PROP_SX : Byte = b'\x02'
+
+pub const ANIM_PROP_SY : Byte = b'\x03'
+
+pub const ANIM_PROP_TX : Byte = b'\x00'
+
+pub const ANIM_PROP_TY : Byte = b'\x01'
+
 pub const DIRTY_ALL : UInt32 = 63
 
 pub const DIRTY_ANIMATION : UInt32 = 16
@@ -23,13 +63,39 @@ pub const DIRTY_TEXT : UInt32 = 4
 
 pub const DIRTY_TRANSFORM : UInt32 = 2
 
+pub const GPU_QUAD_KIND_FILL_RECT : Float = 0.0
+
+pub const GPU_QUAD_KIND_GLYPH : Float = 2.0
+
+pub const GPU_QUAD_KIND_STROKE_RECT : Float = 1.0
+
+pub const GPU_QUAD_STRIDE_BYTES : Int32 = 80
+
+pub fn break_shaped_lines(ShapedParagraph, Float?, @ui_protocol.TextAlign) -> LaidOutText
+
+pub fn clear_glyph_cache() -> Unit
+
 pub fn diff_framebuffer(Framebuffer, Framebuffer, tolerance? : Int32) -> PixelDiffResult
 
 pub fn encode_png(Framebuffer) -> Bytes
 
+pub fn glyph_cache_size() -> Int32
+
+pub fn lookup_or_rasterize_glyph(String, Float, @ui_protocol.FontWeight) -> RasterizedGlyph?
+
 pub fn measure_text_intrinsic(String, Float) -> (Float, Float)
 
-pub fn rasterize_display_list(Int32, Int32, Array[DisplayOp], bg? : @ui_protocol.Color) -> Framebuffer
+pub fn native_glyph_rasterizer_epoch() -> Int32
+
+pub fn rasterize_display_list(Int32, Int32, Array[DisplayOp], bg? : @ui_protocol.Color, scale_factor? : Double) -> Framebuffer
+
+pub fn set_native_cluster_measurer(((String, Float, @ui_protocol.FontWeight) -> Float)?) -> Unit
+
+pub fn set_native_glyph_rasterizer(((String, Float, @ui_protocol.FontWeight) -> RasterizedGlyph?)?) -> Unit
+
+pub fn set_native_glyph_scale(Float) -> Unit
+
+pub fn shape_text(String, Float, weight? : @ui_protocol.FontWeight) -> ShapedParagraph
 
 // Errors
 #derive(Eq, @debug.Debug)
@@ -38,6 +104,29 @@ pub(all) suberror HeadlessError {
 }
 
 // Types and methods
+pub struct AnimationTrackArena {
+  node_slot : Array[Int32]
+  node_gen : Array[UInt32]
+  prop_tag : Array[Byte]
+  curve_kind : Array[Byte]
+  current : Array[Float]
+  velocity : Array[Float]
+  target : Array[Float]
+  param_a : Array[Float]
+  param_b : Array[Float]
+  param_c : Array[Float]
+  active_indices : Array[Int32]
+  free_list : Array[Int32]
+}
+pub fn AnimationTrackArena::active_count(Self) -> Int32
+pub fn AnimationTrackArena::clone_snapshot(Self) -> Self
+pub fn AnimationTrackArena::new() -> Self
+pub fn AnimationTrackArena::reap_node(Self, Int32) -> Unit
+pub fn AnimationTrackArena::restore_from(Self, Self) -> Unit
+pub fn AnimationTrackArena::slot_capacity(Self) -> Int32
+pub fn AnimationTrackArena::track_velocity(Self, Int32, Byte) -> Float?
+pub fn AnimationTrackArena::upsert(Self, Int32, UInt32, Byte, Float, Float, @ui_protocol.Transition) -> Bool
+
 #derive(Eq, @debug.Debug)
 pub(all) enum DisplayOp {
   FillRoundedRect(rect~ : Rect, radius~ : Float, color~ : @ui_protocol.Color, opacity~ : Float)
@@ -70,14 +159,51 @@ pub struct Framebuffer {
   height : Int32
   pixels : FixedArray[Byte]
 }
+pub fn Framebuffer::from_rgba_pixels(Int32, Int32, FixedArray[Byte]) -> Self
+pub fn Framebuffer::height(Self) -> Int32
 pub fn Framebuffer::new(Int32, Int32, bg? : @ui_protocol.Color) -> Self
 pub fn Framebuffer::pixel_at(Self, Int32, Int32) -> @ui_protocol.Color
+pub fn Framebuffer::raw_pixels(Self) -> FixedArray[Byte]
+pub fn Framebuffer::width(Self) -> Int32
+
+#derive(Eq, @debug.Debug)
+pub(all) struct GpuAtlasUpload {
+  x : Int32
+  y : Int32
+  width : Int32
+  height : Int32
+  alpha : Bytes
+}
+
+pub(all) struct GpuFrameBatch {
+  phys_width : Int32
+  phys_height : Int32
+  bg : @ui_protocol.Color
+  quad_bytes : FixedArray[Byte]
+  quad_count : Int32
+  atlas_width : Int32
+  atlas_height : Int32
+  atlas_reset : Bool
+  atlas_uploads : Array[GpuAtlasUpload]
+  atlas_glyph_count : Int32
+}
+
+pub struct GpuSceneCompiler {
+  atlas_width : Int32
+  atlas_height : Int32
+  // private fields
+}
+pub fn GpuSceneCompiler::atlas_glyph_count(Self) -> Int32
+pub fn GpuSceneCompiler::compile(Self, Int32, Int32, Array[DisplayOp], bg? : @ui_protocol.Color, scale_factor? : Double) -> GpuFrameBatch
+pub fn GpuSceneCompiler::new(atlas_width? : Int32, atlas_height? : Int32) -> Self
+pub fn GpuSceneCompiler::quad_buffer_capacity(Self) -> Int32
+pub fn GpuSceneCompiler::reset_atlas(Self) -> Unit
 
 pub struct HeadlessApp {
   arena : NodeArena
-  width : Int32
-  height : Int32
-  scale_factor : Double
+  mut width : Int32
+  mut height : Int32
+  mut scale_factor : Double
   mut virtual_time_ms : Double
   mut frame_count : Int32
   mut last_stats : FrameStats
@@ -85,26 +211,35 @@ pub struct HeadlessApp {
   mut error_overlay : ErrorOverlay?
   mut event_dispatcher : (@ui_protocol.HandlerId, @ui_protocol.EventFrame) -> Unit
 }
+pub fn HeadlessApp::active_animation_count(Self) -> Int32
 pub fn HeadlessApp::advance(Self, ms? : Double) -> Unit
 pub fn HeadlessApp::apply_binary_batch(Self, Bytes) -> Int32 raise @ui_protocol.ProtocolError
 pub fn HeadlessApp::apply_command(Self, @ui_protocol.Command) -> Unit
 pub fn HeadlessApp::arena(Self) -> NodeArena
+pub fn HeadlessApp::build_display_list(Self) -> Array[DisplayOp]
 pub fn HeadlessApp::click(Self, Float, Float) -> Bool
 pub fn HeadlessApp::click_by_id(Self, String) -> Unit raise HeadlessError
 pub fn HeadlessApp::dump_tree(Self) -> String
 pub fn HeadlessApp::error_overlay(Self) -> ErrorOverlay?
 pub fn HeadlessApp::frame_count(Self) -> Int32
+pub fn HeadlessApp::ime_cancel(Self) -> Unit
+pub fn HeadlessApp::ime_commit(Self, String) -> Bool
+pub fn HeadlessApp::ime_composition(Self) -> ImeComposition?
+pub fn HeadlessApp::ime_preedit(Self, String, cursor_start? : Int32, cursor_end? : Int32) -> ImeComposition?
 pub fn HeadlessApp::live_node_count(Self) -> Int32
 pub fn HeadlessApp::new(width? : Int32, height? : Int32, scale_factor? : Double) -> Self
 pub fn HeadlessApp::press_key(Self, UInt32, modifiers? : Byte, repeat? : Bool) -> Bool
 pub fn HeadlessApp::query_rect(Self, String) -> Rect?
 pub fn HeadlessApp::render_framebuffer(Self, bg? : @ui_protocol.Color) -> Framebuffer
 pub fn HeadlessApp::render_png_bytes(Self, bg? : @ui_protocol.Color) -> Bytes
+pub fn HeadlessApp::resize(Self, Int32, Int32) -> Unit
 pub fn HeadlessApp::scale_factor(Self) -> Double
 pub fn HeadlessApp::scroll(Self, Float, Float, Float, Float) -> Bool
 pub fn HeadlessApp::set_error_overlay(Self, ErrorOverlay?) -> Unit
 pub fn HeadlessApp::set_event_dispatcher(Self, (@ui_protocol.HandlerId, @ui_protocol.EventFrame) -> Unit) -> Unit
+pub fn HeadlessApp::set_scale_factor(Self, Double) -> Unit
 pub fn HeadlessApp::stats(Self) -> FrameStats
+pub fn HeadlessApp::text_cache_stats(Self) -> TextCacheStats
 pub fn HeadlessApp::type_text(Self, String) -> Bool
 pub fn HeadlessApp::viewport_height(Self) -> Int32
 pub fn HeadlessApp::viewport_width(Self) -> Int32
@@ -118,6 +253,26 @@ pub(all) struct HitResult {
   local_x : Float
   local_y : Float
 }
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ImeComposition {
+  node_id : @ui_protocol.NodeId
+  preedit : String
+  cursor_start : Int32
+  cursor_end : Int32
+  candidate_rect : Rect
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct LaidOutText {
+  lines : Array[TextLine]
+  total_width : Float
+  total_height : Float
+  line_height : Float
+  base_rtl : Bool
+}
+pub fn LaidOutText::caret_rect(Self, Int32) -> Rect
+pub fn LaidOutText::hit_test_index(Self, Float, Float) -> Int32
 
 pub struct NodeArena {
   id_to_slot : Map[UInt32, Int32]
@@ -145,14 +300,23 @@ pub struct NodeArena {
   scroll_x : Array[Float]
   scroll_y : Array[Float]
   layout_rect : Array[Rect]
+  transition_bits : Array[UInt32]
+  transition_cfg : Array[@ui_protocol.Transition]
+  animations : AnimationTrackArena
+  text_cache : TextLayoutCache
+  mut ime_composition : ImeComposition?
   free_list : Array[Int32]
   mut root_slot : Int32
   mut focused_slot : Int32
   mut live_count : Int32
 }
+pub fn NodeArena::active_animation_count(Self) -> Int32
+pub fn NodeArena::animation_track_capacity(Self) -> Int32
+pub fn NodeArena::animation_velocity_of(Self, @ui_protocol.NodeId, Byte) -> Float?
 pub fn NodeArena::apply_command(Self, @ui_protocol.Command) -> Unit
 pub fn NodeArena::build_display_list(Self, Float, Float, overlay? : ErrorOverlay?) -> Array[DisplayOp]
 pub fn NodeArena::clear(Self) -> Unit
+pub fn NodeArena::clear_ime_composition(Self) -> Unit
 pub fn NodeArena::clone_snapshot(Self) -> Self
 pub fn NodeArena::compute_layout(Self, Float, Float) -> Unit
 pub fn NodeArena::create_node(Self, @ui_protocol.NodeId, @ui_protocol.NodeKind) -> Int32
@@ -161,6 +325,7 @@ pub fn NodeArena::flush_dirty_tree(Self, mask? : UInt32) -> FrameStats
 pub fn NodeArena::focused_node_id(Self) -> @ui_protocol.NodeId?
 pub fn NodeArena::hit_test(Self, Float, Float, @ui_protocol.EventKind) -> HitResult?
 pub fn NodeArena::hit_test_scroll_slot(Self, Float, Float) -> Int32?
+pub fn NodeArena::ime_composition(Self) -> ImeComposition?
 pub fn NodeArena::insert_child(Self, @ui_protocol.NodeId, @ui_protocol.NodeId, Int32) -> Unit
 pub fn NodeArena::layout_rect_of(Self, @ui_protocol.NodeId) -> Rect?
 pub fn NodeArena::live_node_count(Self) -> Int32
@@ -180,6 +345,10 @@ pub fn NodeArena::slot_by_test_id(Self, String) -> Int32?
 pub fn NodeArena::slot_capacity(Self) -> Int32
 pub fn NodeArena::slot_generation(Self, Int32) -> UInt32
 pub fn NodeArena::slot_of(Self, @ui_protocol.NodeId) -> Int32?
+pub fn NodeArena::step_animations(Self, Double) -> Int32
+pub fn NodeArena::text_cache_stats(Self) -> TextCacheStats
+pub fn NodeArena::transform_of(Self, @ui_protocol.NodeId) -> @ui_protocol.Transform2D?
+pub fn NodeArena::visual_style_of(Self, @ui_protocol.NodeId) -> @ui_protocol.VisualStyle?
 
 #derive(Eq, @debug.Debug)
 pub(all) struct PixelDiffResult {
@@ -187,6 +356,16 @@ pub(all) struct PixelDiffResult {
   total_pixels : Int32
   max_channel_delta : Int32
   dimension_mismatch : Bool
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct RasterizedGlyph {
+  width : Int32
+  height : Int32
+  bearing_x : Int32
+  bearing_y : Int32
+  advance : Float
+  alpha : Bytes
 }
 
 #derive(Eq, @debug.Debug)
@@ -198,6 +377,67 @@ pub(all) struct Rect {
 }
 pub fn Rect::contains(Self, Float, Float) -> Bool
 pub fn Rect::zero() -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ShapedCluster {
+  text : String
+  char_start : Int32
+  char_end : Int32
+  advance : Float
+  is_whitespace : Bool
+  is_cjk : Bool
+  is_emoji : Bool
+  is_rtl : Bool
+  mandatory_break : Bool
+  allow_break_after : Bool
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ShapedParagraph {
+  clusters : Array[ShapedCluster]
+  line_height : Float
+  base_rtl : Bool
+  has_bidi : Bool
+  natural_width : Float
+  natural_height : Float
+  total_chars : Int32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct TextCacheStats {
+  shaping_hits : Int32
+  shaping_misses : Int32
+  linebreak_hits : Int32
+  linebreak_misses : Int32
+  shaping_entries : Int32
+  linebreak_entries : Int32
+}
+
+pub struct TextLayoutCache {
+  shaping : Map[String, ShapedParagraph]
+  linebreaks : Map[String, LaidOutText]
+  max_entries : Int32
+  mut shaping_hits : Int32
+  mut shaping_misses : Int32
+  mut linebreak_hits : Int32
+  mut linebreak_misses : Int32
+}
+pub fn TextLayoutCache::clear(Self) -> Unit
+pub fn TextLayoutCache::get_or_layout(Self, String, @ui_protocol.TextStyle, Float?) -> LaidOutText
+pub fn TextLayoutCache::get_or_shape(Self, String, @ui_protocol.TextStyle) -> ShapedParagraph
+pub fn TextLayoutCache::new(max_entries? : Int32) -> Self
+pub fn TextLayoutCache::stats(Self) -> TextCacheStats
+
+#derive(Eq, @debug.Debug)
+pub(all) struct TextLine {
+  clusters : Array[ShapedCluster]
+  logical_start : Int32
+  logical_end : Int32
+  x_offset : Float
+  y_offset : Float
+  width : Float
+  height : Float
+}
 
 // Type aliases
 

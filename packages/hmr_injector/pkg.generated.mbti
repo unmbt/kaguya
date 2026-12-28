@@ -1,0 +1,39 @@
+// Generated file, DON'T EDIT IT
+package "unmbt/kaguya/packages/hmr_injector"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn count_lines(String) -> Int32
+
+pub fn inject_hmr_source(String, String, js_shared_slots? : Bool) -> InjectResult
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct InjectResult {
+  code : String
+  original_line_count : Int32
+  preserved_line_count : Int32
+  epilogue_line_count : Int32
+  components : Array[InjectedComponent]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct InjectedComponent {
+  component_id : String
+  fn_name : String
+  body_hash : UInt64
+  sig_hash : UInt64
+  is_generic : Bool
+  slot_keys : Array[String]
+  start_line : Int32
+  end_line : Int32
+}
+
+// Type aliases
+
+// Traits

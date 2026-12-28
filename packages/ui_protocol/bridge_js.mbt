@@ -37,6 +37,20 @@ fn transport_submit_batch(batch : Bytes) -> Int32 {
 }
 
 ///|
+extern "js" fn js_shared_bridge_state(init_state : BridgeState) -> BridgeState =
+  #|(initState) => {
+  #|  if (!globalThis.__kaguya_bridge_state) {
+  #|    globalThis.__kaguya_bridge_state = initState;
+  #|  }
+  #|  return globalThis.__kaguya_bridge_state;
+  #|}
+
+///|
+fn transport_shared_bridge_state(init_state : BridgeState) -> BridgeState {
+  js_shared_bridge_state(init_state)
+}
+
+///|
 /// Register the reverse event dispatcher on the JS global object.
 fn transport_install_event_bridge(
   dispatcher : (UInt32, Bytes) -> Int32,

@@ -11,6 +11,11 @@ fn transport_submit_batch(_batch : Bytes) -> Int32 {
 }
 
 ///|
+fn transport_shared_bridge_state(init_state : BridgeState) -> BridgeState {
+  init_state
+}
+
+///|
 /// No-op on wasm targets where events dispatch directly in-process.
 fn transport_install_event_bridge(
   _dispatcher : (UInt32, Bytes) -> Int32,

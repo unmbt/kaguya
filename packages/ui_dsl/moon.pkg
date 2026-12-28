@@ -2,3 +2,10 @@ import {
   "unmbt/kaguya/packages/ui_protocol",
   "unmbt/kaguya/packages/ui_reactive",
 }
+
+options(
+  targets: {
+    "hmr_runtime_js.mbt": [ "js" ],
+    "hmr_runtime_native.mbt": [ "native", "wasm", "wasm-gc" ],
+  },
+)

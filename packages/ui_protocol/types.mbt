@@ -48,6 +48,45 @@ pub const LAYOUT_MASK_HEIGHT : UInt32 = 1U << 6
 pub const LAYOUT_MASK_FLEX_GROW : UInt32 = 1U << 7
 
 ///|
+pub const LAYOUT_MASK_DISPLAY : UInt32 = 1U << 8
+
+///|
+pub const LAYOUT_MASK_FLEX_WRAP : UInt32 = 1U << 9
+
+///|
+pub const LAYOUT_MASK_FLEX_SHRINK : UInt32 = 1U << 10
+
+///|
+pub const LAYOUT_MASK_CROSS_GAP : UInt32 = 1U << 11
+
+///|
+pub const LAYOUT_MASK_MARGIN : UInt32 = 1U << 12
+
+///|
+pub const LAYOUT_MASK_ALIGN_SELF : UInt32 = 1U << 13
+
+///|
+pub const LAYOUT_MASK_MIN_WIDTH : UInt32 = 1U << 14
+
+///|
+pub const LAYOUT_MASK_MAX_WIDTH : UInt32 = 1U << 15
+
+///|
+pub const LAYOUT_MASK_MIN_HEIGHT : UInt32 = 1U << 16
+
+///|
+pub const LAYOUT_MASK_MAX_HEIGHT : UInt32 = 1U << 17
+
+///|
+pub const LAYOUT_MASK_GRID_COLUMNS : UInt32 = 1U << 18
+
+///|
+pub const LAYOUT_MASK_GRID_ROWS : UInt32 = 1U << 19
+
+///|
+pub const LAYOUT_MASK_GRID_SPAN : UInt32 = 1U << 20
+
+///|
 /// Visual style bitmask flags (paint-only, never triggers layout).
 pub const VISUAL_MASK_BG_COLOR : UInt32 = 1U << 0
 
@@ -297,6 +336,70 @@ pub fn Justify::from_byte(tag : Byte) -> Justify raise ProtocolError {
 }
 
 ///|
+/// Container layout algorithm mode (`Flex` or 2D `Grid`).
+#derive(Eq, Debug)
+pub(all) enum DisplayMode {
+  Flex
+  Grid
+}
+
+///|
+/// Encode display mode to wire byte.
+pub fn DisplayMode::to_byte(self : DisplayMode) -> Byte {
+  match self {
+    Flex => b'\x00'
+    Grid => b'\x01'
+  }
+}
+
+///|
+/// Decode display mode from wire byte.
+pub fn DisplayMode::from_byte(tag : Byte) -> DisplayMode raise ProtocolError {
+  match tag {
+    b'\x00' => Flex
+    b'\x01' => Grid
+    _ =>
+      raise ProtocolError::InvalidEnumTag(kind="DisplayMode", tag=tag.to_int())
+  }
+}
+
+///|
+/// Flex container line-wrapping behavior.
+#derive(Eq, Debug)
+pub(all) enum FlexWrap {
+  NoWrap
+  Wrap
+}
+
+///|
+/// Encode flex wrap mode to wire byte.
+pub fn FlexWrap::to_byte(self : FlexWrap) -> Byte {
+  match self {
+    NoWrap => b'\x00'
+    Wrap => b'\x01'
+  }
+}
+
+///|
+/// Decode flex wrap mode from wire byte.
+pub fn FlexWrap::from_byte(tag : Byte) -> FlexWrap raise ProtocolError {
+  match tag {
+    b'\x00' => NoWrap
+    b'\x01' => Wrap
+    _ => raise ProtocolError::InvalidEnumTag(kind="FlexWrap", tag=tag.to_int())
+  }
+}
+
+///|
+/// Track sizing definition for 2D CSS Grid rows and columns.
+#derive(Eq, Debug)
+pub(all) enum GridTrack {
+  Auto
+  Px(Float)
+  Fr(Float)
+}
+
+///|
 /// Sizing constraint along a layout axis.
 #derive(Eq, Debug)
 pub(all) enum Size {
@@ -511,7 +614,7 @@ pub fn Transition::spring(
 }
 
 ///|
-/// Layout properties affecting geometry and hit-testing.
+/// Layout properties affecting geometry and hit-testing (Flexbox + 2D Grid).
 #derive(Eq, Debug)
 pub(all) struct LayoutStyle {
   direction : Direction?
@@ -522,6 +625,20 @@ pub(all) struct LayoutStyle {
   width : Size?
   height : Size?
   flex_grow : Float?
+  display : DisplayMode?
+  flex_wrap : FlexWrap?
+  flex_shrink : Float?
+  cross_gap : Float?
+  margin : Edge?
+  align_self : Align?
+  min_width : Size?
+  max_width : Size?
+  min_height : Size?
+  max_height : Size?
+  grid_columns : Array[GridTrack]?
+  grid_rows : Array[GridTrack]?
+  grid_column_span : UInt16?
+  grid_row_span : UInt16?
 }
 
 ///|
@@ -536,6 +653,20 @@ pub fn LayoutStyle::empty() -> LayoutStyle {
     width: None,
     height: None,
     flex_grow: None,
+    display: None,
+    flex_wrap: None,
+    flex_shrink: None,
+    cross_gap: None,
+    margin: None,
+    align_self: None,
+    min_width: None,
+    max_width: None,
+    min_height: None,
+    max_height: None,
+    grid_columns: None,
+    grid_rows: None,
+    grid_column_span: None,
+    grid_row_span: None,
   }
 }
 

@@ -1,0 +1,252 @@
+///|
+test "native window shell pumps clicks, resize, IME preedit/commit, and reuses BGRA buffer" {
+  let backend = @platform_window.platform_backend_name()
+  assert_true(
+    backend == "win32-gdi-imm32" ||
+    backend == "macos-cocoa-coretext" ||
+    backend == "linux-x11-freetype",
+  )
+
+  let app = @engine_core.HeadlessApp::new(width=320, height=200)
+  let root = @ui_protocol.NodeId::new(1U)
+  let btn = @ui_protocol.NodeId::new(2U)
+  let label = @ui_protocol.NodeId::new(3U)
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=root,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=root, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Fill),
+      height: Some(@ui_protocol.Size::Fill),
+      padding: Some(@ui_protocol.Edge::all(10.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=btn,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=btn, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Px(140.0)),
+      height: Some(@ui_protocol.Size::Px(40.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=label,
+      kind=@ui_protocol.NodeKind::Text,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(@ui_protocol.Command::SetText(id=label, content="Input"))
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=btn, child=label, index=-1),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=btn, index=-1),
+  )
+  app.apply_command(
+    @ui_protocol.Command::BindEvent(
+      id=btn,
+      kind=@ui_protocol.EventKind::Click,
+      handler_id=@ui_protocol.HandlerId::new(1U),
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::BindEvent(
+      id=btn,
+      kind=@ui_protocol.EventKind::ImeCommit,
+      handler_id=@ui_protocol.HandlerId::new(2U),
+    ),
+  )
+
+  let clicks : Ref[Int32] = Ref(0)
+  let commits : Array[String] = []
+  app.set_event_dispatcher(fn(hid, evt) {
+    if hid.value == 1U {
+      clicks.val = clicks.val + 1
+    } else if hid.value == 2U {
+      match evt {
+        @ui_protocol.EventFrame::Text(content~, ..) => commits.push(content)
+        _ => ()
+      }
+    }
+  })
+
+  let win = @platform_window.NativeWindow::create(
+    config=@platform_window.WindowConfig::default(
+      title="Kaguya Test",
+      width=320,
+      height=200,
+      headless=true,
+    ),
+  )
+  assert_true(win.is_open())
+
+  // First frame computes layout and allocates BGRA presentation buffer once.
+  assert_true(win.pump_frame(app))
+  assert_eq(win.present_count(), 1)
+  let cap_after_first = win.bgra_capacity()
+  assert_eq(cap_after_first, 320 * 200 * 4)
+
+  // Inject click on button (x=40, y=25) -> focuses btn, then IME preedit + commit.
+  win.inject_event(
+    @platform_window.WindowEvent::PointerDown(x=40.0, y=25.0, modifiers=b'\x00'),
+  )
+  win.inject_event(@platform_window.WindowEvent::ImePreedit(preedit="kaguya"))
+  assert_true(win.pump_frame(app))
+  assert_eq(clicks.val, 1)
+  assert_true(app.ime_composition() is Some(_))
+  // BGRA buffer capacity must stay constant across steady-state frames (0 realloc).
+  assert_eq(win.bgra_capacity(), cap_after_first)
+
+  win.inject_event(@platform_window.WindowEvent::ImeCommit(content="辉夜"))
+  win.inject_event(@platform_window.WindowEvent::Resize(width=400, height=240))
+  assert_true(win.pump_frame(app))
+  assert_eq(commits, ["辉夜"])
+  assert_eq(app.viewport_width(), 400)
+  assert_eq(app.viewport_height(), 240)
+  assert_eq(win.bgra_capacity(), 400 * 240 * 4)
+
+  // Native cluster measurement returns positive advance width for both ASCII and CJK.
+  let adv_a = @platform_window.measure_cluster_native(
+    "A",
+    16.0,
+    @ui_protocol.FontWeight::Regular,
+  )
+  let adv_cjk = @platform_window.measure_cluster_native(
+    "辉",
+    16.0,
+    @ui_protocol.FontWeight::Regular,
+  )
+  assert_true(adv_a > (0.0 : Float))
+  assert_true(adv_cjk > (0.0 : Float))
+
+  // On Windows and Linux, native anti-aliased glyph rasterizer produces non-empty grayscale coverage
+  // for CJK & Latin and populates engine_core's in-memory glyph cache (0 re-rasterization on hits).
+  if backend == "win32-gdi-imm32" || backend == "linux-x11-freetype" {
+    @platform_window.install_native_text_renderer()
+    let g_cjk = @engine_core.lookup_or_rasterize_glyph(
+      "辉",
+      18.0,
+      @ui_protocol.FontWeight::Bold,
+    )
+    assert_true(g_cjk is Some(_))
+    if g_cjk is Some(g) {
+      assert_true(g.width > 0 && g.height > 0)
+      assert_eq(g.alpha.length(), g.width * g.height)
+      assert_true(g.advance > (0.0 : Float))
+    }
+    let cached_after_one = @engine_core.glyph_cache_size()
+    assert_eq(cached_after_one, 1)
+    let _ = @engine_core.lookup_or_rasterize_glyph(
+      "辉",
+      18.0,
+      @ui_protocol.FontWeight::Bold,
+    )
+    assert_eq(@engine_core.glyph_cache_size(), cached_after_one)
+    @platform_window.clear_native_text_renderer()
+  }
+
+  win.inject_event(@platform_window.WindowEvent::Close)
+  assert_eq(win.pump_frame(app), false)
+  assert_eq(win.is_open(), false)
+}
+
+///|
+test "renderer auto-detection, explicit CpuSoftware preference, and mid-flight fallback" {
+  let app = @engine_core.HeadlessApp::new(width=320, height=200)
+  let root = @ui_protocol.NodeId::new(1U)
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=root,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=root, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Fill),
+      height: Some(@ui_protocol.Size::Fill),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetVisualStyle(id=root, style={
+      ..@ui_protocol.VisualStyle::empty(),
+      bg_color: Some(@ui_protocol.Color::hex(0x4F46E5U)),
+      radius: Some(8.0),
+    }),
+  )
+  app.advance()
+
+  // Headless mode deterministically selects CPU software rasterizer with a clear reason.
+  let win_headless = @platform_window.NativeWindow::create(
+    config=@platform_window.WindowConfig::default(
+      title="Headless Auto",
+      width=320,
+      height=200,
+      headless=true,
+      renderer=@platform_window.RenderBackendPreference::Auto,
+    ),
+  )
+  let info_h = win_headless.renderer_info()
+  assert_eq(info_h.backend, @platform_window.ActiveRenderBackend::CpuSoftware)
+  assert_eq(info_h.backend_name, "cpu-software")
+  assert_eq(info_h.is_gpu_accelerated, false)
+  assert_true(info_h.fallback_reason.length() > 0)
+  assert_true(win_headless.render_and_present(app))
+  assert_eq(win_headless.present_count(), 1)
+  // Framework-native surface readback matches CPU framebuffer pixel-for-pixel and encodes PNG.
+  let cpu_ref = app.render_framebuffer()
+  match win_headless.capture_framebuffer() {
+    Some(cap_fb) => {
+      let diff = @engine_core.diff_framebuffer(cap_fb, cpu_ref, tolerance=0)
+      assert_eq(diff.dimension_mismatch, false)
+      assert_eq(diff.different_pixels, 0)
+    }
+    None => assert_true(false)
+  }
+  match win_headless.capture_png_bytes() {
+    Some(png) => {
+      assert_true(png.length() > 64)
+      assert_eq(png[0], b'\x89')
+      assert_eq(png[1], b'P')
+      assert_eq(png[2], b'N')
+      assert_eq(png[3], b'G')
+    }
+    None => assert_true(false)
+  }
+  win_headless.close()
+
+  // Explicit CpuSoftware preference + runtime force_cpu_fallback records reason cleanly.
+  let win_cpu = @platform_window.NativeWindow::create(
+    config=@platform_window.WindowConfig::default(
+      title="Explicit CPU",
+      width=320,
+      height=200,
+      headless=true,
+      renderer=@platform_window.RenderBackendPreference::CpuSoftware,
+    ),
+  )
+  win_cpu.force_cpu_fallback(reason="simulated device lost")
+  let info_c = win_cpu.renderer_info()
+  assert_eq(info_c.backend, @platform_window.ActiveRenderBackend::CpuSoftware)
+  assert_eq(info_c.fallback_reason, "simulated device lost")
+  assert_true(win_cpu.render_and_present(app))
+  assert_eq(win_cpu.present_count(), 1)
+  win_cpu.close()
+}

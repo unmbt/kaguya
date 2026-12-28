@@ -75,6 +75,11 @@ pub struct NodeArena {
   scroll_x : Array[Float]
   scroll_y : Array[Float]
   layout_rect : Array[Rect]
+  transition_bits : Array[UInt32]
+  transition_cfg : Array[@ui_protocol.Transition]
+  animations : AnimationTrackArena
+  text_cache : TextLayoutCache
+  mut ime_composition : ImeComposition?
   free_list : Array[Int32]
   mut root_slot : Int32
   mut focused_slot : Int32
@@ -110,6 +115,11 @@ pub fn NodeArena::new() -> NodeArena {
     scroll_x: [],
     scroll_y: [],
     layout_rect: [],
+    transition_bits: [],
+    transition_cfg: [],
+    animations: AnimationTrackArena::new(),
+    text_cache: TextLayoutCache::new(),
+    ime_composition: None,
     free_list: [],
     root_slot: -1,
     focused_slot: -1,
@@ -156,6 +166,11 @@ pub fn NodeArena::clone_snapshot(self : NodeArena) -> NodeArena {
     scroll_x: self.scroll_x.copy(),
     scroll_y: self.scroll_y.copy(),
     layout_rect: self.layout_rect.copy(),
+    transition_bits: self.transition_bits.copy(),
+    transition_cfg: self.transition_cfg.copy(),
+    animations: self.animations.clone_snapshot(),
+    text_cache: TextLayoutCache::new(),
+    ime_composition: self.ime_composition,
     free_list: self.free_list.copy(),
     root_slot: self.root_slot,
     focused_slot: self.focused_slot,
@@ -264,6 +279,16 @@ pub fn NodeArena::restore_from(self : NodeArena, snap : NodeArena) -> Unit {
   for v in snap.layout_rect {
     self.layout_rect.push(v)
   }
+  self.transition_bits.clear()
+  for v in snap.transition_bits {
+    self.transition_bits.push(v)
+  }
+  self.transition_cfg.clear()
+  for v in snap.transition_cfg {
+    self.transition_cfg.push(v)
+  }
+  self.animations.restore_from(snap.animations)
+  self.ime_composition = snap.ime_composition
   self.free_list.clear()
   for v in snap.free_list {
     self.free_list.push(v)
@@ -340,8 +365,32 @@ pub fn NodeArena::focused_node_id(self : NodeArena) -> @ui_protocol.NodeId? {
 }
 
 ///|
+/// Return hit/miss statistics for the arena's two-tier text layout cache.
+pub fn NodeArena::text_cache_stats(self : NodeArena) -> TextCacheStats {
+  self.text_cache.stats()
+}
+
+///|
+/// Return the currently active IME composition state, if any.
+pub fn NodeArena::ime_composition(self : NodeArena) -> ImeComposition? {
+  self.ime_composition
+}
+
+///|
+/// Clear any active IME composition state.
+pub fn NodeArena::clear_ime_composition(self : NodeArena) -> Unit {
+  if self.ime_composition is Some(comp) {
+    self.ime_composition = None
+    if self.slot_of(comp.node_id) is Some(slot) {
+      self.mark_dirty(slot, DIRTY_PAINT)
+    }
+  }
+}
+
+///|
 /// Set keyboard focus to the specified node identifier.
 pub fn NodeArena::set_focus(self : NodeArena, id : @ui_protocol.NodeId) -> Unit {
+  self.clear_ime_composition()
   match self.slot_of(id) {
     Some(slot) => self.focused_slot = slot
     None => self.focused_slot = -1
@@ -454,6 +503,8 @@ pub fn NodeArena::create_node(
       self.scroll_x[reused] = 0.0
       self.scroll_y[reused] = 0.0
       self.layout_rect[reused] = Rect::zero()
+      self.transition_bits[reused] = 0U
+      self.transition_cfg[reused] = @ui_protocol.Transition::Instant
       reused
     }
     None => {
@@ -481,6 +532,8 @@ pub fn NodeArena::create_node(
       self.scroll_x.push(0.0)
       self.scroll_y.push(0.0)
       self.layout_rect.push(Rect::zero())
+      self.transition_bits.push(0U)
+      self.transition_cfg.push(@ui_protocol.Transition::Instant)
       next_slot
     }
   }
@@ -638,6 +691,7 @@ fn NodeArena::recycle_subtree(self : NodeArena, slot : Int32) -> Unit {
   }
   if self.focused_slot == slot {
     self.focused_slot = -1
+    self.ime_composition = None
   }
   self.alive[slot] = false
   self.parent[slot] = -1
@@ -651,6 +705,9 @@ fn NodeArena::recycle_subtree(self : NodeArena, slot : Int32) -> Unit {
   self.event_handlers[slot].clear()
   self.scroll_x[slot] = 0.0
   self.scroll_y[slot] = 0.0
+  self.transition_bits[slot] = 0U
+  self.transition_cfg[slot] = @ui_protocol.Transition::Instant
+  self.animations.reap_node(slot)
   self.free_list.push(slot)
   self.live_count = self.live_count - 1
   if self.root_slot == slot {
@@ -793,6 +850,62 @@ fn merge_layout(
       Some(_) => delta.flex_grow
       None => dst.flex_grow
     },
+    display: match delta.display {
+      Some(_) => delta.display
+      None => dst.display
+    },
+    flex_wrap: match delta.flex_wrap {
+      Some(_) => delta.flex_wrap
+      None => dst.flex_wrap
+    },
+    flex_shrink: match delta.flex_shrink {
+      Some(_) => delta.flex_shrink
+      None => dst.flex_shrink
+    },
+    cross_gap: match delta.cross_gap {
+      Some(_) => delta.cross_gap
+      None => dst.cross_gap
+    },
+    margin: match delta.margin {
+      Some(_) => delta.margin
+      None => dst.margin
+    },
+    align_self: match delta.align_self {
+      Some(_) => delta.align_self
+      None => dst.align_self
+    },
+    min_width: match delta.min_width {
+      Some(_) => delta.min_width
+      None => dst.min_width
+    },
+    max_width: match delta.max_width {
+      Some(_) => delta.max_width
+      None => dst.max_width
+    },
+    min_height: match delta.min_height {
+      Some(_) => delta.min_height
+      None => dst.min_height
+    },
+    max_height: match delta.max_height {
+      Some(_) => delta.max_height
+      None => dst.max_height
+    },
+    grid_columns: match delta.grid_columns {
+      Some(_) => delta.grid_columns
+      None => dst.grid_columns
+    },
+    grid_rows: match delta.grid_rows {
+      Some(_) => delta.grid_rows
+      None => dst.grid_rows
+    },
+    grid_column_span: match delta.grid_column_span {
+      Some(_) => delta.grid_column_span
+      None => dst.grid_column_span
+    },
+    grid_row_span: match delta.grid_row_span {
+      Some(_) => delta.grid_row_span
+      None => dst.grid_row_span
+    },
   }
 }
 
@@ -848,18 +961,228 @@ pub fn NodeArena::apply_command(
       }
     SetVisualStyle(id~, style~) =>
       if self.slot_of(id) is Some(slot) {
-        self.visual_style[slot] = merge_visual(self.visual_style[slot], style)
-        // Paint-only mutation never sets DIRTY_LAYOUT.
-        self.mark_dirty(slot, DIRTY_PAINT)
+        let cfg = self.transition_cfg[slot]
+        let bits = self.transition_bits[slot]
+        if cfg == @ui_protocol.Transition::Instant || bits == 0U {
+          self.visual_style[slot] = merge_visual(self.visual_style[slot], style)
+          // Paint-only mutation never sets DIRTY_LAYOUT.
+          self.mark_dirty(slot, DIRTY_PAINT)
+        } else {
+          let cur = self.visual_style[slot]
+          let gen = self.generations[slot]
+          let mut spawned = false
+          let mut next_bg = cur.bg_color
+          if style.bg_color is Some(target_c) {
+            if (bits & ANIM_BIT_BG_COLOR) != 0U && cur.bg_color is Some(old_c) {
+              let a = self.animations.upsert(
+                slot,
+                gen,
+                ANIM_PROP_BG_R,
+                Float::from_int(old_c.r.to_int()),
+                Float::from_int(target_c.r.to_int()),
+                cfg,
+              )
+              let b = self.animations.upsert(
+                slot,
+                gen,
+                ANIM_PROP_BG_G,
+                Float::from_int(old_c.g.to_int()),
+                Float::from_int(target_c.g.to_int()),
+                cfg,
+              )
+              let c = self.animations.upsert(
+                slot,
+                gen,
+                ANIM_PROP_BG_B,
+                Float::from_int(old_c.b.to_int()),
+                Float::from_int(target_c.b.to_int()),
+                cfg,
+              )
+              let d = self.animations.upsert(
+                slot,
+                gen,
+                ANIM_PROP_BG_A,
+                Float::from_int(old_c.a.to_int()),
+                Float::from_int(target_c.a.to_int()),
+                cfg,
+              )
+              if a || b || c || d {
+                spawned = true
+              } else {
+                next_bg = Some(target_c)
+              }
+            } else {
+              next_bg = Some(target_c)
+            }
+          }
+          let mut next_radius = cur.radius
+          if style.radius is Some(target_r) {
+            if (bits & ANIM_BIT_RADIUS) != 0U {
+              let old_r = match cur.radius {
+                Some(r) => r
+                None => (0.0 : Float)
+              }
+              if self.animations.upsert(
+                  slot,
+                  gen,
+                  ANIM_PROP_RADIUS,
+                  old_r,
+                  target_r,
+                  cfg,
+                ) {
+                spawned = true
+              } else {
+                next_radius = Some(target_r)
+              }
+            } else {
+              next_radius = Some(target_r)
+            }
+          }
+          let mut next_opacity = cur.opacity
+          if style.opacity is Some(target_op) {
+            if (bits & ANIM_BIT_OPACITY) != 0U {
+              let old_op = match cur.opacity {
+                Some(o) => o
+                None => (1.0 : Float)
+              }
+              if self.animations.upsert(
+                  slot,
+                  gen,
+                  ANIM_PROP_OPACITY,
+                  old_op,
+                  target_op,
+                  cfg,
+                ) {
+                spawned = true
+              } else {
+                next_opacity = Some(target_op)
+              }
+            } else {
+              next_opacity = Some(target_op)
+            }
+          }
+          self.visual_style[slot] = {
+            bg_color: next_bg,
+            radius: next_radius,
+            opacity: next_opacity,
+            border_width: match style.border_width {
+              Some(_) => style.border_width
+              None => cur.border_width
+            },
+            border_color: match style.border_color {
+              Some(_) => style.border_color
+              None => cur.border_color
+            },
+          }
+          let anim_flag = if spawned { DIRTY_ANIMATION } else { DIRTY_NONE }
+          // Paint-only mutation never sets DIRTY_LAYOUT.
+          self.mark_dirty(slot, DIRTY_PAINT | anim_flag)
+        }
       }
     SetTransform(id~, transform~) =>
       if self.slot_of(id) is Some(slot) {
-        self.transform[slot] = transform
-        self.mark_dirty(slot, DIRTY_TRANSFORM | DIRTY_HIT_TEST)
+        let cfg = self.transition_cfg[slot]
+        let bits = self.transition_bits[slot]
+        if cfg == @ui_protocol.Transition::Instant || bits == 0U {
+          self.transform[slot] = transform
+          self.mark_dirty(slot, DIRTY_TRANSFORM | DIRTY_HIT_TEST | DIRTY_PAINT)
+        } else {
+          let cur = self.transform[slot]
+          let gen = self.generations[slot]
+          let mut spawned = false
+          let next_tx = if (bits & ANIM_BIT_TX) != 0U &&
+            self.animations.upsert(
+              slot,
+              gen,
+              ANIM_PROP_TX,
+              cur.tx,
+              transform.tx,
+              cfg,
+            ) {
+            spawned = true
+            cur.tx
+          } else {
+            transform.tx
+          }
+          let next_ty = if (bits & ANIM_BIT_TY) != 0U &&
+            self.animations.upsert(
+              slot,
+              gen,
+              ANIM_PROP_TY,
+              cur.ty,
+              transform.ty,
+              cfg,
+            ) {
+            spawned = true
+            cur.ty
+          } else {
+            transform.ty
+          }
+          let next_sx = if (bits & ANIM_BIT_SX) != 0U &&
+            self.animations.upsert(
+              slot,
+              gen,
+              ANIM_PROP_SX,
+              cur.sx,
+              transform.sx,
+              cfg,
+            ) {
+            spawned = true
+            cur.sx
+          } else {
+            transform.sx
+          }
+          let next_sy = if (bits & ANIM_BIT_SY) != 0U &&
+            self.animations.upsert(
+              slot,
+              gen,
+              ANIM_PROP_SY,
+              cur.sy,
+              transform.sy,
+              cfg,
+            ) {
+            spawned = true
+            cur.sy
+          } else {
+            transform.sy
+          }
+          let next_rot = if (bits & ANIM_BIT_ROTATION) != 0U &&
+            self.animations.upsert(
+              slot,
+              gen,
+              ANIM_PROP_ROTATION,
+              cur.rotation,
+              transform.rotation,
+              cfg,
+            ) {
+            spawned = true
+            cur.rotation
+          } else {
+            transform.rotation
+          }
+          self.transform[slot] = {
+            tx: next_tx,
+            ty: next_ty,
+            sx: next_sx,
+            sy: next_sy,
+            rotation: next_rot,
+          }
+          let anim_flag = if spawned { DIRTY_ANIMATION } else { DIRTY_NONE }
+          self.mark_dirty(
+            slot,
+            DIRTY_TRANSFORM | DIRTY_HIT_TEST | DIRTY_PAINT | anim_flag,
+          )
+        }
       }
-    SetTransition(id~, ..) =>
+    SetTransition(id~, prop_bits~, transition~) =>
       if self.slot_of(id) is Some(slot) {
-        self.mark_dirty(slot, DIRTY_ANIMATION)
+        self.transition_bits[slot] = prop_bits
+        self.transition_cfg[slot] = transition
+        if transition == @ui_protocol.Transition::Instant {
+          self.animations.reap_node(slot)
+        } else {
+          self.mark_dirty(slot, DIRTY_ANIMATION)
+        }
       }
     SetText(id~, content~) =>
       if self.slot_of(id) is Some(slot) {

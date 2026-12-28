@@ -1,6 +1,6 @@
 # `kaguya`（辉夜）架构设计与 SDD 文档总览
 
-> 状态：**`Spec Ready`（架构与规格冻结 — 按 Phase 0 ~ Phase 3 门禁串行推进）**
+> 状态：**`Phase 1 Implemented / Phase 2 Ready`（Phase 0–1 核心双模式协议、保留式引擎、软件光栅与 V8 HMR 闭环已验收；按 Phase 2 → Phase 3 门禁串行推进）**
 >
 > **Kaguya（辉夜 / かぐや，`unmbt/kaguya`）** 是面向 **MoonBit** 的下一代高性能声明式跨平台 GUI 框架。它结合 **MoonBit Native / JS 双后端**与 [`unmbt/v8`](https://github.com/unmbt/mbt-v8)（`mbt-v8`），以一套纯 `.mbt` 业务代码同时实现 **Dev 态毫秒级组件热重载（不丢状态）** 与 **Release 态全原生零开销 AOT 静态链接**；并融合了 MyGo 的 Run-once 细粒度响应式、Rune 的 SoA 数据导向引擎与渲染线程弹簧动画、Flutter 的三层树与状态保留模型，以及原生 Headless + 虚拟时钟确定性测试能力。
 
@@ -15,7 +15,7 @@
 7. [二进制命令协议与 Bridge 契约](spec/protocol-and-bridge-contract.md)：`V8Buffer` 共享内存布局、Command Buffer 二进制帧格式、Opcode 清单、事件反向派发帧与 `bridge_native.mbt` / `bridge_js.mbt` 契约。
 8. [公开 MoonBit API 契约](spec/moonbit-api-contract.md)：`ui_reactive`、`ui_dsl`、`ui_widgets`、`HeadlessApp` 与主题 Token 的 `declare` 级公开签名规范。
 9. [分阶段路线图与验收门禁](spec/roadmap-and-acceptance.md)：Phase 0 ~ Phase 3 交付切片、HMR 延迟/零泄漏门禁、Headless 截图回归与稳态帧零分配基准。
-10. [架构决策记录（ADR）](decisions/README.md)：关键架构选型与不可变约束（ADR-001 ~ ADR-005）。
+10. [架构决策记录（ADR）](decisions/README.md)：关键架构选型与不可变约束（ADR-001 ~ ADR-006）。
 
 ## 文档目录结构
 
@@ -39,16 +39,18 @@ docs/
     ├── 002-pure-moonbit-with-dev-hmr-injector.md          # 纯 MoonBit 一等公民 + Dev-only 轻量源码注入器
     ├── 003-v8buffer-binary-command-stream.md              # V8Buffer 共享内存二进制批量命令流
     ├── 004-externalized-signal-store-and-subtree-hmr.md   # 宿主外置状态库 + 局部子树热替换 + Context 静默回收
-    └── 005-retained-soa-engine-and-headless-first.md      # SoA 保留式引擎 + 位掩码脏更新 + 渲染线程动画 + Headless 优先
+    ├── 005-retained-soa-engine-and-headless-first.md      # SoA 保留式引擎 + 位掩码脏更新 + 渲染线程动画 + Headless 优先
+    └── 006-self-hosted-push-pull-ui-reactive.md           # 自研零依赖 Push-Pull 响应式内核（不直接依赖外部 signals 库）
 ```
 
 ## 运行模式与目标矩阵
 
 | 运行模式 | Guest（应用 UI）目标 | Host（引擎核心）目标 | Bridge 实现 | `dev_host_v8` 链接 | 典型用途 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Release 模式** | MoonBit `native` | MoonBit `native` | `bridge_native.mbt`（直接函数调用，零序列化） | **否（零 V8 体积）** | 生产发布、性能基准 |
-| **Dev 模式（HMR）** | MoonBit `js`（运行于 `mbt-v8`） | MoonBit `native`（常驻宿主） | `bridge_js.mbt`（`V8Buffer` 二进制批量流） | **是（`unmbt/v8`）** | 日常开发、组件级热重载 |
+| **Release 模式** | MoonBit `native` | MoonBit `native` | `bridge_native.mbt`（直接函数调用，零序列化） | **否（物理独立子模块，零 V8 体积）** | 生产发布、性能基准（按需链接） |
+| **Dev 模式（HMR）** | MoonBit `js`（运行于 `mbt-v8`） | MoonBit `native`（常驻宿主） | `bridge_js.mbt`（`V8Buffer` 二进制批量流） | **是（独立工作区 `unmbt/kaguya-dev-host-v8`）** | 日常开发、组件级热重载 |
 | **Headless 测试模式** | MoonBit `native` 或 `js` | MoonBit `native`（虚拟时钟 + 离屏光栅） | 视测试目标切换 | 可选（验证 HMR 链路时启用） | 单元测试、截图回归、AI Agent 自检 |
+| **全目标静态校验** | MoonBit `native` / `js` / `wasm` / `wasm-gc` | `ui_*` 纯包全目标，`engine_core` 聚焦 `native` | `bridge_wasm.mbt`（内存回退实现） | 独立工作区单独校验 | 确保双端纯包零平台污染 |
 
 ## 平台支持矩阵
 

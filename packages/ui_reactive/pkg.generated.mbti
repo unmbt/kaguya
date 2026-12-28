@@ -19,6 +19,8 @@ pub fn batch(() -> Unit) -> Unit
 
 pub fn clear_state_store_hook() -> Unit
 
+pub fn[T] create_context(T) -> Context[T]
+
 pub fn current_instance_path() -> String
 
 pub fn decode_state_get_request(Bytes) -> (String, String, String)?
@@ -41,7 +43,13 @@ pub fn external_state_set(String, String, String, Bytes) -> Unit
 
 pub fn on_cleanup(() -> Unit) -> Unit
 
+pub fn[T, R] provide(Context[T], T, () -> R) -> R
+
 pub fn set_state_store_hook(StateStoreHook) -> Unit
+
+pub fn[T] untracked(() -> T) -> T
+
+pub fn[T] use_context(Context[T]) -> T
 
 pub fn use_effect(() -> Unit) -> Effect
 
@@ -64,17 +72,22 @@ pub fn[T] with_scope(() -> T) -> (T, ReactiveScope)
 // Errors
 
 // Types and methods
+type Context[T]
+
 type Effect
 pub fn Effect::dispose(Self) -> Unit
 
 type Memo[T]
 pub fn[T] Memo::dispose(Self[T]) -> Unit
 pub fn[T] Memo::get(Self[T]) -> T
+pub fn[T] Memo::peek(Self[T]) -> T
 
 pub struct ReactiveScope {
+  id : UInt32
+  mut parent : ReactiveScope?
   mut disposed : Bool
-  cleanups : Array[() -> Unit]
-  children : Array[ReactiveScope]
+  mut cleanups : Array[() -> Unit]
+  mut children : Array[ReactiveScope]
 }
 pub fn ReactiveScope::dispose(Self) -> Unit
 pub fn ReactiveScope::new() -> Self
@@ -86,6 +99,7 @@ pub fn[T] Signal::peek(Self[T]) -> T
 pub fn[T : Eq] Signal::set(Self[T], T) -> Unit
 pub fn[T] Signal::set_unchecked(Self[T], T) -> Unit
 pub fn[T] Signal::slot_key(Self[T]) -> String?
+pub fn[T] Signal::subscriber_count(Self[T]) -> Int32
 pub fn[T : Eq] Signal::update(Self[T], (T) -> T) -> Unit
 
 #derive(Eq, @debug.Debug)

@@ -10,9 +10,9 @@ pub(all) suberror HeadlessError {
 /// hit-testing, scripted input injection, and offscreen PNG rasterization.
 pub struct HeadlessApp {
   arena : NodeArena
-  width : Int32
-  height : Int32
-  scale_factor : Double
+  mut width : Int32
+  mut height : Int32
+  mut scale_factor : Double
   mut virtual_time_ms : Double
   mut frame_count : Int32
   mut last_stats : FrameStats
@@ -90,6 +90,68 @@ pub fn HeadlessApp::scale_factor(self : HeadlessApp) -> Double {
 }
 
 ///|
+/// Update the physical display scale factor (e.g. `1.25`, `1.5`, `2.0` on HiDPI displays),
+/// syncing native glyph rasterization scale and invalidating layout/text caches.
+pub fn HeadlessApp::set_scale_factor(
+  self : HeadlessApp,
+  scale_factor : Double,
+) -> Unit {
+  let clamped = if scale_factor < 0.5 {
+    0.5
+  } else if scale_factor > 4.0 {
+    4.0
+  } else {
+    scale_factor
+  }
+  if self.scale_factor == clamped {
+    return
+  }
+  self.scale_factor = clamped
+  set_native_glyph_scale(Float::from_double(clamped))
+  self.arena.text_cache.clear()
+  if self.arena.root_slot != -1 && self.arena.alive[self.arena.root_slot] {
+    self.arena.mark_dirty(
+      self.arena.root_slot,
+      DIRTY_TEXT | DIRTY_LAYOUT | DIRTY_PAINT | DIRTY_HIT_TEST,
+    )
+  }
+}
+
+///|
+/// Resize the logical viewport and mark the root layout dirty (reusing Tier-1 text shaping cache).
+pub fn HeadlessApp::resize(
+  self : HeadlessApp,
+  width : Int32,
+  height : Int32,
+) -> Unit {
+  let w = if width < 1 { 1 } else { width }
+  let h = if height < 1 { 1 } else { height }
+  if self.width == w && self.height == h {
+    return
+  }
+  self.width = w
+  self.height = h
+  if self.arena.root_slot != -1 && self.arena.alive[self.arena.root_slot] {
+    self.arena.mark_dirty(
+      self.arena.root_slot,
+      DIRTY_LAYOUT | DIRTY_PAINT | DIRTY_HIT_TEST,
+    )
+  }
+}
+
+///|
+/// Return hit/miss diagnostics for the engine's separated Shaping & Line-Break caches.
+pub fn HeadlessApp::text_cache_stats(self : HeadlessApp) -> TextCacheStats {
+  self.arena.text_cache_stats()
+}
+
+///|
+/// Return the currently active IME composition state (including OS candidate box anchor rect).
+pub fn HeadlessApp::ime_composition(self : HeadlessApp) -> ImeComposition? {
+  self.arena.ime_composition()
+}
+
+///|
 /// Attach or clear the diagnostic `ErrorOverlay` rendered above the UI tree.
 pub fn HeadlessApp::set_error_overlay(
   self : HeadlessApp,
@@ -130,10 +192,12 @@ pub fn HeadlessApp::apply_binary_batch(
 }
 
 ///|
-/// Step the deterministic virtual clock forward, recompute layout when dirty, and flush dirty subtrees.
+/// Step the deterministic virtual clock forward, advance 120Hz render-thread animations,
+/// recompute layout when dirty, and flush dirty subtrees.
 pub fn HeadlessApp::advance(self : HeadlessApp, ms~ : Double = 16.666) -> Unit {
   self.virtual_time_ms = self.virtual_time_ms + ms
   self.frame_count = self.frame_count + 1
+  let _ = self.arena.step_animations(ms)
   if self.arena.root_slot != -1 {
     let root = self.arena.root_slot
     let root_dirty = self.arena.dirty_self[root] |
@@ -148,6 +212,12 @@ pub fn HeadlessApp::advance(self : HeadlessApp, ms~ : Double = 16.666) -> Unit {
   let stats = self.arena.flush_dirty_tree()
   stats.total_applied_commands = self.applied_commands
   self.last_stats = stats
+}
+
+///|
+/// Return the number of currently active render-thread animation tracks.
+pub fn HeadlessApp::active_animation_count(self : HeadlessApp) -> Int32 {
+  self.arena.active_animation_count()
 }
 
 ///|
@@ -221,6 +291,110 @@ pub fn HeadlessApp::type_text(self : HeadlessApp, content : String) -> Bool {
 }
 
 ///|
+/// Update IME preedit composition text on the currently focused node and compute the exact
+/// viewport `candidate_rect` where the OS IME popup should anchor.
+pub fn HeadlessApp::ime_preedit(
+  self : HeadlessApp,
+  preedit : String,
+  cursor_start~ : Int32 = 0,
+  cursor_end~ : Int32 = 0,
+) -> ImeComposition? {
+  let slot = self.arena.focused_slot
+  if slot < 0 || !self.arena.alive[slot] {
+    return None
+  }
+  // Locate the text node representing the focused input (either self or first Text child).
+  let mut text_slot = slot
+  if self.arena.node_kind[slot] != @ui_protocol.NodeKind::Text {
+    let mut c = self.arena.first_child[slot]
+    while c != -1 {
+      if self.arena.node_kind[c] == @ui_protocol.NodeKind::Text {
+        text_slot = c
+        break
+      }
+      c = self.arena.next_sibling[c]
+    }
+  }
+  let rect = self.arena.layout_rect[text_slot]
+  let content = self.arena.text_content[text_slot]
+  let tstyle = self.arena.text_style[text_slot]
+  let max_w : Float? = if rect.width > (0.0 : Float) {
+    Some(rect.width)
+  } else {
+    None
+  }
+  let laid = self.arena.text_cache.get_or_layout(
+    content + preedit,
+    tstyle,
+    max_w,
+  )
+  let base_chars = {
+    let mut n = 0
+    for _ in content {
+      n = n + 1
+    }
+    n
+  }
+  let caret_offset = if cursor_end > 0 {
+    base_chars + cursor_end
+  } else {
+    let mut p_len = 0
+    for _ in preedit {
+      p_len = p_len + 1
+    }
+    base_chars + p_len
+  }
+  let local_caret = laid.caret_rect(caret_offset)
+  let candidate_rect : Rect = {
+    x: rect.x + local_caret.x,
+    y: rect.y + local_caret.y,
+    width: local_caret.width,
+    height: local_caret.height,
+  }
+  let comp : ImeComposition = {
+    node_id: @ui_protocol.NodeId::new(self.arena.slot_to_id[slot]),
+    preedit,
+    cursor_start,
+    cursor_end,
+    candidate_rect,
+  }
+  self.arena.ime_composition = Some(comp)
+  self.arena.mark_dirty(slot, DIRTY_PAINT)
+  Some(comp)
+}
+
+///|
+/// Commit an IME composition string to the focused node (`EventKind::ImeCommit`,
+/// falling back to `EventKind::TextInput` if unbound) and clear preedit state.
+pub fn HeadlessApp::ime_commit(self : HeadlessApp, content : String) -> Bool {
+  self.arena.clear_ime_composition()
+  let slot = self.arena.focused_slot
+  if slot < 0 || !self.arena.alive[slot] {
+    return false
+  }
+  match
+    self.arena.event_handlers[slot].get(
+      @ui_protocol.EventKind::ImeCommit.to_byte(),
+    ) {
+    Some(hid) => {
+      let evt = @ui_protocol.EventFrame::Text(
+        kind=@ui_protocol.EventKind::ImeCommit,
+        content~,
+      )
+      (self.event_dispatcher)(@ui_protocol.HandlerId::new(hid), evt)
+      true
+    }
+    None => self.type_text(content)
+  }
+}
+
+///|
+/// Cancel any active IME composition without emitting a commit event.
+pub fn HeadlessApp::ime_cancel(self : HeadlessApp) -> Unit {
+  self.arena.clear_ime_composition()
+}
+
+///|
 /// Dispatch a `KeyDown` event to the currently focused node's handler.
 pub fn HeadlessApp::press_key(
   self : HeadlessApp,
@@ -288,17 +462,29 @@ pub fn HeadlessApp::scroll(
 }
 
 ///|
+/// Build the current flat backend-agnostic `DisplayList` (suitable for GPU 2D or CPU backends).
+pub fn HeadlessApp::build_display_list(self : HeadlessApp) -> Array[DisplayOp] {
+  self.arena.build_display_list(
+    Float::from_int(self.width),
+    Float::from_int(self.height),
+    overlay=self.error_overlay,
+  )
+}
+
+///|
 /// Build the current flat display list and rasterize it into an RGBA8 `Framebuffer`.
 pub fn HeadlessApp::render_framebuffer(
   self : HeadlessApp,
   bg~ : @ui_protocol.Color = @ui_protocol.Color::hex(0xF8FAFCU),
 ) -> Framebuffer {
-  let ops = self.arena.build_display_list(
-    Float::from_int(self.width),
-    Float::from_int(self.height),
-    overlay=self.error_overlay,
+  let ops = self.build_display_list()
+  rasterize_display_list(
+    self.width,
+    self.height,
+    ops,
+    bg~,
+    scale_factor=self.scale_factor,
   )
-  rasterize_display_list(self.width, self.height, ops, bg~)
 }
 
 ///|

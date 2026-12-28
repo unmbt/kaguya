@@ -1,22 +1,49 @@
 ///|
-/// Internal reactive runtime managing dependency tracking, scopes, and batched updates.
-priv struct ReactiveRuntime {
-  mut next_id : UInt32
-  tracking_stack : Array[Observer]
-  scope_stack : Array[ReactiveScope]
-  instance_path_stack : Array[String]
-  mut batch_depth : Int32
-  mut flushing : Bool
-  pending_effects : Array[Observer]
-  pending_ids : Map[UInt32, Bool]
+/// Push-Pull evaluation state for reactive subscribers (`Memo` and `Effect`).
+#derive(Eq)
+priv enum NodeState {
+  Clean
+  Check
+  Dirty
 }
 
 ///|
-priv struct Observer {
+/// Upstream reactive source (leaf `Signal` or derived `Memo`).
+priv struct SourceNode {
   id : UInt32
-  depth : Int32
-  run : () -> Unit
+  mut version : UInt64
+  mut subscribers : Array[SubscriberNode]
+  /// Lazily refreshes a derived source; returns `true` iff its version changed.
+  mut pull : (SourceNode) -> Bool
+}
+
+///|
+/// Downstream reactive consumer (`Memo` or `Effect`) with bidirectional dep tracking.
+priv struct SubscriberNode {
+  id : UInt32
+  is_effect : Bool
+  mut state : NodeState
   mut disposed : Bool
+  mut deps : Array[(SourceNode, UInt64)]
+  mut as_source : SourceNode?
+  mut run_effect : (SubscriberNode) -> Unit
+  mut cleanups : Array[() -> Unit]
+}
+
+///|
+/// Internal reactive runtime managing Push-Pull tracking, scopes, contexts, and batched updates.
+priv struct ReactiveRuntime {
+  mut next_id : UInt32
+  /// `Some(sub)` tracks dependencies; `None` represents an `untracked(...)` barrier.
+  tracking_stack : Array[SubscriberNode?]
+  scope_stack : Array[ReactiveScope]
+  /// `Some(cleanups)` binds `on_cleanup` to the active effect run; `None` falls through to `scope_stack`.
+  effect_cleanup_stack : Array[Array[() -> Unit]?]
+  instance_path_stack : Array[String]
+  mut batch_depth : Int32
+  mut flushing : Bool
+  pending_effects : Array[SubscriberNode]
+  pending_ids : Map[UInt32, Bool]
 }
 
 ///|
@@ -24,6 +51,7 @@ let runtime : ReactiveRuntime = {
   next_id: 1U,
   tracking_stack: [],
   scope_stack: [],
+  effect_cleanup_stack: [],
   instance_path_stack: [],
   batch_depth: 0,
   flushing: false,
@@ -64,39 +92,59 @@ pub fn active_store_backend() -> String {
 }
 
 ///|
-/// Ownership scope tracking effects and cleanup callbacks for deterministic disposal.
+fn current_scope_opt() -> ReactiveScope? {
+  if runtime.scope_stack.length() == 0 {
+    None
+  } else {
+    Some(runtime.scope_stack[runtime.scope_stack.length() - 1])
+  }
+}
+
+///|
+/// Ownership scope tracking effects, nested scopes, context providers, and cleanup callbacks.
 pub struct ReactiveScope {
+  id : UInt32
+  mut parent : ReactiveScope?
   mut disposed : Bool
-  cleanups : Array[() -> Unit]
-  children : Array[ReactiveScope]
+  mut cleanups : Array[() -> Unit]
+  mut children : Array[ReactiveScope]
 }
 
 ///|
 /// Create a new reactive scope, attaching it to the current parent scope if active.
 pub fn ReactiveScope::new() -> ReactiveScope {
-  let scope : ReactiveScope = { disposed: false, cleanups: [], children: [], }
-  if runtime.scope_stack.length() > 0 {
-    let parent = runtime.scope_stack[runtime.scope_stack.length() - 1]
-    parent.children.push(scope)
+  let parent = current_scope_opt()
+  let scope : ReactiveScope = {
+    id: alloc_reactive_id(),
+    parent,
+    disposed: false,
+    cleanups: [],
+    children: [],
+  }
+  if parent is Some(p) {
+    p.children.push(scope)
   }
   scope
 }
 
 ///|
-/// Dispose this scope, all nested child scopes, and run registered cleanup hooks.
+/// Dispose this scope, all nested child scopes, and run registered cleanup hooks in LIFO order.
 pub fn ReactiveScope::dispose(self : ReactiveScope) -> Unit {
   if self.disposed {
     return
   }
   self.disposed = true
-  for i = self.children.length() - 1; i >= 0; i = i - 1 {
-    self.children[i].dispose()
+  let children = self.children
+  self.children = []
+  for i = children.length() - 1; i >= 0; i = i - 1 {
+    children[i].dispose()
   }
-  self.children.clear()
-  for i = self.cleanups.length() - 1; i >= 0; i = i - 1 {
-    self.cleanups[i]()
+  let cleanups = self.cleanups
+  self.cleanups = []
+  for i = cleanups.length() - 1; i >= 0; i = i - 1 {
+    cleanups[i]()
   }
-  self.cleanups.clear()
+  self.parent = None
 }
 
 ///|
@@ -104,14 +152,26 @@ pub fn ReactiveScope::dispose(self : ReactiveScope) -> Unit {
 pub fn[T] with_scope(f : () -> T) -> (T, ReactiveScope) {
   let scope = ReactiveScope::new()
   runtime.scope_stack.push(scope)
+  // Barrier so `on_cleanup` inside the newly opened scope attaches to `scope` rather than an outer effect run.
+  runtime.effect_cleanup_stack.push(None)
   let result = f()
+  let _ = runtime.effect_cleanup_stack.pop()
   let _ = runtime.scope_stack.pop()
   (result, scope)
 }
 
 ///|
-/// Register a cleanup callback on the current active `ReactiveScope`.
+/// Register a cleanup callback.
+/// Inside a `use_effect` execution, the cleanup runs before the next re-run and on effect disposal.
+/// Inside a `ReactiveScope` (component/branch body), the cleanup runs when the scope is disposed.
 pub fn on_cleanup(cleanup : () -> Unit) -> Unit {
+  if runtime.effect_cleanup_stack.length() > 0 {
+    if runtime.effect_cleanup_stack[runtime.effect_cleanup_stack.length() - 1]
+      is Some(effect_cleanups) {
+      effect_cleanups.push(cleanup)
+      return
+    }
+  }
   if runtime.scope_stack.length() > 0 {
     let current = runtime.scope_stack[runtime.scope_stack.length() - 1]
     current.cleanups.push(cleanup)
@@ -119,15 +179,215 @@ pub fn on_cleanup(cleanup : () -> Unit) -> Unit {
 }
 
 ///|
-fn schedule_observer(obs : Observer) -> Unit {
-  if obs.disposed {
+/// Run `f` without tracking reactive dependencies while still returning up-to-date values.
+pub fn[T] untracked(f : () -> T) -> T {
+  runtime.tracking_stack.push(None)
+  let res = f()
+  let _ = runtime.tracking_stack.pop()
+  res
+}
+
+///|
+/// Scoped dependency-injection context resolved along the `ReactiveScope` parent chain.
+struct Context[T] {
+  default_value : T
+  values : Map[UInt32, T]
+}
+
+///|
+/// Create a typed context with a fallback default value.
+pub fn[T] create_context(default_value : T) -> Context[T] {
+  { default_value, values: {}, }
+}
+
+///|
+/// Provide `value` for `ctx` across a nested scope running `f`.
+/// Effects and memos created inside `f` retain access to `value` on subsequent re-runs
+/// until the enclosing scope is disposed.
+pub fn[T, R] provide(ctx : Context[T], value : T, f : () -> R) -> R {
+  let has_parent = runtime.scope_stack.length() > 0
+  let scope = ReactiveScope::new()
+  ctx.values[scope.id] = value
+  scope.cleanups.push(fn() { ctx.values.remove(scope.id) })
+  runtime.scope_stack.push(scope)
+  let res = f()
+  let _ = runtime.scope_stack.pop()
+  if !has_parent {
+    // Top-level ephemeral provide with no enclosing owner: dispose immediately to avoid map leaks.
+    scope.dispose()
+  }
+  res
+}
+
+///|
+/// Look up the nearest provided value for `ctx` along the active `ReactiveScope` ancestry.
+pub fn[T] use_context(ctx : Context[T]) -> T {
+  let mut cursor = current_scope_opt()
+  while cursor is Some(scope) {
+    match ctx.values.get(scope.id) {
+      Some(v) => return v
+      None => cursor = scope.parent
+    }
+  }
+  ctx.default_value
+}
+
+///|
+fn remove_subscriber_from_source(src : SourceNode, sub_id : UInt32) -> Unit {
+  let subs = src.subscribers
+  let len = subs.length()
+  if len == 0 {
     return
   }
-  if runtime.pending_ids.contains(obs.id) {
+  if len == 1 {
+    if subs[0].id == sub_id {
+      // Replace array so no stale RC pointer lingers in the old backing buffer.
+      src.subscribers = []
+    }
     return
   }
-  runtime.pending_ids[obs.id] = true
-  runtime.pending_effects.push(obs)
+  let mut found = false
+  for i in 0..<len {
+    if subs[i].id == sub_id {
+      found = true
+      break
+    }
+  }
+  if !found {
+    return
+  }
+  let next : Array[SubscriberNode] = Array(capacity=len - 1)
+  for i in 0..<len {
+    if subs[i].id != sub_id {
+      next.push(subs[i])
+    }
+  }
+  src.subscribers = next
+}
+
+///|
+fn detach_deps(sub : SubscriberNode) -> Unit {
+  let deps = sub.deps
+  if deps.length() == 0 {
+    return
+  }
+  // Replace backing array immediately so no stale SourceNode RC pointers survive in `deps`.
+  sub.deps = []
+  for entry in deps {
+    let (src, _) = entry
+    remove_subscriber_from_source(src, sub.id)
+  }
+}
+
+///|
+fn run_sub_cleanups_lifo(sub : SubscriberNode) -> Unit {
+  let cleanups = sub.cleanups
+  if cleanups.length() == 0 {
+    return
+  }
+  sub.cleanups = []
+  for i = cleanups.length() - 1; i >= 0; i = i - 1 {
+    cleanups[i]()
+  }
+}
+
+///|
+fn track_source(src : SourceNode) -> Unit {
+  if runtime.tracking_stack.length() == 0 {
+    return
+  }
+  match runtime.tracking_stack[runtime.tracking_stack.length() - 1] {
+    Some(sub) => {
+      if sub.disposed {
+        return
+      }
+      for entry in sub.deps {
+        let (existing, _) = entry
+        if existing.id == src.id {
+          return
+        }
+      }
+      sub.deps.push((src, src.version))
+      src.subscribers.push(sub)
+    }
+    None => ()
+  }
+}
+
+///|
+fn enqueue_effect(sub : SubscriberNode) -> Unit {
+  if sub.disposed {
+    return
+  }
+  if runtime.pending_ids.contains(sub.id) {
+    return
+  }
+  runtime.pending_ids[sub.id] = true
+  runtime.pending_effects.push(sub)
+}
+
+///|
+fn mark_check_downstream(src : SourceNode) -> Unit {
+  for sub in src.subscribers {
+    if sub.disposed {
+      continue
+    }
+    let was_clean = sub.state == Clean
+    if was_clean {
+      sub.state = Check
+    }
+    if sub.is_effect {
+      enqueue_effect(sub)
+    } else if was_clean {
+      if sub.as_source is Some(memo_src) {
+        mark_check_downstream(memo_src)
+      }
+    }
+  }
+}
+
+///|
+fn push_dirty(src : SourceNode) -> Unit {
+  src.version = src.version + 1UL
+  // Snapshot subscriber list? Push only mutates state/pending queue, never subscribers.
+  for sub in src.subscribers {
+    if sub.disposed {
+      continue
+    }
+    let was_clean = sub.state == Clean
+    sub.state = Dirty
+    if sub.is_effect {
+      enqueue_effect(sub)
+    } else if was_clean {
+      if sub.as_source is Some(memo_src) {
+        mark_check_downstream(memo_src)
+      }
+    }
+  }
+}
+
+///|
+/// Pull phase: verify whether `sub` genuinely needs re-evaluation by lazily checking upstream versions.
+fn verify_needs_run(sub : SubscriberNode) -> Bool {
+  if sub.disposed {
+    return false
+  }
+  match sub.state {
+    Clean => false
+    Dirty => true
+    Check => {
+      for entry in sub.deps {
+        let (dep_src, recorded_ver) = entry
+        let _ = (dep_src.pull)(dep_src)
+        if dep_src.version != recorded_ver {
+          sub.state = Dirty
+          return true
+        }
+      }
+      sub.state = Clean
+      false
+    }
+  }
 }
 
 ///|
@@ -137,25 +397,20 @@ fn flush_pending() -> Unit {
   }
   runtime.flushing = true
   while runtime.pending_effects.length() > 0 {
-    // Select the lowest topological depth observer so all upstream memos settle before effects.
-    let mut best_idx = 0
-    for i in 1..<runtime.pending_effects.length() {
-      if runtime.pending_effects[i].depth <
-        runtime.pending_effects[best_idx].depth {
-        best_idx = i
-      }
+    let eff = runtime.pending_effects.remove(0)
+    runtime.pending_ids.remove(eff.id)
+    if eff.disposed {
+      continue
     }
-    let obs = runtime.pending_effects.remove(best_idx)
-    runtime.pending_ids.remove(obs.id)
-    if !obs.disposed {
-      (obs.run)()
+    if verify_needs_run(eff) {
+      (eff.run_effect)(eff)
     }
   }
   runtime.flushing = false
 }
 
 ///|
-/// Group multiple signal writes into a single deduplicated topological update.
+/// Group multiple signal writes into a single deduplicated update wave.
 pub fn batch(f : () -> Unit) -> Unit {
   runtime.batch_depth = runtime.batch_depth + 1
   f()
@@ -170,7 +425,17 @@ struct Signal[T] {
   key : String?
   ephemeral : Bool
   persist : ((T) -> Unit)?
-  subscribers : Map[UInt32, Observer]
+  source : SourceNode
+}
+
+///|
+fn new_leaf_source() -> SourceNode {
+  {
+    id: alloc_reactive_id(),
+    version: 0UL,
+    subscribers: [],
+    pull: fn(_) { false },
+  }
 }
 
 ///|
@@ -181,7 +446,7 @@ pub fn[T] use_signal(initial : T) -> Signal[T] {
     key: None,
     ephemeral: false,
     persist: None,
-    subscribers: {},
+    source: new_leaf_source(),
   }
 }
 
@@ -193,7 +458,7 @@ pub fn[T] use_signal_keyed(key : String, initial : T) -> Signal[T] {
     key: Some(key),
     ephemeral: false,
     persist: None,
-    subscribers: {},
+    source: new_leaf_source(),
   }
 }
 
@@ -210,7 +475,7 @@ pub fn[T : StateCodec] use_signal_retained(
       key: Some(key),
       ephemeral: false,
       persist: None,
-      subscribers: {},
+      source: new_leaf_source(),
     }
   }
   let path = current_instance_path()
@@ -236,7 +501,7 @@ pub fn[T : StateCodec] use_signal_retained(
     persist: Some(fn(next) {
       external_state_set(path, key, type_tag, next.encode_state())
     }),
-    subscribers: {},
+    source: new_leaf_source(),
   }
 }
 
@@ -253,7 +518,7 @@ pub fn[T : ToJson + @json.FromJson] use_signal_json(
       key: Some(key),
       ephemeral: false,
       persist: None,
-      subscribers: {},
+      source: new_leaf_source(),
     }
   }
   let path = current_instance_path()
@@ -290,25 +555,26 @@ pub fn[T : ToJson + @json.FromJson] use_signal_json(
     persist: Some(fn(next) {
       external_state_set(path, key, full_tag, encode(next))
     }),
-    subscribers: {},
+    source: new_leaf_source(),
   }
 }
 
 ///|
 /// Create an ephemeral signal explicitly excluded from HMR state persistence.
 pub fn[T] use_ephemeral(init : () -> T) -> Signal[T] {
-  { value: init(), key: None, ephemeral: true, persist: None, subscribers: {}, }
+  {
+    value: init(),
+    key: None,
+    ephemeral: true,
+    persist: None,
+    source: new_leaf_source(),
+  }
 }
 
 ///|
 /// Read the current value and register dependency if inside an effect or memo.
 pub fn[T] Signal::get(self : Signal[T]) -> T {
-  if runtime.tracking_stack.length() > 0 {
-    let obs = runtime.tracking_stack[runtime.tracking_stack.length() - 1]
-    if !obs.disposed {
-      self.subscribers[obs.id] = obs
-    }
-  }
+  track_source(self.source)
   self.value
 }
 
@@ -331,7 +597,13 @@ pub fn[T] Signal::is_ephemeral(self : Signal[T]) -> Bool {
 }
 
 ///|
-/// Replace the signal value and notify subscribers (skipping equal values).
+/// Return the number of active subscribers currently observing this signal.
+pub fn[T] Signal::subscriber_count(self : Signal[T]) -> Int32 {
+  self.source.subscribers.length()
+}
+
+///|
+/// Replace the signal value and notify subscribers (skipping structurally equal values).
 pub fn[T : Eq] Signal::set(self : Signal[T], next : T) -> Unit {
   if self.value == next {
     return
@@ -340,7 +612,8 @@ pub fn[T : Eq] Signal::set(self : Signal[T], next : T) -> Unit {
   if self.persist is Some(save) {
     save(next)
   }
-  self.notify()
+  push_dirty(self.source)
+  flush_pending()
 }
 
 ///|
@@ -350,120 +623,188 @@ pub fn[T] Signal::set_unchecked(self : Signal[T], next : T) -> Unit {
   if self.persist is Some(save) {
     save(next)
   }
-  self.notify()
+  push_dirty(self.source)
+  flush_pending()
 }
 
 ///|
-/// Transform the signal value with a pure updater function.
+/// Transform the signal value with a pure updater function without creating a tracking dependency.
 pub fn[T : Eq] Signal::update(self : Signal[T], f : (T) -> T) -> Unit {
   self.set(f(self.value))
 }
 
 ///|
-fn[T] Signal::notify(self : Signal[T]) -> Unit {
-  let stale : Array[UInt32] = []
-  let active : Array[Observer] = []
-  self.subscribers.each(fn(id, obs) {
-    if obs.disposed {
-      stale.push(id)
-    } else {
-      active.push(obs)
-    }
-  })
-  for id in stale {
-    self.subscribers.remove(id)
-  }
-  for obs in active {
-    schedule_observer(obs)
-  }
-  flush_pending()
-}
-
-///|
 /// Handle to a reactive side-effect subscription.
 struct Effect {
-  observer : Observer
+  sub : SubscriberNode
 }
 
 ///|
-/// Dispose this effect so future signal mutations no longer invoke it.
+/// Dispose this effect, run its active per-run cleanups, and immediately detach all upstream dependencies.
 pub fn Effect::dispose(self : Effect) -> Unit {
-  self.observer.disposed = true
+  if self.sub.disposed {
+    return
+  }
+  self.sub.disposed = true
+  run_sub_cleanups_lifo(self.sub)
+  detach_deps(self.sub)
+  self.sub.as_source = None
+  self.sub.run_effect = fn(_) {  }
 }
 
 ///|
-/// Register an effect that runs immediately and re-runs whenever tracked signals change.
+/// Register an effect that runs immediately and re-runs whenever tracked signals or memos change.
+/// Cleanups registered via `on_cleanup` inside `run` execute before each re-run and on disposal.
 pub fn use_effect(run : () -> Unit) -> Effect {
-  let depth = runtime.tracking_stack.length() + 100
   let id = alloc_reactive_id()
-  let obs_ref : Ref[Observer?] = Ref(None)
-  let execute = fn() {
-    match obs_ref.val {
-      Some(obs) =>
-        if !obs.disposed {
-          runtime.tracking_stack.push(obs)
-          run()
-          let _ = runtime.tracking_stack.pop()
-        }
-      None => ()
+  let owner_scope = current_scope_opt()
+  let execute = fn(sub : SubscriberNode) {
+    if sub.disposed {
+      return
     }
+    run_sub_cleanups_lifo(sub)
+    detach_deps(sub)
+    sub.state = Clean
+    runtime.tracking_stack.push(Some(sub))
+    runtime.effect_cleanup_stack.push(Some(sub.cleanups))
+    let pushed_scope = match owner_scope {
+      Some(sc) => {
+        runtime.scope_stack.push(sc)
+        true
+      }
+      None => false
+    }
+    run()
+    if pushed_scope {
+      let _ = runtime.scope_stack.pop()
+    }
+    let _ = runtime.effect_cleanup_stack.pop()
+    let _ = runtime.tracking_stack.pop()
   }
-  let observer : Observer = { id, depth, run: execute, disposed: false, }
-  obs_ref.val = Some(observer)
-  let effect : Effect = { observer, }
+  let sub : SubscriberNode = {
+    id,
+    is_effect: true,
+    state: Dirty,
+    disposed: false,
+    deps: [],
+    as_source: None,
+    run_effect: execute,
+    cleanups: [],
+  }
+  let effect : Effect = { sub, }
+  // Register disposal with enclosing effect run or enclosing ReactiveScope.
   on_cleanup(fn() { effect.dispose() })
-  execute()
+  execute(sub)
   effect
 }
 
 ///|
-/// Cached derived reactive computation with equality deduplication.
+/// Lazy Push-Pull cached derived computation with structural equality cutoff and zero-glitch diamonds.
 struct Memo[T] {
-  inner : Signal[T]
-  observer : Observer
+  value : Ref[T?]
+  source : SourceNode
+  sub : SubscriberNode
 }
 
 ///|
-/// Create a cached derived computation that updates downstream observers only on change.
+/// Create a lazy cached derived computation that recomputes only on demand when dependencies change.
 pub fn[T : Eq] use_memo(compute : () -> T) -> Memo[T] {
-  let depth = runtime.tracking_stack.length() + 1
   let id = alloc_reactive_id()
-  let obs_ref : Ref[Observer?] = Ref(None)
-  let signal_ref : Ref[Signal[T]?] = Ref(None)
-  let recompute = fn() {
-    match obs_ref.val {
-      Some(obs) =>
-        if !obs.disposed {
-          runtime.tracking_stack.push(obs)
-          let next_val = compute()
-          let _ = runtime.tracking_stack.pop()
-          match signal_ref.val {
-            Some(sig) => sig.set(next_val)
-            None => ()
-          }
+  let owner_scope = current_scope_opt()
+  let value_ref : Ref[T?] = Ref(None)
+  let sub : SubscriberNode = {
+    id,
+    is_effect: false,
+    state: Dirty,
+    disposed: false,
+    deps: [],
+    as_source: None,
+    run_effect: fn(_) {  },
+    cleanups: [],
+  }
+  let pull_fn = fn(src : SourceNode) -> Bool {
+    if sub.disposed {
+      return false
+    }
+    if value_ref.val is Some(_) && !verify_needs_run(sub) {
+      return false
+    }
+    detach_deps(sub)
+    sub.state = Clean
+    runtime.tracking_stack.push(Some(sub))
+    runtime.effect_cleanup_stack.push(None)
+    let pushed_scope = match owner_scope {
+      Some(sc) => {
+        runtime.scope_stack.push(sc)
+        true
+      }
+      None => false
+    }
+    let next_val = compute()
+    if pushed_scope {
+      let _ = runtime.scope_stack.pop()
+    }
+    let _ = runtime.effect_cleanup_stack.pop()
+    let _ = runtime.tracking_stack.pop()
+    match value_ref.val {
+      Some(prev_val) =>
+        if prev_val == next_val {
+          false
+        } else {
+          value_ref.val = Some(next_val)
+          src.version = src.version + 1UL
+          true
         }
-      None => ()
+      None => {
+        value_ref.val = Some(next_val)
+        false
+      }
     }
   }
-  let observer : Observer = { id, depth, run: recompute, disposed: false, }
-  obs_ref.val = Some(observer)
-  runtime.tracking_stack.push(observer)
-  let initial = compute()
-  let _ = runtime.tracking_stack.pop()
-  let inner = use_signal(initial)
-  signal_ref.val = Some(inner)
-  on_cleanup(fn() { observer.disposed = true })
-  { inner, observer, }
+  let source : SourceNode = {
+    id: alloc_reactive_id(),
+    version: 0UL,
+    subscribers: [],
+    pull: pull_fn,
+  }
+  sub.as_source = Some(source)
+  let memo : Memo[T] = { value: value_ref, source, sub, }
+  on_cleanup(fn() { memo.dispose() })
+  memo
 }
 
 ///|
-/// Read the memoized value and register dependency if tracked.
+/// Read the memoized value (lazily recomputing if dirty) and register dependency if tracked.
 pub fn[T] Memo::get(self : Memo[T]) -> T {
-  self.inner.get()
+  let _ = (self.source.pull)(self.source)
+  track_source(self.source)
+  match self.value.val {
+    Some(v) => v
+    None => abort("Memo::get evaluated without producing a value")
+  }
 }
 
 ///|
-/// Dispose this memo's upstream subscription.
+/// Read the memoized value without registering a reactive dependency.
+pub fn[T] Memo::peek(self : Memo[T]) -> T {
+  let _ = (self.source.pull)(self.source)
+  match self.value.val {
+    Some(v) => v
+    None => abort("Memo::peek evaluated without producing a value")
+  }
+}
+
+///|
+/// Dispose this memo and immediately detach all upstream dependencies.
 pub fn[T] Memo::dispose(self : Memo[T]) -> Unit {
-  self.observer.disposed = true
+  if self.sub.disposed {
+    return
+  }
+  self.sub.disposed = true
+  detach_deps(self.sub)
+  self.source.subscribers = []
+  self.source.pull = fn(_) { false }
+  self.sub.as_source = None
+  self.sub.run_effect = fn(_) {  }
+  self.value.val = None
 }

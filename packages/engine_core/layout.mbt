@@ -1,34 +1,12 @@
 ///|
 /// Compute deterministic intrinsic dimensions `(width, height)` for a text string
-/// matching the engine's built-in bitmap glyph rasterizer metrics.
+/// using the Unicode/CJK/Emoji-aware text shaper.
 pub fn measure_text_intrinsic(
   content : String,
   font_size : Float,
 ) -> (Float, Float) {
-  let effective_size = if font_size < 6.0 { (6.0 : Float) } else { font_size }
-  let char_w = effective_size * (0.6 : Float)
-  let line_h = effective_size * (1.25 : Float)
-  if content.length() == 0 {
-    return ((0.0 : Float), line_h)
-  }
-  let mut max_cols = 0
-  let mut cur_cols = 0
-  let mut lines = 1
-  for ch in content {
-    if ch == '\n' {
-      if cur_cols > max_cols {
-        max_cols = cur_cols
-      }
-      cur_cols = 0
-      lines = lines + 1
-    } else {
-      cur_cols = cur_cols + 1
-    }
-  }
-  if cur_cols > max_cols {
-    max_cols = cur_cols
-  }
-  (Float::from_int(max_cols) * char_w, Float::from_int(lines) * line_h)
+  let shaped = shape_text(content, font_size)
+  (shaped.natural_width, shaped.natural_height)
 }
 
 ///|
@@ -49,12 +27,38 @@ fn resolve_padding(style : @ui_protocol.LayoutStyle) -> @ui_protocol.Edge {
 }
 
 ///|
+fn resolve_margin(style : @ui_protocol.LayoutStyle) -> @ui_protocol.Edge {
+  match style.margin {
+    Some(m) => m
+    None => @ui_protocol.Edge::all(0.0)
+  }
+}
+
+///|
 fn resolve_direction(
   style : @ui_protocol.LayoutStyle,
 ) -> @ui_protocol.Direction {
   match style.direction {
     Some(d) => d
     None => @ui_protocol.Direction::Column
+  }
+}
+
+///|
+fn resolve_display(
+  style : @ui_protocol.LayoutStyle,
+) -> @ui_protocol.DisplayMode {
+  match style.display {
+    Some(d) => d
+    None => @ui_protocol.DisplayMode::Flex
+  }
+}
+
+///|
+fn resolve_flex_wrap(style : @ui_protocol.LayoutStyle) -> @ui_protocol.FlexWrap {
+  match style.flex_wrap {
+    Some(w) => w
+    None => @ui_protocol.FlexWrap::NoWrap
   }
 }
 
@@ -67,10 +71,29 @@ fn resolve_gap(style : @ui_protocol.LayoutStyle) -> Float {
 }
 
 ///|
+fn resolve_cross_gap(style : @ui_protocol.LayoutStyle) -> Float {
+  match style.cross_gap {
+    Some(g) => if g > (0.0 : Float) { g } else { (0.0 : Float) }
+    None => resolve_gap(style)
+  }
+}
+
+///|
 fn resolve_align(style : @ui_protocol.LayoutStyle) -> @ui_protocol.Align {
   match style.align {
     Some(a) => a
     None => @ui_protocol.Align::Start
+  }
+}
+
+///|
+fn resolve_child_align(
+  container_align : @ui_protocol.Align,
+  child_style : @ui_protocol.LayoutStyle,
+) -> @ui_protocol.Align {
+  match child_style.align_self {
+    Some(a) => a
+    None => container_align
   }
 }
 
@@ -86,6 +109,14 @@ fn resolve_justify(style : @ui_protocol.LayoutStyle) -> @ui_protocol.Justify {
 fn resolve_flex_grow(style : @ui_protocol.LayoutStyle) -> Float {
   match style.flex_grow {
     Some(g) => if g > (0.0 : Float) { g } else { (0.0 : Float) }
+    None => (0.0 : Float)
+  }
+}
+
+///|
+fn resolve_flex_shrink(style : @ui_protocol.LayoutStyle) -> Float {
+  match style.flex_shrink {
+    Some(s) => if s >= (0.0 : Float) { s } else { (0.0 : Float) }
     None => (0.0 : Float)
   }
 }
@@ -114,6 +145,217 @@ fn resolve_size_dim(
 }
 
 ///|
+fn clamp_min_max(
+  value : Float,
+  min_spec : @ui_protocol.Size?,
+  max_spec : @ui_protocol.Size?,
+  available : Float,
+) -> Float {
+  let mut out = value
+  match max_spec {
+    Some(@ui_protocol.Size::Px(mx)) =>
+      if mx >= (0.0 : Float) && out > mx {
+        out = mx
+      }
+    Some(@ui_protocol.Size::Fill) =>
+      if available > (0.0 : Float) && out > available {
+        out = available
+      }
+    _ => ()
+  }
+  match min_spec {
+    Some(@ui_protocol.Size::Px(mn)) =>
+      if mn > (0.0 : Float) && out < mn {
+        out = mn
+      }
+    Some(@ui_protocol.Size::Fill) =>
+      if available > (0.0 : Float) && out < available {
+        out = available
+      }
+    _ => ()
+  }
+  max_f32((0.0 : Float), out)
+}
+
+///|
+fn resolve_span(spec : UInt16?, max_tracks : Int32) -> Int32 {
+  let raw = match spec {
+    Some(s) => s.to_int()
+    None => 1
+  }
+  let at_least_one = if raw < 1 { 1 } else { raw }
+  if max_tracks > 0 && at_least_one > max_tracks {
+    max_tracks
+  } else {
+    at_least_one
+  }
+}
+
+///|
+/// Grid placement record for a child slot.
+priv struct GridPlacement {
+  slot : Int32
+  col : Int32
+  row : Int32
+  col_span : Int32
+  row_span : Int32
+}
+
+///|
+/// Auto-place grid children into a 2D cell occupancy matrix supporting multi-column and multi-row spans.
+fn NodeArena::place_grid_children(
+  self : NodeArena,
+  children : Array[Int32],
+  col_count : Int32,
+) -> (Array[GridPlacement], Int32) {
+  let cols = if col_count < 1 { 1 } else { col_count }
+  let occupied : Array[Array[Bool]] = []
+  let ensure_row = fn(r : Int32) {
+    while occupied.length() <= r {
+      occupied.push(Array::make(cols, false))
+    }
+  }
+  let placements : Array[GridPlacement] = []
+  let mut max_row_used = 0
+  let mut cursor_r = 0
+  let mut cursor_c = 0
+
+  for child in children {
+    let cstyle = self.layout_style[child]
+    let cspan = resolve_span(cstyle.grid_column_span, cols)
+    let rspan = resolve_span(cstyle.grid_row_span, 0)
+
+    let mut placed = false
+    let mut r = cursor_r
+    let mut c = cursor_c
+    while !placed {
+      if c + cspan > cols {
+        r = r + 1
+        c = 0
+      }
+      ensure_row(r + rspan - 1)
+      let mut fits = true
+      for dr in 0..<rspan {
+        for dc in 0..<cspan {
+          if occupied[r + dr][c + dc] {
+            fits = false
+            break
+          }
+        }
+        if !fits {
+          break
+        }
+      }
+      if fits {
+        for dr in 0..<rspan {
+          for dc in 0..<cspan {
+            occupied[r + dr][c + dc] = true
+          }
+        }
+        placements.push({
+          slot: child,
+          col: c,
+          row: r,
+          col_span: cspan,
+          row_span: rspan,
+        })
+        if r + rspan > max_row_used {
+          max_row_used = r + rspan
+        }
+        cursor_r = r
+        cursor_c = c + cspan
+        if cursor_c >= cols {
+          cursor_r = cursor_r + 1
+          cursor_c = 0
+        }
+        placed = true
+      } else {
+        c = c + 1
+        if c >= cols {
+          r = r + 1
+          c = 0
+        }
+      }
+    }
+  }
+  (placements, max_row_used)
+}
+
+///|
+/// Resolve a 1D array of `GridTrack` definitions into concrete pixel sizes.
+fn resolve_grid_tracks(
+  defs : Array[@ui_protocol.GridTrack],
+  track_count : Int32,
+  auto_sizes : Array[Float],
+  available : Float,
+  gap : Float,
+) -> Array[Float] {
+  let n = if track_count < 1 { 1 } else { track_count }
+  let sizes = Array::make(n, (0.0 : Float))
+  let mut fixed_sum : Float = 0.0
+  let mut total_fr : Float = 0.0
+
+  for i in 0..<n {
+    let track = if i < defs.length() {
+      defs[i]
+    } else {
+      @ui_protocol.GridTrack::Auto
+    }
+    match track {
+      @ui_protocol.GridTrack::Px(px) => {
+        let v = max_f32((0.0 : Float), px)
+        sizes[i] = v
+        fixed_sum = fixed_sum + v
+      }
+      @ui_protocol.GridTrack::Auto => {
+        let v = if i < auto_sizes.length() {
+          auto_sizes[i]
+        } else {
+          (0.0 : Float)
+        }
+        sizes[i] = v
+        fixed_sum = fixed_sum + v
+      }
+      @ui_protocol.GridTrack::Fr(fr) => {
+        let f = if fr > (0.0 : Float) { fr } else { (0.0 : Float) }
+        total_fr = total_fr + f
+      }
+    }
+  }
+
+  let total_gaps = if n > 1 {
+    gap * Float::from_int(n - 1)
+  } else {
+    (0.0 : Float)
+  }
+  let free_space = max_f32((0.0 : Float), available - fixed_sum - total_gaps)
+  if total_fr > (0.0 : Float) {
+    for i in 0..<n {
+      let track = if i < defs.length() {
+        defs[i]
+      } else {
+        @ui_protocol.GridTrack::Auto
+      }
+      if track is @ui_protocol.GridTrack::Fr(fr) {
+        let f = if fr > (0.0 : Float) { fr } else { (0.0 : Float) }
+        let auto_min = if i < auto_sizes.length() {
+          auto_sizes[i]
+        } else {
+          (0.0 : Float)
+        }
+        let share = if available > (0.0 : Float) {
+          free_space * (f / total_fr)
+        } else {
+          auto_min
+        }
+        sizes[i] = share
+      }
+    }
+  }
+  sizes
+}
+
+///|
 /// Measure intrinsic `(width, height)` for a node subtree given optional available bounds.
 fn NodeArena::measure_slot(
   self : NodeArena,
@@ -126,37 +368,223 @@ fn NodeArena::measure_slot(
   }
   let style = self.layout_style[slot]
   if self.node_kind[slot] == @ui_protocol.NodeKind::Text {
-    let (tw, th) = measure_text_intrinsic(
+    let wrap_limit : Float? = match style.width {
+      Some(@ui_protocol.Size::Px(px)) if px > (0.0 : Float) => Some(px)
+      _ =>
+        match style.max_width {
+          Some(@ui_protocol.Size::Px(mx)) if mx > (0.0 : Float) =>
+            if avail_w > (0.0 : Float) && avail_w < mx {
+              Some(avail_w)
+            } else {
+              Some(mx)
+            }
+          _ => if avail_w > (0.0 : Float) { Some(avail_w) } else { None }
+        }
+    }
+    let laid = self.text_cache.get_or_layout(
       self.text_content[slot],
-      self.text_style[slot].font_size,
+      self.text_style[slot],
+      wrap_limit,
     )
-    return (
-      resolve_size_dim(style.width, tw, avail_w),
-      resolve_size_dim(style.height, th, avail_h),
+    let w = clamp_min_max(
+      resolve_size_dim(style.width, laid.total_width, avail_w),
+      style.min_width,
+      style.max_width,
+      avail_w,
     )
+    let h = clamp_min_max(
+      resolve_size_dim(style.height, laid.total_height, avail_h),
+      style.min_height,
+      style.max_height,
+      avail_h,
+    )
+    return (w, h)
   }
+
   let pad = resolve_padding(style)
-  let dir = resolve_direction(style)
-  let gap = resolve_gap(style)
   let pad_h = pad.left + pad.right
   let pad_v = pad.top + pad.bottom
   let inner_avail_w = max_f32((0.0 : Float), avail_w - pad_h)
   let inner_avail_h = max_f32((0.0 : Float), avail_h - pad_v)
+
+  if resolve_display(style) == @ui_protocol.DisplayMode::Grid {
+    let children : Array[Int32] = []
+    let mut cur = self.first_child[slot]
+    while cur != -1 {
+      children.push(cur)
+      cur = self.next_sibling[cur]
+    }
+    let col_defs = match style.grid_columns {
+      Some(cols) if cols.length() > 0 => cols
+      _ => [@ui_protocol.GridTrack::Fr(1.0)]
+    }
+    let row_defs = match style.grid_rows {
+      Some(rows) => rows
+      None => []
+    }
+    let col_count = col_defs.length()
+    let col_gap = resolve_gap(style)
+    let row_gap = resolve_cross_gap(style)
+    let (placements, used_rows) = self.place_grid_children(children, col_count)
+    let row_count = if used_rows > row_defs.length() {
+      used_rows
+    } else if row_defs.length() > 0 {
+      row_defs.length()
+    } else {
+      1
+    }
+    let auto_col_w = Array::make(col_count, (0.0 : Float))
+    let auto_row_h = Array::make(row_count, (0.0 : Float))
+    for p in placements {
+      let cm = resolve_margin(self.layout_style[p.slot])
+      let (cw, ch) = self.measure_slot(p.slot, inner_avail_w, inner_avail_h)
+      let outer_w = cw + cm.left + cm.right
+      let outer_h = ch + cm.top + cm.bottom
+      if p.col_span == 1 && outer_w > auto_col_w[p.col] {
+        auto_col_w[p.col] = outer_w
+      }
+      if p.row_span == 1 && outer_h > auto_row_h[p.row] {
+        auto_row_h[p.row] = outer_h
+      }
+    }
+    let col_sizes = resolve_grid_tracks(
+      col_defs, col_count, auto_col_w, inner_avail_w, col_gap,
+    )
+    let row_sizes = resolve_grid_tracks(
+      row_defs, row_count, auto_row_h, inner_avail_h, row_gap,
+    )
+    let mut sum_w : Float = if col_count > 1 {
+      col_gap * Float::from_int(col_count - 1)
+    } else {
+      (0.0 : Float)
+    }
+    for w in col_sizes {
+      sum_w = sum_w + w
+    }
+    let mut sum_h : Float = if row_count > 1 {
+      row_gap * Float::from_int(row_count - 1)
+    } else {
+      (0.0 : Float)
+    }
+    for h in row_sizes {
+      sum_h = sum_h + h
+    }
+    let final_w = clamp_min_max(
+      resolve_size_dim(style.width, sum_w + pad_h, avail_w),
+      style.min_width,
+      style.max_width,
+      avail_w,
+    )
+    let final_h = clamp_min_max(
+      resolve_size_dim(style.height, sum_h + pad_v, avail_h),
+      style.min_height,
+      style.max_height,
+      avail_h,
+    )
+    return (final_w, final_h)
+  }
+
+  let dir = resolve_direction(style)
+  let gap = resolve_gap(style)
+  let cross_gap = resolve_cross_gap(style)
+  let wrap = resolve_flex_wrap(style)
+
+  if wrap == @ui_protocol.FlexWrap::Wrap {
+    let limit_main = match dir {
+      @ui_protocol.Direction::Row => inner_avail_w
+      @ui_protocol.Direction::Column => inner_avail_h
+    }
+    let mut line_main : Float = 0.0
+    let mut line_cross : Float = 0.0
+    let mut line_count_in_row = 0
+    let mut max_main : Float = 0.0
+    let mut total_cross : Float = 0.0
+    let mut num_lines = 0
+
+    let mut child = self.first_child[slot]
+    while child != -1 {
+      let cm = resolve_margin(self.layout_style[child])
+      let (cw, ch) = self.measure_slot(child, inner_avail_w, inner_avail_h)
+      let outer_w = cw + cm.left + cm.right
+      let outer_h = ch + cm.top + cm.bottom
+      let (im, ic) = match dir {
+        @ui_protocol.Direction::Row => (outer_w, outer_h)
+        @ui_protocol.Direction::Column => (outer_h, outer_w)
+      }
+      let next_main = if line_count_in_row == 0 {
+        im
+      } else {
+        line_main + gap + im
+      }
+      if line_count_in_row > 0 &&
+        limit_main > (0.0 : Float) &&
+        next_main > limit_main + (0.01 : Float) {
+        if line_main > max_main {
+          max_main = line_main
+        }
+        if num_lines > 0 {
+          total_cross = total_cross + cross_gap
+        }
+        total_cross = total_cross + line_cross
+        num_lines = num_lines + 1
+        line_main = im
+        line_cross = ic
+        line_count_in_row = 1
+      } else {
+        line_main = next_main
+        if ic > line_cross {
+          line_cross = ic
+        }
+        line_count_in_row = line_count_in_row + 1
+      }
+      child = self.next_sibling[child]
+    }
+    if line_count_in_row > 0 {
+      if line_main > max_main {
+        max_main = line_main
+      }
+      if num_lines > 0 {
+        total_cross = total_cross + cross_gap
+      }
+      total_cross = total_cross + line_cross
+    }
+    let (content_w, content_h) = match dir {
+      @ui_protocol.Direction::Row => (max_main + pad_h, total_cross + pad_v)
+      @ui_protocol.Direction::Column => (total_cross + pad_h, max_main + pad_v)
+    }
+    return (
+      clamp_min_max(
+        resolve_size_dim(style.width, content_w, avail_w),
+        style.min_width,
+        style.max_width,
+        avail_w,
+      ),
+      clamp_min_max(
+        resolve_size_dim(style.height, content_h, avail_h),
+        style.min_height,
+        style.max_height,
+        avail_h,
+      ),
+    )
+  }
 
   let mut main_sum : Float = 0.0
   let mut cross_max : Float = 0.0
   let mut count = 0
   let mut child = self.first_child[slot]
   while child != -1 {
+    let cm = resolve_margin(self.layout_style[child])
     let (cw, ch) = self.measure_slot(child, inner_avail_w, inner_avail_h)
+    let outer_w = cw + cm.left + cm.right
+    let outer_h = ch + cm.top + cm.bottom
     match dir {
       @ui_protocol.Direction::Column => {
-        main_sum = main_sum + ch
-        cross_max = max_f32(cross_max, cw)
+        main_sum = main_sum + outer_h
+        cross_max = max_f32(cross_max, outer_w)
       }
       @ui_protocol.Direction::Row => {
-        main_sum = main_sum + cw
-        cross_max = max_f32(cross_max, ch)
+        main_sum = main_sum + outer_w
+        cross_max = max_f32(cross_max, outer_h)
       }
     }
     count = count + 1
@@ -170,81 +598,232 @@ fn NodeArena::measure_slot(
     @ui_protocol.Direction::Row => (main_sum + pad_h, cross_max + pad_v)
   }
   (
-    resolve_size_dim(style.width, content_w, avail_w),
-    resolve_size_dim(style.height, content_h, avail_h),
+    clamp_min_max(
+      resolve_size_dim(style.width, content_w, avail_w),
+      style.min_width,
+      style.max_width,
+      avail_w,
+    ),
+    clamp_min_max(
+      resolve_size_dim(style.height, content_h, avail_h),
+      style.min_height,
+      style.max_height,
+      avail_h,
+    ),
   )
 }
 
 ///|
-/// Place `slot` at `(x, y)` with assigned `(width, height)` and lay out all descendants.
-fn NodeArena::layout_slot(
+/// Lay out a 2D CSS Grid container's children inside `(content_x, content_y, content_w, content_h)`.
+fn NodeArena::layout_grid_children(
   self : NodeArena,
   slot : Int32,
-  x : Float,
-  y : Float,
-  width : Float,
-  height : Float,
+  content_x : Float,
+  content_y : Float,
+  content_w : Float,
+  content_h : Float,
 ) -> Unit {
-  if slot < 0 || !self.alive[slot] {
-    return
-  }
-  self.layout_rect[slot] = { x, y, width, height, }
-  if self.first_child[slot] == -1 {
-    return
-  }
   let style = self.layout_style[slot]
-  let pad = resolve_padding(style)
-  let dir = resolve_direction(style)
-  let gap = resolve_gap(style)
+  let children : Array[Int32] = []
+  let mut cur = self.first_child[slot]
+  while cur != -1 {
+    children.push(cur)
+    cur = self.next_sibling[cur]
+  }
+  if children.length() == 0 {
+    return
+  }
+
+  let col_defs = match style.grid_columns {
+    Some(cols) if cols.length() > 0 => cols
+    _ => [@ui_protocol.GridTrack::Fr(1.0)]
+  }
+  let row_defs = match style.grid_rows {
+    Some(rows) => rows
+    None => []
+  }
+  let col_count = col_defs.length()
+  let col_gap = resolve_gap(style)
+  let row_gap = resolve_cross_gap(style)
   let align = resolve_align(style)
   let justify = resolve_justify(style)
 
-  let content_x = x + pad.left
-  let content_y = y + pad.top
-  let content_w = max_f32((0.0 : Float), width - pad.left - pad.right)
-  let content_h = max_f32((0.0 : Float), height - pad.top - pad.bottom)
+  let (placements, used_rows) = self.place_grid_children(children, col_count)
+  let row_count = if used_rows > row_defs.length() {
+    used_rows
+  } else if row_defs.length() > 0 {
+    row_defs.length()
+  } else {
+    1
+  }
 
-  let children : Array[Int32] = []
-  let child_w : Array[Float] = []
-  let child_h : Array[Float] = []
-  let child_grow : Array[Float] = []
-  let mut total_grow : Float = 0.0
-  let mut base_main : Float = 0.0
+  let auto_col_w = Array::make(col_count, (0.0 : Float))
+  let auto_row_h = Array::make(row_count, (0.0 : Float))
+  let measured_w : Array[Float] = []
+  let measured_h : Array[Float] = []
 
-  let mut cur = self.first_child[slot]
-  while cur != -1 {
-    let (mw, mh) = self.measure_slot(cur, content_w, content_h)
-    let cstyle = self.layout_style[cur]
-    let g = resolve_flex_grow(cstyle)
-    let is_main_fill = match dir {
-      @ui_protocol.Direction::Column =>
-        cstyle.height == Some(@ui_protocol.Size::Fill)
-      @ui_protocol.Direction::Row =>
-        cstyle.width == Some(@ui_protocol.Size::Fill)
+  // First pass: measure intrinsic sizes for Auto tracks.
+  for p in placements {
+    let cm = resolve_margin(self.layout_style[p.slot])
+    let (cw, ch) = self.measure_slot(p.slot, content_w, content_h)
+    measured_w.push(cw)
+    measured_h.push(ch)
+    let outer_w = cw + cm.left + cm.right
+    let outer_h = ch + cm.top + cm.bottom
+    if p.col_span == 1 && outer_w > auto_col_w[p.col] {
+      auto_col_w[p.col] = outer_w
     }
-    let effective_grow = if g > (0.0 : Float) {
-      g
-    } else if is_main_fill {
-      (1.0 : Float)
+    if p.row_span == 1 && outer_h > auto_row_h[p.row] {
+      auto_row_h[p.row] = outer_h
+    }
+  }
+
+  let col_sizes = resolve_grid_tracks(
+    col_defs, col_count, auto_col_w, content_w, col_gap,
+  )
+
+  // Re-measure heights with resolved column cell widths so wrapped text gets exact Auto row heights.
+  for idx in 0..<placements.length() {
+    let p = placements[idx]
+    let cm = resolve_margin(self.layout_style[p.slot])
+    let mut span_w : Float = if p.col_span > 1 {
+      col_gap * Float::from_int(p.col_span - 1)
     } else {
       (0.0 : Float)
     }
-    children.push(cur)
-    child_w.push(mw)
-    child_h.push(mh)
-    child_grow.push(effective_grow)
-    total_grow = total_grow + effective_grow
-    match dir {
-      @ui_protocol.Direction::Column =>
-        base_main = base_main + (if is_main_fill { (0.0 : Float) } else { mh })
-      @ui_protocol.Direction::Row =>
-        base_main = base_main + (if is_main_fill { (0.0 : Float) } else { mw })
+    for dc in 0..<p.col_span {
+      span_w = span_w + col_sizes[p.col + dc]
     }
-    cur = self.next_sibling[cur]
+    let avail_cw = max_f32((0.0 : Float), span_w - cm.left - cm.right)
+    let (cw, ch) = self.measure_slot(p.slot, avail_cw, content_h)
+    measured_w[idx] = cw
+    measured_h[idx] = ch
+    let outer_h = ch + cm.top + cm.bottom
+    if p.row_span == 1 && outer_h > auto_row_h[p.row] {
+      auto_row_h[p.row] = outer_h
+    }
   }
 
-  let n = children.length()
-  if n == 0 {
+  let row_sizes = resolve_grid_tracks(
+    row_defs, row_count, auto_row_h, content_h, row_gap,
+  )
+
+  // Precompute track start offsets.
+  let col_offsets = Array::make(col_count, (0.0 : Float))
+  let mut cx : Float = 0.0
+  for c in 0..<col_count {
+    col_offsets[c] = cx
+    cx = cx + col_sizes[c] + col_gap
+  }
+  let row_offsets = Array::make(row_count, (0.0 : Float))
+  let mut cy : Float = 0.0
+  for r in 0..<row_count {
+    row_offsets[r] = cy
+    cy = cy + row_sizes[r] + row_gap
+  }
+
+  // Place each child within its spanned cell area.
+  for idx in 0..<placements.length() {
+    let p = placements[idx]
+    let cstyle = self.layout_style[p.slot]
+    let cm = resolve_margin(cstyle)
+    let eff_align = resolve_child_align(align, cstyle)
+
+    let mut cell_w : Float = if p.col_span > 1 {
+      col_gap * Float::from_int(p.col_span - 1)
+    } else {
+      (0.0 : Float)
+    }
+    for dc in 0..<p.col_span {
+      cell_w = cell_w + col_sizes[p.col + dc]
+    }
+    let mut cell_h : Float = if p.row_span > 1 {
+      row_gap * Float::from_int(p.row_span - 1)
+    } else {
+      (0.0 : Float)
+    }
+    for dr in 0..<p.row_span {
+      cell_h = cell_h + row_sizes[p.row + dr]
+    }
+
+    let inner_cell_w = max_f32((0.0 : Float), cell_w - cm.left - cm.right)
+    let inner_cell_h = max_f32((0.0 : Float), cell_h - cm.top - cm.bottom)
+
+    let final_w = clamp_min_max(
+      match cstyle.width {
+        Some(@ui_protocol.Size::Px(px)) => px
+        Some(@ui_protocol.Size::Fill) => inner_cell_w
+        Some(@ui_protocol.Size::Auto) | None =>
+          if eff_align == @ui_protocol.Align::Stretch {
+            inner_cell_w
+          } else {
+            min_f32(measured_w[idx], inner_cell_w)
+          }
+      },
+      cstyle.min_width,
+      cstyle.max_width,
+      inner_cell_w,
+    )
+    let final_h = clamp_min_max(
+      match cstyle.height {
+        Some(@ui_protocol.Size::Px(px)) => px
+        Some(@ui_protocol.Size::Fill) => inner_cell_h
+        Some(@ui_protocol.Size::Auto) | None =>
+          if eff_align == @ui_protocol.Align::Stretch {
+            inner_cell_h
+          } else {
+            measured_h[idx]
+          }
+      },
+      cstyle.min_height,
+      cstyle.max_height,
+      inner_cell_h,
+    )
+
+    let x_extra = match justify {
+      @ui_protocol.Justify::Center =>
+        max_f32((0.0 : Float), (inner_cell_w - final_w) * (0.5 : Float))
+      @ui_protocol.Justify::End =>
+        max_f32((0.0 : Float), inner_cell_w - final_w)
+      _ => (0.0 : Float)
+    }
+    let y_extra = match eff_align {
+      @ui_protocol.Align::Center =>
+        max_f32((0.0 : Float), (inner_cell_h - final_h) * (0.5 : Float))
+      @ui_protocol.Align::End => max_f32((0.0 : Float), inner_cell_h - final_h)
+      _ => (0.0 : Float)
+    }
+
+    self.layout_slot(
+      p.slot,
+      content_x + col_offsets[p.col] + cm.left + x_extra,
+      content_y + row_offsets[p.row] + cm.top + y_extra,
+      final_w,
+      final_h,
+    )
+  }
+}
+
+///|
+/// Lay out a single flex line (slice `[start_idx, end_idx)`) with grow, shrink, align_self, margin, and justify.
+fn NodeArena::layout_flex_line(
+  self : NodeArena,
+  dir : @ui_protocol.Direction,
+  gap : Float,
+  align : @ui_protocol.Align,
+  justify : @ui_protocol.Justify,
+  origin_x : Float,
+  origin_y : Float,
+  container_main : Float,
+  line_cross_size : Float,
+  children : Array[Int32],
+  child_w : Array[Float],
+  child_h : Array[Float],
+  start_idx : Int32,
+  end_idx : Int32,
+) -> Unit {
+  let n = end_idx - start_idx
+  if n <= 0 {
     return
   }
   let total_gaps = if n > 1 {
@@ -252,72 +831,154 @@ fn NodeArena::layout_slot(
   } else {
     (0.0 : Float)
   }
-  let container_main = match dir {
-    @ui_protocol.Direction::Column => content_h
-    @ui_protocol.Direction::Row => content_w
-  }
-  let container_cross = match dir {
-    @ui_protocol.Direction::Column => content_w
-    @ui_protocol.Direction::Row => content_h
-  }
 
-  let free_main = max_f32(
-    (0.0 : Float),
-    container_main - base_main - total_gaps,
-  )
+  let child_grow : Array[Float] = []
+  let child_shrink : Array[Float] = []
+  let base_mains : Array[Float] = []
+  let margin_mains : Array[Float] = []
+  let mut total_grow : Float = 0.0
+  let mut total_shrink_weight : Float = 0.0
+  let mut base_main_sum : Float = 0.0
 
-  // Distribute remaining main-axis space to flex-grow / Fill items.
-  let final_main : Array[Float] = []
-  let final_cross : Array[Float] = []
-  let mut occupied_main : Float = total_gaps
-  for i in 0..<n {
+  for i in start_idx..<end_idx {
     let cslot = children[i]
     let cstyle = self.layout_style[cslot]
-    let grow_share = if total_grow > (0.0 : Float) &&
-      child_grow[i] > (0.0 : Float) {
-      free_main * (child_grow[i] / total_grow)
+    let cm = resolve_margin(cstyle)
+    let g = resolve_flex_grow(cstyle)
+    let s = resolve_flex_shrink(cstyle)
+    let is_main_fill = match dir {
+      @ui_protocol.Direction::Column =>
+        cstyle.height == Some(@ui_protocol.Size::Fill)
+      @ui_protocol.Direction::Row =>
+        cstyle.width == Some(@ui_protocol.Size::Fill)
+    }
+    let eff_grow = if g > (0.0 : Float) {
+      g
+    } else if is_main_fill {
+      (1.0 : Float)
     } else {
       (0.0 : Float)
     }
-    let (m_size, c_size) = match dir {
+    let (m_base, m_margin) = match dir {
+      @ui_protocol.Direction::Column =>
+        (
+          if is_main_fill {
+            (0.0 : Float)
+          } else {
+            child_h[i]
+          },
+          cm.top + cm.bottom,
+        )
+      @ui_protocol.Direction::Row =>
+        (
+          if is_main_fill {
+            (0.0 : Float)
+          } else {
+            child_w[i]
+          },
+          cm.left + cm.right,
+        )
+    }
+    child_grow.push(eff_grow)
+    child_shrink.push(s)
+    base_mains.push(m_base)
+    margin_mains.push(m_margin)
+    total_grow = total_grow + eff_grow
+    total_shrink_weight = total_shrink_weight +
+      s * max_f32((1.0 : Float), m_base)
+    base_main_sum = base_main_sum + m_base + m_margin
+  }
+
+  let free_main = container_main - base_main_sum - total_gaps
+  let final_main : Array[Float] = []
+  let final_cross : Array[Float] = []
+  let mut occupied_main : Float = total_gaps
+
+  for k in 0..<n {
+    let i = start_idx + k
+    let cslot = children[i]
+    let cstyle = self.layout_style[cslot]
+    let cm = resolve_margin(cstyle)
+    let eff_align = resolve_child_align(align, cstyle)
+    let mut m_size = base_mains[k]
+
+    if free_main > (0.0 : Float) &&
+      total_grow > (0.0 : Float) &&
+      child_grow[k] > (0.0 : Float) {
+      m_size = m_size + free_main * (child_grow[k] / total_grow)
+    } else if free_main < (0.0 : Float) &&
+      total_shrink_weight > (0.0 : Float) &&
+      child_shrink[k] > (0.0 : Float) {
+      let overflow = -free_main
+      let weight = child_shrink[k] * max_f32((1.0 : Float), base_mains[k])
+      m_size = max_f32(
+        (0.0 : Float),
+        m_size - overflow * (weight / total_shrink_weight),
+      )
+    }
+
+    let (clamped_m, c_size) = match dir {
       @ui_protocol.Direction::Column => {
-        let base_m = if cstyle.height == Some(@ui_protocol.Size::Fill) {
-          (0.0 : Float)
-        } else {
-          child_h[i]
-        }
-        let cross = if align == @ui_protocol.Align::Stretch &&
+        let avail_cross = max_f32(
+          (0.0 : Float),
+          line_cross_size - cm.left - cm.right,
+        )
+        let cm_val = clamp_min_max(
+          m_size,
+          cstyle.min_height,
+          cstyle.max_height,
+          container_main,
+        )
+        let raw_cross = if eff_align == @ui_protocol.Align::Stretch &&
           (
             cstyle.width is None ||
             cstyle.width == Some(@ui_protocol.Size::Auto)
           ) {
-          container_cross
+          avail_cross
         } else {
           child_w[i]
         }
-        (base_m + grow_share, cross)
+        let cc_val = clamp_min_max(
+          raw_cross,
+          cstyle.min_width,
+          cstyle.max_width,
+          avail_cross,
+        )
+        (cm_val, cc_val)
       }
       @ui_protocol.Direction::Row => {
-        let base_m = if cstyle.width == Some(@ui_protocol.Size::Fill) {
-          (0.0 : Float)
-        } else {
-          child_w[i]
-        }
-        let cross = if align == @ui_protocol.Align::Stretch &&
+        let avail_cross = max_f32(
+          (0.0 : Float),
+          line_cross_size - cm.top - cm.bottom,
+        )
+        let cm_val = clamp_min_max(
+          m_size,
+          cstyle.min_width,
+          cstyle.max_width,
+          container_main,
+        )
+        let raw_cross = if eff_align == @ui_protocol.Align::Stretch &&
           (
             cstyle.height is None ||
             cstyle.height == Some(@ui_protocol.Size::Auto)
           ) {
-          container_cross
+          avail_cross
         } else {
           child_h[i]
         }
-        (base_m + grow_share, cross)
+        let cc_val = clamp_min_max(
+          raw_cross,
+          cstyle.min_height,
+          cstyle.max_height,
+          avail_cross,
+        )
+        (cm_val, cc_val)
       }
     }
-    final_main.push(m_size)
+
+    final_main.push(clamped_m)
     final_cross.push(c_size)
-    occupied_main = occupied_main + m_size
+    occupied_main = occupied_main + clamped_m + margin_mains[k]
   }
 
   let leftover = max_f32((0.0 : Float), container_main - occupied_main)
@@ -342,41 +1003,171 @@ fn NodeArena::layout_slot(
   }
 
   let mut cursor = start_offset
-  for i in 0..<n {
-    let cross_offset = match align {
+  for k in 0..<n {
+    let i = start_idx + k
+    let cslot = children[i]
+    let cstyle = self.layout_style[cslot]
+    let cm = resolve_margin(cstyle)
+    let eff_align = resolve_child_align(align, cstyle)
+    let avail_cross = match dir {
+      @ui_protocol.Direction::Column =>
+        max_f32((0.0 : Float), line_cross_size - cm.left - cm.right)
+      @ui_protocol.Direction::Row =>
+        max_f32((0.0 : Float), line_cross_size - cm.top - cm.bottom)
+    }
+    let cross_offset = match eff_align {
       @ui_protocol.Align::Start | @ui_protocol.Align::Stretch => (0.0 : Float)
       @ui_protocol.Align::Center =>
-        max_f32(
-          (0.0 : Float),
-          (container_cross - final_cross[i]) * (0.5 : Float),
-        )
+        max_f32((0.0 : Float), (avail_cross - final_cross[k]) * (0.5 : Float))
       @ui_protocol.Align::End =>
-        max_f32((0.0 : Float), container_cross - final_cross[i])
+        max_f32((0.0 : Float), avail_cross - final_cross[k])
     }
     match dir {
-      @ui_protocol.Direction::Column =>
+      @ui_protocol.Direction::Column => {
         self.layout_slot(
-          children[i],
-          content_x + cross_offset,
-          content_y + cursor,
-          final_cross[i],
-          final_main[i],
+          cslot,
+          origin_x + cm.left + cross_offset,
+          origin_y + cursor + cm.top,
+          final_cross[k],
+          final_main[k],
         )
-      @ui_protocol.Direction::Row =>
+        cursor = cursor + cm.top + final_main[k] + cm.bottom + gap + extra_step
+      }
+      @ui_protocol.Direction::Row => {
         self.layout_slot(
-          children[i],
-          content_x + cursor,
-          content_y + cross_offset,
-          final_main[i],
-          final_cross[i],
+          cslot,
+          origin_x + cursor + cm.left,
+          origin_y + cm.top + cross_offset,
+          final_main[k],
+          final_cross[k],
         )
+        cursor = cursor + cm.left + final_main[k] + cm.right + gap + extra_step
+      }
     }
-    cursor = cursor + final_main[i] + gap + extra_step
   }
 }
 
 ///|
-/// Run Flexbox layout starting at `root_slot` within the given viewport bounds.
+/// Place `slot` at `(x, y)` with assigned `(width, height)` and lay out all descendants.
+fn NodeArena::layout_slot(
+  self : NodeArena,
+  slot : Int32,
+  x : Float,
+  y : Float,
+  width : Float,
+  height : Float,
+) -> Unit {
+  if slot < 0 || !self.alive[slot] {
+    return
+  }
+  self.layout_rect[slot] = { x, y, width, height, }
+  if self.first_child[slot] == -1 {
+    return
+  }
+  let style = self.layout_style[slot]
+  let pad = resolve_padding(style)
+  let content_x = x + pad.left
+  let content_y = y + pad.top
+  let content_w = max_f32((0.0 : Float), width - pad.left - pad.right)
+  let content_h = max_f32((0.0 : Float), height - pad.top - pad.bottom)
+
+  if resolve_display(style) == @ui_protocol.DisplayMode::Grid {
+    self.layout_grid_children(slot, content_x, content_y, content_w, content_h)
+    return
+  }
+
+  let dir = resolve_direction(style)
+  let gap = resolve_gap(style)
+  let cross_gap = resolve_cross_gap(style)
+  let align = resolve_align(style)
+  let justify = resolve_justify(style)
+  let wrap = resolve_flex_wrap(style)
+
+  let children : Array[Int32] = []
+  let child_w : Array[Float] = []
+  let child_h : Array[Float] = []
+
+  let mut cur = self.first_child[slot]
+  while cur != -1 {
+    let (mw, mh) = self.measure_slot(cur, content_w, content_h)
+    children.push(cur)
+    child_w.push(mw)
+    child_h.push(mh)
+    cur = self.next_sibling[cur]
+  }
+
+  let n = children.length()
+  if n == 0 {
+    return
+  }
+
+  let container_main = match dir {
+    @ui_protocol.Direction::Column => content_h
+    @ui_protocol.Direction::Row => content_w
+  }
+  let container_cross = match dir {
+    @ui_protocol.Direction::Column => content_w
+    @ui_protocol.Direction::Row => content_h
+  }
+
+  if wrap == @ui_protocol.FlexWrap::NoWrap {
+    self.layout_flex_line(
+      dir, gap, align, justify, content_x, content_y, container_main, container_cross,
+      children, child_w, child_h, 0, n,
+    )
+    return
+  }
+
+  // Multi-line FlexWrap::Wrap partitioning.
+  let lines : Array[(Int32, Int32, Float)] = []
+  let mut line_start = 0
+  let mut line_main : Float = 0.0
+  let mut line_cross : Float = 0.0
+
+  for i in 0..<n {
+    let cm = resolve_margin(self.layout_style[children[i]])
+    let (im, ic) = match dir {
+      @ui_protocol.Direction::Row =>
+        (child_w[i] + cm.left + cm.right, child_h[i] + cm.top + cm.bottom)
+      @ui_protocol.Direction::Column =>
+        (child_h[i] + cm.top + cm.bottom, child_w[i] + cm.left + cm.right)
+    }
+    let next_main = if i == line_start { im } else { line_main + gap + im }
+    if i > line_start &&
+      container_main > (0.0 : Float) &&
+      next_main > container_main + (0.01 : Float) {
+      lines.push((line_start, i, line_cross))
+      line_start = i
+      line_main = im
+      line_cross = ic
+    } else {
+      line_main = next_main
+      if ic > line_cross {
+        line_cross = ic
+      }
+    }
+  }
+  if line_start < n {
+    lines.push((line_start, n, line_cross))
+  }
+
+  let mut cross_cursor : Float = 0.0
+  for line in lines {
+    let (ls, le, lcross) = line
+    let (ox, oy) = match dir {
+      @ui_protocol.Direction::Row => (content_x, content_y + cross_cursor)
+      @ui_protocol.Direction::Column => (content_x + cross_cursor, content_y)
+    }
+    self.layout_flex_line(
+      dir, gap, align, justify, ox, oy, container_main, lcross, children, child_w,
+      child_h, ls, le,
+    )
+    cross_cursor = cross_cursor + lcross + cross_gap
+  }
+}
+
+///|
+/// Run Flexbox / 2D Grid layout starting at `root_slot` within the given viewport bounds.
 pub fn NodeArena::compute_layout(
   self : NodeArena,
   viewport_width : Float,
@@ -388,15 +1179,25 @@ pub fn NodeArena::compute_layout(
   let root = self.root_slot
   let rstyle = self.layout_style[root]
   let (mw, mh) = self.measure_slot(root, viewport_width, viewport_height)
-  let root_w = match rstyle.width {
-    Some(@ui_protocol.Size::Px(px)) => px
-    Some(@ui_protocol.Size::Fill) => viewport_width
-    Some(@ui_protocol.Size::Auto) | None => mw
-  }
-  let root_h = match rstyle.height {
-    Some(@ui_protocol.Size::Px(px)) => px
-    Some(@ui_protocol.Size::Fill) => viewport_height
-    Some(@ui_protocol.Size::Auto) | None => mh
-  }
+  let root_w = clamp_min_max(
+    match rstyle.width {
+      Some(@ui_protocol.Size::Px(px)) => px
+      Some(@ui_protocol.Size::Fill) => viewport_width
+      Some(@ui_protocol.Size::Auto) | None => mw
+    },
+    rstyle.min_width,
+    rstyle.max_width,
+    viewport_width,
+  )
+  let root_h = clamp_min_max(
+    match rstyle.height {
+      Some(@ui_protocol.Size::Px(px)) => px
+      Some(@ui_protocol.Size::Fill) => viewport_height
+      Some(@ui_protocol.Size::Auto) | None => mh
+    },
+    rstyle.min_height,
+    rstyle.max_height,
+    viewport_height,
+  )
   self.layout_slot(root, 0.0, 0.0, root_w, root_h)
 }

@@ -1,0 +1,11 @@
+import {
+  "moonbitlang/core/debug",
+  "moonbitlang/core/env",
+  "unmbt/kaguya-dev-host-v8" @dev_host_v8,
+  "unmbt/kaguya/packages/platform_window",
+  "unmbt/kaguya/packages/ui_protocol",
+}
+
+pkgtype(kind: "executable")
+
+supported_targets = "-all+native"

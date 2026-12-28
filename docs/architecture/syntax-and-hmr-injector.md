@@ -34,7 +34,7 @@ pub fn counter(title~ : String = "Counter") -> Node {
     padding=Edge::all(16.0),
     align=Center,
     children=[
-      text(title, size=14.0, color=Theme::text_muted()),
+      text(title, size=14.0, color=theme_text_muted()),
       // 细粒度绑定：count 变化仅更新此文本节点，不重跑 counter()
       text_dyn(
         fn() { "\{count.get()} (x2 = \{doubled.get()})" },
@@ -64,9 +64,9 @@ pub fn counter(title~ : String = "Counter") -> Node {
 
 ## 3. 渐进式三步演进策略（B → A → C）
 
-1. **Phase 1（V0.1 MVP）— 方案 B：零预处理器显式边界**
+1. **Phase 1（V0.1 MVP，已完成）— 方案 B：零预处理器显式边界**
    - 架构验证期不编写任何源码改写器；
-   - 开发者显式使用 `component("Counter", fn() { let count = use_signal_keyed("count", 0); ... })`；
+   - 开发者显式使用 `component("Counter", fn() { let count = use_signal_retained("count", 0); ... })`（可序列化自定义结构用 `use_signal_json`）；
    - 集中火力跑通 `engine_core ↔ V8Buffer ↔ mbt-v8 ↔ HostStateStore` 全链路。
 2. **Phase 2（主力形态）— 方案 A：Dev-only 保留行号 HMR 注入器**
    - 业务代码完全回归干净的 `/// @component` + `use_signal(0)`，无任何字符串 Key 噪音；
@@ -83,14 +83,14 @@ pub fn counter(title~ : String = "Counter") -> Node {
 
 ### 四个设计不变量
 
-1. **严格 1:1 行号对齐（Line-Number Preservation）**：所有注入代码通过单行内联包裹完成，**不增删原文件的任何换行符**，确保 V8 报错栈和 `moonc` 编译错误的行号与用户真实 `.mbt` 源文件精确一致。
-2. **零语义入侵**：不改变原函数的公开类型签名，不破坏外部调用方的参数传递。
-3. **稳定哈希（`BodyHash`）**：对函数体 Token 流剔除注释与空白后计算 64 位哈希，避免仅改注释或格式化时误触发组件重挂载。
-4. **作用域局部槽位键（`SlotKey`）**：自动识别组件函数体内的 `use_signal(...)`、`use_state(...)` 调用，结合绑定变量名与出现序号生成稳定键（例如 `let count = use_signal(0)` → `let count = use_signal_keyed("count#0", 0)`），使增删空行或上方加注释时**不会破坏状态键匹配**。
+1. **严格 1:1 行号对齐（Line-Number Preservation）**：所有注入代码通过单行内联包裹与文件尾声（原文件末行之后）完成，**绝不增删原文件的任何换行符**，确保 V8 报错栈和 `moonc` 编译错误的行号与用户真实 `.mbt` 源文件精确一致。
+2. **零语义入侵与带参热替换**：不改变原函数的公开类型签名，不破坏外部调用方的命名/可选参数传递；通过**类型安全间接槽（Typed Indirection Slot）**，在热更函数体时自动沿用调用方原本传入的强类型实参（无需任何反射或 Props 序列化）。
+3. **双哈希变更判定（`BodyHash` + `SignatureHash`）**：对函数体 Token 流剔除注释与空白后计算 `BodyHash`，对参数签名计算 `SignatureHash`。仅修改注释/空白时不触发重挂载；仅修改函数体时做局部间接槽热替换；签名改变时自动向父组件边界冒泡替换。
+4. **作用域局部槽位键（`SlotKey`）**：自动识别组件函数体内的 `use_signal(...)` 调用，结合绑定变量名与出现序号生成稳定键（例如 `let count = use_signal(0)` → 对支持 `StateCodec` 的基础类型改写为 `use_signal_retained("count#0", 0)`，对实现 `ToJson + FromJson` 的结构走 `use_signal_json`，其余走 `use_signal_keyed`），使增删空行或上方加注释时**不会破坏状态键匹配**。
 
-### 重写前后示例
+### 重写前后示例（含带参组件间接槽）
 
-**用户编写的原始 `.mbt`（Release 直接原样编译）：**
+**用户编写的原始 `.mbt`（5 行，Release 直接原样编译）：**
 
 ```moonbit
 /// @component
@@ -100,21 +100,29 @@ pub fn counter(title~ : String = "Counter") -> Node {
 }
 ```
 
-**Dev 临时副本 `.kaguya/dev-src/counter.mbt`（保持精确 5 行）：**
+**Dev 临时副本 `.kaguya/dev-src/counter.mbt`（原 5 行保持精确行号 1:1 对齐）：**
 
 ```moonbit
 /// @component
-pub fn counter(title~ : String = "Counter") -> Node { @ui_dsl.hmr_boundary("app/counter::counter", 0x9F3A_12B4_77C1_00E8UL, fn() {
-  let count = use_signal_keyed("count#0", 0)
+fn __hmr_impl_counter(title : String) -> Node {
+  let count = use_signal_retained("count#0", 0)
   text_dyn(fn() { "\{title}: \{count.get()}" })
-}) }
+}
 ```
 
-同时在文件末尾追加一行模块注册尾声（位于原文件最后一行之后，不影响原文件任何行号）：
+在文件末尾（第 5 行之后，不影响原文件第 1–5 行的任何报错行号）追加单行桥接壳与模块注册尾声：
 
 ```moonbit
-fn init { @ui_dsl.register_hmr_component("app/counter::counter", 0x9F3A_12B4_77C1_00E8UL) }
+let __hmr_slot_counter : Ref[(String) -> Node] = { val: __hmr_impl_counter }
+pub fn counter(title~ : String = "Counter") -> Node { @ui_dsl.hmr_boundary("app/counter::counter", 0x9F3A_12B4_77C1_00E8UL, 0x1A2B_3C4D_5E6F_7081UL, fn() { (__hmr_slot_counter.val)(title) }) }
+fn init { @ui_dsl.register_hmr_component("app/counter::counter", 0x9F3A_12B4_77C1_00E8UL, 0x1A2B_3C4D_5E6F_7081UL, fn() { __hmr_slot_counter.val = __hmr_impl_counter }) }
 ```
+
+> **工作机制**：
+> 1. 原始函数体仍在第 2–5 行，任何类型错误或运行时异常栈行号与用户源码完全一致；
+> 2. 外部调用 `counter(title="Inbox")` 时，公开包装函数捕获 `title="Inbox"` 到零参闭包 `fn() { (__hmr_slot_counter.val)(title) }` 并注册到 `hmr_boundary`；
+> 3. 当用户修改 `counter` 函数体并保存后，新模块更新 `__hmr_slot_counter.val`（通过全局 JS 槽表同步至旧实例的间接槽），`hmr_swap` 只需重跑该零参闭包，即可用新实现体 + 原 `title="Inbox"` 重建子树，并自动从 `HostStateStore` 认领 `count#0` 的旧值；
+> 4. 若用户改了 `counter` 的参数签名，`SignatureHash` 变化会触发父组件边界冒泡重跑。
 
 ### 为什么使用 `"<var_name>#<occurrence>"` 而不是纯行号？
 

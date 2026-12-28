@@ -27,6 +27,26 @@ pub const DEFAULT_RECYCLE_DETACHED_CONTEXTS : UInt64 = 8UL
 extern "c" fn c_read_file_bytes(path_bytes : Bytes) -> Bytes = "kaguya_read_file_bytes"
 
 ///|
+#borrow(path_bytes)
+extern "c" fn c_file_mtime_ms(path_bytes : Bytes) -> Int64 = "kaguya_file_mtime_ms"
+
+///|
+#borrow(cmd_bytes)
+extern "c" fn c_run_shell_cmd(cmd_bytes : Bytes) -> Int32 = "kaguya_run_shell_cmd"
+
+///|
+/// Return the file modification timestamp in milliseconds (or `-1` if missing).
+pub fn file_mtime_ms(path : String) -> Int64 {
+  c_file_mtime_ms(@utf8.encode(path))
+}
+
+///|
+/// Execute an external shell build command (e.g. `moon build --target js ...`) and return exit code.
+pub fn run_build_command(cmd : String) -> Int32 {
+  c_run_shell_cmd(@utf8.encode(cmd))
+}
+
+///|
 /// Read a UTF-8 file from disk into a `String` for loading compiled JS guest bundles.
 pub fn read_utf8_file(path : String) -> String raise DevHostError {
   let raw = c_read_file_bytes(@utf8.encode(path))
@@ -152,6 +172,7 @@ pub struct DevHostRuntime {
   evt_buf : @v8.V8Buffer
   app : @engine_core.HeadlessApp
   state_store : HostStateStore
+  hmr_pipeline : HmrPipeline
   component_hashes : Map[String, String]
   mut last_good_esm_specifier : String
   mut last_good_esm_source : Bytes
@@ -342,6 +363,32 @@ fn configure_context(
       raise DevHostError::V8Failure(message="\{e}")
     }
   }
+  let prelude_js =
+    #|globalThis.__kaguya_map_seed = (Math.random() * 0x100000000) >>> 0;
+    #|globalThis.__kaguya_lock_hash_seed = () => {
+    #|  globalThis.__kaguya_prev_crypto = globalThis.crypto;
+    #|  globalThis.crypto = {
+    #|    getRandomValues(arr) {
+    #|      for (let i = 0; i < arr.length; i++) arr[i] = globalThis.__kaguya_map_seed;
+    #|      return arr;
+    #|    }
+    #|  };
+    #|};
+    #|globalThis.__kaguya_unlock_hash_seed = () => {
+    #|  globalThis.crypto = globalThis.__kaguya_prev_crypto;
+    #|  delete globalThis.__kaguya_prev_crypto;
+    #|};
+    #|
+  let _ = context.eval_js(
+    prelude_js,
+    filename="kaguya_hmr_prelude.js",
+    timeout_ms~,
+  ) catch {
+    e => {
+      context.dispose()
+      raise DevHostError::V8Failure(message="\{e}")
+    }
+  }
   context
 }
 
@@ -458,6 +505,7 @@ pub fn DevHostRuntime::new(
     evt_buf,
     app,
     state_store,
+    hmr_pipeline: HmrPipeline::new(),
     component_hashes: Map([]),
     last_good_esm_specifier: "",
     last_good_esm_source: Bytes::make(0, b'\x00'),
@@ -485,8 +533,31 @@ pub fn DevHostRuntime::eval_guest_js(
     raise DevHostError::Disposed
   }
   let ctx = self.context_ref.val
+  let _ = ctx.eval_js(
+    "globalThis.__kaguya_lock_hash_seed();",
+    filename="hmr_lock_seed.js",
+    timeout_ms=self.config.timeout_ms,
+  ) catch {
+    _ => ""
+  }
   let output = ctx.eval_js(source, filename~, timeout_ms=self.config.timeout_ms) catch {
-    e => raise DevHostError::V8Failure(message="\{e}")
+    e => {
+      let _ = ctx.eval_js(
+        "globalThis.__kaguya_unlock_hash_seed();",
+        filename="hmr_unlock_seed.js",
+        timeout_ms=self.config.timeout_ms,
+      ) catch {
+        _ => ""
+      }
+      raise DevHostError::V8Failure(message="\{e}")
+    }
+  }
+  let _ = ctx.eval_js(
+    "globalThis.__kaguya_unlock_hash_seed();",
+    filename="hmr_unlock_seed.js",
+    timeout_ms=self.config.timeout_ms,
+  ) catch {
+    _ => ""
   }
   ctx.perform_microtask_checkpoint(timeout_ms=self.config.timeout_ms) catch {
     e => raise DevHostError::V8Failure(message="\{e}")
@@ -551,6 +622,29 @@ pub fn DevHostRuntime::report_compile_error(
 /// Clear any active Error Overlay on the host engine.
 pub fn DevHostRuntime::clear_error_overlay(self : DevHostRuntime) -> Unit {
   self.app.set_error_overlay(None)
+}
+
+///|
+/// Run Dev-only 1:1 line-preserving HMR injection on a `.mbt` source string and classify
+/// added / body-changed / signature-changed components for incremental reload.
+pub fn DevHostRuntime::prepare_mbt_hmr(
+  self : DevHostRuntime,
+  module_path : String,
+  mbt_source : String,
+) -> HmrSourceDiff {
+  self.hmr_pipeline.transform_source(module_path, mbt_source)
+}
+
+///|
+/// Read a `.mbt` source file, write the 1:1 line-preserving injected shadow `.mbt` file,
+/// and return the classified `(BodyHash, SignatureHash)` diff.
+pub fn DevHostRuntime::prepare_mbt_file_hmr(
+  self : DevHostRuntime,
+  module_path : String,
+  input_path : String,
+  output_path : String,
+) -> HmrSourceDiff raise DevHostError {
+  self.hmr_pipeline.transform_file(module_path, input_path, output_path)
 }
 
 ///|
@@ -885,6 +979,111 @@ pub fn DevHostRuntime::recycle_context_now(
 }
 
 ///|
+/// Apply a compiled MoonBit JS guest bundle as a fine-grained V8 ES Module HMR patch
+/// inside the live V8 Context (preserving untouched sibling `NodeId`s, focus, scroll offsets,
+/// and `HostStateStore`).
+/// Returns `(swapped_component_count, outcome)` — when `swapped_component_count > 0`, only the
+/// changed `@component` subtrees were replaced atomically in place.
+pub fn DevHostRuntime::apply_compiled_mbt_hmr(
+  self : DevHostRuntime,
+  js_code : String,
+  gen~ : Int32 = 1,
+  specifier_prefix~ : String = "hmr://kaguya/patch",
+) -> (Int32, HmrOutcome) raise DevHostError {
+  if self.disposed {
+    raise DevHostError::Disposed
+  }
+  let ctx = self.context_ref.val
+  let timeout_ms = self.config.timeout_ms
+  let specifier = "\{specifier_prefix}_\{gen}.mjs"
+  let arena_snapshot = self.app.arena().clone_snapshot()
+
+  // Wrap the freshly compiled MoonBit JS bundle in an isolated ES Module scope so its
+  // top-level declarations never collide with v1, while sharing globalThis.__kaguya_dsl_runtime,
+  // globalThis.__kaguya_bridge_state, and per-component Typed Indirection Slots.
+  let esm_src = "globalThis.__kaguya_hmr_is_patch = true;\n" +
+    "globalThis.__kaguya_lock_hash_seed();\n" +
+    js_code +
+    "\nglobalThis.__kaguya_unlock_hash_seed();\n" +
+    "globalThis.__kaguya_hmr_is_patch = false;\n" +
+    "export const __kaguya_swapped = (typeof globalThis.__kaguya_hmr_apply === 'function') ? (globalThis.__kaguya_hmr_apply() | 0) : 0;\n"
+
+  let resolver = fn(
+    spec : String,
+    _ref : String,
+  ) -> (String, Bytes) raise @v8.V8Error {
+    raise @v8.V8Error::ModuleError(
+      message="unresolved import: \{spec}",
+      stack="",
+      line=0,
+      column=0,
+    )
+  }
+
+  let loaded : Result[(@v8.V8Value, @v8.V8Value), @v8.V8Error] = try {
+    let pair = ctx.load_esm(
+      specifier,
+      @utf8.encode(esm_src),
+      resolver,
+      timeout_ms~,
+      persist_modules=false,
+    )
+    Ok(pair)
+  } catch {
+    err => Err(err)
+  }
+
+  let (eval_res, ns) = match loaded {
+    Err(err) => {
+      let _ = ctx.eval_js(
+        "globalThis.__kaguya_unlock_hash_seed(); globalThis.__kaguya_hmr_is_patch = false;",
+        filename="hmr_reset_flag.js",
+        timeout_ms~,
+      ) catch {
+        _ => ""
+      }
+      self.app.arena().restore_from(arena_snapshot)
+      let overlay = overlay_from_v8_error(err, specifier)
+      self.app.set_error_overlay(Some(overlay))
+      return (0, HmrOutcome::RolledBack(overlay~))
+    }
+    Ok(pair) => pair
+  }
+  eval_res.dispose()
+
+  let swapped_res : Result[Int32, @v8.V8Error] = try {
+    ctx.perform_microtask_checkpoint(timeout_ms~)
+    let prop = ns.get_property(ctx, "__kaguya_swapped", timeout_ms~)
+    let count = if prop.kind() == @v8.V8ValueKind::Number {
+      prop.to_double(ctx).to_int()
+    } else {
+      0
+    }
+    prop.dispose()
+    Ok(count)
+  } catch {
+    err => Err(err)
+  }
+  ns.dispose()
+
+  match swapped_res {
+    Err(err) => {
+      self.app.arena().restore_from(arena_snapshot)
+      let overlay = overlay_from_v8_error(err, specifier)
+      self.app.set_error_overlay(Some(overlay))
+      (0, HmrOutcome::RolledBack(overlay~))
+    }
+    Ok(swapped) => {
+      self.app.set_error_overlay(None)
+      self.app.advance()
+      self.reload_count = self.reload_count + 1
+      self.reloads_since_recycle = self.reloads_since_recycle + 1
+      (swapped, HmrOutcome::Applied(changed_components=[], recycled=false))
+    }
+  }
+}
+
+///|
 /// Advance the host headless engine frame clock and flush dirty subtrees.
 pub fn DevHostRuntime::advance_frame(
   self : DevHostRuntime,
@@ -995,6 +1194,8 @@ pub fn DevHostRuntime::dispose(self : DevHostRuntime) -> Unit {
     return
   }
   self.disposed = true
+  // Break the RC self-cycle between `app`'s event dispatcher closure and `app`/`context_ref`.
+  self.app.set_event_dispatcher(fn(_, _) {  })
   self.evt_buf.dispose()
   self.cmd_buf.dispose()
   self.context_ref.val.dispose()

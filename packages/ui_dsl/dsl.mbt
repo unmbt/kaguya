@@ -16,6 +16,8 @@ pub fn Node::id(self : Node) -> @ui_protocol.NodeId {
 priv struct ComponentMount {
   component_id : String
   instance_path : String
+  parent_mount : ComponentMount?
+  render_thunk : () -> Node
   mut parent_id : @ui_protocol.NodeId
   mut root_id : @ui_protocol.NodeId
   mut scope : @ui_reactive.ReactiveScope
@@ -23,32 +25,55 @@ priv struct ComponentMount {
 }
 
 ///|
+#derive(Eq)
+priv enum HmrChangeKind {
+  BodyChanged
+  SignatureChanged
+}
+
+///|
+priv struct HmrComponentRecord {
+  mut body_hash : UInt64
+  mut sig_hash : UInt64
+}
+
+///|
 priv struct DslRuntime {
   mounts : Array[ComponentMount]
+  mount_stack : Array[ComponentMount]
   root_to_mount : Map[UInt32, ComponentMount]
   child_counters : Array[Map[String, Int32]]
+  hmr_registry : Map[String, HmrComponentRecord]
+  pending_hmr_changes : Map[String, HmrChangeKind]
   mut next_tx_id : UInt32
   mut swapping_component_id : String?
 }
 
 ///|
-let dsl_runtime : DslRuntime = {
+let dsl_runtime : DslRuntime = dsl_shared_runtime({
   mounts: [],
+  mount_stack: [],
   root_to_mount: {},
   child_counters: [{}],
+  hmr_registry: {},
+  pending_hmr_changes: {},
   next_tx_id: 1U,
   swapping_component_id: None,
-}
+})
 
 ///|
 /// Reset DSL mount tracking state (used when starting a fresh mount session).
 pub fn reset_dsl_mounts() -> Unit {
   dsl_runtime.mounts.clear()
+  dsl_runtime.mount_stack.clear()
   dsl_runtime.root_to_mount.clear()
   dsl_runtime.child_counters.clear()
   dsl_runtime.child_counters.push({})
+  dsl_runtime.hmr_registry.clear()
+  dsl_runtime.pending_hmr_changes.clear()
   dsl_runtime.next_tx_id = 1U
   dsl_runtime.swapping_component_id = None
+  clear_shared_hmr_slots()
 }
 
 ///|
@@ -108,6 +133,19 @@ pub fn component(
   render : () -> Node,
   instance_path~ : String = "",
 ) -> Node {
+  hmr_boundary(id, 0UL, 0UL, render, instance_path~)
+}
+
+///|
+/// Dev HMR component boundary capturing `(body_hash, sig_hash)` and a zero-arg re-render thunk
+/// (which calls a typed indirection slot so parameterized components preserve props across hot reload).
+pub fn hmr_boundary(
+  id : String,
+  body_hash : UInt64,
+  sig_hash : UInt64,
+  render : () -> Node,
+  instance_path~ : String = "",
+) -> Node {
   if dsl_runtime.swapping_component_id == Some(id) {
     dsl_runtime.swapping_component_id = None
     return render()
@@ -119,28 +157,177 @@ pub fn component(
     let ord = next_component_ordinal(id)
     "\{parent_path}/\{id}#\{ord}"
   }
+  let parent_mount = if dsl_runtime.mount_stack.length() > 0 {
+    Some(dsl_runtime.mount_stack[dsl_runtime.mount_stack.length() - 1])
+  } else {
+    None
+  }
+  let _ = (body_hash, sig_hash)
+  let placeholder_mount : ComponentMount = {
+    component_id: id,
+    instance_path: path,
+    parent_mount,
+    render_thunk: render,
+    parent_id: @ui_protocol.NodeId::invalid(),
+    root_id: @ui_protocol.NodeId::invalid(),
+    scope: @ui_reactive.ReactiveScope::new(),
+    disposed: false,
+  }
+  dsl_runtime.mount_stack.push(placeholder_mount)
   dsl_runtime.child_counters.push({})
   let (node, scope) = @ui_reactive.with_instance_path(path, fn() {
     @ui_reactive.with_scope(render)
   })
   let _ = dsl_runtime.child_counters.pop()
+  let _ = dsl_runtime.mount_stack.pop()
+  placeholder_mount.root_id = node.id
+  placeholder_mount.scope = scope
   @ui_protocol.emit_component_boundary(node.id, id, path)
-  let mount : ComponentMount = {
-    component_id: id,
-    instance_path: path,
-    parent_id: @ui_protocol.NodeId::invalid(),
-    root_id: node.id,
-    scope,
-    disposed: false,
-  }
-  dsl_runtime.mounts.push(mount)
-  dsl_runtime.root_to_mount[node.id.value] = mount
+  dsl_runtime.mounts.push(placeholder_mount)
+  dsl_runtime.root_to_mount[node.id.value] = placeholder_mount
   @ui_reactive.on_cleanup(fn() {
-    mount.disposed = true
-    dsl_runtime.root_to_mount.remove(mount.root_id.value)
-    mount.scope.dispose()
+    placeholder_mount.disposed = true
+    dsl_runtime.root_to_mount.remove(placeholder_mount.root_id.value)
+    placeholder_mount.scope.dispose()
   })
   node
+}
+
+///|
+/// Register a Dev HMR component's `(body_hash, sig_hash)` and slot updater.
+/// - Same hashes: no-op.
+/// - Body changed, signature unchanged: updates typed indirection slot and schedules in-place swap.
+/// - Signature changed: updates slot and schedules parent-boundary bubble swap.
+pub fn register_hmr_component(
+  id : String,
+  body_hash : UInt64,
+  sig_hash : UInt64,
+  update_slot : () -> Unit,
+) -> Unit {
+  match dsl_runtime.hmr_registry.get(id) {
+    None => {
+      dsl_runtime.hmr_registry[id] = { body_hash, sig_hash, }
+      update_slot()
+    }
+    Some(existing) =>
+      if existing.sig_hash != sig_hash {
+        existing.body_hash = body_hash
+        existing.sig_hash = sig_hash
+        update_slot()
+        dsl_runtime.pending_hmr_changes[id] = HmrChangeKind::SignatureChanged
+      } else if existing.body_hash != body_hash {
+        existing.body_hash = body_hash
+        update_slot()
+        if dsl_runtime.pending_hmr_changes.get(id) !=
+          Some(HmrChangeKind::SignatureChanged) {
+          dsl_runtime.pending_hmr_changes[id] = HmrChangeKind::BodyChanged
+        }
+      }
+  }
+}
+
+///|
+fn swap_mount_in_place(m : ComponentMount, render_fn : () -> Node) -> Unit {
+  let old_root = m.root_id
+  dsl_runtime.root_to_mount.remove(old_root.value)
+  m.scope.dispose()
+  dsl_runtime.mount_stack.push(m)
+  dsl_runtime.child_counters.push({})
+  dsl_runtime.swapping_component_id = Some(m.component_id)
+  let (new_node, new_scope) = @ui_reactive.with_instance_path(m.instance_path, fn() {
+    @ui_reactive.with_scope(render_fn)
+  })
+  dsl_runtime.swapping_component_id = None
+  let _ = dsl_runtime.child_counters.pop()
+  let _ = dsl_runtime.mount_stack.pop()
+  @ui_protocol.emit_component_boundary(
+    new_node.id,
+    m.component_id,
+    m.instance_path,
+  )
+  @ui_protocol.emit_replace_subtree(m.parent_id, old_root, new_node.id)
+  m.root_id = new_node.id
+  m.scope = new_scope
+  dsl_runtime.root_to_mount[new_node.id.value] = m
+}
+
+///|
+fn is_ancestor_of(ancestor : ComponentMount, node : ComponentMount) -> Bool {
+  let mut cursor = node.parent_mount
+  while cursor is Some(p) {
+    if p.instance_path == ancestor.instance_path {
+      return true
+    }
+    cursor = p.parent_mount
+  }
+  false
+}
+
+///|
+/// Apply all pending registered HMR component changes in a single atomic transaction:
+/// - Body-only changes re-execute the mount's captured zero-arg thunk (preserving typed props).
+/// - Signature changes bubble up to the nearest live parent component boundary.
+/// Returns the number of swapped component instances.
+pub fn hmr_apply_updates() -> Int32 {
+  if dsl_runtime.pending_hmr_changes.length() == 0 {
+    return 0
+  }
+  let raw_targets : Array[ComponentMount] = []
+  for m in dsl_runtime.mounts {
+    if m.disposed {
+      continue
+    }
+    match dsl_runtime.pending_hmr_changes.get(m.component_id) {
+      Some(HmrChangeKind::BodyChanged) => raw_targets.push(m)
+      Some(HmrChangeKind::SignatureChanged) =>
+        match m.parent_mount {
+          Some(parent) =>
+            if !parent.disposed {
+              raw_targets.push(parent)
+            } else {
+              raw_targets.push(m)
+            }
+          None => raw_targets.push(m)
+        }
+      None => ()
+    }
+  }
+  dsl_runtime.pending_hmr_changes.clear()
+  if raw_targets.length() == 0 {
+    return 0
+  }
+  // Deduplicate by instance_path and drop descendants whose ancestor is already scheduled.
+  let dedup : Array[ComponentMount] = []
+  let seen : Map[String, Bool] = Map([])
+  for cand in raw_targets {
+    if seen.contains(cand.instance_path) {
+      continue
+    }
+    let mut covered = false
+    for other in raw_targets {
+      if is_ancestor_of(other, cand) {
+        covered = true
+        break
+      }
+    }
+    if !covered {
+      seen[cand.instance_path] = true
+      dedup.push(cand)
+    }
+  }
+  let tx_id = dsl_runtime.next_tx_id
+  dsl_runtime.next_tx_id = tx_id + 1U
+  @ui_protocol.emit_begin_tx(tx_id)
+  let mut swapped = 0
+  for m in dedup {
+    if m.disposed {
+      continue
+    }
+    swap_mount_in_place(m, m.render_thunk)
+    swapped = swapped + 1
+  }
+  @ui_protocol.emit_commit_tx(tx_id)
+  swapped
 }
 
 ///|
@@ -168,26 +355,7 @@ pub fn hot_swap_component(
     if m.disposed {
       continue
     }
-    let old_root = m.root_id
-    dsl_runtime.root_to_mount.remove(old_root.value)
-    m.scope.dispose()
-    dsl_runtime.child_counters.push({})
-    dsl_runtime.swapping_component_id = Some(m.component_id)
-    let (new_node, new_scope) = @ui_reactive.with_instance_path(
-      m.instance_path,
-      fn() { @ui_reactive.with_scope(new_render) },
-    )
-    dsl_runtime.swapping_component_id = None
-    let _ = dsl_runtime.child_counters.pop()
-    @ui_protocol.emit_component_boundary(
-      new_node.id,
-      m.component_id,
-      m.instance_path,
-    )
-    @ui_protocol.emit_replace_subtree(m.parent_id, old_root, new_node.id)
-    m.root_id = new_node.id
-    m.scope = new_scope
-    dsl_runtime.root_to_mount[new_node.id.value] = m
+    swap_mount_in_place(m, new_render)
     swapped = swapped + 1
   }
   @ui_protocol.emit_commit_tx(tx_id)
@@ -216,6 +384,17 @@ fn build_container(
   width : @ui_protocol.Size,
   height : @ui_protocol.Size,
   flex_grow : Float?,
+  flex_shrink : Float?,
+  flex_wrap : @ui_protocol.FlexWrap?,
+  cross_gap : Float?,
+  margin : @ui_protocol.Edge?,
+  align_self : @ui_protocol.Align?,
+  min_width : @ui_protocol.Size?,
+  max_width : @ui_protocol.Size?,
+  min_height : @ui_protocol.Size?,
+  max_height : @ui_protocol.Size?,
+  grid_column_span : UInt16?,
+  grid_row_span : UInt16?,
   bg : @ui_protocol.Color?,
   radius : Float,
   opacity : Float?,
@@ -228,6 +407,7 @@ fn build_container(
   let id = @ui_protocol.alloc_node_id()
   @ui_protocol.emit_create_node(id, @ui_protocol.NodeKind::Box)
   @ui_protocol.emit_set_layout(id, {
+    ..@ui_protocol.LayoutStyle::empty(),
     direction: Some(direction),
     gap: Some(gap),
     padding: Some(padding),
@@ -236,6 +416,17 @@ fn build_container(
     width: Some(width),
     height: Some(height),
     flex_grow,
+    flex_shrink,
+    flex_wrap,
+    cross_gap,
+    margin,
+    align_self,
+    min_width,
+    max_width,
+    min_height,
+    max_height,
+    grid_column_span,
+    grid_row_span,
   })
   if bg is Some(_) ||
     radius > 0.0 ||
@@ -276,6 +467,17 @@ pub fn column(
   width~ : @ui_protocol.Size = @ui_protocol.Size::Auto,
   height~ : @ui_protocol.Size = @ui_protocol.Size::Auto,
   flex_grow~ : Float? = None,
+  flex_shrink~ : Float? = None,
+  flex_wrap~ : @ui_protocol.FlexWrap? = None,
+  cross_gap~ : Float? = None,
+  margin~ : @ui_protocol.Edge? = None,
+  align_self~ : @ui_protocol.Align? = None,
+  min_width~ : @ui_protocol.Size? = None,
+  max_width~ : @ui_protocol.Size? = None,
+  min_height~ : @ui_protocol.Size? = None,
+  max_height~ : @ui_protocol.Size? = None,
+  grid_column_span~ : UInt16? = None,
+  grid_row_span~ : UInt16? = None,
   bg~ : @ui_protocol.Color? = None,
   radius~ : Float = 0.0,
   opacity~ : Float? = None,
@@ -294,6 +496,17 @@ pub fn column(
     width,
     height,
     flex_grow,
+    flex_shrink,
+    flex_wrap,
+    cross_gap,
+    margin,
+    align_self,
+    min_width,
+    max_width,
+    min_height,
+    max_height,
+    grid_column_span,
+    grid_row_span,
     bg,
     radius,
     opacity,
@@ -315,6 +528,17 @@ pub fn row(
   width~ : @ui_protocol.Size = @ui_protocol.Size::Auto,
   height~ : @ui_protocol.Size = @ui_protocol.Size::Auto,
   flex_grow~ : Float? = None,
+  flex_shrink~ : Float? = None,
+  flex_wrap~ : @ui_protocol.FlexWrap? = None,
+  cross_gap~ : Float? = None,
+  margin~ : @ui_protocol.Edge? = None,
+  align_self~ : @ui_protocol.Align? = None,
+  min_width~ : @ui_protocol.Size? = None,
+  max_width~ : @ui_protocol.Size? = None,
+  min_height~ : @ui_protocol.Size? = None,
+  max_height~ : @ui_protocol.Size? = None,
+  grid_column_span~ : UInt16? = None,
+  grid_row_span~ : UInt16? = None,
   bg~ : @ui_protocol.Color? = None,
   radius~ : Float = 0.0,
   opacity~ : Float? = None,
@@ -333,6 +557,17 @@ pub fn row(
     width,
     height,
     flex_grow,
+    flex_shrink,
+    flex_wrap,
+    cross_gap,
+    margin,
+    align_self,
+    min_width,
+    max_width,
+    min_height,
+    max_height,
+    grid_column_span,
+    grid_row_span,
     bg,
     radius,
     opacity,
@@ -342,6 +577,73 @@ pub fn row(
     test_id,
     children,
   )
+}
+
+///|
+/// 2D CSS Grid container primitive supporting `Px`, `Auto`, and `Fr` tracks plus multi-cell spans.
+pub fn grid(
+  columns~ : Array[@ui_protocol.GridTrack] = [@ui_protocol.GridTrack::Fr(1.0)],
+  rows~ : Array[@ui_protocol.GridTrack]? = None,
+  gap~ : Float = 0.0,
+  row_gap~ : Float? = None,
+  padding~ : @ui_protocol.Edge = @ui_protocol.Edge::all(0.0),
+  align~ : @ui_protocol.Align = @ui_protocol.Align::Stretch,
+  justify~ : @ui_protocol.Justify = @ui_protocol.Justify::Start,
+  width~ : @ui_protocol.Size = @ui_protocol.Size::Auto,
+  height~ : @ui_protocol.Size = @ui_protocol.Size::Auto,
+  margin~ : @ui_protocol.Edge? = None,
+  bg~ : @ui_protocol.Color? = None,
+  radius~ : Float = 0.0,
+  opacity~ : Float? = None,
+  border_width~ : Float? = None,
+  border_color~ : @ui_protocol.Color? = None,
+  animate~ : @ui_protocol.Transition = @ui_protocol.Transition::Instant,
+  test_id~ : String? = None,
+  children~ : Array[Node] = [],
+) -> Node {
+  let id = @ui_protocol.alloc_node_id()
+  @ui_protocol.emit_create_node(id, @ui_protocol.NodeKind::Box)
+  @ui_protocol.emit_set_layout(id, {
+    ..@ui_protocol.LayoutStyle::empty(),
+    display: Some(@ui_protocol.DisplayMode::Grid),
+    gap: Some(gap),
+    cross_gap: row_gap,
+    padding: Some(padding),
+    margin,
+    align: Some(align),
+    justify: Some(justify),
+    width: Some(width),
+    height: Some(height),
+    grid_columns: Some(columns),
+    grid_rows: rows,
+  })
+  if bg is Some(_) ||
+    radius > 0.0 ||
+    opacity is Some(_) ||
+    border_width is Some(_) ||
+    border_color is Some(_) {
+    @ui_protocol.emit_set_visual(id, {
+      bg_color: bg,
+      radius: if radius > 0.0 {
+        Some(radius)
+      } else {
+        None
+      },
+      opacity,
+      border_width,
+      border_color,
+    })
+  }
+  if animate != @ui_protocol.Transition::Instant {
+    @ui_protocol.emit_set_transition(id, 0xFFFFU, animate)
+  }
+  if test_id is Some(tid) {
+    @ui_protocol.emit_set_test_id(id, tid)
+  }
+  for child in children {
+    attach_child_to_parent(id, child.id)
+  }
+  { id, }
 }
 
 ///|
@@ -355,14 +657,10 @@ pub fn scroll_container(
   let id = @ui_protocol.alloc_node_id()
   @ui_protocol.emit_create_node(id, @ui_protocol.NodeKind::Scroll)
   @ui_protocol.emit_set_layout(id, {
+    ..@ui_protocol.LayoutStyle::empty(),
     direction: Some(@ui_protocol.Direction::Column),
-    gap: None,
-    padding: None,
-    align: None,
-    justify: None,
     width: Some(width),
     height: Some(height),
-    flex_grow: None,
   })
   if test_id is Some(tid) {
     @ui_protocol.emit_set_test_id(id, tid)
@@ -435,6 +733,7 @@ pub fn show(
   let host_id = @ui_protocol.alloc_node_id()
   @ui_protocol.emit_create_node(host_id, @ui_protocol.NodeKind::Box)
   @ui_protocol.emit_set_layout(host_id, {
+    ..@ui_protocol.LayoutStyle::empty(),
     direction: Some(@ui_protocol.Direction::Column),
     gap: Some(0.0),
     padding: Some(@ui_protocol.Edge::all(0.0)),
@@ -442,7 +741,6 @@ pub fn show(
     justify: Some(@ui_protocol.Justify::Start),
     width: Some(@ui_protocol.Size::Auto),
     height: Some(@ui_protocol.Size::Auto),
-    flex_grow: None,
   })
   let base_path = @ui_reactive.current_instance_path()
   let active_branch : Ref[Bool?] = Ref(None)
@@ -500,6 +798,7 @@ pub fn[T, K : Eq + Hash] for_each(
   let host_id = @ui_protocol.alloc_node_id()
   @ui_protocol.emit_create_node(host_id, @ui_protocol.NodeKind::Box)
   @ui_protocol.emit_set_layout(host_id, {
+    ..@ui_protocol.LayoutStyle::empty(),
     direction: Some(direction),
     gap: Some(gap),
     padding: Some(@ui_protocol.Edge::all(0.0)),
@@ -507,7 +806,6 @@ pub fn[T, K : Eq + Hash] for_each(
     justify: Some(@ui_protocol.Justify::Start),
     width: Some(@ui_protocol.Size::Auto),
     height: Some(@ui_protocol.Size::Auto),
-    flex_grow: None,
   })
   if test_id is Some(tid) {
     @ui_protocol.emit_set_test_id(host_id, tid)

@@ -15,7 +15,7 @@ priv struct BridgeState {
 }
 
 ///|
-let bridge_state : BridgeState = {
+let bridge_state : BridgeState = transport_shared_bridge_state({
   next_node_id: 1U,
   next_handler_id: 1U,
   auto_flush_bytes: DEFAULT_AUTO_FLUSH_BYTES,
@@ -23,7 +23,7 @@ let bridge_state : BridgeState = {
   direct_sink: None,
   batch_sink: None,
   handlers: {},
-}
+})
 
 ///|
 /// Reset bridge allocators, pending command buffer, and handler registry.

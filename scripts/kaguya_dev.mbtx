@@ -1,0 +1,164 @@
+----
+import {
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/process",
+  "moonbitlang/core/env",
+}
+----
+
+///|
+fn is_windows() -> Bool {
+  @env.get_env_var("OS") == Some("Windows_NT")
+}
+
+///|
+fn join_path(a : String, b : String) -> String {
+  if a.has_suffix("/") || a.has_suffix("\\") {
+    a + b
+  } else {
+    a + "/" + b
+  }
+}
+
+///|
+async fn find_vcvars64() -> String? raise {
+  let vswhere = "C:/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe"
+  if @fs.exists(vswhere) {
+    let res = @process.run(
+      vswhere,
+      [
+        "-latest", "-products", "*", "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+        "-property", "installationPath",
+      ],
+      stdout=Collect,
+      stderr=Collect,
+    )
+    if res.exit_code == 0 {
+      let install_dir = res.stdout_text().trim().to_owned()
+      if install_dir.length() > 0 {
+        let cand = join_path(install_dir, "VC/Auxiliary/Build/vcvars64.bat")
+        if @fs.exists(cand) {
+          return Some(cand)
+        }
+      }
+    }
+  }
+  let fallbacks = [
+    "E:/Program Files/msvc/VC/Auxiliary/Build/vcvars64.bat",
+    "C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Auxiliary/Build/vcvars64.bat",
+    "C:/Program Files/Microsoft Visual Studio/2022/Professional/VC/Auxiliary/Build/vcvars64.bat",
+    "C:/Program Files/Microsoft Visual Studio/2022/Enterprise/VC/Auxiliary/Build/vcvars64.bat",
+    "C:/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/VC/Auxiliary/Build/vcvars64.bat",
+  ]
+  for cand in fallbacks {
+    if @fs.exists(cand) {
+      return Some(cand)
+    }
+  }
+  None
+}
+
+fn to_win_path(p : String) -> String {
+  let sb = StringBuilder()
+  for ch in p {
+    if ch == '/' {
+      sb.write_char('\\')
+    } else {
+      sb.write_char(ch)
+    }
+  }
+  sb.to_string()
+}
+
+///|
+/// One-command cross-platform launcher for Kaguya's live V8 15.9 JIT + GPU 2D HMR dev server.
+/// Usage:
+///   moonx scripts/kaguya_dev.mbtx
+///   moonx scripts/kaguya_dev.mbtx --watch cmd/hmr_demo/app.mbt
+///   moonx scripts/kaguya_dev.mbtx --once --capture-png out.png
+fn main {
+  let cwd = @env.current_dir().unwrap_or(".")
+  let dev_dir = join_path(cwd, "packages/dev_host_v8")
+  let v8_lib_dir = join_path(
+    dev_dir,
+    ".mooncakes/unmbt/v8/third_party/v8/lib",
+  )
+
+  let raw_args = @env.args()
+  let forward_args : Array[String] = []
+  for i in 1..<raw_args.length() {
+    forward_args.push(raw_args[i])
+  }
+
+  let exe_path = join_path(
+    dev_dir,
+    "_build/native/release/build/unmbt/kaguya-dev-host-v8/cmd/kaguya_dev/kaguya_dev.exe",
+  )
+
+  if is_windows() {
+    let v8_lib = join_path(v8_lib_dir, "v8_monolith.lib")
+    if !@fs.exists(v8_lib) {
+      fail(
+        "Missing Windows V8 library at \{v8_lib}. Run: cd packages/dev_host_v8 && moonx .mooncakes/unmbt/v8/scripts/fetch_v8.mbtx --consumer",
+      )
+    }
+    let build_dir = join_path(cwd, "_build")
+    @fs.mkdir(build_dir, recursive=true, allow_existing=true)
+    let bat_path = join_path(build_dir, "kaguya_dev_win_build.cmd")
+    let v8_lib_win = to_win_path(v8_lib)
+    let dev_dir_win = to_win_path(dev_dir)
+    let link_flags = "\"\{v8_lib_win}\" winmm.lib dbghelp.lib shlwapi.lib advapi32.lib bcrypt.lib synchronization.lib userenv.lib ntdll.lib ws2_32.lib"
+    let sb = StringBuilder()
+    sb.write_string("@echo off\r\n")
+    if find_vcvars64() is Some(vcvars) {
+      let vc_win = to_win_path(vcvars)
+      sb.write_string("call \"\{vc_win}\" >nul\r\n")
+    }
+    sb.write_string("set \"LINK=\{link_flags}\"\r\n")
+    sb.write_string("cd /d \"\{dev_dir_win}\"\r\n")
+    sb.write_string("moon build --release --target native cmd/kaguya_dev\r\n")
+    @fs.write_text(bat_path, sb.to_string())
+    let build_res = @process.run(
+      "cmd.exe",
+      ["/c", to_win_path(bat_path)],
+      stdout=Inherit,
+      stderr=Inherit,
+    )
+    if build_res.exit_code != 0 {
+      fail("Failed to build kaguya_dev (exit \{build_res.exit_code})")
+    }
+  } else {
+    let v8_lib = join_path(v8_lib_dir, "libv8_monolith.a")
+    if !@fs.exists(v8_lib) {
+      fail(
+        "Missing Linux V8 library at \{v8_lib}. Run: cd packages/dev_host_v8 && moonx .mooncakes/unmbt/v8/scripts/fetch_v8.mbtx --consumer",
+      )
+    }
+    let wrapper = "/tmp/kaguya-dev-v8-cc"
+    let wrapper_src = "#!/usr/bin/env bash\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"-c\" ]; then\n    exec cc \"$@\"\n  fi\ndone\nexec cc \"$@\" \"\{v8_lib}\" -lstdc++ -lpthread -ldl -lm\n"
+    @fs.write_text(wrapper, wrapper_src)
+    let build_res = @process.run(
+      "bash",
+      [
+        "-c",
+        "chmod +x \"\{wrapper}\" && cd \"\{dev_dir}\" && MOON_CC=\"\{wrapper}\" MOON_AR=\"$(which ar)\" moon build --release --target native cmd/kaguya_dev",
+      ],
+      stdout=Inherit,
+      stderr=Inherit,
+    )
+    if build_res.exit_code != 0 {
+      fail("Failed to build kaguya_dev (exit \{build_res.exit_code})")
+    }
+  }
+
+  let run_res = @process.run(
+    exe_path,
+    forward_args,
+    cwd~,
+    stdout=Inherit,
+    stderr=Inherit,
+  )
+  if run_res.exit_code != 0 {
+    fail("kaguya_dev exited with code \{run_res.exit_code}")
+  }
+}

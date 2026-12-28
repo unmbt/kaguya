@@ -1,0 +1,23 @@
+// Generated file, DON'T EDIT IT
+package "unmbt/kaguya/cmd/hmr_demo"
+
+import {
+  "unmbt/kaguya/packages/ui_dsl",
+}
+
+// Values
+pub fn counter_card() -> @ui_dsl.Node
+
+pub fn header_banner(String) -> @ui_dsl.Node
+
+pub fn hmr_demo_app() -> @ui_dsl.Node
+
+pub fn status_footer() -> @ui_dsl.Node
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

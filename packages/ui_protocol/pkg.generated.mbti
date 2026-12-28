@@ -19,15 +19,41 @@ pub const DEFAULT_AUTO_FLUSH_BYTES : Int32 = 3145728
 
 pub const LAYOUT_MASK_ALIGN : UInt32 = 8
 
+pub const LAYOUT_MASK_ALIGN_SELF : UInt32 = 8192
+
+pub const LAYOUT_MASK_CROSS_GAP : UInt32 = 2048
+
 pub const LAYOUT_MASK_DIRECTION : UInt32 = 1
+
+pub const LAYOUT_MASK_DISPLAY : UInt32 = 256
 
 pub const LAYOUT_MASK_FLEX_GROW : UInt32 = 128
 
+pub const LAYOUT_MASK_FLEX_SHRINK : UInt32 = 1024
+
+pub const LAYOUT_MASK_FLEX_WRAP : UInt32 = 512
+
 pub const LAYOUT_MASK_GAP : UInt32 = 2
+
+pub const LAYOUT_MASK_GRID_COLUMNS : UInt32 = 262144
+
+pub const LAYOUT_MASK_GRID_ROWS : UInt32 = 524288
+
+pub const LAYOUT_MASK_GRID_SPAN : UInt32 = 1048576
 
 pub const LAYOUT_MASK_HEIGHT : UInt32 = 64
 
 pub const LAYOUT_MASK_JUSTIFY : UInt32 = 16
+
+pub const LAYOUT_MASK_MARGIN : UInt32 = 4096
+
+pub const LAYOUT_MASK_MAX_HEIGHT : UInt32 = 131072
+
+pub const LAYOUT_MASK_MAX_WIDTH : UInt32 = 32768
+
+pub const LAYOUT_MASK_MIN_HEIGHT : UInt32 = 65536
+
+pub const LAYOUT_MASK_MIN_WIDTH : UInt32 = 16384
 
 pub const LAYOUT_MASK_PADDING : UInt32 = 4
 
@@ -198,6 +224,14 @@ pub fn Direction::from_byte(Byte) -> Self raise ProtocolError
 pub fn Direction::to_byte(Self) -> Byte
 
 #derive(Eq, @debug.Debug)
+pub(all) enum DisplayMode {
+  Flex
+  Grid
+}
+pub fn DisplayMode::from_byte(Byte) -> Self raise ProtocolError
+pub fn DisplayMode::to_byte(Self) -> Byte
+
+#derive(Eq, @debug.Debug)
 pub(all) enum Easing {
   Linear
   EaseIn
@@ -246,6 +280,14 @@ pub fn EventKind::from_byte(Byte) -> Self raise ProtocolError
 pub fn EventKind::to_byte(Self) -> Byte
 
 #derive(Eq, @debug.Debug)
+pub(all) enum FlexWrap {
+  NoWrap
+  Wrap
+}
+pub fn FlexWrap::from_byte(Byte) -> Self raise ProtocolError
+pub fn FlexWrap::to_byte(Self) -> Byte
+
+#derive(Eq, @debug.Debug)
 pub(all) enum FontWeight {
   Regular
   Medium
@@ -254,6 +296,13 @@ pub(all) enum FontWeight {
 }
 pub fn FontWeight::from_u16(UInt16) -> Self raise ProtocolError
 pub fn FontWeight::to_u16(Self) -> UInt16
+
+#derive(Eq, @debug.Debug)
+pub(all) enum GridTrack {
+  Auto
+  Px(Float)
+  Fr(Float)
+}
 
 #derive(Eq, Hash, @debug.Debug)
 pub(all) struct HandlerId {
@@ -283,6 +332,20 @@ pub(all) struct LayoutStyle {
   width : Size?
   height : Size?
   flex_grow : Float?
+  display : DisplayMode?
+  flex_wrap : FlexWrap?
+  flex_shrink : Float?
+  cross_gap : Float?
+  margin : Edge?
+  align_self : Align?
+  min_width : Size?
+  max_width : Size?
+  min_height : Size?
+  max_height : Size?
+  grid_columns : Array[GridTrack]?
+  grid_rows : Array[GridTrack]?
+  grid_column_span : UInt16?
+  grid_row_span : UInt16?
 }
 pub fn LayoutStyle::empty() -> Self
 

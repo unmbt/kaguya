@@ -15,15 +15,19 @@ pub fn batch(() -> Unit) -> Unit
 
 pub fn button(String, variant? : @ui_widgets.ButtonVariant, disabled? : Bool, test_id? : String?, on_click? : () -> Unit) -> @ui_dsl.Node
 
-pub fn column(gap? : Float, padding? : @ui_protocol.Edge, align? : @ui_protocol.Align, justify? : @ui_protocol.Justify, width? : @ui_protocol.Size, height? : @ui_protocol.Size, flex_grow? : Float?, bg? : @ui_protocol.Color?, radius? : Float, opacity? : Float?, border_width? : Float?, border_color? : @ui_protocol.Color?, animate? : @ui_protocol.Transition, test_id? : String?, children? : Array[@ui_dsl.Node]) -> @ui_dsl.Node
+pub fn column(gap? : Float, padding? : @ui_protocol.Edge, align? : @ui_protocol.Align, justify? : @ui_protocol.Justify, width? : @ui_protocol.Size, height? : @ui_protocol.Size, flex_grow? : Float?, flex_shrink? : Float?, flex_wrap? : @ui_protocol.FlexWrap?, cross_gap? : Float?, margin? : @ui_protocol.Edge?, align_self? : @ui_protocol.Align?, min_width? : @ui_protocol.Size?, max_width? : @ui_protocol.Size?, min_height? : @ui_protocol.Size?, max_height? : @ui_protocol.Size?, grid_column_span? : UInt16?, grid_row_span? : UInt16?, bg? : @ui_protocol.Color?, radius? : Float, opacity? : Float?, border_width? : Float?, border_color? : @ui_protocol.Color?, animate? : @ui_protocol.Transition, test_id? : String?, children? : Array[@ui_dsl.Node]) -> @ui_dsl.Node
 
 pub fn component(String, () -> @ui_dsl.Node, instance_path? : String) -> @ui_dsl.Node
+
+pub fn[T] create_context(T) -> @ui_reactive.Context[T]
 
 pub fn diff_framebuffer(@engine_core.Framebuffer, @engine_core.Framebuffer, tolerance? : Int32) -> @engine_core.PixelDiffResult
 
 pub fn encode_png(@engine_core.Framebuffer) -> Bytes
 
 pub fn[T, K : Eq + Hash] for_each(() -> Array[T], key~ : (T) -> K, (T) -> @ui_dsl.Node, direction? : @ui_protocol.Direction, gap? : Float, test_id? : String?) -> @ui_dsl.Node
+
+pub fn grid(columns? : Array[@ui_protocol.GridTrack], rows? : Array[@ui_protocol.GridTrack]?, gap? : Float, row_gap? : Float?, padding? : @ui_protocol.Edge, align? : @ui_protocol.Align, justify? : @ui_protocol.Justify, width? : @ui_protocol.Size, height? : @ui_protocol.Size, margin? : @ui_protocol.Edge?, bg? : @ui_protocol.Color?, radius? : Float, opacity? : Float?, border_width? : Float?, border_color? : @ui_protocol.Color?, animate? : @ui_protocol.Transition, test_id? : String?, children? : Array[@ui_dsl.Node]) -> @ui_dsl.Node
 
 pub fn hot_swap_component(String, () -> @ui_dsl.Node) -> Int32
 
@@ -33,9 +37,11 @@ pub fn mount_headless_direct(@engine_core.HeadlessApp, () -> @ui_dsl.Node) -> (@
 
 pub fn on_cleanup(() -> Unit) -> Unit
 
+pub fn[T, R] provide(@ui_reactive.Context[T], T, () -> R) -> R
+
 pub fn reset_dsl_mounts() -> Unit
 
-pub fn row(gap? : Float, padding? : @ui_protocol.Edge, align? : @ui_protocol.Align, justify? : @ui_protocol.Justify, width? : @ui_protocol.Size, height? : @ui_protocol.Size, flex_grow? : Float?, bg? : @ui_protocol.Color?, radius? : Float, opacity? : Float?, border_width? : Float?, border_color? : @ui_protocol.Color?, animate? : @ui_protocol.Transition, test_id? : String?, children? : Array[@ui_dsl.Node]) -> @ui_dsl.Node
+pub fn row(gap? : Float, padding? : @ui_protocol.Edge, align? : @ui_protocol.Align, justify? : @ui_protocol.Justify, width? : @ui_protocol.Size, height? : @ui_protocol.Size, flex_grow? : Float?, flex_shrink? : Float?, flex_wrap? : @ui_protocol.FlexWrap?, cross_gap? : Float?, margin? : @ui_protocol.Edge?, align_self? : @ui_protocol.Align?, min_width? : @ui_protocol.Size?, max_width? : @ui_protocol.Size?, min_height? : @ui_protocol.Size?, max_height? : @ui_protocol.Size?, grid_column_span? : UInt16?, grid_row_span? : UInt16?, bg? : @ui_protocol.Color?, radius? : Float, opacity? : Float?, border_width? : Float?, border_color? : @ui_protocol.Color?, animate? : @ui_protocol.Transition, test_id? : String?, children? : Array[@ui_dsl.Node]) -> @ui_dsl.Node
 
 pub fn scroll_view(width? : @ui_protocol.Size, height? : @ui_protocol.Size, test_id? : String?, children? : Array[@ui_dsl.Node]) -> @ui_dsl.Node
 
@@ -46,6 +52,10 @@ pub fn text(String, size? : Float, weight? : @ui_protocol.FontWeight, color? : @
 pub fn text_dyn(() -> String, size? : Float, weight? : @ui_protocol.FontWeight, color? : @ui_protocol.Color, align? : @ui_protocol.TextAlign, test_id? : String?) -> @ui_dsl.Node
 
 pub fn text_input(@ui_reactive.Signal[String], placeholder? : String, disabled? : Bool, width? : @ui_protocol.Size, test_id? : String?, on_submit? : (String) -> Unit) -> @ui_dsl.Node
+
+pub fn[T] untracked(() -> T) -> T
+
+pub fn[T] use_context(@ui_reactive.Context[T]) -> T
 
 pub fn use_effect(() -> Unit) -> @ui_reactive.Effect
 
@@ -74,7 +84,11 @@ pub using @ui_widgets {type ButtonVariant}
 
 pub using @ui_protocol {type Color}
 
+pub using @ui_reactive {type Context}
+
 pub using @ui_protocol {type Direction}
+
+pub using @ui_protocol {type DisplayMode}
 
 pub using @ui_protocol {type Edge}
 
@@ -82,17 +96,25 @@ pub using @ui_reactive {type Effect}
 
 pub using @engine_core {type ErrorOverlay}
 
+pub using @ui_protocol {type FlexWrap}
+
 pub using @ui_protocol {type FontWeight}
 
 pub using @engine_core {type FrameStats}
 
 pub using @engine_core {type Framebuffer}
 
+pub using @ui_protocol {type GridTrack}
+
 pub using @engine_core {type HeadlessApp}
 
 pub using @engine_core {type HeadlessError}
 
+pub using @engine_core {type ImeComposition}
+
 pub using @ui_protocol {type Justify}
+
+pub using @engine_core {type LaidOutText}
 
 pub using @ui_reactive {type Memo}
 
@@ -106,6 +128,8 @@ pub using @ui_reactive {type ReactiveScope}
 
 pub using @engine_core {type Rect}
 
+pub using @engine_core {type ShapedParagraph}
+
 pub using @ui_reactive {type Signal}
 
 pub using @ui_protocol {type Size}
@@ -113,6 +137,8 @@ pub using @ui_protocol {type Size}
 pub using @ui_reactive {type StateLookup}
 
 pub using @ui_reactive {type StateStoreHook}
+
+pub using @engine_core {type TextCacheStats}
 
 pub using @ui_protocol {type Transition}
 

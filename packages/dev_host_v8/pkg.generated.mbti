@@ -5,6 +5,7 @@ import {
   "moonbitlang/core/debug",
   "moonbitlang/core/ref",
   "unmbt/kaguya/packages/engine_core",
+  "unmbt/kaguya/packages/hmr_injector",
   "unmbt/kaguya/packages/ui_protocol",
   "unmbt/kaguya/packages/ui_reactive",
   "unmbt/v8",
@@ -23,7 +24,19 @@ pub const DEFAULT_RECYCLE_HEAP_BYTES : UInt64 = 134217728
 
 pub const DEFAULT_TIMEOUT_MS : Int32 = 500
 
+pub fn abs_path(String) -> String
+
+pub fn ensure_dir(String) -> Bool
+
+pub fn file_mtime_ms(String) -> Int64
+
 pub fn read_utf8_file(String) -> String raise DevHostError
+
+pub fn run_build_command(String) -> Int32
+
+pub fn run_build_command_capture(String) -> (Int32, String)
+
+pub fn write_utf8_file(String, String) -> Unit raise DevHostError
 
 // Errors
 #derive(Eq, @debug.Debug)
@@ -63,6 +76,7 @@ pub struct DevHostRuntime {
   evt_buf : @v8.V8Buffer
   app : @engine_core.HeadlessApp
   state_store : HostStateStore
+  hmr_pipeline : HmrPipeline
   component_hashes : Map[String, String]
   mut last_good_esm_specifier : String
   mut last_good_esm_source : Bytes
@@ -80,6 +94,7 @@ pub struct DevHostRuntime {
 pub fn DevHostRuntime::advance_frame(Self, ms? : Double) -> Unit
 pub fn DevHostRuntime::app(Self) -> @engine_core.HeadlessApp
 pub fn DevHostRuntime::applied_command_count(Self) -> Int32
+pub fn DevHostRuntime::apply_compiled_mbt_hmr(Self, String, gen? : Int32, specifier_prefix? : String) -> (Int32, HmrOutcome) raise DevHostError
 pub fn DevHostRuntime::apply_hmr_esm(Self, String, Bytes, resolver? : (String, String) -> (String, Bytes) raise @v8.V8Error) -> HmrOutcome raise DevHostError
 pub fn DevHostRuntime::clear_error_overlay(Self) -> Unit
 pub fn DevHostRuntime::click_by_id(Self, String) -> Unit raise @engine_core.HeadlessError
@@ -92,6 +107,8 @@ pub fn DevHostRuntime::flush_count(Self) -> Int32
 pub fn DevHostRuntime::heap_statistics(Self) -> @v8.HeapStatistics raise DevHostError
 pub fn DevHostRuntime::last_protocol_error(Self) -> @ui_protocol.ProtocolError?
 pub fn DevHostRuntime::new(config? : DevHostConfig) -> Self raise DevHostError
+pub fn DevHostRuntime::prepare_mbt_file_hmr(Self, String, String, String) -> HmrSourceDiff raise DevHostError
+pub fn DevHostRuntime::prepare_mbt_hmr(Self, String, String) -> HmrSourceDiff
 pub fn DevHostRuntime::recycle_context_now(Self, resolver? : (String, String) -> (String, Bytes) raise @v8.V8Error) -> Unit raise DevHostError
 pub fn DevHostRuntime::recycle_count(Self) -> Int32
 pub fn DevHostRuntime::reload_count(Self) -> Int32
@@ -109,6 +126,23 @@ pub(all) enum HmrOutcome {
   RolledBack(overlay~ : @engine_core.ErrorOverlay)
 }
 
+pub struct HmrPipeline {
+  hashes : Map[String, (UInt64, UInt64)]
+}
+pub fn HmrPipeline::new() -> Self
+pub fn HmrPipeline::reset(Self) -> Unit
+pub fn HmrPipeline::transform_file(Self, String, String, String, js_shared_slots? : Bool) -> HmrSourceDiff raise DevHostError
+pub fn HmrPipeline::transform_source(Self, String, String, js_shared_slots? : Bool) -> HmrSourceDiff
+
+#derive(Eq, @debug.Debug)
+pub(all) struct HmrSourceDiff {
+  module_path : String
+  injected : @hmr_injector.InjectResult
+  body_changed_ids : Array[String]
+  signature_changed_ids : Array[String]
+  added_ids : Array[String]
+}
+
 pub struct HostStateStore {
   entries : Map[String, (String, Bytes)]
   warnings : Array[String]
@@ -121,6 +155,25 @@ pub fn HostStateStore::new() -> Self
 pub fn HostStateStore::remove(Self, String, String) -> Unit
 pub fn HostStateStore::set(Self, String, String, String, Bytes) -> Unit
 pub fn HostStateStore::warnings(Self) -> Array[String]
+
+pub(all) enum ShadowBuildOutcome {
+  Built(js_code~ : String, diff~ : HmrSourceDiff, gen~ : Int32)
+  BuildFailed(exit_code~ : Int32, diagnostics~ : String, diff~ : HmrSourceDiff)
+}
+
+pub struct ShadowHmrProject {
+  shadow_dir : String
+  kaguya_root : String
+  module_path : String
+  mut entry_fn : String
+  pipeline : HmrPipeline
+  mut initialized : Bool
+  mut last_entry_written : String
+  mut gen : Int32
+}
+pub fn ShadowHmrProject::inject_and_build(Self, String) -> ShadowBuildOutcome raise DevHostError
+pub fn ShadowHmrProject::js_output_path(Self) -> String
+pub fn ShadowHmrProject::new(String, String, module_path? : String, entry_fn? : String) -> Self
 
 // Type aliases
 

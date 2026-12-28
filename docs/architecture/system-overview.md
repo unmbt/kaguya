@@ -111,37 +111,54 @@ Kaguya 拒绝无原则拼接特性，只吸收每类优秀框架在工程上最�
 
 | 包路径 | 编译目标 | 外部依赖 | 核心职责 | 严禁包含的内容 |
 | :--- | :--- | :--- | :--- | :--- |
-| `packages/ui_reactive` | `native` + `js` | 无（仅 `moonbitlang/core`） | `Signal[T]`、`Memo[T]`、`Effect`、Batch Scheduler、`ReactiveScope`、双端状态存储抽象（`store_native.mbt` / `store_js.mbt`） | 任何渲染、布局或 V8 句柄类型 |
-| `packages/ui_protocol` | `native` + `js` | 无（仅 `moonbitlang/core`） | `NodeId`、`ComponentId`、`Style`、`Edge`、`Align`、`SpringConfig`、`CommandEncoder` / `CommandDecoder`、`EventFrame`、`Bridge` 抽象接口 | 任何 FFI 或平台特定 IO |
-| `packages/ui_dsl` | `native` + `js` | `ui_reactive`, `ui_protocol` | 基础声明式原语（`column`、`row`、`box`、`text`、`text_dyn`、`show`、`for_each`、`component`）与 `Theme` Token 系统 | 任何 OS 窗口、GPU 或 V8 调用 |
-| `packages/ui_widgets` | `native` + `js` | `ui_dsl`, `ui_reactive`, `ui_protocol` | 标准高阶组件（`button`、`text_input`、`scroll_view`、`virtual_list`、`checkbox` 等）与无障碍语义标注 | 任何底层绘制 API |
-| `packages/engine_core` | `native` 专用 | `ui_protocol` + C/Rust 渲染/布局 FFI | SoA Retained Arena、Dirty Bitmask 传播、Flexbox/Grid 布局、原生文本排版、120Hz 动画轨道、2D/GPU 绘制、**Headless Runner + 虚拟时钟** | 任何 `unmbt/v8` 或 HMR 编译器逻辑 |
-| `packages/dev_host_v8` | `native` 专用（仅 Dev） | `engine_core`, `ui_protocol`, `unmbt/v8` | 文件监听、Dev-only HMR 源码注入器、`moon build --target js` 增量触发、Component `BodyHash` Diff、Externalized Signal Store、局部子树热替换、V8 Context 静默回收与 Error Overlay | 不允许被 Release App 传递依赖 |
-| `cmd/kaguya` | `native` 专用 | `dev_host_v8` | 开发者 CLI（`kaguya dev` / `kaguya build` / `kaguya snapshot` / `kaguya doctor`） | 不作为运行时库被 App 链接 |
+| `packages/ui_reactive` | `native` + `js` (+ `wasm` 回退) | 无（仅 `moonbitlang/core`） | `Signal[T]`、`Memo[T]`、`Effect`、Batch Scheduler、`ReactiveScope`、`StateCodec`、双端状态存储抽象（`store_native.mbt` / `store_js.mbt` / `store_wasm.mbt`） | 任何渲染、布局或 V8 句柄类型 |
+| `packages/ui_protocol` | `native` + `js` (+ `wasm` 回退) | 无（仅 `moonbitlang/core`） | `NodeId`、`HandlerId`、`LayoutStyle`、`VisualStyle`、`Edge`、`Align`、`Transition`、`CommandWriter` / `decode_batch`、`EventFrame`、`bridge_native/js/wasm.mbt` | 任何 FFI 或平台特定 IO |
+| `packages/ui_dsl` | `native` + `js` (+ `wasm`) | `ui_reactive`, `ui_protocol` | 基础声明式原语（`column`、`row`、`scroll_container`、`text`、`text_dyn`、`show`、`for_each`、`component`、`hot_swap_component`）与 `theme_*` Token | 任何 OS 窗口、GPU 或 V8 调用 |
+| `packages/ui_widgets` | `native` + `js` (+ `wasm`) | `ui_dsl`, `ui_reactive`, `ui_protocol` | 标准高阶组件（`button`、`text_input`、`scroll_view`；Phase 3 扩充 `virtual_list` 等）与无障碍语义标注 | 任何底层绘制 API |
+| `packages/engine_core` | `native` 专用（核心算法纯包可编译） | `ui_protocol` + C/Rust 渲染/布局 FFI（Phase 2+） | SoA `NodeArena`、Dirty Bitmask 传播、Flexbox/Grid 布局、DisplayList + 软件光栅/PNG、原生文本排版、120Hz 动画轨道、**`HeadlessApp` 虚拟时钟** | 任何 `unmbt/v8` 或 HMR 编译器逻辑 |
+| `packages/dev_host_v8` | **独立子模块**（`unmbt/kaguya-dev-host-v8`，仅 `native`） | `unmbt/kaguya`, `unmbt/v8` | 文件监听、Dev-only HMR 源码注入器（Phase 2）、`moon build --target js` 触发、Component `BodyHash` Diff、`HostStateStore`、局部子树热替换、V8 Context 静默回收与 Error Overlay | 严禁出现在根 `moon.mod` 依赖图中 |
+| `packages/demo_apps` / `cmd/main` / `cmd/guest_demo` | 双端示例与入口 | `unmbt/kaguya` | 同一份 Counter / Todo 应用同时验证 Release Native（`cmd/main`）与 Dev JS Guest（`cmd/guest_demo`）语义等价与体积基线 | 不得引入 V8 依赖 |
+| `cmd/kaguya` *(Phase 2)* | `native` 专用 | `unmbt/kaguya-dev-host-v8` | 开发者 CLI（`kaguya dev` / `kaguya build` / `kaguya snapshot` / `kaguya doctor`） | 不作为运行时库被 App 链接 |
+
+### 按需链接（Pay for what you use）与独立工作区隔离
+
+吸收 MyGo 的低体积工程纪律，Kaguya 在构建图层面硬性保证“**不用不链接、开发期零泄漏到发布包**”：
+
+1. **物理独立子模块隔离**：`packages/dev_host_v8` 拥有独立的 `moon.mod`（`unmbt/kaguya-dev-host-v8`）和 `moon.work`（关联根模块 `../..`），根 `moon.mod` 永远不声明 `unmbt/v8` 依赖。这从包管理器层面杜绝了 Release 构建误拉取或链接 V8 的可能。
+2. **细粒度无副作用组件包**：`ui_dsl` 与 `ui_widgets` 避免在 `init` 中注册全局大表，使未使用的控件、高阶组件与测试工具在 Release AOT 编译时被死代码消除（DCE）完全裁除（Phase 1 Release `cmd/main` 实测二进制体积仅 **266 KiB**）。
+3. **可选后端插件化**：Phase 2 引入的平台文本后端、GPU 渲染后端与 Phase 3 可选 `.mui` 前端均通过独立包接入，不膨胀核心 `ui_*` 与 `engine_core` 的最小体积。
 
 ---
 
 ## 5. 条件编译与文件隔离规范
 
-MoonBit 原生支持按目标后端过滤源文件（通过 `moon.pkg` 的 `targets` 配置）。Kaguya 统一采用如下文件命名约定隔离双端实现：
+MoonBit 原生支持按目标后端过滤源文件（通过 `moon.pkg` 的 `targets` 配置）。Kaguya 统一采用如下文件命名约定隔离多端实现：
 
 ```text
 packages/ui_reactive/
-├── moon.pkg                 # 声明 targets: { "store_native.mbt": ["native"], "store_js.mbt": ["js"] }
-├── signal.mbt               # 通用 Signal / Memo / Effect 核心图算法（双端共享）
-├── scheduler.mbt            # 拓扑排序与微任务批量冲刷（双端共享）
-├── store_native.mbt         # Release/Native：直接 Ref[T] 内存存储，零序列化
-└── store_js.mbt             # Dev/JS：按 (InstancePath, SlotKey) 读写 Host Externalized Store
+├── moon.pkg                 # targets: native -> store_native, js -> store_js, wasm/wasm-gc -> store_wasm
+├── signal.mbt               # 通用 Signal / Memo / Effect / StateCodec 核心图算法（全端共享）
+├── store_native.mbt         # Release/Native：直接 Ref[T] 内存存储（支持测试 Hook），零序列化
+├── store_js.mbt             # Dev/JS：按 (InstancePath, SlotKey, TypeTag) 读写 Host Externalized Store
+└── store_wasm.mbt           # wasm/wasm-gc 内存回退实现（保障全目标静态检查通过）
 
 packages/ui_protocol/
-├── moon.pkg                 # 声明 targets: { "bridge_native.mbt": ["native"], "bridge_js.mbt": ["js"] }
-├── opcodes.mbt              # 共享二进制 Opcode 与风格类型定义
-├── codec.mbt                # 共享紧凑二进制编解码器（小端序、固定对齐）
-├── bridge_native.mbt        # Release/Native：直接调用注册的 engine_core 回调函数指针
-└── bridge_js.mbt            # Dev/JS：写入 globalThis.__UI_CMD_BUF__ 并帧末调 __host_flush(len)
+├── moon.pkg                 # targets: native -> bridge_native, js -> bridge_js, wasm/wasm-gc -> bridge_wasm
+├── types.mbt                # 共享二进制 Opcode、EventKind 与样式类型定义
+├── codec.mbt                # 共享紧凑二进制编解码器（小端序、边界校验）
+├── bridge.mbt               # 双端统一命令发射与自动分段冲刷逻辑
+├── bridge_native.mbt        # Release/Native：直接调用注册的 direct_sink / batch_sink
+├── bridge_js.mbt            # Dev/JS：写入 globalThis.__UI_CMD_BUF__ 并帧末调 __host_flush(len)
+└── bridge_wasm.mbt          # wasm/wasm-gc 回退传输实现
+
+packages/dev_host_v8/        # 独立子模块（仅 Dev 链接，不进入根 moon.mod）
+├── moon.mod                 # name = "unmbt/kaguya-dev-host-v8", import unmbt/v8
+├── moon.work                # members = ["../..", "."]
+├── state_store.mbt          # Native HostStateStore（直存 + TypeTag 校验）
+└── v8_bridge.mbt            # V8Buffer、HMR 事务、Error Overlay 与 Context 静默轮转
 ```
 
 该设计确保：
 - 业务代码完全感知不到自己运行在 Native 还是 JS；
-- `moon check --target native` 与 `moon check --target js` 都能 100% 静态校验全部业务与框架双端代码；
+- `moon check --target all` 能 100% 静态校验根模块下所有双端业务与框架代码；
 - Release 产物经死代码消除（DCE）与静态链接后，不包含任何 `V8Buffer`、字符串协议键或 `mbt-v8` 符号。

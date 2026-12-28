@@ -113,6 +113,28 @@ fn write_size(buf : Buffer, size : Size) -> Unit {
 }
 
 ///|
+fn write_grid_tracks(buf : Buffer, tracks : Array[GridTrack]) -> Unit {
+  let count = if tracks.length() > 65535 { 65535 } else { tracks.length() }
+  write_u16_le(buf, count.to_uint16())
+  for i in 0..<count {
+    match tracks[i] {
+      Auto => {
+        buf.write_byte(b'\x00')
+        write_f32_le(buf, 0.0)
+      }
+      Px(v) => {
+        buf.write_byte(b'\x01')
+        write_f32_le(buf, v)
+      }
+      Fr(v) => {
+        buf.write_byte(b'\x02')
+        write_f32_le(buf, v)
+      }
+    }
+  }
+}
+
+///|
 fn CommandWriter::write_cmd_prefix(
   self : CommandWriter,
   opcode : Opcode,
@@ -176,6 +198,45 @@ pub fn CommandWriter::write_command(
       if style.flex_grow is Some(_) {
         mask = mask | LAYOUT_MASK_FLEX_GROW
       }
+      if style.display is Some(_) {
+        mask = mask | LAYOUT_MASK_DISPLAY
+      }
+      if style.flex_wrap is Some(_) {
+        mask = mask | LAYOUT_MASK_FLEX_WRAP
+      }
+      if style.flex_shrink is Some(_) {
+        mask = mask | LAYOUT_MASK_FLEX_SHRINK
+      }
+      if style.cross_gap is Some(_) {
+        mask = mask | LAYOUT_MASK_CROSS_GAP
+      }
+      if style.margin is Some(_) {
+        mask = mask | LAYOUT_MASK_MARGIN
+      }
+      if style.align_self is Some(_) {
+        mask = mask | LAYOUT_MASK_ALIGN_SELF
+      }
+      if style.min_width is Some(_) {
+        mask = mask | LAYOUT_MASK_MIN_WIDTH
+      }
+      if style.max_width is Some(_) {
+        mask = mask | LAYOUT_MASK_MAX_WIDTH
+      }
+      if style.min_height is Some(_) {
+        mask = mask | LAYOUT_MASK_MIN_HEIGHT
+      }
+      if style.max_height is Some(_) {
+        mask = mask | LAYOUT_MASK_MAX_HEIGHT
+      }
+      if style.grid_columns is Some(_) {
+        mask = mask | LAYOUT_MASK_GRID_COLUMNS
+      }
+      if style.grid_rows is Some(_) {
+        mask = mask | LAYOUT_MASK_GRID_ROWS
+      }
+      if style.grid_column_span is Some(_) || style.grid_row_span is Some(_) {
+        mask = mask | LAYOUT_MASK_GRID_SPAN
+      }
       write_u32_le(self.buf, mask)
       if style.direction is Some(dir) {
         self.buf.write_byte(dir.to_byte())
@@ -203,6 +264,57 @@ pub fn CommandWriter::write_command(
       }
       if style.flex_grow is Some(grow) {
         write_f32_le(self.buf, grow)
+      }
+      if style.display is Some(display) {
+        self.buf.write_byte(display.to_byte())
+      }
+      if style.flex_wrap is Some(wrap) {
+        self.buf.write_byte(wrap.to_byte())
+      }
+      if style.flex_shrink is Some(shrink) {
+        write_f32_le(self.buf, shrink)
+      }
+      if style.cross_gap is Some(cg) {
+        write_f32_le(self.buf, cg)
+      }
+      if style.margin is Some(m) {
+        write_f32_le(self.buf, m.top)
+        write_f32_le(self.buf, m.right)
+        write_f32_le(self.buf, m.bottom)
+        write_f32_le(self.buf, m.left)
+      }
+      if style.align_self is Some(aself) {
+        self.buf.write_byte(aself.to_byte())
+      }
+      if style.min_width is Some(mw) {
+        write_size(self.buf, mw)
+      }
+      if style.max_width is Some(mw) {
+        write_size(self.buf, mw)
+      }
+      if style.min_height is Some(mh) {
+        write_size(self.buf, mh)
+      }
+      if style.max_height is Some(mh) {
+        write_size(self.buf, mh)
+      }
+      if style.grid_columns is Some(cols) {
+        write_grid_tracks(self.buf, cols)
+      }
+      if style.grid_rows is Some(rows) {
+        write_grid_tracks(self.buf, rows)
+      }
+      if style.grid_column_span is Some(_) || style.grid_row_span is Some(_) {
+        let cs = match style.grid_column_span {
+          Some(v) => v
+          None => (0 : UInt16)
+        }
+        let rs = match style.grid_row_span {
+          Some(v) => v
+          None => (0 : UInt16)
+        }
+        write_u16_le(self.buf, cs)
+        write_u16_le(self.buf, rs)
       }
     }
     SetVisualStyle(id~, style~) => {
@@ -438,6 +550,27 @@ fn ByteReader::read_size(self : ByteReader) -> Size raise ProtocolError {
 }
 
 ///|
+fn ByteReader::read_grid_tracks(
+  self : ByteReader,
+) -> Array[GridTrack] raise ProtocolError {
+  let count = self.read_u16_le().to_int()
+  let tracks : Array[GridTrack] = []
+  for _ in 0..<count {
+    let tag = self.read_u8()
+    let val = self.read_f32_le()
+    let track = match tag {
+      b'\x00' => GridTrack::Auto
+      b'\x01' => GridTrack::Px(val)
+      b'\x02' => GridTrack::Fr(val)
+      _ =>
+        raise ProtocolError::InvalidEnumTag(kind="GridTrack", tag=tag.to_int())
+    }
+    tracks.push(track)
+  }
+  tracks
+}
+
+///|
 /// Decode a complete binary command batch with full framing & bounds checks.
 pub fn decode_batch(
   data : Bytes,
@@ -529,6 +662,91 @@ pub fn decode_batch(
         } else {
           None
         }
+        let display = if (mask & LAYOUT_MASK_DISPLAY) != 0U {
+          Some(DisplayMode::from_byte(reader.read_u8()))
+        } else {
+          None
+        }
+        let flex_wrap = if (mask & LAYOUT_MASK_FLEX_WRAP) != 0U {
+          Some(FlexWrap::from_byte(reader.read_u8()))
+        } else {
+          None
+        }
+        let flex_shrink = if (mask & LAYOUT_MASK_FLEX_SHRINK) != 0U {
+          Some(reader.read_f32_le())
+        } else {
+          None
+        }
+        let cross_gap = if (mask & LAYOUT_MASK_CROSS_GAP) != 0U {
+          Some(reader.read_f32_le())
+        } else {
+          None
+        }
+        let margin = if (mask & LAYOUT_MASK_MARGIN) != 0U {
+          let top = reader.read_f32_le()
+          let right = reader.read_f32_le()
+          let bottom = reader.read_f32_le()
+          let left = reader.read_f32_le()
+          Some({ top, right, bottom, left, })
+        } else {
+          None
+        }
+        let align_self = if (mask & LAYOUT_MASK_ALIGN_SELF) != 0U {
+          Some(Align::from_byte(reader.read_u8()))
+        } else {
+          None
+        }
+        let min_width = if (mask & LAYOUT_MASK_MIN_WIDTH) != 0U {
+          Some(reader.read_size())
+        } else {
+          None
+        }
+        let max_width = if (mask & LAYOUT_MASK_MAX_WIDTH) != 0U {
+          Some(reader.read_size())
+        } else {
+          None
+        }
+        let min_height = if (mask & LAYOUT_MASK_MIN_HEIGHT) != 0U {
+          Some(reader.read_size())
+        } else {
+          None
+        }
+        let max_height = if (mask & LAYOUT_MASK_MAX_HEIGHT) != 0U {
+          Some(reader.read_size())
+        } else {
+          None
+        }
+        let grid_columns = if (mask & LAYOUT_MASK_GRID_COLUMNS) != 0U {
+          Some(reader.read_grid_tracks())
+        } else {
+          None
+        }
+        let grid_rows = if (mask & LAYOUT_MASK_GRID_ROWS) != 0U {
+          Some(reader.read_grid_tracks())
+        } else {
+          None
+        }
+        let (grid_column_span, grid_row_span) = if (
+            mask & LAYOUT_MASK_GRID_SPAN
+          ) !=
+          0U {
+          let cs = reader.read_u16_le()
+          let rs = reader.read_u16_le()
+          (
+            if cs > (0 : UInt16) {
+              Some(cs)
+            } else {
+              None
+            },
+            if rs > (0 : UInt16) {
+              Some(rs)
+            } else {
+              None
+            },
+          )
+        } else {
+          (None, None)
+        }
         Command::SetLayoutStyle(id=target_id, style={
           direction,
           gap,
@@ -538,6 +756,20 @@ pub fn decode_batch(
           width,
           height,
           flex_grow,
+          display,
+          flex_wrap,
+          flex_shrink,
+          cross_gap,
+          margin,
+          align_self,
+          min_width,
+          max_width,
+          min_height,
+          max_height,
+          grid_columns,
+          grid_rows,
+          grid_column_span,
+          grid_row_span,
         })
       }
       SetVisualStyle => {

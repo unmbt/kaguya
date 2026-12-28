@@ -7,17 +7,29 @@ import {
 }
 
 // Values
-pub fn column(gap? : Float, padding? : @ui_protocol.Edge, align? : @ui_protocol.Align, justify? : @ui_protocol.Justify, width? : @ui_protocol.Size, height? : @ui_protocol.Size, flex_grow? : Float?, bg? : @ui_protocol.Color?, radius? : Float, opacity? : Float?, border_width? : Float?, border_color? : @ui_protocol.Color?, animate? : @ui_protocol.Transition, test_id? : String?, children? : Array[Node]) -> Node
+pub fn column(gap? : Float, padding? : @ui_protocol.Edge, align? : @ui_protocol.Align, justify? : @ui_protocol.Justify, width? : @ui_protocol.Size, height? : @ui_protocol.Size, flex_grow? : Float?, flex_shrink? : Float?, flex_wrap? : @ui_protocol.FlexWrap?, cross_gap? : Float?, margin? : @ui_protocol.Edge?, align_self? : @ui_protocol.Align?, min_width? : @ui_protocol.Size?, max_width? : @ui_protocol.Size?, min_height? : @ui_protocol.Size?, max_height? : @ui_protocol.Size?, grid_column_span? : UInt16?, grid_row_span? : UInt16?, bg? : @ui_protocol.Color?, radius? : Float, opacity? : Float?, border_width? : Float?, border_color? : @ui_protocol.Color?, animate? : @ui_protocol.Transition, test_id? : String?, children? : Array[Node]) -> Node
 
 pub fn component(String, () -> Node, instance_path? : String) -> Node
 
 pub fn[T, K : Eq + Hash] for_each(() -> Array[T], key~ : (T) -> K, (T) -> Node, direction? : @ui_protocol.Direction, gap? : Float, test_id? : String?) -> Node
 
+pub fn grid(columns? : Array[@ui_protocol.GridTrack], rows? : Array[@ui_protocol.GridTrack]?, gap? : Float, row_gap? : Float?, padding? : @ui_protocol.Edge, align? : @ui_protocol.Align, justify? : @ui_protocol.Justify, width? : @ui_protocol.Size, height? : @ui_protocol.Size, margin? : @ui_protocol.Edge?, bg? : @ui_protocol.Color?, radius? : Float, opacity? : Float?, border_width? : Float?, border_color? : @ui_protocol.Color?, animate? : @ui_protocol.Transition, test_id? : String?, children? : Array[Node]) -> Node
+
+pub fn hmr_apply_updates() -> Int32
+
+pub fn hmr_boundary(String, UInt64, UInt64, () -> Node, instance_path? : String) -> Node
+
 pub fn hot_swap_component(String, () -> Node) -> Int32
+
+pub fn install_hmr_apply_hook() -> Unit
+
+pub fn is_hmr_patch_mode() -> Bool
+
+pub fn register_hmr_component(String, UInt64, UInt64, () -> Unit) -> Unit
 
 pub fn reset_dsl_mounts() -> Unit
 
-pub fn row(gap? : Float, padding? : @ui_protocol.Edge, align? : @ui_protocol.Align, justify? : @ui_protocol.Justify, width? : @ui_protocol.Size, height? : @ui_protocol.Size, flex_grow? : Float?, bg? : @ui_protocol.Color?, radius? : Float, opacity? : Float?, border_width? : Float?, border_color? : @ui_protocol.Color?, animate? : @ui_protocol.Transition, test_id? : String?, children? : Array[Node]) -> Node
+pub fn row(gap? : Float, padding? : @ui_protocol.Edge, align? : @ui_protocol.Align, justify? : @ui_protocol.Justify, width? : @ui_protocol.Size, height? : @ui_protocol.Size, flex_grow? : Float?, flex_shrink? : Float?, flex_wrap? : @ui_protocol.FlexWrap?, cross_gap? : Float?, margin? : @ui_protocol.Edge?, align_self? : @ui_protocol.Align?, min_width? : @ui_protocol.Size?, max_width? : @ui_protocol.Size?, min_height? : @ui_protocol.Size?, max_height? : @ui_protocol.Size?, grid_column_span? : UInt16?, grid_row_span? : UInt16?, bg? : @ui_protocol.Color?, radius? : Float, opacity? : Float?, border_width? : Float?, border_color? : @ui_protocol.Color?, animate? : @ui_protocol.Transition, test_id? : String?, children? : Array[Node]) -> Node
 
 pub fn scroll_container(width? : @ui_protocol.Size, height? : @ui_protocol.Size, test_id? : String?, children? : Array[Node]) -> Node
 

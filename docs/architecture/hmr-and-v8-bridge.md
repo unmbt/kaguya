@@ -42,7 +42,7 @@ Guest (MoonBit JS in mbt-v8)                         Native Host (dev_host_v8 + 
    - 当 JS 写完本批次指令后调用 `__host_flush(byte_len)`，Host 调用 `cmd_buf.read_bytes(offset=0, length=byte_len)` 一次性取出紧凑二进制字节流，交给 `ui_protocol` 解码器批量写入 `engine_core`。
 3. **事件反向派发（Host → Guest）**：
    - 宿主捕获鼠标/键盘/IME/滚动/窗口尺寸事件后，先在 `engine_core` 完成命中测试（Hit-Testing），定位目标 `HandlerId`。
-   - Host 将事件编入共享事件缓冲 `__UI_EVT_BUF__`（或小型紧凑值参数），通过缓存的 `V8Value` 函数句柄调用 `__dispatch_event(handler_id, evt_len)`（使用 `V8Value::call` + `timeout_ms` 沙箱超时守卫）。
+   - Host 将事件编入共享事件缓冲 `__UI_EVT_BUF__`，通过缓存的 `V8Value` 函数句柄调用 `globalThis.__kaguya_dispatch(handler_id, evt_len)`（使用 `V8Value::call` + `timeout_ms` 沙箱超时守卫）。
    - 调用结束后立即执行 `ctx.perform_microtask_checkpoint(timeout_ms=500)`，一次性跑完所有微任务、派生 `Memo` 重算与 `Effect` 批处理，再由批处理尾声自动触发 `__host_flush`。
 
 ---
@@ -96,25 +96,36 @@ Guest (MoonBit JS in mbt-v8)                         Native Host (dev_host_v8 + 
 - **类型不兼容安全回退**：
   - 当组件重新执行 `use_signal_keyed("count", "0")`（旧值为 `Int`，新初始值为 `String`）时，Host 检测到 `TypeTag` 不匹配，自动丢弃旧槽位、写入新初始值并发出一条非阻断诊断日志，避免类型错乱崩溃。
 
-### 机制二：组件边界注册与局部子树热替换（Subtree Swap）
+### 机制二：组件边界注册、带参组件间接槽与局部子树热替换（Subtree Swap）
 
-每个组件在 Dev 构建时都会向模块注册表登记三元组 `(ComponentId, BodyHash, RenderFn)`：
+每个组件在 Dev 构建时都会向模块注册表登记 `(ComponentId, BodyHash, SignatureHash, ImplFn)`：
 
 - `ComponentId`：全局稳定标识，格式为 `"<pkg_path>/<file_stem>::<fn_name>"`（如 `"app/pages/home::counter"`）。
 - `BodyHash`：由该组件函数体规范化 Token 流（忽略注释与无关空白）计算的 64 位哈希（XXH64 / FNV-1a 64）。
+- `SignatureHash`：由函数参数列表（参数名、类型、默认值与泛型参数）计算的签名哈希，用于区分“仅实现体变更”与“调用签名变更”。
+
+#### 带参组件如何零反射保留 Props（Typed Indirection Slot）
+
+MoonBit 是无运行时反射的强静态类型语言，每个组件的入参签名不同（如 `counter(title~ : String = "Counter") -> Node`）。为避免在热更时反序列化或擦除 Props，Kaguya 采用**类型安全间接槽（Typed Indirection Slot）**模式：
+
+- **仅 `BodyHash` 变更、`SignatureHash` 未变（95% 场景）**：
+  - 首次挂载时，组件边界捕获一个零参重渲染闭包（thunk），闭包内部持有父调用点传入的强类型实参（如 `title`），并通过可变间接槽调用最新实现体 `hmr_slot(title)`；
+  - 新模块载入后，仅将新实现体写入对应 `ComponentId` 的间接槽，随后 `hmr_swap` 在原挂载点重新执行该零参 thunk —— **无需任何反射或 Props 序列化**，即可用最新函数体 + 原有强类型入参重绘该子树。
+- **`SignatureHash` 发生变更（参数增删或类型修改）**：
+  - HMR 协调器自动将该组件的替换边界**向上冒泡（Parent Bubble）**一级至最近的未变父组件（必要时退回根组件）重新求值调用表达式；未受影响的兄弟与深层后代实例仍通过 `HostStateStore` 完整保留状态。
 
 当文件改动并完成增量 `moon build --target js` 后，Host 执行以下精确替换流程：
 
 1. **加载新版本模块**：通过 `ctx.load_esm(..., persist_modules=false)` 载入新版本 JS 模块（带唯一版本查询串如 `app.js?v=42`）。
-2. **计算变化集合**：对比新旧注册表的 `BodyHash`，生成 `changed_ids : Set[ComponentId]`。
+2. **计算变化集合**：对比新旧注册表的 `(BodyHash, SignatureHash)`，生成待替换集合 `swap_targets : Set[ComponentId]`（若某组件 `SignatureHash` 变化，将其直接父组件边界纳入替换集合）。
    - **未变更组件**：完全跳过。其 Retained Node、子组件树、输入框焦点、光标位置、滚动偏移与正在运行的弹簧动画**纹丝不动**。
-3. **定位受影响实例**：遍历宿主维护的 `ComponentInstanceTree`，按**自顶向下、最浅覆盖原则**找出所有挂载了 `changed_ids` 的组件实例（若父组件已变更且会重建子组件，则直接从父组件边界开始替换，避免重复执行）。
+3. **定位受影响实例**：遍历宿主维护的 `ComponentInstanceTree`，按**自顶向下、最浅覆盖原则**找出所有挂载了 `swap_targets` 的组件实例（若父组件已变更且会重建子组件，则直接从父组件边界开始替换，避免重复执行）。
 4. **原子级局部卸载与重挂载**：
-   - 对每个受影响实例，开启一个 **Transaction（事务批次）**；
+   - 对每个受影响实例，开启一个 **Transaction（事务批次）**并保存 `NodeArena` 回滚快照；
    - 暂停并销毁该实例旧的 `ReactiveScope`（清理所有旧 `Effect` 订阅与旧事件 `HandlerId`）；
    - 记录该实例根挂载锚点（`ParentNodeId` + `SlotIndex`）与已保存的瞬态 UI 状态（滚动位置 `scroll_x/y`、焦点路径）；
-   - 调用新版本 `RenderFn(last_props)`，期间所有 `use_signal_keyed` 自动从 `HostStateStore` 认领旧值并挂接新订阅者；
-   - 生成的新子指令替换旧锚点槽位，释放不再被引用的旧节点 Arena 槽位，并恢复滚动/焦点锚点。
+   - 通过新模块更新后的间接槽重新执行实例 thunk（或在 Phase 1 显式模式中调用 `hot_swap_component`），期间所有 `use_signal_retained` / `use_signal_json` 自动从 `HostStateStore` 认领旧值并挂接新订阅者；
+   - 通过 `REPLACE_SUBTREE` 用新子树原子替换旧锚点槽位，释放不再被引用的旧节点 Arena 槽位与孤立动画轨道，并恢复滚动/焦点锚点。
 5. **错误边界与零崩溃降级**：
    - 若新模块存在语法/编译错误：`moon build --target js` 失败，保留当前运行中的旧 UI，仅在宿主顶层叠加层渲染**编译错误 Error Overlay**（附带精准 `.mbt` 文件路径与行号）。
    - 若新组件在热替换重跑期间抛出运行时异常或超限：捕获 `V8Error::RuntimeError` / `V8Error::ExecutionTerminated`，**回滚当前事务**（旧 Retained Tree 完好无损），并弹出可一键关闭/跳转源码的 **Runtime Error Overlay**。
@@ -131,10 +142,10 @@ Guest (MoonBit JS in mbt-v8)                         Native Host (dev_host_v8 + 
      - `heap_stats.used_heap_size >= 128 * 1024 * 1024`（128 MB，可配置）；
      - `heap_stats.number_of_detached_contexts >= 8`。
    - **静默轮转流程（开发者完全无感）**：
-     1. 冻结一帧渲染输出（避免视觉闪烁）；
-     2. 创建全新的干净 `Context` 并重新挂载 `V8Buffer` 与宿主回调；
+     1. 冻结一帧渲染输出（`render_frozen = true`，避免视觉闪烁）并抓取当前 `NodeArena` 的焦点路径与滚动偏移快照；
+     2. 创建全新的干净 `Context` 并重新挂载 `V8Buffer`（`__UI_CMD_BUF__` / `__UI_EVT_BUF__`）与宿主回调，清空并重置 `NodeArena` 与新 `Context` 内的 `NodeId` 分配器（防止新旧 `Context` 句柄冲突）；
      3. 在新 `Context` 中加载当前最新 JS 模块并从根组件执行一次完整挂载；
-     4. 所有组件的 `Signal` 自动从 **Native Host 的 `HostStateStore`** 瞬间恢复，同时恢复焦点与滚动位置；
+     4. 所有组件的 `Signal` 自动从 **Native Host 的 `HostStateStore`** 瞬间恢复，随后按路径恢复焦点与滚动位置；
      5. 销毁旧 `Context` 并调用 `isolate.low_memory_notification()` 释放内存；
      6. 解冻渲染并提交新帧（典型耗时 < 15 ms）。
 

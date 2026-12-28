@@ -562,3 +562,140 @@ test "200 consecutive HMR reloads stay bounded in memory across silent Context r
 
   host.dispose()
 }
+
+///|
+test "HmrPipeline integrates hmr_injector 1:1 source rewrite with body vs signature hash diffing" {
+  let pipeline = @dev_host_v8.HmrPipeline::new()
+  let v1 =
+    #|/// @component
+    #|pub fn badge(label : String) -> Node {
+    #|  let count = use_signal(0)
+    #|  text("\{label}: \{count.get()}")
+    #|}
+  let v2_body =
+    #|/// @component
+    #|pub fn badge(label : String) -> Node {
+    #|  let count = use_signal(0)
+    #|  text("UPDATED \{label}: \{count.get()}")
+    #|}
+  let v3_sig =
+    #|/// @component
+    #|pub fn badge(label : String, accent~ : Bool = true) -> Node {
+    #|  let count = use_signal(0)
+    #|  text("UPDATED \{label}: \{count.get()}")
+    #|}
+
+  let d1 = pipeline.transform_source("app/badge", v1)
+  assert_eq(d1.injected.preserved_line_count, d1.injected.original_line_count)
+  assert_eq(d1.added_ids, ["app/badge::badge"])
+  assert_eq(d1.body_changed_ids, [])
+  assert_eq(d1.signature_changed_ids, [])
+
+  let d2 = pipeline.transform_source("app/badge", v2_body)
+  assert_eq(d2.added_ids, [])
+  assert_eq(d2.body_changed_ids, ["app/badge::badge"])
+  assert_eq(d2.signature_changed_ids, [])
+
+  let d3 = pipeline.transform_source("app/badge", v3_sig)
+  assert_eq(d3.added_ids, [])
+  assert_eq(d3.body_changed_ids, [])
+  assert_eq(d3.signature_changed_ids, ["app/badge::badge"])
+}
+
+///|
+test "end-to-end auto-inject + incremental JS build + fine-grained V8 ESM HMR preserves sibling NodeId and state" {
+  let v1_src = @dev_host_v8.read_utf8_file("../../cmd/hmr_demo/app.mbt")
+  let shadow = @dev_host_v8.ShadowHmrProject::new(
+    "_build/hmr_e2e_test_shadow",
+    "../..",
+    module_path="hmr_demo/app",
+    entry_fn="hmr_demo_app",
+  )
+  let js_v1 = match shadow.inject_and_build(v1_src) {
+    Built(js_code~, diff~, ..) => {
+      assert_eq(diff.added_ids.length(), 4)
+      js_code
+    }
+    BuildFailed(exit_code~, diagnostics~, ..) => {
+      println("v1 build failed (\{exit_code}): \{diagnostics}")
+      assert_true(false)
+      ""
+    }
+  }
+
+  let host = @dev_host_v8.DevHostRuntime::new()
+  let _ = host.eval_guest_js(js_v1, filename="hmr_v1.js")
+  host.advance_frame()
+
+  // Verify initial render & click +1 twice to populate HostStateStore count = 2.
+  assert_true(host.app().dump_tree().contains("Kaguya V8 Live HMR"))
+  assert_true(host.app().dump_tree().contains("Count: 0"))
+  host.click_by_id("hmr-btn-inc")
+  host.click_by_id("hmr-btn-inc")
+  assert_true(host.app().dump_tree().contains("Count: 2"))
+
+  // Record untouched sibling NodeId (`hmr-footer`) & counter card NodeId before HMR!
+  let footer_id_before = host.app().arena().node_id_by_test_id("hmr-footer")
+  let counter_id_before = host
+    .app()
+    .arena()
+    .node_id_by_test_id("hmr-counter-card")
+  assert_true(footer_id_before is Some(_))
+  assert_true(counter_id_before is Some(_))
+
+  // Edit ONLY `header_banner` body in `.mbt` (keeping original prop `subtitle` and sibling components untouched).
+  let v2_src = v1_src.replace(
+    old="Kaguya V8 Live HMR 实时热重载",
+    new="Kaguya V8 Hot-Swapped v2!",
+  )
+  let (js_v2, gen_v2) = match shadow.inject_and_build(v2_src) {
+    Built(js_code~, diff~, gen~) => {
+      assert_eq(diff.body_changed_ids, ["hmr_demo/app::header_banner"])
+      assert_eq(diff.signature_changed_ids, [])
+      (js_code, gen)
+    }
+    BuildFailed(exit_code~, diagnostics~, ..) => {
+      println("v2 build failed (\{exit_code}): \{diagnostics}")
+      assert_true(false)
+      ("", 0)
+    }
+  }
+
+  // Apply fine-grained V8 ESM HMR inside the SAME live V8 Context (no Context recycle!).
+  let (swapped, outcome) = host.apply_compiled_mbt_hmr(js_v2, gen=gen_v2)
+  assert_eq(swapped, 1)
+  assert_true(outcome is @dev_host_v8.HmrOutcome::Applied(..))
+  assert_eq(host.recycle_count(), 0)
+
+  // Verify:
+  // 1) `header_banner` updated in place with preserved `subtitle` prop!
+  let tree_v2 = host.app().dump_tree()
+  assert_true(tree_v2.contains("Kaguya V8 Hot-Swapped v2!"))
+  assert_true(tree_v2.contains("V8 15.9 JIT + GPU 2D"))
+  // 2) Untouched siblings (`hmr-footer` and `hmr-counter-card`) kept their EXACT original NodeIds!
+  assert_eq(
+    host.app().arena().node_id_by_test_id("hmr-footer"),
+    footer_id_before,
+  )
+  assert_eq(
+    host.app().arena().node_id_by_test_id("hmr-counter-card"),
+    counter_id_before,
+  )
+  // 3) `counter_card` preserved `Count: 2` AND clicking `+1` still increments live to `Count: 3`!
+  assert_true(tree_v2.contains("Count: 2"))
+  host.click_by_id("hmr-btn-inc")
+  assert_true(host.app().dump_tree().contains("Count: 3"))
+
+  // Also verify compile error does NOT corrupt live UI.
+  let broken_src = v2_src + "\nfn broken( { !!!"
+  match shadow.inject_and_build(broken_src) {
+    BuildFailed(exit_code~, diagnostics~, ..) => {
+      assert_true(exit_code != 0)
+      assert_true(diagnostics.length() > 0)
+    }
+    Built(..) => assert_true(false)
+  }
+  assert_true(host.app().dump_tree().contains("Count: 3"))
+
+  host.dispose()
+}

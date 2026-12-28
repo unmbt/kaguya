@@ -1,0 +1,10 @@
+import {
+  "unmbt/kaguya",
+  "unmbt/kaguya/packages/demo_apps",
+  "unmbt/kaguya/packages/platform_window",
+  "unmbt/kaguya/packages/ui_protocol",
+}
+
+pkgtype(kind: "executable")
+
+supported_targets = "native"

@@ -1,0 +1,13 @@
+import {
+  "moonbitlang/core/encoding/utf8",
+  "unmbt/kaguya/packages/engine_core",
+  "unmbt/kaguya/packages/ui_protocol",
+}
+
+pkgtype(kind: "library")
+
+supported_targets = "native"
+
+options(
+  "native-stub": [ "window_stub.c", "gpu_backend.c" ],
+)

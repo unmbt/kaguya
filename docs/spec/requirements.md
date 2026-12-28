@@ -33,8 +33,8 @@
 
 | 需求编号 | 所属 Phase | 需求描述 | 核心验收标准 | 状态 | 证据 / 备注 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `REQ-KGY-REACT-01` | Phase 1 | 实现 Run-once `Signal[T]`、`Memo[T]`、`Effect` 与 `ReactiveScope` | 变更 `Signal` 仅重跑直接依赖 `Effect`，父组件函数执行计数严格为 `1` | `Implemented` | `kaguya_test.mbt` 验证多次点击后组件执行计数严格为 `1` + `reactive_test.mbt` |
-| `REQ-KGY-REACT-02` | Phase 1 | 实现无 Glitch 拓扑批量调度器（Batch Scheduler） | 钻石依赖 `A -> (B, C) -> D` 更新一次 `A`，`D` 仅重算一次且无中间脏值 | `Implemented` | `packages/ui_reactive/reactive_test.mbt` 钻石依赖与 `batch` 合并单测通过 |
+| `REQ-KGY-REACT-01` | Phase 1 | 实现 Run-once `Signal[T]`、`Memo[T]`、`Effect` 与 `ReactiveScope`（ADR-006 升级：动态分支清理 + Effect 单轮清理 + `untracked` + `Context[T]`） | 变更 `Signal` 仅重跑直接依赖 `Effect`，父组件函数执行计数严格为 `1`；条件分支切换即时清理旧依赖 | `Implemented` | `packages/ui_reactive/reactive_test.mbt` 8/8 通过（含动态分支清理、Effect 轮次清理与 `Context[T]` 遮蔽恢复） |
+| `REQ-KGY-REACT-02` | Phase 1 | 实现无 Glitch Push-Pull 懒求值调度器（Batch Scheduler） | 深层串联钻石 `a -> m1 -> m2` + `a -> parity` 严格 0 Glitch、未读 `Memo` 0 空算、结构 `Eq` 截断无变化传播 | `Implemented` | `packages/ui_reactive/reactive_test.mbt` 深层串联钻石、懒求值与 `Eq` 截断单测通过 |
 | `REQ-KGY-REACT-03` | Phase 1 | 抽象 `store_native.mbt` 与 `store_js.mbt` 状态存储层 | Native 直接内存 `Ref[T]`；JS 通过 `(InstancePath, SlotKey, TypeTag)` 桥接 Host State Store | `Implemented` | `store_native.mbt` / `store_js.mbt` / `store_wasm.mbt` + `state_store.mbt` 双端单测与 V8 集成测试通过 |
 
 ### 3.3 单源二进制协议与 `V8Buffer` 桥接（`REQ-KGY-PROTO-*`）
@@ -43,7 +43,7 @@
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `REQ-KGY-PROTO-01` | Phase 0 | 在 `ui_protocol` 定义单源二进制 Command Buffer 编解码器与 Opcode 集合 | 覆盖所有指令的 Encode/Decode 往返单测与 fuzz/边界溢出测试通过 | `Implemented` | `packages/ui_protocol/codec_test.mbt` 7/7 通过 + `packages/dev_host_v8/v8_bridge_test.mbt` 1,000 条指令单次 `V8Buffer` Flush 通过 |
 | `REQ-KGY-PROTO-02` | Phase 1 | 通过 `mbt-v8` `Isolate::new_buffer` + `attach_global("__UI_CMD_BUF__")` 实现帧末单次 `__host_flush(len)` | 挂载 1,000 个节点仅触发 `1` 次（或分段上限内最少次数）FFI Flush，无 JSON 序列化 | `Implemented` | `ui_protocol/bridge.mbt` 自动分段冲刷 + `v8_bridge_test.mbt` 单次 Flush 1,000 指令通过 |
-| `REQ-KGY-PROTO-03` | Phase 1 | 实现 Host → Guest 事件反向派发 `__dispatch_event` + `perform_microtask_checkpoint()` | 点击/键盘事件可端到端驱动 Signal 更新并在同帧内 Flush 回引擎 | `Implemented` | `__kaguya_dispatch` + `__UI_EVT_BUF__` + `perform_microtask_checkpoint` 驱动 Counter/Todo 点击与输入端到端通过 |
+| `REQ-KGY-PROTO-03` | Phase 1 | 实现 Host → Guest 事件反向派发 `__kaguya_dispatch` + `perform_microtask_checkpoint()` | 点击/键盘事件可端到端驱动 Signal 更新并在同帧内 Flush 回引擎 | `Implemented` | `__kaguya_dispatch` + `__UI_EVT_BUF__` + `perform_microtask_checkpoint` 驱动 Counter/Todo 点击与输入端到端通过 |
 
 ### 3.4 组件级 HMR 与防泄漏（`REQ-KGY-HMR-*`）
 
@@ -52,14 +52,14 @@
 | `REQ-KGY-HMR-01` | Phase 1 | 实现 Native 宿主 `HostStateStore`，支持基础类型直存、可序列化结构保留与 `TypeTag` 不兼容安全重置 | 热重载修改组件文本/样式后 `count` 值完整保留；修改类型后安全回退不崩溃 | `Implemented` | `packages/dev_host_v8/state_store.mbt` + `v8_bridge_test.mbt` 验证 `count=7` 保留与 `TypeTag` 错配安全重置告警 |
 | `REQ-KGY-HMR-02` | Phase 1 | 实现基于 `(ComponentId, BodyHash)` 的局部子树热替换（Subtree Swap） | 仅变更子组件时，父组件与未变兄弟节点 `NodeId`、焦点与滚动偏移 100% 保持不变 | `Implemented` | `DevHostRuntime::apply_hmr_esm` + `ui_dsl::hot_swap_component` 验证兄弟 `NodeId`、滚动偏移与焦点 100% 保留 |
 | `REQ-KGY-HMR-03` | Phase 1 | 实现热更新错误边界与宿主 Error Overlay | 编译失败或 Guest 抛出 `V8Error::RuntimeError` 时旧 UI 完好回滚并展示 Overlay，宿主零崩溃 | `Implemented` | `v8_bridge_test.mbt` 注入语法错误与运行时异常均原子回滚、渲染 Error Overlay 并在修复后自动清除 |
-| `REQ-KGY-HMR-04` | Phase 1 | 实现 `persist_modules=false` + 基于重载次数/堆占用的静默 Context 轮转 | 连续 200 次 HMR 压测后 `used_heap_size` 稳定在阈值内且原生 ASan/LSan 0 泄漏 | `Implemented` | `v8_bridge_test.mbt` 200 次连续 HMR 跨越 4 轮静默 Context 轮转通过且堆稳定 < 64 MiB（Linux/macOS ASan CI 待接入） |
+| `REQ-KGY-HMR-04` | Phase 1 | 实现 `persist_modules=false` + 基于重载次数/堆占用的静默 Context 轮转 | 连续 200 次 HMR 压测后 `used_heap_size` 稳定在阈值内且原生 ASan/LSan 0 泄漏 | `Implemented` | `v8_bridge_test.mbt` 200 次连续 HMR 跨越 4 轮静默 Context 轮转通过，Linux Fedora 44 真机 `MOONBIT_ALLOCATOR=system` + `ASAN_OPTIONS=detect_leaks=1` 实测根模块 38/38 + `dev_host_v8` 6/6 全绿且 **0 UAF、0 bytes leaked** |
 
 ### 3.5 纯 MoonBit 语法与 Dev HMR 注入器（`REQ-KGY-SYNTAX-*`）
 
 | 需求编号 | 所属 Phase | 需求描述 | 核心验收标准 | 状态 | 证据 / 备注 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `REQ-KGY-SYNTAX-01` | Phase 1 | 提供纯 MoonBit 声明式原语（`column`/`row`/`text`/`text_dyn`/`show`/`for_each`/`button`）与 MVP 显式 `component(...)` | Counter / Todo 示例 100% 合法 `.mbt` 可直接 `moon check` | `Implemented` | `packages/ui_dsl`、`packages/ui_widgets`（含 `text_input`）与 `packages/demo_apps` 全目标 0 告警通过 |
-| `REQ-KGY-SYNTAX-02` | Phase 2 | 实现纯 MoonBit Dev-only 轻量 HMR 源码注入器（识别 `/// @component` 与 `use_signal`） | 注入前后行数 100% 相等，自动生成 `BodyHash` 与 `"var#idx"` 槽位键；Release 构建不经过注入器 | `Accepted` | 注入器单测 |
+| `REQ-KGY-SYNTAX-02` | Phase 2 | 实现纯 MoonBit Dev-only 轻量 HMR 源码注入器（识别 `/// @component` 与 `use_signal`，生成 `BodyHash` + `SignatureHash` 与带参间接槽），并打通一条命令保存 `.mbt` 自动注入 + 增量编 JS + V8 细粒度局部热替换 | 注入前后原文件行数 100% 相等；改函数体时带参组件保留原有 Props、状态与兄弟 `NodeId`，改签名时自动冒泡；Release 构建不经过注入器 | `Implemented` | `packages/hmr_injector` + `packages/dev_host_v8`（`ShadowHmrProject` + `apply_compiled_mbt_hmr`）+ `cmd/hmr_demo` + 一键脚本 `scripts/kaguya_dev.mbtx` 已在 Windows（D3D11 + V8 15.9）与 Linux（GLX OpenGL 3.3 + V8 15.9 + ASan/LSan 0 泄漏）双平台端到端实测通过；`v8_bridge_test.mbt` 7/7 全绿 |
 
 ### 3.6 保留式引擎、排版与动画（`REQ-KGY-ENGINE-*`）
 
@@ -67,8 +67,9 @@
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `REQ-KGY-ENGINE-01` | Phase 1 | 实现 SoA 扁平 `NodeArena`（代际 `NodeId` + `free_list`）与 `Dirty Bitmask` 剪枝遍历 | 修改叶子文本节点时，干净兄弟子树遍历访问次数为 `0` | `Implemented` | `packages/engine_core/engine_test.mbt` 6/6 通过，含脏子树剪枝、槽位代际复用与快照回滚 |
 | `REQ-KGY-ENGINE-02` | Phase 1 | 实现 Phase 1 基础 Flexbox 布局 + 简单 2D 渲染（矩形、圆角、基础文本） | Counter / 表单 Demo 在桌面窗口与 Headless PNG 渲染一致 | `Implemented` | `engine_core/layout.mbt` Flexbox + `raster.mbt` DisplayList/SDF 圆角/边框/位图字体光栅与 PNG 导出已闭环（原生交互窗口壳子后续增量接入） |
-| `REQ-KGY-ENGINE-03` | Phase 2 | 完整 Flexbox/Grid 布局 + 三平台原生文本排版（Core Text / DirectWrite / Pango+HarfBuzz）与 IME | Shaping 与 Line-Break 缓存分离，支持 CJK/Emoji/双向文本与原生输入法 | `Accepted` | 跨平台验证 |
-| `REQ-KGY-ENGINE-04` | Phase 2 | 实现渲染线程 120Hz 物理弹簧/补间动画轨道（速度保留可打断 + 静止休眠） | 虚拟时钟推进 60 帧动画期间 JS 回调次数严格为 `0`，稳态帧 0 堆分配 | `Accepted` | 红线 #5 |
+| `REQ-KGY-ENGINE-03` | Phase 2 | 完整 Flexbox/Grid 布局 + 两级文本排版缓存（Shaping / Line-Break 分离）、CJK/Emoji/BiDi 与原生 IME | Shaping 与 Line-Break 缓存分离，支持 CJK/Emoji/双向文本与原生输入法候选框定位 | `Implemented` | `engine_core/layout.mbt`（Flex wrap/shrink/margin/min-max/align_self + 2D CSS Grid `Px`/`Auto`/`Fr` 与 span）、`engine_core/text.mbt`（Tier-1 Shaping + Tier-2 LineBreak + CJK/Emoji/BiDi + IME）与 `platform_window` Win32 IMM32 单测全通过 |
+| `REQ-KGY-ENGINE-03b` | Phase 2 / 2.5 | 原生字形光栅化（Windows GDI ClearType · Linux FreeType2+Fontconfig · macOS Core Text）、**GPU 2D 加速管线与 R8 GPU Glyph Atlas（含自动硬件 API 探测、CPU 软光栅无缝回退与框架直出 GPU 回读 PNG）** | 桌面平台均支持高清抗锯齿矢量中英文字体、单次实例化 GPU 绘制、自动检测 GPU API 并在不可用/设备丢失时自动回退至 CPU 软光栅，且 GPU 与 CPU 像素级一致 | `In Progress` | **Windows 与 Linux 双平台 GPU 2D + GPU Glyph Atlas + 自动 CPU 回退 + GPU 回读 PNG 已全部实机落地**：`engine_core/gpu_batch.mbt`（纯 MoonBit 跨目标 `GpuSceneCompiler` + R8 Glyph Atlas + 80B 实例化 `GpuQuad`）；`platform_window/gpu_backend.c` 零额外 `-devel`/SDK 链接依赖探测链——**Windows**（D3D11 → OpenGL 3.3 Core → GDI CPU）与 **Linux**（GLX OpenGL 3.3 Core → EGL GLES 3.0 → X11 CPU）；`NativeWindow::capture_framebuffer()` / `capture_png_bytes()`（D3D11 Staging / OpenGL `glReadPixels` / CPU 回读）在 RTX 4070 SUPER 与 Fedora 44 真机实测 **GPU vs CPU 像素差异 `0 / 655,200`（`max_channel_delta <= 1`）**；macOS（Cocoa/Core Text/Metal）待有真机后按需补齐 |
+| `REQ-KGY-ENGINE-04` | Phase 2 | 实现渲染线程 120Hz 物理弹簧/补间动画轨道（速度保留可打断 + 静止休眠） | 虚拟时钟推进 60 帧动画期间 JS 回调次数严格为 `0`，稳态帧 0 堆分配 | `Implemented` | `packages/engine_core/animation.mbt`（SoA `AnimationTrackArena` + RK4 弹簧 + Tween）与 `engine_test.mbt` 8/8 通过（0 回调、速度保留打断、自动休眠与槽位 0 扩容） |
 | `REQ-KGY-ENGINE-05` | Phase 3 | 补齐虚拟列表（`virtual_list`）、富文本/多行输入框、无障碍（A11y）树与 Dev Inspector | 100,000 行虚拟列表滚动保持 120fps 且仅挂载可视区节点 | `Accepted` | 性能基准 |
 
 ### 3.7 Headless 确定性测试底座（`REQ-KGY-TEST-*`）

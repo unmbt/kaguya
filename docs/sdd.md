@@ -44,7 +44,7 @@ REQ-KGY-* ──▶ spec/ (协议 + API 契约) ──▶ 分层包实现 (双�
 
 | 红线编号 | 红线名称 | 强制正确做法 | 严禁出现的反模式 |
 | :--- | :--- | :--- | :--- |
-| **红线 #1** | **Release 零 V8 与零预处理器** | Release 构建直接 `moon build --target native`，仅链接 `ui_*` 与 `engine_core`；`bridge_native.mbt` 直接调用引擎内部函数 | **严禁**将 `dev_host_v8` 或 `unmbt/v8` 引入 Release 依赖图；**严禁**让 Release 源码依赖自定义预处理器才能通过 `moon check` |
+| **红线 #1** | **Release 零 V8、零预处理器与按需链接** | Release 构建直接 `moon build --target native`，仅链接 `ui_*` 与 `engine_core`；`dev_host_v8` 隔离于独立子模块 `packages/dev_host_v8/moon.mod`（`moon.work`），`bridge_native.mbt` 直接调用引擎内部函数并保持 Pay-for-what-you-use 最小体积 | **严禁**将 `dev_host_v8` 或 `unmbt/v8` 引入根 `moon.mod` 或 Release 依赖图；**严禁**让 Release 源码依赖自定义预处理器才能通过 `moon check` |
 | **红线 #2** | **协议单源无漂移** | 所有 `Opcode`、`Style` 枚举、`NodeType` 与二进制读写器统一定义于纯 MoonBit 包 `ui_protocol`，供 Native Host 与 JS Guest 共用 | **严禁**在 JS 侧手写一套编码器、在 Native/C 侧另手写一套解码器；**严禁**在热路径使用 JSON 字符串跨 V8 边界同步节点树 |
 | **红线 #3** | **帧末单次跨界 Flush** | Dev 模式下，单帧内所有 `create_node` / `set_style` / `set_text` / `mount_child` 写入共享 `V8Buffer`，帧末仅触发**一次** `__host_flush(byte_len)` | **严禁**每个节点创建或每次属性变更单独调用一次 `register_value_fn` 跨 FFI 边界 |
 | **红线 #4** | **业务源码 100% 合法 `.mbt`** | 开发者编写的组件源码必须是标准 MoonBit 语法，官方 LSP 100% 可解析、类型检查与跳转；Dev HMR 注入仅作用于临时构建副本并严格保持行号 1:1 对齐 | **严禁**为了语法糖发明破坏官方 `moonc` / LSP 的专有方言作为必选前提 |
@@ -60,15 +60,15 @@ REQ-KGY-* ──▶ spec/ (协议 + API 契约) ──▶ 分层包实现 (双�
 3. **最小切片实现**：遵循“双端纯 MoonBit 包同时过 `--target native` 和 `--target js`”原则，按单模块/单特性小步实现。
 4. **门禁验证**：
    ```bash
-   # 格式与静态检查（双目标）
+   # 格式与静态检查（主模块全目标 + 独立 V8 Dev 宿主子模块）
    moon fmt --check
    moon info
-   moon check --deny-warn --target native
-   moon check --deny-warn --target js
-
-   # 全量测试（含 Headless 与协议单测）
+   moon check --deny-warn --target all
    moon test --target native -v
    moon test --target js -v
+
+   # 独立 V8 Dev 宿主工作区校验（仅 Native，不影响根模块零 V8 约束）
+   cd packages/dev_host_v8 && moon check --deny-warn --target native . && moon test --target native -v .
    ```
    涉及 `engine_core` / `dev_host_v8` 跨 FFI 内存逻辑时，补充 Native ASan 压测门禁（详见 [roadmap-and-acceptance.md](spec/roadmap-and-acceptance.md)）。
 5. **审阅 `.mbti` 并回写证据**：检查各包生成的 `pkg.generated.mbti` 确认公开 API 变更符合预期，并在 [requirements.md](spec/requirements.md) 回写需求状态与验证命令输出摘要。

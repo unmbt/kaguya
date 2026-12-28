@@ -67,6 +67,42 @@ pub fn Framebuffer::new(
 }
 
 ///|
+/// Construct a `Framebuffer` directly from an existing tightly-packed RGBA8 pixel array
+/// (`4 * width * height` bytes), used e.g. for GPU swapchain readback and visual diffing.
+pub fn Framebuffer::from_rgba_pixels(
+  width : Int32,
+  height : Int32,
+  pixels : FixedArray[Byte],
+) -> Framebuffer {
+  let w = if width < 1 { 1 } else { width }
+  let h = if height < 1 { 1 } else { height }
+  let expected = w * h * 4
+  if pixels.length() >= expected {
+    { width: w, height: h, pixels, }
+  } else {
+    Framebuffer::new(w, h)
+  }
+}
+
+///|
+/// Return framebuffer width in pixels.
+pub fn Framebuffer::width(self : Framebuffer) -> Int32 {
+  self.width
+}
+
+///|
+/// Return framebuffer height in pixels.
+pub fn Framebuffer::height(self : Framebuffer) -> Int32 {
+  self.height
+}
+
+///|
+/// Borrow the underlying tightly-packed RGBA8 pixel buffer (`4 * width * height` bytes).
+pub fn Framebuffer::raw_pixels(self : Framebuffer) -> FixedArray[Byte] {
+  self.pixels
+}
+
+///|
 /// Read the RGBA color at pixel coordinate `(x, y)`.
 pub fn Framebuffer::pixel_at(
   self : Framebuffer,
@@ -477,52 +513,100 @@ fn Framebuffer::draw_text(
   style : @ui_protocol.TextStyle,
   opacity : Float,
   clip : Rect,
+  dpi_scale : Float,
 ) -> Unit {
   let effective_size = if style.font_size < (6.0 : Float) {
     (6.0 : Float)
   } else {
     style.font_size
   }
-  let char_w = effective_size * (0.6 : Float)
-  let line_h = effective_size * (1.25 : Float)
+  let phys_size = effective_size * dpi_scale
+  let line_h = phys_size * (1.25 : Float)
   let scale = clamp_i32(
-    (effective_size / (7.0 : Float) + (0.2 : Float)).to_int(),
+    (phys_size / (7.0 : Float) + (0.2 : Float)).to_int(),
     1,
-    8,
+    16,
   )
-  let mut cursor_x = x
-  let mut cursor_y = y + (line_h - Float::from_int(scale * 7)) * (0.5 : Float)
-  for ch in content {
-    if ch == '\n' {
-      cursor_x = x
-      cursor_y = cursor_y + line_h
-      continue
-    }
-    let rows = glyph_5x7(ch)
-    let gx0 = cursor_x.to_int()
-    let gy0 = cursor_y.to_int()
-    for row in 0..<7 {
-      let bits = rows[row]
-      if bits == 0 {
-        continue
-      }
-      for col in 0..<5 {
-        if ((bits >> (4 - col)) & 1) != 0 {
-          for sy in 0..<scale {
-            for sx in 0..<scale {
-              let px = gx0 + col * scale + sx
-              let py = gy0 + row * scale + sy
-              let fx = Float::from_int(px)
+  let shaped = shape_text(content, effective_size, weight=style.weight)
+  let laid = break_shaped_lines(shaped, None, style.align)
+  let has_native_raster = native_glyph_rasterizer.val is Some(_)
+  let base_y_pad = (line_h - Float::from_int(scale * 7)) * (0.5 : Float)
+  for line in laid.lines {
+    let mut cursor_x = x + line.x_offset * dpi_scale
+    let line_y = y + line.y_offset * dpi_scale
+    let cursor_y = line_y + base_y_pad
+    for cluster in line.clusters {
+      if has_native_raster {
+        if lookup_or_rasterize_glyph(cluster.text, phys_size, style.weight)
+          is Some(glyph) {
+          let gx0 = (cursor_x + (0.5 : Float)).to_int() + glyph.bearing_x
+          let gy0 = (line_y + (0.5 : Float)).to_int() + glyph.bearing_y
+          let gw = glyph.width
+          let gh = glyph.height
+          let alpha = glyph.alpha
+          if gw > 0 && gh > 0 && alpha.length() >= gw * gh {
+            for row in 0..<gh {
+              let py = gy0 + row
+              if py < 0 || py >= self.height {
+                continue
+              }
               let fy = Float::from_int(py)
-              if clip.contains(fx, fy) {
-                self.blend_pixel(px, py, style.color, opacity)
+              if fy < clip.y || fy > clip.y + clip.height {
+                continue
+              }
+              let row_off = row * gw
+              for col in 0..<gw {
+                let cov_u8 = alpha[row_off + col].to_int()
+                if cov_u8 == 0 {
+                  continue
+                }
+                let px = gx0 + col
+                if px < 0 || px >= self.width {
+                  continue
+                }
+                let fx = Float::from_int(px)
+                if fx >= clip.x && fx <= clip.x + clip.width {
+                  let cov = Float::from_int(cov_u8) / (255.0 : Float)
+                  self.blend_pixel(px, py, style.color, opacity * cov)
+                }
+              }
+            }
+          }
+          cursor_x = cursor_x + cluster.advance * dpi_scale
+          continue
+        }
+      }
+      let mut first_ch : Char = ' '
+      for ch in cluster.text {
+        first_ch = ch
+        break
+      }
+      let rows = glyph_5x7(first_ch)
+      let gx0 = cursor_x.to_int()
+      let gy0 = cursor_y.to_int()
+      for row in 0..<7 {
+        let bits = rows[row]
+        if bits == 0 {
+          continue
+        }
+        for col in 0..<5 {
+          if ((bits >> (4 - col)) & 1) != 0 {
+            for sy in 0..<scale {
+              for sx in 0..<scale {
+                let px = gx0 + col * scale + sx
+                let py = gy0 + row * scale + sy
+                let fx = Float::from_int(px)
+                let fy = Float::from_int(py)
+                if clip.contains(fx, fy) {
+                  self.blend_pixel(px, py, style.color, opacity)
+                }
               }
             }
           }
         }
       }
+      cursor_x = cursor_x + cluster.advance * dpi_scale
     }
-    cursor_x = cursor_x + char_w
   }
 }
 
@@ -614,6 +698,40 @@ pub fn NodeArena::build_display_list(
   let ops : Array[DisplayOp] = []
   if self.root_slot != -1 {
     self.emit_display_slot(self.root_slot, 0.0, 0.0, 1.0, ops)
+  }
+  if self.ime_composition is Some(comp) && comp.preedit.length() > 0 {
+    let caret = comp.candidate_rect
+    let shaped = shape_text(comp.preedit, 14.0)
+    let preedit_w = max_f32((8.0 : Float), shaped.natural_width)
+    let preedit_x = max_f32((0.0 : Float), caret.x - preedit_w)
+    let underline_rect : Rect = {
+      x: preedit_x,
+      y: caret.y + caret.height - (2.0 : Float),
+      width: preedit_w,
+      height: 2.0,
+    }
+    ops.push(
+      DisplayOp::FillRoundedRect(
+        rect=underline_rect,
+        radius=0.0,
+        color=@ui_protocol.Color::hex(0x4F46E5U),
+        opacity=1.0,
+      ),
+    )
+    ops.push(
+      DisplayOp::DrawText(
+        x=preedit_x,
+        y=caret.y,
+        content=comp.preedit,
+        style={
+          font_size: 14.0,
+          weight: @ui_protocol.FontWeight::Regular,
+          color: @ui_protocol.Color::hex(0x4F46E5U),
+          align: @ui_protocol.TextAlign::Left,
+        },
+        opacity=1.0,
+      ),
+    )
   }
   if overlay is Some(err) {
     // Semi-transparent dark scrim covering the viewport.
@@ -737,14 +855,30 @@ pub fn NodeArena::build_display_list(
 }
 
 ///|
-/// Rasterize a `DisplayList` into a software RGBA8 `Framebuffer`.
+fn scale_rect(r : Rect, s : Float) -> Rect {
+  { x: r.x * s, y: r.y * s, width: r.width * s, height: r.height * s, }
+}
+
+///|
+/// Rasterize a `DisplayList` into a software RGBA8 `Framebuffer` at physical DPI resolution.
 pub fn rasterize_display_list(
   width : Int32,
   height : Int32,
   ops : Array[DisplayOp],
   bg~ : @ui_protocol.Color = @ui_protocol.Color::hex(0xF8FAFCU),
+  scale_factor~ : Double = 1.0,
 ) -> Framebuffer {
-  let fb = Framebuffer::new(width, height, bg~)
+  let s_d = if scale_factor < 0.5 {
+    0.5
+  } else if scale_factor > 4.0 {
+    4.0
+  } else {
+    scale_factor
+  }
+  let s = Float::from_double(s_d)
+  let phys_w = (width.to_double() * s_d + 0.5).to_int()
+  let phys_h = (height.to_double() * s_d + 0.5).to_int()
+  let fb = Framebuffer::new(phys_w, phys_h, bg~)
   let root_clip : Rect = {
     x: 0.0,
     y: 0.0,
@@ -756,12 +890,26 @@ pub fn rasterize_display_list(
     let cur_clip = clip_stack[clip_stack.length() - 1]
     match op {
       FillRoundedRect(rect~, radius~, color~, opacity~) =>
-        fb.fill_rounded_rect(rect, radius, color, opacity, cur_clip)
+        fb.fill_rounded_rect(
+          scale_rect(rect, s),
+          radius * s,
+          color,
+          opacity,
+          cur_clip,
+        )
       StrokeRoundedRect(rect~, radius~, width~, color~, opacity~) =>
-        fb.stroke_rounded_rect(rect, radius, width, color, opacity, cur_clip)
+        fb.stroke_rounded_rect(
+          scale_rect(rect, s),
+          radius * s,
+          width * s,
+          color,
+          opacity,
+          cur_clip,
+        )
       DrawText(x~, y~, content~, style~, opacity~) =>
-        fb.draw_text(x, y, content, style, opacity, cur_clip)
-      PushClip(rect~) => clip_stack.push(intersect_rect(cur_clip, rect))
+        fb.draw_text(x * s, y * s, content, style, opacity, cur_clip, s)
+      PushClip(rect~) =>
+        clip_stack.push(intersect_rect(cur_clip, scale_rect(rect, s)))
       PopClip => if clip_stack.length() > 1 { let _ = clip_stack.pop() }
     }
   }
