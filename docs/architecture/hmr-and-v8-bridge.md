@@ -95,6 +95,10 @@ Guest (MoonBit JS in mbt-v8)                         Native Host (dev_host_v8 + 
   3. **不可保留的临时对象（Ephemeral）**：如闭包、外部句柄、未实现序列化的临时缓存，标记为 `Ephemeral`，热重载时安全执行初始工厂函数重建，不报错也不污染其他状态。
 - **类型不兼容安全回退**：
   - 当组件重新执行 `use_signal_keyed("count", "0")`（旧值为 `Int`，新初始值为 `String`）时，Host 检测到 `TypeTag` 不匹配，自动丢弃旧槽位、写入新初始值并发出一条非阻断诊断日志，避免类型错乱崩溃。
+- **废弃槽位 Epoch GC（ADR-007）**：
+  - 每条 `StateEntry` 记录最近被访问的 `last_epoch : UInt`；每次 HMR 事务提交后，扫描并回收 `last_epoch + 2 < current_epoch` 的孤儿状态槽位（如开发者重命名或删除 Signal 后遗留的旧键），避免长会话期间 Native 堆缓慢累积。
+- **信号级初始值表达式变化感知（Phase 3 / `REQ-KGY-HMR-06`）**：
+  - Dev 注入器在改写 `use_signal(expr)` 时提取归一化初始值表达式指纹并纳入槽位匹配（仅对 Dev 影子代码生效，Release 零开销）：仅改动组件 UI、样式或事件回调时指纹不变，已有运行态状态 100% 保留；当开发者显式修改 `use_signal(0)` → `use_signal(2)` 时仅该信号槽位指纹变更并立刻采用新初始值 `2`（同组件其余信号状态不受影响），旧指纹槽位随上述 Epoch GC 自动回收。
 
 ### 机制二：组件边界注册、带参组件间接槽与局部子树热替换（Subtree Swap）
 
@@ -123,9 +127,9 @@ MoonBit 是无运行时反射的强静态类型语言，每个组件的入参签
 4. **原子级局部卸载与重挂载**：
    - 对每个受影响实例，开启一个 **Transaction（事务批次）**并保存 `NodeArena` 回滚快照；
    - 暂停并销毁该实例旧的 `ReactiveScope`（清理所有旧 `Effect` 订阅与旧事件 `HandlerId`）；
-   - 记录该实例根挂载锚点（`ParentNodeId` + `SlotIndex`）与已保存的瞬态 UI 状态（滚动位置 `scroll_x/y`、焦点路径）；
+   - 记录该实例根挂载锚点（`ParentNodeId` + `SlotIndex`）与已保存的瞬态 UI 状态快照 `TransientSnapshot`（聚焦节点路径 `focused_path`、滚动位置 `scroll_x/y` 与惯性速度，以及 `TextInput` 的光标位置 `caret`、选区范围 `selection_start/end` 与 IME 组合态）；
    - 通过新模块更新后的间接槽重新执行实例 thunk（或在 Phase 1 显式模式中调用 `hot_swap_component`），期间所有 `use_signal_retained` / `use_signal_json` 自动从 `HostStateStore` 认领旧值并挂接新订阅者；
-   - 通过 `REPLACE_SUBTREE` 用新子树原子替换旧锚点槽位，释放不再被引用的旧节点 Arena 槽位与孤立动画轨道，并恢复滚动/焦点锚点。
+   - 通过 `REPLACE_SUBTREE` 用新子树原子替换旧锚点槽位，释放不再被引用的旧节点 Arena 槽位与孤立动画轨道，并按路径/Key 回填 `TransientSnapshot`（焦点、滚动偏移、光标与选区）。
 5. **错误边界与零崩溃降级**：
    - 若新模块存在语法/编译错误：`moon build --target js` 失败，保留当前运行中的旧 UI，仅在宿主顶层叠加层渲染**编译错误 Error Overlay**（附带精准 `.mbt` 文件路径与行号）。
    - 若新组件在热替换重跑期间抛出运行时异常或超限：捕获 `V8Error::RuntimeError` / `V8Error::ExecutionTerminated`，**回滚当前事务**（旧 Retained Tree 完好无损），并弹出可一键关闭/跳转源码的 **Runtime Error Overlay**。
@@ -142,12 +146,19 @@ MoonBit 是无运行时反射的强静态类型语言，每个组件的入参签
      - `heap_stats.used_heap_size >= 128 * 1024 * 1024`（128 MB，可配置）；
      - `heap_stats.number_of_detached_contexts >= 8`。
    - **静默轮转流程（开发者完全无感）**：
-     1. 冻结一帧渲染输出（`render_frozen = true`，避免视觉闪烁）并抓取当前 `NodeArena` 的焦点路径与滚动偏移快照；
+     1. 冻结一帧渲染输出（`render_frozen = true`，避免视觉闪烁）并抓取当前 `NodeArena` 的完整 `TransientSnapshot`（焦点路径、滚动偏移、`TextInput` 光标/选区与 IME 组合态）；
      2. 创建全新的干净 `Context` 并重新挂载 `V8Buffer`（`__UI_CMD_BUF__` / `__UI_EVT_BUF__`）与宿主回调，清空并重置 `NodeArena` 与新 `Context` 内的 `NodeId` 分配器（防止新旧 `Context` 句柄冲突）；
      3. 在新 `Context` 中加载当前最新 JS 模块并从根组件执行一次完整挂载；
-     4. 所有组件的 `Signal` 自动从 **Native Host 的 `HostStateStore`** 瞬间恢复，随后按路径恢复焦点与滚动位置；
+     4. 所有组件的 `Signal` 自动从 **Native Host 的 `HostStateStore`** 瞬间恢复，随后按路径恢复焦点、滚动位置与输入框光标/选区；
      5. 销毁旧 `Context` 并调用 `isolate.low_memory_notification()` 释放内存；
      6. 解冻渲染并提交新帧（典型耗时 < 15 ms）。
+
+### 机制四：Epoch 围栏与 `V8Buffer` 所有权安全红线（ADR-007）
+
+针对高频热重载和长时间开发会话中的两类隐蔽边界故障，冻结以下两条运行时安全红线：
+
+1. **Epoch 围栏（防旧异步回调幽灵写入）**：每次 HMR 事务递增 `hmr_epoch : UInt`。旧模块注册的异步回调、微任务或定时器若在热替换后滞后触发并尝试冲刷命令，Host 在校验 `epoch != current_epoch` 时直接丢弃该过期批次与滞后事件；同时旧 `ReactiveScope::dispose()` 必须即时取消该边界下的所有清理句柄。
+2. **`V8Buffer` 归属 `Isolate` 而非 `Context`**：在 `unmbt/v8` 中，`V8Buffer` 底层由 `Isolate` 持有的 `std::shared_ptr<v8::BackingStore>` 支撑。**严禁**对共享命令/事件缓冲调用 `Context::detach_array_buffer`（否则后续 `read_bytes`/`write_bytes` 将触发 `V8Error`）；Context 静默轮转时只需对新 `Context` 重新调用 `attach_global` 即可零拷贝复用同一块底层内存，仅在 `DevHostRuntime::dispose()` 时释放 `V8Buffer`。
 
 ---
 

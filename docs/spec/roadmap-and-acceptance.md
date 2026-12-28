@@ -12,7 +12,7 @@
 | **Phase 1** | `Implemented` *(核心闭环已完成)* | **核心壁垒闭环**（Dev HMR + Release Native） | 2–3 周 | `ui_reactive`、`ui_dsl`（方案 B 显式 `component`）、SoA `NodeArena` + `Dirty Bitmask`、基础 Flexbox + DisplayList 软件光栅 PNG、`dev_host_v8`（状态外置 + 局部子树替换 + Error Overlay + Context 轮转） | **双模式等价测试 + 200 次 HMR 连续热更堆稳定 + Release 266 KiB 零 V8 符号** *(原生窗口壳子与 Linux/macOS ASan CI 随 Phase 2 同步收口)* |
 | **Phase 2** | `Implemented` *(Windows + Linux 全链路已闭环)* | 核心渲染打磨与零样板 DX | 4–6 周 | **方案 A Dev-only 保留行号 HMR 注入器（含带参组件间接槽、`SignatureHash` 冒泡、`dev_host_v8` `HmrPipeline` 与 `cmd/kaguya_dev` 监听热重载 CLI）**、渲染线程 SoA 120Hz 物理弹簧轨道、完整 Flexbox + 2D Grid、两级文本缓存（Shaping/Line-Break 分离 + CJK/Emoji/BiDi + IME）、**Windows（Win32 Per-Monitor HiDPI V2 + ClearType 矢量中英文 + IMM32）与 Linux（X11/XIM/HiDPI + `dlopen` Fontconfig/FreeType2 Noto Sans / Noto Sans CJK SC）原生交互窗口**、Linux ASan/LSan 零泄漏实机与 CI 门禁 | **虚拟时钟 60 帧动画期间 JS 回调 = 0 + 1,000 帧稳态 0 扩容 + 注入器 1:1 行号 & 带参热替换测试 + Windows/Linux 真机 HiDPI 中文 Todo 窗口渲染 + Linux ASan/LSan 根模块 38/38 & V8 HMR 200 次重载 6/6 全 0 泄漏 + 全目标（Native/JS/Wasm-GC）测试全绿** |
 | **Phase 2.5** | `Implemented` *(Windows + Linux GPU 2D、GPU 回读 PNG 与一键 V8 细粒度 HMR 已闭环；macOS 暂缓)* | GPU 2D 加速管线、GPU 回读 PNG 与一键 V8 HMR 体验 | 2–3 周 | **`engine_core/gpu_batch.mbt`（纯 MoonBit 跨目标 `GpuSceneCompiler` + 货架打包 R8 GPU Glyph Atlas + 单次实例化 SDF/字形绘制批次）**、**Windows GPU 2D（Direct3D 11 → OpenGL 3.3 Core → GDI CPU）**、**Linux GPU 2D（GLX OpenGL 3.3 Core → EGL GLES 3.0 → X11 CPU）**、**框架内置 GPU/CPU 表面回读直出 PNG（`NativeWindow::capture_framebuffer` / `capture_png_bytes`）**、**一条命令 `moonx scripts/kaguya_dev.mbtx`（`.mbt` 保存自动影子注入 + 增量 `moon build --target js` + V8 15.9 细粒度 ESM 局部子树热换 + GPU 窗口实时预览）**；*(macOS Cocoa/Core Text/Metal 留待后续按需补齐)* | **Windows（D3D11 / OpenGL 3.3 / CPU）与 Linux（GLX OpenGL 3.3 / EGL GLES 3.0 / CPU）GPU vs CPU 像素级一致性 `0 / 655,200` 差异（`max_channel_delta <= 1`）+ Windows/Linux 真机 V8 15.9 7/7 通过 + 保存 `.mbt` 局部热换 `swapped=1 recycles=0` + Linux ASan/LSan 全 0 泄漏** |
-| **Phase 3** | `Planned` | 组件生态与开发者工具 | 持续迭代 | `virtual_list`、富文本/多行输入框、无障碍（A11y）树、实时 Dev Inspector、按需评估薄层 `.mui` SFC 可选前端 | **100k 行虚拟列表 120fps + 跨平台截图回归基线** |
+| **Phase 3** | `Planned` | 引擎 $O(\Delta)$ 硬化、组件生态与开发者工具 | 持续迭代 | 透明 `NodeKind::Group`、`FLAG_TIGHT` 重排边界、帧末 `retired` 延迟回收、原生 `inter_state`、解析 `erf` 盒阴影、HMR Epoch 围栏 + 孤儿槽位 GC + 信号级 `use_signal` 初始值感知热重置、响应式诊断护栏、`virtual_list`、富文本/多行输入框、无障碍（A11y）树、实时 Dev Inspector | **3,000 行单点变更 `nodes_laid_out <= 4` + 100k 行虚拟列表 120fps + 空闲恢复无跳变 & 最小化 `0x0` 零崩溃 + 跨平台截图回归基线** |
 
 ---
 
@@ -78,14 +78,33 @@
 
 ---
 
-## Phase 3：组件生态、无障碍与开发者工具
+## Phase 3：引擎 $O(\Delta)$ 硬化、组件生态、无障碍与开发者工具
 
 ### 交付切片
-1. 高性能 `virtual_list`（动态/固定行高，仅挂载可视区 + 缓冲区节点）。
-2. 完整 `text_input` / 多行富文本编辑（选区、剪贴板、撤销栈、IME 候选框）。
-3. 平台原生无障碍（Accessibility）树桥接（AccessKit 或平台原生协议）。
-4. 内置 **Kaguya Dev Inspector**（节点拾取、盒模型可视化、Signal 依赖图与脏位热力图）。
-5. 根据社区反馈评估是否作为独立外围包提供编译到方案 A `.mbt` 的薄层 `.mui` SFC 语法糖。
+1. **引擎 $O(\Delta)$ 与渲染精度硬化（ADR-007）**：
+   - 透明控制流节点 `NodeKind::Group`（`show`/`for_each`/`hmr_boundary` 展平布局不产生额外盒模型）；
+   - `FLAG_TIGHT` 紧约束重排边界 + `tight_dirty` 局部队列、帧末 `retired` 延迟回收、`DIRTY_TEXT_SHAPE` / `DIRTY_TEXT_WRAP` / `DIRTY_SCROLL` 细分与洁净子树 Quad 切片复用；
+   - 原生 `inter_state`（Hover/Press/Focus 零 V8 往返）、确定性 7 阶段帧流水线、`catch_up` 时钟对齐（防空闲后首帧 `dt` 跳变）与 `Transition::spring_duration(duration_s, bounce)` / `HeadlessApp::settle()`；
+   - Uber-Quad 解析 `erf` 高斯外阴影、`ImageRGBA`、HiDPI 双边界像素对齐（Two-Edge Pixel Snapping）、预乘 Alpha 统一与窗口最小化 `0x0` 安全保护。
+2. **HMR 与响应式运行期护栏（ADR-007 & HMR DX 增强）**：
+   - HMR Epoch 围栏（丢弃过期 epoch 异步回调/命令）、`HostStateStore` 孤儿槽位 GC（`last_epoch + 2 < current_epoch`）与完整 `TransientSnapshot`（含 `TextInput` 光标/选区/IME 组合态）；
+   - **信号级 `use_signal(expr)` 初始值表达式变化感知**：Dev 注入器为 `use_signal` 初始值表达式生成归一化源码指纹并纳入槽位匹配——修改 UI/样式/事件回调时保留当前状态，修改 `use_signal(0)` → `use_signal(2)` 时仅自动重置该信号为新初始值（同组件其他未改初始值的信号保持不变，废弃旧槽位交由 Epoch GC 回收）；
+   - Dev/Headless 响应式诊断：组件顶层 Untracked Read 告警、已销毁 `Memo` 读取检测与 Batch `MAX_FLUSH_PASSES = 32` 环路熔断。
+3. 高性能 `virtual_list`（动态/固定行高，仅挂载可视区 + 缓冲区节点）。
+4. 完整 `text_input` / 多行富文本编辑（选区、剪贴板、撤销栈、IME 候选框）。
+5. 平台原生无障碍（Accessibility）树桥接（AccessKit 或平台原生协议）。
+6. 内置 **Kaguya Dev Inspector**（节点拾取、盒模型可视化、Signal 依赖图与脏位热力图）。
+7. 根据社区反馈评估是否作为独立外围包提供编译到方案 A `.mbt` 的薄层 `.mui` SFC 语法糖。
+
+### 硬性验收门禁
+- **$O(\Delta)$ 帧预算门禁**：3,000 行列表场景下仅修改单行文本，`HeadlessApp::stats()` 满足硬预算：`bindings_run == 1`、`texts_shaped == 1`、`nodes_laid_out <= 4`；窗口 Resize 仅触发 `texts_wrapped` 而不触发 `texts_shaped`。
+- **空闲恢复与收敛门禁**：虚拟时钟空闲 5,000 ms 后触发点击启动弹簧动画，首帧位移增量无跳变，`HeadlessApp::settle()` 在预期帧数内收敛且期间 `bindings_run == 0` / V8 调用 `== 0`。
+- **运行期护栏与边界异常门禁**：
+  - 模拟窗口最小化 `0x0` 尺寸提交帧零崩溃；
+  - 注入过期 HMR epoch 滞后命令被丢弃、删除 Signal 后孤儿状态槽位被回收；
+  - 将 `use_signal(0)` 改为 `use_signal(2)` 保存后仅该信号立刻重置为 `2`、同组件其他信号与兄弟节点状态不受影响，随后仅修改文案/样式/事件回调时状态继续完整保留；
+  - 模拟组件顶层无追踪读与 `use_effect` 自写死循环，均正确触发诊断告警/熔断而不挂起宿主。
+- **100k 行虚拟列表门禁**：100,000 行虚拟列表滚动保持 120fps 且仅挂载可视区 + 缓冲区节点。
 
 ---
 

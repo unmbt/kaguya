@@ -62,6 +62,10 @@ pub fn batch(f : () -> Unit) -> Unit
 2. **值相等去重**：`Signal::set` / `Signal::update` 要求 `T : Eq` 并在新旧值相等时跳过下游重算与 UI 命令发射；非 `Eq` 类型可使用 `Signal::set_unchecked`。
 3. **作用域绑定**：在 `component` / `show` / `for_each` 作用域内创建的 `Memo`、`Effect` 与 `on_cleanup` 回调，在作用域销毁或 HMR 局部替换时保证被精确释放。
 4. **双端一致**：Release 模式下 `use_signal_retained` / `use_signal_json` 直接退化为普通内存 `Ref[T]`；Dev 模式下通过 `(ComponentInstancePath, key, TypeTag)` 与宿主 `HostStateStore` 同步，类型变更时由 `StateLookup::TypeMismatch` 触发安全重置。
+5. **Dev / Headless 运行期诊断护栏（Phase 3，ADR-007）**：
+   - 在组件构造作用域顶层（`current_scope != None && current_observer == None`）误调 `Signal::get()` 时输出未追踪读取警告（建议改用 `text_dyn(...)` 或 `peek()`）；
+   - `Memo` 在所属 `ReactiveScope` 销毁后置 `disposed = true`，若被外部泄露闭包再次读取则输出告警；
+   - Batch Scheduler 单帧收敛轮次上限 `MAX_FLUSH_PASSES = 32`，超出即中断并报告循环依赖（Dev 模式触发 Error Overlay）。
 
 ---
 
@@ -110,6 +114,12 @@ pub fn Transition::spring(
   stiffness? : Float = 280.0,
   damping? : Float = 24.0,
   mass? : Float = 1.0,
+) -> Transition
+
+///| Phase 3 扩展：SwiftUI / Rune 风格语义化弹簧构造（bounce ∈ [-1.0, 1.0]）
+pub fn Transition::spring_duration(
+  duration_s? : Float = 0.25,
+  bounce? : Float = 0.0,
 ) -> Transition
 ```
 
@@ -199,6 +209,10 @@ pub fn[T, K : Eq + Hash] for_each(
 ) -> Node
 ```
 
+> **`for_each` 与控制流最佳实践（ADR-007）**：
+> - **透明分组演进（Phase 3）**：`show`、`for_each` 与 `hmr_boundary` 将逐步采用透明 `NodeKind::Group`（类 `display: contents`），在不引入多余布局盒的前提下嵌入父级 `row` / `column` / `grid`。
+> - **避免整行重建**：若直接将包含高频变化字段（如 `done` / `selected`）的整个 `Array[T]` 放入单个 `Signal`，修改某一行字段时同一 `key` 的值变化仍可能触发该行重建。建议将高频字段拆分为独立 `Signal` 或使用选择器模式（如 `is_selected(id)` 仅唤醒新旧两行），Phase 3 按需提供更高层 `for_store` 辅助。
+
 ---
 
 ## 3. `ui_widgets` 标准组件契约（Native + JS + Wasm）
@@ -252,6 +266,8 @@ pub fn mount_headless_batched(app : HeadlessApp, root : () -> Node) -> (Node, Re
 
 ///| 虚拟时钟精确推进（驱动 120Hz 动画轨道、微任务与脏帧提交）
 pub fn HeadlessApp::advance(self : HeadlessApp, ms? : Double = 16.666) -> Unit
+///| Phase 3 扩展：推进虚拟时钟直至所有活跃弹簧/补间收敛，返回消耗帧数（上限 max_frames 防死循环）
+pub fn HeadlessApp::settle(self : HeadlessApp, max_frames? : Int32 = 240) -> Int32
 
 ///| 脚本化输入注入
 pub fn HeadlessApp::click(self : HeadlessApp, x : Float, y : Float) -> Bool
@@ -265,7 +281,7 @@ pub fn HeadlessApp::dump_tree(self : HeadlessApp) -> String
 pub fn HeadlessApp::query_rect(self : HeadlessApp, test_id : String) -> Rect?
 pub fn HeadlessApp::render_framebuffer(self : HeadlessApp, bg? : Color) -> Framebuffer
 pub fn HeadlessApp::render_png_bytes(self : HeadlessApp, bg? : Color) -> Bytes
-pub fn HeadlessApp::stats(self : HeadlessApp) -> FrameStats // 校验遍历节点数、脏子树跳剪率
+pub fn HeadlessApp::stats(self : HeadlessApp) -> FrameStats // 校验遍历节点数、脏子树跳剪率（Phase 3 扩充 bindings_run / nodes_laid_out / texts_shaped / texts_wrapped / quads_emitted / draw_calls / active_animations）
 pub fn diff_framebuffer(a : Framebuffer, b : Framebuffer, tolerance? : Int32 = 0) -> PixelDiffResult
 pub fn encode_png(fb : Framebuffer) -> Bytes
 ```

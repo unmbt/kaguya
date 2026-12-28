@@ -126,8 +126,11 @@ pub fn flush_frame() -> Int32
 
 ---
 
-## 6. 协议错误处理与健壮性契约
+## 6. 协议错误处理、事件过滤与演进契约（ADR-007）
 
 1. 解码器遇到非法 `Magic`、不支持的 `Version`、截断的 Payload 或未知 `Opcode` 时，**严禁 Panic 崩溃宿主**，必须丢弃当前损坏批次并返回非零错误码，在 Dev 模式下向宿主弹出协议诊断 Overlay。
 2. 所有变长字符串/字节段必须先检查 `cursor + len <= buf_len` 边界校验再切片读取。
-3. 协议变更必须先在 `ui_protocol/codec_test.mbt` 补充往返与畸形帧测试并同时通过 `--target native` 与 `--target js`。
+3. **超大单条负载防护**：`bridge` 除在水位线（`DEFAULT_AUTO_FLUSH_BYTES`）前自动分段冲刷外，写入任意指令前必须检查 `offset + needed <= buf_cap`；遇到超过单帧缓冲阈值的超大字符串/数据块（如 > 2 MiB 文本）时，走先冲刷缓冲 + 分块或专用宿主调用通道，严禁越界写 `V8Buffer`。
+4. **事件零订阅不回传原则**：`engine_core` 仅向 `__UI_EVT_BUF__` 编码目标节点已通过 `BIND_EVENT` 显式订阅的事件类型；未订阅的 `PointerMove` / Hover 事件完全在 Native 侧更新 `inter_state` 并标 `DIRTY_PAINT`，零 V8 唤醒。
+5. **协议 V2 演进预留（Epoch 围栏）**：当前 V1 帧头保持 8 字节向后兼容；后续演进至 V2 帧头时在 `cmd_count` 后追加 `epoch: UInt32`（12 字节帧头）以支持线协议级过期 HMR epoch 命令丢弃，并同步在 `ui_protocol/codec_test.mbt` 补充双端往返与畸形帧测试。
+6. 协议变更必须先在 `ui_protocol/codec_test.mbt` 补充往返与畸形帧测试并同时通过 `--target native` 与 `--target js`。

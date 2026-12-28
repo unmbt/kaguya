@@ -30,6 +30,14 @@ doubled (Memo) ──► text_dyn Effect ──► Bridge::set_text(node_id, "42
 - **Effect 单轮清理**：在 `use_effect` 回调内部调用 `on_cleanup` 时，清理函数绑定到本次 Effect 执行轮次，在**下一次 Effect 重跑之前**及 **Effect 销毁时**自动逆序执行，防止定时器或临时订阅累积；
 - **无追踪读取与上下文注入**：提供 `untracked(f)` 临时关闭依赖追踪，以及沿 `ReactiveScope` 父子链向上查找的 `create_context` / `provide` / `use_context`（用于动态 Theme、i18n 等跨层配置注入）。
 
+### 运行期护栏与误用诊断（Dev / Headless 模式，ADR-007）
+
+Run-once 细粒度响应式在工程实践中存在三类典型误用，框架在 Dev 与 Headless 模式下内置主动诊断护栏（Release 零开销）：
+
+1. **组件顶层无追踪读告警（Untracked Read Guard）**：若用户在组件构造作用域顶层直接写 `text("Count: \{count.get()}")`（此时 `current_scope != None && current_observer == None`），该文本只会求值一次且后续静默不更新。Dev/Headless 下 `Signal::get()` 检测到该状态立即打印诊断日志并定位组件名，提示改用 `text_dyn(fn() { ... })` 或显式 `count.peek()`。
+2. **已销毁 `Memo` 读取检测（Disposed Memo Guard）**：若子分支内创建的 `Memo` 被泄露到外部闭包，在 `show` / `for_each` 卸载后继续读取会拿到过期缓存。`Memo` 维护 `disposed : Bool` 标志，Dev/Headless 下读取已销毁 `Memo` 立即发出告警。
+3. **副作用循环依赖熔断（`MAX_FLUSH_PASSES = 32`）**：若 `use_effect` 内部无条件写回自身订阅的 `Signal`，Batch Scheduler 在单帧内达到 `MAX_FLUSH_PASSES = 32` 轮仍未收敛时立即中断批处理并输出循环依赖诊断（Dev 模式下触发 Error Overlay），杜绝死循环卡死宿主。
+
 ---
 
 ## 2. 数据导向内存布局：SoA 扁平 Arena（`engine_core`）
@@ -58,6 +66,16 @@ NodeArena (SoA Flat Arrays)
 2. **稳态帧零分配**：节点的增删复用 `free_list` 槽位；侵入式父子/兄弟索引避免每个节点单独维护小数组；稳态交互（如文字修改、颜色过渡、滚动偏移）全程不触发堆分配。
 3. **代际安全**：旧命令或失效事件若携带已回收的 `NodeId`，`generation` 校验不通过直接安全忽略，杜绝 UAF 或误写复用槽位。
 
+### Phase 3 SoA 演进硬化（吸收 `mygo` / `rune` 经验，ADR-007）
+
+在既有 SoA `NodeArena` 之上，Phase 3 按以下五项不变量持续硬化大树性能与内存安全：
+
+1. **透明控制流节点 `NodeKind::Group`（类 `display: contents`）**：`show`、`for_each` 与 `hmr_boundary` 在 Retained Tree 中作为透明分组锚点存在；布局器按逻辑流子节点（`first_flow_child` / `next_flow_child`）将其展平，既保留精确子树替换锚点，又不产生额外盒模型破坏父级 Flex/Grid 排版。
+2. **延迟回收队列（Deferred Retirement）**：帧中途（Event / Reactive 阶段）移除的节点仅标记 `FLAG_REMOVED` 并推入 `retired` 队列，待本帧 `Present` 结束后统一清理冷侧表、回收关联动画轨道、递增 `generations[slot]` 并归还 `free_list`，彻底消除帧内 Paint/HitTest 悬垂读取。
+3. **热冷字段分离（Sparse Cold Side Tables）**：高频访问的拓扑、脏位、标志、交互态与布局矩形保留在主 SoA 数组；文本扩展（`text_ext`）、滚动状态（`scroll_ext`）与输入框光标/IME 扩展（`input_ext`）按节点稀疏存放，普通 `Box` 节点零冷数据分配。
+4. **原生交互态直处（`inter_state`: `hover` / `pressed` / `focused` / `disabled`）**：在 `[2. Event]` 阶段命中测试后直接更新目标节点 `inter_state` 并标记 `DIRTY_PAINT`（以及可选原生颜色/缩放弹簧），**纯视觉态反馈不往返 V8、不回调用户视图函数**。
+5. **洁净子树 Quad 切片复用**：为每个子树记录上一帧发射的 `(quad_start, quad_count, last_paint_x, last_paint_y)`；当子树洁净或仅因父滚动/位移产生整体平移时，直接拷贝复用并做整像素偏移，避免重复构造图元。
+
 ---
 
 ## 3. 位掩码脏标记（Dirty Bitmask）与剪枝遍历
@@ -74,10 +92,38 @@ NodeArena (SoA Flat Arrays)
 | `DIRTY_ANIMATION` | `0x10` | 节点上存在活跃的 Spring/Tween 动画轨道 | 每帧驱动物理步进 → 写入 `DIRTY_PAINT` 或 `DIRTY_TRANSFORM` / `DIRTY_LAYOUT` |
 | `DIRTY_HIT_TEST` | `0x20` | 几何位置、裁剪区或交互句柄变更 | 刷新命中测试空间索引 |
 
-### 向上冒泡、向下剪枝
+### 向上冒泡、向下剪枝与紧约束重排边界（Relayout Boundary）
 
 - **标记阶段（Mark）**：修改属性时设置目标节点的 `dirty_self |= flags`，并沿 `parent` 链向上传播 `dirty_subtree |= flags`，一旦遇到已包含所有 `flags` 的祖先立即停止冒泡（均摊 $O(1)$）。
 - **消费阶段（Flush Frame）**：布局和绘制遍历在进入任意子树前检查 `(dirty_self | dirty_subtree) & PHASE_MASK == 0`，若为真直接跳过整棵子树。
+- **紧约束重排边界（`FLAG_TIGHT`，Phase 3 硬化，ADR-007）**：
+  - 当某节点的**主轴与交叉轴尺寸均由外部确定**（显式 `Px` 或受限 `Fill` / `Scroll` 视口）且不反向依赖子内容尺寸时，标记 `FLAG_TIGHT`；
+  - 后代触发 `DIRTY_LAYOUT` 冒泡至 `FLAG_TIGHT` 边界时，**剥离 `DIRTY_LAYOUT` 的继续向上传播**，仅将该边界节点加入 `tight_dirty` 局部队列，从而在 3,000 行列表中修改单行文本时仅重排 `<= 4` 个节点而非冒泡至根；
+  - **防误判边界条件**：任一轴为 `Auto` 或存在依赖子内容的 `min/max` 约束时严禁置位 `FLAG_TIGHT`；样式变更时无条件清零 `FLAG_TIGHT` 并在下次 Layout 重算。
+- **脏位细分演进（Phase 3）**：在已有 Tier-1 Shaping / Tier-2 Line-Break 双层文本缓存基础上，将 `DIRTY_TEXT` 进一步细分为 `DIRTY_TEXT_SHAPE`（文本/字号/字重变更）与 `DIRTY_TEXT_WRAP`（仅可用宽度变化，跳过 Shaping）并新增 `DIRTY_SCROLL`（仅平移子 Quad 与更新裁剪，跳过 Layout）。
+
+---
+
+## 3.5 确定性 7 阶段帧生命周期与空闲零开销策略（ADR-007）
+
+无论在真实桌面窗口循环还是 Headless 虚拟时钟测试中，每一帧严格按以下 7 个有序阶段推进：
+
+```text
+[1. Input] -> [2. Event] -> [3. Reactive] -> [4. Layout] -> [5. Spring] -> [6. Paint] -> [7. Present]
+```
+
+1. **Input**：原生平台层批量拉取本帧 OS 输入事件（鼠标/键盘/滚轮/IME/Resize）；空闲期休眠等待事件，动画期按刷新率推进；同步更新真实/虚拟时钟 `frame_time_ns`。
+2. **Event**：执行 `catch_up` 时钟对齐（见下文），基于上一帧命中索引完成 HitTest；内置交互态（`hover`/`pressed`/`focused`）直接更新 `inter_state` 并标脏 `DIRTY_PAINT`；仅对订阅了对应 `HandlerId` 的节点派发业务回调（Dev 模式下批量写入 `__UI_EVT_BUF__` 唤醒 V8）。
+3. **Reactive**：在 Batch Scheduler 中按 Push-Pull 规则收敛被唤醒的 `Memo`/`Effect`，将变更写入 `NodeArena`（Dev 模式经 `__UI_CMD_BUF__` 帧末单次 Flush 回放）。
+4. **Layout**：仅遍历存在 `DIRTY_LAYOUT` 的子树与 `tight_dirty` 局部边界队列；依次更新 Tier-1 Shape / Tier-2 Wrap 缓存与 Flexbox/Grid 几何坐标（全链路使用逻辑坐标 DIP），随后刷新 HitTest 索引。
+5. **Spring**：独立于视图与 JS 推进 `AnimationTrackArena` 的 120Hz 物理弹簧/缓动轨道，写入 `style_current` 并标脏对应视觉/变换位；收敛轨道自动休眠回收。
+6. **Paint**：遍历脏子树生成 `DisplayList` / 实例化 `GpuQuad` 批次（洁净子树复用切片），并在发射阶段统一将 DIP 坐标乘以 `scale` 执行物理像素对齐与硬件 Scissor 裁剪。
+7. **Present**：提交单次 GPU 实例化 Pass（或离屏软件光栅），完成后统一回收 `retired` 延迟销毁队列。
+
+### 两项关键运行时不变量
+
+- **空闲零开销跳过（Idle Zero-Work Skip）**：帧循环在进入 Layout/Paint/Present 前检查 `(dirty_self[root] | dirty_subtree[root]) & WORK_MASK == 0 && active_tracks == 0 && !force_redraw`；若成立则直接跳过整帧（0% CPU、0 次 GPU 提交）。
+- **空闲恢复 `dt` 尖峰防护（`catch_up` 时钟对齐）**：若窗口空闲 5 秒后点击按钮启动新弹簧，直接用 `now - last_frame_time` 作为首帧 `dt` 会导致动画瞬间跳变到终点。必须在 `[2. Event]` 与 `[3. Reactive]` 之前将动画时钟对齐至当前 `frame_time_ns`，使新创建的轨道以 `t0 = frame_time_ns` 起步、首帧采样 `dt = 0`（或单帧上限），彻底消除跳变。
 
 ---
 
@@ -118,7 +164,8 @@ AnimationTrackArena (SoA Flat Arrays)
 ### 关键特性与生命周期闭环
 
 - **物理可打断（Interruptible）**：目标值在动画中途变化时，按 `(node_slot, prop_tag)` 命中现有活跃轨道并直接改写 `target`，完整保留当前 `current` 与 `velocity`（Velocity Preservation），绝不跳变或归零重来。
-- **确定性步进**：弹簧积分器接收显式 `dt_ms` 参数，在真实窗口下接入 VSync 时钟，在 Headless 测试中接入**虚拟时钟**，保证动画中间帧 100% 可断言、可截图回归。
+- **语义化弹簧参数（Phase 3 扩展）**：在既有物理参数 `Transition::Spring(stiffness, damping, mass)` 之外，补充 SwiftUI / Rune 风格的 `Transition::spring_duration(duration_s, bounce)` 便捷构造（`bounce ∈ [-1.0, 1.0]`，自动换算等价阻尼参数或解析闭式求值），降低调参心智成本。
+- **确定性步进与 `catch_up` 防跳变**：积分器接收显式 `dt_ms` 参数，在真实窗口下先执行 `catch_up` 时钟对齐再接入 VSync 时钟，在 Headless 测试中接入**虚拟时钟**，保证动画中间帧 100% 可断言、可截图回归。
 - **自动休眠**：当速度与误差均低于静止阈值（`|x - target| < ε && |v| < ε_v`）时吸附至目标值，从 `active_indices` swap-remove 并压回 `free_list`，同时清除节点 `DIRTY_ANIMATION` 位（静止界面 0% CPU/GPU 占用）。
 - **节点销毁与 HMR 替换清理**：`REMOVE_NODE` 回收子树时同步将关联轨道归还 `free_list`；HMR `REPLACE_SUBTREE` 替换子树时自动清理旧节点孤立轨道，并由 `node_gen` 兜底杜绝陈旧轨道误写复用槽位。
 
@@ -136,9 +183,14 @@ AnimationTrackArena (SoA Flat Arrays)
    - **Phase 2**：在 `engine_core` 落地 **Tier-1 Shaping 缓存与 Tier-2 Line-Breaking 缓存严格分离**（窗口缩放时只重算断行，0 次重做 Shaping）、CJK/Emoji/BiDi 排版、IME 候选框锚点，以及可插拔 **`RasterizedGlyph` + 内存 `GlyphCache` + 物理 HiDPI 管线**（**Windows** 已接入 Per-Monitor HiDPI V2 + ClearType 矢量 Segoe UI / Microsoft YaHei UI + IMM32；**Linux** 已接入零 `-devel` 依赖 `dlopen` X11/XIM/HiDPI + Fontconfig/FreeType2 Noto Sans / Noto Sans CJK SC，稳态帧 0 次重光栅）；
    - **Phase 2.5**：已落地纯 MoonBit 跨目标 **`GpuSceneCompiler` + 货架打包 R8 GPU Glyph Atlas**（`packages/engine_core/gpu_batch.mbt`，稳态帧 0 图集上传/0 扩容），并接入 **Windows（Direct3D 11 → OpenGL 3.3 Core → CPU GDI）**与 **Linux（GLX OpenGL 3.3 Core → EGL OpenGL ES 3.0 → CPU X11）**单次实例化 SDF/字形 GPU 2D 管线与自动 CPU 软光栅回退；macOS Core Text/Metal 与 DirectWrite 彩色 Emoji 待后续按需补齐。
 3. **渲染后端（Render Backend）**：
-   - 所有绘制指令统一输出为扁平 **DisplayList（展示列表）**（圆角矩形、描边、裁剪栈、字形批次）；
+   - 所有绘制指令统一输出为扁平 **DisplayList（展示列表）**（圆角矩形、描边、裁剪栈、字形批次；Phase 3 扩展解析外阴影与 RGBA 图片）；
    - **Headless 软件光栅器**（Phase 0/1 交付）：零 GPU/窗口依赖，直接渲染 RGBA 帧缓冲并导出 PNG，并作为桌面窗口 GPU 不可用/设备丢失时的确定性自动回退后端；
    - **原生窗口 GPU 2D 加速后端**（Phase 2.5 Windows + Linux 已落地）：通过 `packages/platform_window/gpu_backend.c` 运行时动态加载图形 API（零额外 SDK/`-devel` 构建依赖），在单次实例化 Draw Call 内完成解析 SDF 圆角/描边、每实例裁剪与 R8 GPU Glyph Atlas 采样；自动跳过无硬件加速的软件 GL/WARP 驱动并支持 `RenderBackendPreference`、`KAGUYA_RENDERER` 与运行时热回退。
+   - **Uber-Quad 精度与平台安全不变量（ADR-007）**：
+     - **解析高斯外阴影（Analytic `erf` Box Shadow）**：Phase 3 在既有单管线 Uber-Quad 着色器中通过 `erf` 解析积分直接绘制圆角盒阴影，单次 Quad 完成柔和阴影，零多 Pass 模糊纹理开销；
+     - **HiDPI 双边界像素对齐（Two-Edge Pixel Snapping）**：`NodeArena` 与布局全链路严格保持逻辑坐标（DIP）；在 Paint 发射图元与 Scissor 时统一乘以 `scale_factor` 并对静止矩形左右/上下边界分别对齐物理像素网格，避免 Retina（2x）或 150% 缩放屏出现半像素发虚或 1px 缝隙；
+     - **预乘 Alpha 混合管线**：统一配置 `ONE / ONE_MINUS_SRC_ALPHA`，片元输出 `vec4(rgb * a, a)`，防止字形与半透明圆角边框交界处发黑；
+     - **最小化 / `0x0` Resize 保护**：平台层在获取或调整 Swapchain 前强制检查 `pixel_w <= 0 || pixel_h <= 0`，直接跳过本帧渲染提交；Windows D3D11 Resize 前必须先释放旧 `ID3D11RenderTargetView` 再执行 `ResizeBuffers`，杜绝最小化崩溃。
 
 ---
 
@@ -147,9 +199,10 @@ AnimationTrackArena (SoA Flat Arrays)
 Kaguya 把 **Headless 模式**作为引擎一等公民，而非事后补丁：
 
 - **零窗口依赖**：无需显示器、无需 Xvfb/Wayland/macOS GUI 会话，可在任何 CI Runner 或终端直接运行；
-- **虚拟时钟（Virtual Clock）**：`app.advance(ms=16.666)` 精确推进单帧动画与微任务调度，彻底消除 `sleep` 带来的不稳定测试（Flaky Tests）；
-- **全观测与脚本化输入**：
+- **虚拟时钟（Virtual Clock）与收敛辅助**：`app.advance(ms=16.666)` 精确推进单帧动画与微任务调度，`app.settle(max_frames=240)` *(Phase 3)* 推进虚拟时钟直至所有活跃弹簧收敛并返回收敛帧数，彻底消除 `sleep` 带来的不稳定测试（Flaky Tests）；
+- **全观测、$O(\Delta)$ 预算统计与脚本化输入**：
   - `app.dump_tree()`：导出包含 `NodeId`、组件路径、布局框 `(x, y, w, h)`、文本、样式与脏位的结构化快照；
+  - `app.stats()`：暴露细粒度帧预算统计（`visited_nodes` / `skipped_subtrees`，Phase 3 扩充 `bindings_run` / `nodes_laid_out` / `texts_shaped` / `texts_wrapped` / `quads_emitted` / `draw_calls` / `active_animations`），供 CI 直接对 3,000 行单点变更执行硬预算断言；
   - `app.click(x, y)` / `app.click_by_id("inc-btn")` / `app.type_text("hello")` / `app.scroll(dx, dy)`：脚本化模拟真实交互；
   - `app.render_png("snapshots/counter.png")`：离屏渲染像素级 PNG 并支持阈值比对；
   - `app.trigger_hmr(updated_source)`（Dev Headless 模式）：在单测中直接端到端验证热重载状态保留、局部替换与错误回滚！

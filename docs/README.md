@@ -1,6 +1,6 @@
 # `kaguya`（辉夜）架构设计与 SDD 文档总览
 
-> 状态：**`Phase 1 Implemented / Phase 2 Ready`（Phase 0–1 核心双模式协议、保留式引擎、软件光栅与 V8 HMR 闭环已验收；按 Phase 2 → Phase 3 门禁串行推进）**
+> 状态：**`Phase 0–2.5 Implemented / Phase 3 Ready`（双模式协议、Push-Pull 响应式、保留式 SoA 引擎、Flexbox/2D Grid、Tier-1/Tier-2 原生文本与字形缓存、120Hz 动画轨道、Windows/Linux GPU 2D + R8 Glyph Atlas + 自动 CPU 回退 + GPU 回读 PNG、1:1 行号 HMR 注入器与 V8 15.9 细粒度热重载闭环均已实机验收；Phase 3 按引擎硬化与组件生态门禁推进）**
 >
 > **Kaguya（辉夜 / かぐや，`unmbt/kaguya`）** 是面向 **MoonBit** 的下一代高性能声明式跨平台 GUI 框架。它结合 **MoonBit Native / JS 双后端**与 [`unmbt/v8`](https://github.com/unmbt/mbt-v8)（`mbt-v8`），以一套纯 `.mbt` 业务代码同时实现 **Dev 态毫秒级组件热重载（不丢状态）** 与 **Release 态全原生零开销 AOT 静态链接**；并融合了 MyGo 的 Run-once 细粒度响应式、Rune 的 SoA 数据导向引擎与渲染线程弹簧动画、Flutter 的三层树与状态保留模型，以及原生 Headless + 虚拟时钟确定性测试能力。
 
@@ -15,7 +15,7 @@
 7. [二进制命令协议与 Bridge 契约](spec/protocol-and-bridge-contract.md)：`V8Buffer` 共享内存布局、Command Buffer 二进制帧格式、Opcode 清单、事件反向派发帧与 `bridge_native.mbt` / `bridge_js.mbt` 契约。
 8. [公开 MoonBit API 契约](spec/moonbit-api-contract.md)：`ui_reactive`、`ui_dsl`、`ui_widgets`、`HeadlessApp` 与主题 Token 的 `declare` 级公开签名规范。
 9. [分阶段路线图与验收门禁](spec/roadmap-and-acceptance.md)：Phase 0 ~ Phase 3 交付切片、HMR 延迟/零泄漏门禁、Headless 截图回归与稳态帧零分配基准。
-10. [架构决策记录（ADR）](decisions/README.md)：关键架构选型与不可变约束（ADR-001 ~ ADR-006）。
+10. [架构决策记录（ADR）](decisions/README.md)：关键架构选型与不可变约束（ADR-001 ~ ADR-007）。
 
 ## 文档目录结构
 
@@ -40,7 +40,8 @@ docs/
     ├── 003-v8buffer-binary-command-stream.md              # V8Buffer 共享内存二进制批量命令流
     ├── 004-externalized-signal-store-and-subtree-hmr.md   # 宿主外置状态库 + 局部子树热替换 + Context 静默回收
     ├── 005-retained-soa-engine-and-headless-first.md      # SoA 保留式引擎 + 位掩码脏更新 + 渲染线程动画 + Headless 优先
-    └── 006-self-hosted-push-pull-ui-reactive.md           # 自研零依赖 Push-Pull 响应式内核（不直接依赖外部 signals 库）
+    ├── 006-self-hosted-push-pull-ui-reactive.md           # 自研零依赖 Push-Pull 响应式内核（不直接依赖外部 signals 库）
+    └── 007-engine-hardening-and-safety-invariants.md      # 引擎性能硬化、渲染精度与 HMR/响应式运行期安全不变量
 ```
 
 ## 运行模式与目标矩阵
@@ -54,11 +55,11 @@ docs/
 
 ## 平台支持矩阵
 
-| 平台 | 架构 | 文本与字形原生后端（Phase 2） | 窗口 / GPU 后端 | 状态 |
+| 平台 | 架构 | 文本与字形原生后端 | 窗口 / GPU 后端 | 状态 |
 | :--- | :--- | :--- | :--- | :--- |
-| macOS | `arm64`（Apple Silicon） | Core Text | SDL3 / GLFW + wgpu / Skia（可插拔） | Phase 1 优先 |
-| Linux | `x86_64`（glibc） | Pango + HarfBuzz | SDL3 / GLFW + wgpu / Skia（可插拔） | Phase 1 优先 |
-| Windows | `x86_64`（MSVC） | DirectWrite | SDL3 / GLFW + wgpu / Skia（可插拔） | Phase 1 同步适配 |
+| Windows | `x86_64`（MSVC） | Win32 ClearType 矢量光栅（Segoe UI / Microsoft YaHei UI）+ IMM32 | Win32 Per-Monitor HiDPI V2 + 零 SDK 动态加载 GPU 2D（D3D11 → OpenGL 3.3 Core → GDI CPU 回退） | **Phase 2.5 已实机落地** |
+| Linux | `x86_64`（glibc） | 零 `-devel` 依赖 `dlopen` Fontconfig + FreeType2（Noto Sans / Noto Sans CJK SC）+ XIM | X11 HiDPI + 零 `-devel` 依赖 GPU 2D（GLX OpenGL 3.3 Core → EGL GLES 3.0 → X11 CPU 回退） | **Phase 2.5 已实机落地** |
+| macOS | `arm64`（Apple Silicon） | Core Text | Cocoa + Metal（延续零外部 SDK 胶水路线，按需补齐） | Deferred（待真机验证） |
 
 ## 状态标记约定
 
