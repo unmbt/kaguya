@@ -1,0 +1,21 @@
+import {
+  "moonbitlang/core/encoding/utf8",
+  "unmbt/kaguya/packages/engine_core",
+  "unmbt/kaguya/packages/ui_protocol",
+  "unmbt/kaguya/packages/ui_reactive",
+  "unmbt/v8",
+}
+
+import {
+  "unmbt/kaguya",
+  "unmbt/kaguya/packages/demo_apps",
+  "unmbt/kaguya-dev-host-v8" @dev_host_v8,
+} for "test"
+
+pkgtype(kind: "library")
+
+supported_targets = "-all+native"
+
+options(
+  "native-stub": [ "file_io.c" ],
+)

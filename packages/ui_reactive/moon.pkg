@@ -1,0 +1,12 @@
+import {
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/json",
+}
+
+options(
+  targets: {
+    "store_native.mbt": [ "native" ],
+    "store_js.mbt": [ "js" ],
+    "store_wasm.mbt": [ "wasm", "wasm-gc" ],
+  },
+)

@@ -1,5 +1,7 @@
-// import {
-//   "unmbt/kaguya" @lib,
-// }
+import {
+  "unmbt/kaguya",
+  "unmbt/kaguya/packages/demo_apps",
+  "unmbt/kaguya/packages/ui_protocol",
+}
 
 pkgtype(kind: "executable")

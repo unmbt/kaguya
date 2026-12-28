@@ -1,0 +1,756 @@
+///|
+/// Stateful Little-Endian binary command batch encoder.
+pub struct CommandWriter {
+  mut flags : Byte
+  mut cmd_count : UInt32
+  buf : Buffer
+}
+
+///|
+/// Create a new command writer pre-initialized with an 8-byte header slot.
+pub fn CommandWriter::new(
+  capacity~ : Int32 = 1024,
+  flags~ : Byte = b'\x00',
+) -> CommandWriter {
+  let buf = Buffer(capacity~)
+  write_placeholder_header(buf)
+  { flags, cmd_count: 0U, buf, }
+}
+
+///|
+fn write_placeholder_header(buf : Buffer) -> Unit {
+  for _ in 0..<8 {
+    buf.write_byte(b'\x00')
+  }
+}
+
+///|
+/// Reset writer buffer for reuse across frames.
+pub fn CommandWriter::reset(
+  self : CommandWriter,
+  flags~ : Byte = b'\x00',
+) -> Unit {
+  self.buf.reset()
+  write_placeholder_header(self.buf)
+  self.flags = flags
+  self.cmd_count = 0U
+}
+
+///|
+/// Set batch-level flags (e.g. transaction commit/rollback).
+pub fn CommandWriter::set_flags(self : CommandWriter, flags : Byte) -> Unit {
+  self.flags = flags
+}
+
+///|
+/// Number of commands currently buffered.
+pub fn CommandWriter::command_count(self : CommandWriter) -> UInt32 {
+  self.cmd_count
+}
+
+///|
+/// Current serialized byte length including the 8-byte header.
+pub fn CommandWriter::byte_len(self : CommandWriter) -> Int32 {
+  self.buf.length()
+}
+
+///|
+fn write_u16_le(buf : Buffer, v : UInt16) -> Unit {
+  let raw = v.to_int()
+  buf.write_byte((raw & 0xFF).to_byte())
+  buf.write_byte(((raw >> 8) & 0xFF).to_byte())
+}
+
+///|
+fn write_u32_le(buf : Buffer, v : UInt32) -> Unit {
+  buf.write_byte((v & 0xFFU).reinterpret_as_int().to_byte())
+  buf.write_byte(((v >> 8) & 0xFFU).reinterpret_as_int().to_byte())
+  buf.write_byte(((v >> 16) & 0xFFU).reinterpret_as_int().to_byte())
+  buf.write_byte(((v >> 24) & 0xFFU).reinterpret_as_int().to_byte())
+}
+
+///|
+fn write_i32_le(buf : Buffer, v : Int32) -> Unit {
+  write_u32_le(buf, v.reinterpret_as_uint())
+}
+
+///|
+fn write_f32_le(buf : Buffer, v : Float) -> Unit {
+  write_u32_le(buf, v.reinterpret_as_uint())
+}
+
+///|
+fn write_utf8_u32(buf : Buffer, s : String) -> Unit {
+  let encoded = @utf8.encode(s)
+  write_u32_le(buf, encoded.length().reinterpret_as_uint())
+  buf.write_bytesview(encoded[:])
+}
+
+///|
+fn write_utf8_u16(buf : Buffer, s : String) -> Unit {
+  let encoded = @utf8.encode(s)
+  let len = if encoded.length() > 65535 { 65535 } else { encoded.length() }
+  write_u16_le(buf, len.to_uint16())
+  buf.write_bytesview(encoded[:len])
+}
+
+///|
+fn write_size(buf : Buffer, size : Size) -> Unit {
+  match size {
+    Auto => {
+      buf.write_byte(b'\x00')
+      write_f32_le(buf, 0.0)
+    }
+    Fill => {
+      buf.write_byte(b'\x01')
+      write_f32_le(buf, 0.0)
+    }
+    Px(v) => {
+      buf.write_byte(b'\x02')
+      write_f32_le(buf, v)
+    }
+  }
+}
+
+///|
+fn CommandWriter::write_cmd_prefix(
+  self : CommandWriter,
+  opcode : Opcode,
+  sub_flags : Byte,
+  target_id : NodeId,
+) -> Unit {
+  self.buf.write_byte(opcode.to_byte())
+  self.buf.write_byte(sub_flags)
+  write_u32_le(self.buf, target_id.value)
+  self.cmd_count = self.cmd_count + 1U
+}
+
+///|
+/// Append a single `Command` to the batch buffer.
+pub fn CommandWriter::write_command(
+  self : CommandWriter,
+  cmd : Command,
+) -> Unit {
+  match cmd {
+    CreateNode(id~, kind~, flags~, component_slot_id~) => {
+      self.write_cmd_prefix(Opcode::CreateNode, b'\x00', id)
+      self.buf.write_byte(kind.to_byte())
+      self.buf.write_byte(flags)
+      write_u32_le(self.buf, component_slot_id)
+    }
+    RemoveNode(id~) => self.write_cmd_prefix(Opcode::RemoveNode, b'\x00', id)
+    InsertChild(parent~, child~, index~) => {
+      self.write_cmd_prefix(Opcode::InsertChild, b'\x00', parent)
+      write_u32_le(self.buf, child.value)
+      write_i32_le(self.buf, index)
+    }
+    ReplaceSubtree(parent~, old_root~, new_root~) => {
+      self.write_cmd_prefix(Opcode::ReplaceSubtree, b'\x00', parent)
+      write_u32_le(self.buf, old_root.value)
+      write_u32_le(self.buf, new_root.value)
+    }
+    SetLayoutStyle(id~, style~) => {
+      self.write_cmd_prefix(Opcode::SetLayoutStyle, b'\x00', id)
+      let mut mask = 0U
+      if style.direction is Some(_) {
+        mask = mask | LAYOUT_MASK_DIRECTION
+      }
+      if style.gap is Some(_) {
+        mask = mask | LAYOUT_MASK_GAP
+      }
+      if style.padding is Some(_) {
+        mask = mask | LAYOUT_MASK_PADDING
+      }
+      if style.align is Some(_) {
+        mask = mask | LAYOUT_MASK_ALIGN
+      }
+      if style.justify is Some(_) {
+        mask = mask | LAYOUT_MASK_JUSTIFY
+      }
+      if style.width is Some(_) {
+        mask = mask | LAYOUT_MASK_WIDTH
+      }
+      if style.height is Some(_) {
+        mask = mask | LAYOUT_MASK_HEIGHT
+      }
+      if style.flex_grow is Some(_) {
+        mask = mask | LAYOUT_MASK_FLEX_GROW
+      }
+      write_u32_le(self.buf, mask)
+      if style.direction is Some(dir) {
+        self.buf.write_byte(dir.to_byte())
+      }
+      if style.gap is Some(gap) {
+        write_f32_le(self.buf, gap)
+      }
+      if style.padding is Some(pad) {
+        write_f32_le(self.buf, pad.top)
+        write_f32_le(self.buf, pad.right)
+        write_f32_le(self.buf, pad.bottom)
+        write_f32_le(self.buf, pad.left)
+      }
+      if style.align is Some(align) {
+        self.buf.write_byte(align.to_byte())
+      }
+      if style.justify is Some(justify) {
+        self.buf.write_byte(justify.to_byte())
+      }
+      if style.width is Some(width) {
+        write_size(self.buf, width)
+      }
+      if style.height is Some(height) {
+        write_size(self.buf, height)
+      }
+      if style.flex_grow is Some(grow) {
+        write_f32_le(self.buf, grow)
+      }
+    }
+    SetVisualStyle(id~, style~) => {
+      self.write_cmd_prefix(Opcode::SetVisualStyle, b'\x00', id)
+      let mut mask = 0U
+      if style.bg_color is Some(_) {
+        mask = mask | VISUAL_MASK_BG_COLOR
+      }
+      if style.radius is Some(_) {
+        mask = mask | VISUAL_MASK_RADIUS
+      }
+      if style.opacity is Some(_) {
+        mask = mask | VISUAL_MASK_OPACITY
+      }
+      if style.border_width is Some(_) {
+        mask = mask | VISUAL_MASK_BORDER_WIDTH
+      }
+      if style.border_color is Some(_) {
+        mask = mask | VISUAL_MASK_BORDER_COLOR
+      }
+      write_u32_le(self.buf, mask)
+      if style.bg_color is Some(c) {
+        write_u32_le(self.buf, c.to_rgba_u32())
+      }
+      if style.radius is Some(r) {
+        write_f32_le(self.buf, r)
+      }
+      if style.opacity is Some(op) {
+        write_f32_le(self.buf, op)
+      }
+      if style.border_width is Some(bw) {
+        write_f32_le(self.buf, bw)
+      }
+      if style.border_color is Some(bc) {
+        write_u32_le(self.buf, bc.to_rgba_u32())
+      }
+    }
+    SetTransform(id~, transform~) => {
+      self.write_cmd_prefix(Opcode::SetTransform, b'\x00', id)
+      write_f32_le(self.buf, transform.tx)
+      write_f32_le(self.buf, transform.ty)
+      write_f32_le(self.buf, transform.sx)
+      write_f32_le(self.buf, transform.sy)
+      write_f32_le(self.buf, transform.rotation)
+    }
+    SetTransition(id~, prop_bits~, transition~) => {
+      self.write_cmd_prefix(Opcode::SetTransition, b'\x00', id)
+      write_u32_le(self.buf, prop_bits)
+      match transition {
+        Instant => {
+          self.buf.write_byte(b'\x00')
+          write_f32_le(self.buf, 0.0)
+          write_f32_le(self.buf, 0.0)
+          write_f32_le(self.buf, 0.0)
+        }
+        Spring(stiffness~, damping~, mass~) => {
+          self.buf.write_byte(b'\x01')
+          write_f32_le(self.buf, stiffness)
+          write_f32_le(self.buf, damping)
+          write_f32_le(self.buf, mass)
+        }
+        Tween(duration_ms~, easing~) => {
+          self.buf.write_byte(b'\x02')
+          write_f32_le(self.buf, duration_ms)
+          write_f32_le(self.buf, Float::from_int(easing.to_byte().to_int()))
+          write_f32_le(self.buf, 0.0)
+        }
+      }
+    }
+    SetText(id~, content~) => {
+      self.write_cmd_prefix(Opcode::SetText, b'\x00', id)
+      write_utf8_u32(self.buf, content)
+    }
+    SetTextStyle(id~, style~) => {
+      self.write_cmd_prefix(Opcode::SetTextStyle, b'\x00', id)
+      write_f32_le(self.buf, style.font_size)
+      write_u16_le(self.buf, style.weight.to_u16())
+      write_u32_le(self.buf, style.color.to_rgba_u32())
+      self.buf.write_byte(style.align.to_byte())
+    }
+    BindEvent(id~, kind~, handler_id~) => {
+      self.write_cmd_prefix(Opcode::BindEvent, b'\x00', id)
+      self.buf.write_byte(kind.to_byte())
+      write_u32_le(self.buf, handler_id.value)
+    }
+    MarkComponentBoundary(id~, component_id~, instance_path~) => {
+      self.write_cmd_prefix(Opcode::MarkComponentBoundary, b'\x00', id)
+      write_utf8_u16(self.buf, component_id)
+      write_utf8_u16(self.buf, instance_path)
+    }
+    SetTestId(id~, test_id~) => {
+      self.write_cmd_prefix(Opcode::SetTestId, b'\x00', id)
+      write_utf8_u16(self.buf, test_id)
+    }
+    BeginTx(tx_id~) => {
+      self.write_cmd_prefix(Opcode::BeginTx, b'\x00', NodeId::invalid())
+      write_u32_le(self.buf, tx_id)
+    }
+    CommitTx(tx_id~) => {
+      self.write_cmd_prefix(Opcode::CommitTx, b'\x00', NodeId::invalid())
+      write_u32_le(self.buf, tx_id)
+    }
+  }
+}
+
+///|
+/// Finalize the batch header and produce an immutable `Bytes` frame.
+pub fn CommandWriter::finish(self : CommandWriter) -> Bytes {
+  let raw = self.buf.to_bytes()
+  let out = FixedArray::make(raw.length(), b'\x00')
+  for i in 8..<raw.length() {
+    out[i] = raw[i]
+  }
+  let magic = PROTOCOL_MAGIC.to_int()
+  out[0] = (magic & 0xFF).to_byte()
+  out[1] = ((magic >> 8) & 0xFF).to_byte()
+  out[2] = PROTOCOL_VERSION
+  out[3] = self.flags
+  out[4] = (self.cmd_count & 0xFFU).reinterpret_as_int().to_byte()
+  out[5] = ((self.cmd_count >> 8) & 0xFFU).reinterpret_as_int().to_byte()
+  out[6] = ((self.cmd_count >> 16) & 0xFFU).reinterpret_as_int().to_byte()
+  out[7] = ((self.cmd_count >> 24) & 0xFFU).reinterpret_as_int().to_byte()
+  Bytes::from_array(out)
+}
+
+///|
+/// Bounds-checked Little-Endian cursor for decoding wire bytes.
+priv struct ByteReader {
+  data : Bytes
+  mut cursor : Int32
+}
+
+///|
+fn ByteReader::new(data : Bytes) -> ByteReader {
+  { data, cursor: 0, }
+}
+
+///|
+fn ByteReader::remaining(self : ByteReader) -> Int32 {
+  self.data.length() - self.cursor
+}
+
+///|
+fn ByteReader::ensure(
+  self : ByteReader,
+  needed : Int32,
+) -> Unit raise ProtocolError {
+  let rem = self.remaining()
+  if needed < 0 || rem < needed {
+    raise ProtocolError::UnexpectedEof(needed~, remaining=rem)
+  }
+}
+
+///|
+fn ByteReader::read_u8(self : ByteReader) -> Byte raise ProtocolError {
+  self.ensure(1)
+  let b = self.data[self.cursor]
+  self.cursor = self.cursor + 1
+  b
+}
+
+///|
+fn ByteReader::read_u16_le(self : ByteReader) -> UInt16 raise ProtocolError {
+  self.ensure(2)
+  let b0 = self.data[self.cursor].to_int()
+  let b1 = self.data[self.cursor + 1].to_int()
+  self.cursor = self.cursor + 2
+  (b0 | (b1 << 8)).to_uint16()
+}
+
+///|
+fn ByteReader::read_u32_le(self : ByteReader) -> UInt32 raise ProtocolError {
+  self.ensure(4)
+  let b0 = self.data[self.cursor].to_uint()
+  let b1 = self.data[self.cursor + 1].to_uint()
+  let b2 = self.data[self.cursor + 2].to_uint()
+  let b3 = self.data[self.cursor + 3].to_uint()
+  self.cursor = self.cursor + 4
+  b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+}
+
+///|
+fn ByteReader::read_i32_le(self : ByteReader) -> Int32 raise ProtocolError {
+  self.read_u32_le().reinterpret_as_int()
+}
+
+///|
+fn ByteReader::read_f32_le(self : ByteReader) -> Float raise ProtocolError {
+  Float::reinterpret_from_uint(self.read_u32_le())
+}
+
+///|
+fn ByteReader::read_utf8_bytes(
+  self : ByteReader,
+  len : Int32,
+) -> String raise ProtocolError {
+  self.ensure(len)
+  let slice = self.data[self.cursor:self.cursor + len]
+  self.cursor = self.cursor + len
+  @utf8.decode(slice) catch {
+    _ => raise ProtocolError::InvalidUtf8
+  }
+}
+
+///|
+fn ByteReader::read_utf8_u32(self : ByteReader) -> String raise ProtocolError {
+  let raw_len = self.read_u32_le()
+  if raw_len > 0x7FFF_FFFFU {
+    raise ProtocolError::UnexpectedEof(
+      needed=0x7FFF_FFFF,
+      remaining=self.remaining(),
+    )
+  }
+  self.read_utf8_bytes(raw_len.reinterpret_as_int())
+}
+
+///|
+fn ByteReader::read_utf8_u16(self : ByteReader) -> String raise ProtocolError {
+  let len = self.read_u16_le().to_int()
+  self.read_utf8_bytes(len)
+}
+
+///|
+fn ByteReader::read_size(self : ByteReader) -> Size raise ProtocolError {
+  let tag = self.read_u8()
+  let val = self.read_f32_le()
+  match tag {
+    b'\x00' => Auto
+    b'\x01' => Fill
+    b'\x02' => Px(val)
+    _ => raise ProtocolError::InvalidEnumTag(kind="Size", tag=tag.to_int())
+  }
+}
+
+///|
+/// Decode a complete binary command batch with full framing & bounds checks.
+pub fn decode_batch(
+  data : Bytes,
+) -> (BatchHeader, Array[Command]) raise ProtocolError {
+  let reader = ByteReader::new(data)
+  let magic = reader.read_u16_le()
+  if magic != PROTOCOL_MAGIC {
+    raise ProtocolError::InvalidMagic(actual=magic)
+  }
+  let version = reader.read_u8()
+  if version != PROTOCOL_VERSION {
+    raise ProtocolError::UnsupportedVersion(version=version.to_int())
+  }
+  let flags = reader.read_u8()
+  let cmd_count = reader.read_u32_le()
+  let header : BatchHeader = { magic, version, flags, cmd_count, }
+  let cmds : Array[Command] = []
+  let mut decoded_count = 0U
+  while reader.remaining() > 0 {
+    let opcode = Opcode::from_byte(reader.read_u8())
+    let _sub_flags = reader.read_u8()
+    let target_id = NodeId::new(reader.read_u32_le())
+    let cmd = match opcode {
+      CreateNode => {
+        let kind = NodeKind::from_byte(reader.read_u8())
+        let node_flags = reader.read_u8()
+        let component_slot_id = reader.read_u32_le()
+        Command::CreateNode(
+          id=target_id,
+          kind~,
+          flags=node_flags,
+          component_slot_id~,
+        )
+      }
+      RemoveNode => Command::RemoveNode(id=target_id)
+      InsertChild => {
+        let child = NodeId::new(reader.read_u32_le())
+        let index = reader.read_i32_le()
+        Command::InsertChild(parent=target_id, child~, index~)
+      }
+      ReplaceSubtree => {
+        let old_root = NodeId::new(reader.read_u32_le())
+        let new_root = NodeId::new(reader.read_u32_le())
+        Command::ReplaceSubtree(parent=target_id, old_root~, new_root~)
+      }
+      SetLayoutStyle => {
+        let mask = reader.read_u32_le()
+        let direction = if (mask & LAYOUT_MASK_DIRECTION) != 0U {
+          Some(Direction::from_byte(reader.read_u8()))
+        } else {
+          None
+        }
+        let gap = if (mask & LAYOUT_MASK_GAP) != 0U {
+          Some(reader.read_f32_le())
+        } else {
+          None
+        }
+        let padding = if (mask & LAYOUT_MASK_PADDING) != 0U {
+          let top = reader.read_f32_le()
+          let right = reader.read_f32_le()
+          let bottom = reader.read_f32_le()
+          let left = reader.read_f32_le()
+          Some({ top, right, bottom, left, })
+        } else {
+          None
+        }
+        let align = if (mask & LAYOUT_MASK_ALIGN) != 0U {
+          Some(Align::from_byte(reader.read_u8()))
+        } else {
+          None
+        }
+        let justify = if (mask & LAYOUT_MASK_JUSTIFY) != 0U {
+          Some(Justify::from_byte(reader.read_u8()))
+        } else {
+          None
+        }
+        let width = if (mask & LAYOUT_MASK_WIDTH) != 0U {
+          Some(reader.read_size())
+        } else {
+          None
+        }
+        let height = if (mask & LAYOUT_MASK_HEIGHT) != 0U {
+          Some(reader.read_size())
+        } else {
+          None
+        }
+        let flex_grow = if (mask & LAYOUT_MASK_FLEX_GROW) != 0U {
+          Some(reader.read_f32_le())
+        } else {
+          None
+        }
+        Command::SetLayoutStyle(id=target_id, style={
+          direction,
+          gap,
+          padding,
+          align,
+          justify,
+          width,
+          height,
+          flex_grow,
+        })
+      }
+      SetVisualStyle => {
+        let mask = reader.read_u32_le()
+        let bg_color = if (mask & VISUAL_MASK_BG_COLOR) != 0U {
+          Some(Color::from_rgba_u32(reader.read_u32_le()))
+        } else {
+          None
+        }
+        let radius = if (mask & VISUAL_MASK_RADIUS) != 0U {
+          Some(reader.read_f32_le())
+        } else {
+          None
+        }
+        let opacity = if (mask & VISUAL_MASK_OPACITY) != 0U {
+          Some(reader.read_f32_le())
+        } else {
+          None
+        }
+        let border_width = if (mask & VISUAL_MASK_BORDER_WIDTH) != 0U {
+          Some(reader.read_f32_le())
+        } else {
+          None
+        }
+        let border_color = if (mask & VISUAL_MASK_BORDER_COLOR) != 0U {
+          Some(Color::from_rgba_u32(reader.read_u32_le()))
+        } else {
+          None
+        }
+        Command::SetVisualStyle(id=target_id, style={
+          bg_color,
+          radius,
+          opacity,
+          border_width,
+          border_color,
+        })
+      }
+      SetTransform => {
+        let tx = reader.read_f32_le()
+        let ty = reader.read_f32_le()
+        let sx = reader.read_f32_le()
+        let sy = reader.read_f32_le()
+        let rotation = reader.read_f32_le()
+        Command::SetTransform(id=target_id, transform={
+          tx,
+          ty,
+          sx,
+          sy,
+          rotation,
+        })
+      }
+      SetTransition => {
+        let prop_bits = reader.read_u32_le()
+        let curve_kind = reader.read_u8()
+        let p1 = reader.read_f32_le()
+        let p2 = reader.read_f32_le()
+        let p3 = reader.read_f32_le()
+        let transition = match curve_kind {
+          b'\x00' => Transition::Instant
+          b'\x01' => Transition::Spring(stiffness=p1, damping=p2, mass=p3)
+          b'\x02' =>
+            Transition::Tween(
+              duration_ms=p1,
+              easing=Easing::from_byte(p2.to_int().to_byte()),
+            )
+          _ =>
+            raise ProtocolError::InvalidEnumTag(
+              kind="Transition",
+              tag=curve_kind.to_int(),
+            )
+        }
+        Command::SetTransition(id=target_id, prop_bits~, transition~)
+      }
+      SetText => {
+        let content = reader.read_utf8_u32()
+        Command::SetText(id=target_id, content~)
+      }
+      SetTextStyle => {
+        let font_size = reader.read_f32_le()
+        let weight = FontWeight::from_u16(reader.read_u16_le())
+        let color = Color::from_rgba_u32(reader.read_u32_le())
+        let align = TextAlign::from_byte(reader.read_u8())
+        Command::SetTextStyle(id=target_id, style={
+          font_size,
+          weight,
+          color,
+          align,
+        })
+      }
+      BindEvent => {
+        let kind = EventKind::from_byte(reader.read_u8())
+        let handler_id = HandlerId::new(reader.read_u32_le())
+        Command::BindEvent(id=target_id, kind~, handler_id~)
+      }
+      MarkComponentBoundary => {
+        let component_id = reader.read_utf8_u16()
+        let instance_path = reader.read_utf8_u16()
+        Command::MarkComponentBoundary(
+          id=target_id,
+          component_id~,
+          instance_path~,
+        )
+      }
+      SetTestId => {
+        let test_id = reader.read_utf8_u16()
+        Command::SetTestId(id=target_id, test_id~)
+      }
+      BeginTx => Command::BeginTx(tx_id=reader.read_u32_le())
+      CommitTx => Command::CommitTx(tx_id=reader.read_u32_le())
+    }
+    cmds.push(cmd)
+    decoded_count = decoded_count + 1U
+  }
+  if decoded_count != cmd_count {
+    raise ProtocolError::CountMismatch(expected=cmd_count, actual=decoded_count)
+  }
+  (header, cmds)
+}
+
+///|
+/// Encode a Host-to-Guest event frame into compact Little-Endian bytes.
+pub fn encode_event(event : EventFrame) -> Bytes {
+  let buf = Buffer(capacity=32)
+  match event {
+    Pointer(kind~, x~, y~, local_x~, local_y~, button~, modifiers~) => {
+      buf.write_byte(kind.to_byte())
+      write_f32_le(buf, x)
+      write_f32_le(buf, y)
+      write_f32_le(buf, local_x)
+      write_f32_le(buf, local_y)
+      buf.write_byte(button)
+      buf.write_byte(modifiers)
+    }
+    Scroll(dx~, dy~, scroll_x~, scroll_y~) => {
+      buf.write_byte(EventKind::Scroll.to_byte())
+      write_f32_le(buf, dx)
+      write_f32_le(buf, dy)
+      write_f32_le(buf, scroll_x)
+      write_f32_le(buf, scroll_y)
+    }
+    Key(kind~, key_code~, modifiers~, repeat~) => {
+      buf.write_byte(kind.to_byte())
+      write_u32_le(buf, key_code)
+      buf.write_byte(modifiers)
+      buf.write_byte(if repeat { b'\x01' } else { b'\x00' })
+    }
+    Text(kind~, content~) => {
+      buf.write_byte(kind.to_byte())
+      write_utf8_u32(buf, content)
+    }
+    Focus(focused~) => {
+      buf.write_byte(EventKind::FocusChange.to_byte())
+      buf.write_byte(if focused { b'\x01' } else { b'\x00' })
+    }
+    WindowResize(width~, height~, scale_factor~) => {
+      buf.write_byte(EventKind::WindowResize.to_byte())
+      write_f32_le(buf, width)
+      write_f32_le(buf, height)
+      write_f32_le(buf, scale_factor)
+    }
+  }
+  buf.to_bytes()
+}
+
+///|
+/// Decode a Host-to-Guest binary event frame.
+pub fn decode_event(data : Bytes) -> EventFrame raise ProtocolError {
+  let reader = ByteReader::new(data)
+  let kind = EventKind::from_byte(reader.read_u8())
+  match kind {
+    PointerDown | PointerUp | PointerMove | Click => {
+      let x = reader.read_f32_le()
+      let y = reader.read_f32_le()
+      let local_x = reader.read_f32_le()
+      let local_y = reader.read_f32_le()
+      let button = reader.read_u8()
+      let modifiers = reader.read_u8()
+      EventFrame::Pointer(
+        kind~,
+        x~,
+        y~,
+        local_x~,
+        local_y~,
+        button~,
+        modifiers~,
+      )
+    }
+    Scroll => {
+      let dx = reader.read_f32_le()
+      let dy = reader.read_f32_le()
+      let scroll_x = reader.read_f32_le()
+      let scroll_y = reader.read_f32_le()
+      EventFrame::Scroll(dx~, dy~, scroll_x~, scroll_y~)
+    }
+    KeyDown | KeyUp => {
+      let key_code = reader.read_u32_le()
+      let modifiers = reader.read_u8()
+      let repeat = reader.read_u8() != b'\x00'
+      EventFrame::Key(kind~, key_code~, modifiers~, repeat~)
+    }
+    TextInput | ImeCommit => {
+      let content = reader.read_utf8_u32()
+      EventFrame::Text(kind~, content~)
+    }
+    FocusChange => {
+      let focused = reader.read_u8() != b'\x00'
+      EventFrame::Focus(focused~)
+    }
+    WindowResize => {
+      let width = reader.read_f32_le()
+      let height = reader.read_f32_le()
+      let scale_factor = reader.read_f32_le()
+      EventFrame::WindowResize(width~, height~, scale_factor~)
+    }
+  }
+}

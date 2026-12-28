@@ -1,0 +1,204 @@
+// Generated file, DON'T EDIT IT
+package "unmbt/kaguya/packages/engine_core"
+
+import {
+  "moonbitlang/core/debug",
+  "unmbt/kaguya/packages/ui_protocol",
+}
+
+// Values
+pub const DIRTY_ALL : UInt32 = 63
+
+pub const DIRTY_ANIMATION : UInt32 = 16
+
+pub const DIRTY_HIT_TEST : UInt32 = 32
+
+pub const DIRTY_LAYOUT : UInt32 = 8
+
+pub const DIRTY_NONE : UInt32 = 0
+
+pub const DIRTY_PAINT : UInt32 = 1
+
+pub const DIRTY_TEXT : UInt32 = 4
+
+pub const DIRTY_TRANSFORM : UInt32 = 2
+
+pub fn diff_framebuffer(Framebuffer, Framebuffer, tolerance? : Int32) -> PixelDiffResult
+
+pub fn encode_png(Framebuffer) -> Bytes
+
+pub fn measure_text_intrinsic(String, Float) -> (Float, Float)
+
+pub fn rasterize_display_list(Int32, Int32, Array[DisplayOp], bg? : @ui_protocol.Color) -> Framebuffer
+
+// Errors
+#derive(Eq, @debug.Debug)
+pub(all) suberror HeadlessError {
+  TestIdNotFound(test_id~ : String)
+}
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum DisplayOp {
+  FillRoundedRect(rect~ : Rect, radius~ : Float, color~ : @ui_protocol.Color, opacity~ : Float)
+  StrokeRoundedRect(rect~ : Rect, radius~ : Float, width~ : Float, color~ : @ui_protocol.Color, opacity~ : Float)
+  DrawText(x~ : Float, y~ : Float, content~ : String, style~ : @ui_protocol.TextStyle, opacity~ : Float)
+  PushClip(rect~ : Rect)
+  PopClip
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ErrorOverlay {
+  title : String
+  message : String
+  location : String
+  details : String
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct FrameStats {
+  mut visited_nodes : Int32
+  mut skipped_subtrees : Int32
+  mut layout_nodes : Int32
+  mut paint_nodes : Int32
+  mut total_applied_commands : Int32
+}
+pub fn FrameStats::empty() -> Self
+
+pub struct Framebuffer {
+  width : Int32
+  height : Int32
+  pixels : FixedArray[Byte]
+}
+pub fn Framebuffer::new(Int32, Int32, bg? : @ui_protocol.Color) -> Self
+pub fn Framebuffer::pixel_at(Self, Int32, Int32) -> @ui_protocol.Color
+
+pub struct HeadlessApp {
+  arena : NodeArena
+  width : Int32
+  height : Int32
+  scale_factor : Double
+  mut virtual_time_ms : Double
+  mut frame_count : Int32
+  mut last_stats : FrameStats
+  mut applied_commands : Int32
+  mut error_overlay : ErrorOverlay?
+  mut event_dispatcher : (@ui_protocol.HandlerId, @ui_protocol.EventFrame) -> Unit
+}
+pub fn HeadlessApp::advance(Self, ms? : Double) -> Unit
+pub fn HeadlessApp::apply_binary_batch(Self, Bytes) -> Int32 raise @ui_protocol.ProtocolError
+pub fn HeadlessApp::apply_command(Self, @ui_protocol.Command) -> Unit
+pub fn HeadlessApp::arena(Self) -> NodeArena
+pub fn HeadlessApp::click(Self, Float, Float) -> Bool
+pub fn HeadlessApp::click_by_id(Self, String) -> Unit raise HeadlessError
+pub fn HeadlessApp::dump_tree(Self) -> String
+pub fn HeadlessApp::error_overlay(Self) -> ErrorOverlay?
+pub fn HeadlessApp::frame_count(Self) -> Int32
+pub fn HeadlessApp::live_node_count(Self) -> Int32
+pub fn HeadlessApp::new(width? : Int32, height? : Int32, scale_factor? : Double) -> Self
+pub fn HeadlessApp::press_key(Self, UInt32, modifiers? : Byte, repeat? : Bool) -> Bool
+pub fn HeadlessApp::query_rect(Self, String) -> Rect?
+pub fn HeadlessApp::render_framebuffer(Self, bg? : @ui_protocol.Color) -> Framebuffer
+pub fn HeadlessApp::render_png_bytes(Self, bg? : @ui_protocol.Color) -> Bytes
+pub fn HeadlessApp::scale_factor(Self) -> Double
+pub fn HeadlessApp::scroll(Self, Float, Float, Float, Float) -> Bool
+pub fn HeadlessApp::set_error_overlay(Self, ErrorOverlay?) -> Unit
+pub fn HeadlessApp::set_event_dispatcher(Self, (@ui_protocol.HandlerId, @ui_protocol.EventFrame) -> Unit) -> Unit
+pub fn HeadlessApp::stats(Self) -> FrameStats
+pub fn HeadlessApp::type_text(Self, String) -> Bool
+pub fn HeadlessApp::viewport_height(Self) -> Int32
+pub fn HeadlessApp::viewport_width(Self) -> Int32
+pub fn HeadlessApp::virtual_time_ms(Self) -> Double
+
+#derive(Eq, @debug.Debug)
+pub(all) struct HitResult {
+  slot : Int32
+  node_id : @ui_protocol.NodeId
+  handler_id : @ui_protocol.HandlerId
+  local_x : Float
+  local_y : Float
+}
+
+pub struct NodeArena {
+  id_to_slot : Map[UInt32, Int32]
+  test_id_to_slot : Map[String, Int32]
+  slot_to_id : Array[UInt32]
+  generations : Array[UInt32]
+  alive : Array[Bool]
+  parent : Array[Int32]
+  first_child : Array[Int32]
+  last_child : Array[Int32]
+  prev_sibling : Array[Int32]
+  next_sibling : Array[Int32]
+  node_kind : Array[@ui_protocol.NodeKind]
+  dirty_self : Array[UInt32]
+  dirty_subtree : Array[UInt32]
+  layout_style : Array[@ui_protocol.LayoutStyle]
+  visual_style : Array[@ui_protocol.VisualStyle]
+  transform : Array[@ui_protocol.Transform2D]
+  text_content : Array[String]
+  text_style : Array[@ui_protocol.TextStyle]
+  component_id : Array[String]
+  instance_path : Array[String]
+  test_id : Array[String]
+  event_handlers : Array[Map[Byte, UInt32]]
+  scroll_x : Array[Float]
+  scroll_y : Array[Float]
+  layout_rect : Array[Rect]
+  free_list : Array[Int32]
+  mut root_slot : Int32
+  mut focused_slot : Int32
+  mut live_count : Int32
+}
+pub fn NodeArena::apply_command(Self, @ui_protocol.Command) -> Unit
+pub fn NodeArena::build_display_list(Self, Float, Float, overlay? : ErrorOverlay?) -> Array[DisplayOp]
+pub fn NodeArena::clear(Self) -> Unit
+pub fn NodeArena::clone_snapshot(Self) -> Self
+pub fn NodeArena::compute_layout(Self, Float, Float) -> Unit
+pub fn NodeArena::create_node(Self, @ui_protocol.NodeId, @ui_protocol.NodeKind) -> Int32
+pub fn NodeArena::dump_tree(Self) -> String
+pub fn NodeArena::flush_dirty_tree(Self, mask? : UInt32) -> FrameStats
+pub fn NodeArena::focused_node_id(Self) -> @ui_protocol.NodeId?
+pub fn NodeArena::hit_test(Self, Float, Float, @ui_protocol.EventKind) -> HitResult?
+pub fn NodeArena::hit_test_scroll_slot(Self, Float, Float) -> Int32?
+pub fn NodeArena::insert_child(Self, @ui_protocol.NodeId, @ui_protocol.NodeId, Int32) -> Unit
+pub fn NodeArena::layout_rect_of(Self, @ui_protocol.NodeId) -> Rect?
+pub fn NodeArena::live_node_count(Self) -> Int32
+pub fn NodeArena::mark_dirty(Self, Int32, UInt32) -> Unit
+pub fn NodeArena::new() -> Self
+pub fn NodeArena::node_dirty_self(Self, @ui_protocol.NodeId) -> UInt32
+pub fn NodeArena::node_dirty_subtree(Self, @ui_protocol.NodeId) -> UInt32
+pub fn NodeArena::node_id_by_test_id(Self, String) -> @ui_protocol.NodeId?
+pub fn NodeArena::node_text(Self, @ui_protocol.NodeId) -> String?
+pub fn NodeArena::remove_node(Self, @ui_protocol.NodeId) -> Unit
+pub fn NodeArena::replace_subtree(Self, @ui_protocol.NodeId, @ui_protocol.NodeId, @ui_protocol.NodeId) -> Unit
+pub fn NodeArena::restore_from(Self, Self) -> Unit
+pub fn NodeArena::scroll_offset(Self, @ui_protocol.NodeId) -> (Float, Float)
+pub fn NodeArena::set_focus(Self, @ui_protocol.NodeId) -> Unit
+pub fn NodeArena::set_scroll_offset(Self, @ui_protocol.NodeId, Float, Float) -> Unit
+pub fn NodeArena::slot_by_test_id(Self, String) -> Int32?
+pub fn NodeArena::slot_capacity(Self) -> Int32
+pub fn NodeArena::slot_generation(Self, Int32) -> UInt32
+pub fn NodeArena::slot_of(Self, @ui_protocol.NodeId) -> Int32?
+
+#derive(Eq, @debug.Debug)
+pub(all) struct PixelDiffResult {
+  different_pixels : Int32
+  total_pixels : Int32
+  max_channel_delta : Int32
+  dimension_mismatch : Bool
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Rect {
+  x : Float
+  y : Float
+  width : Float
+  height : Float
+}
+pub fn Rect::contains(Self, Float, Float) -> Bool
+pub fn Rect::zero() -> Self
+
+// Type aliases
+
+// Traits

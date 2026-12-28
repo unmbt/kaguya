@@ -1,0 +1,11 @@
+import {
+  "moonbitlang/core/encoding/utf8",
+}
+
+options(
+  targets: {
+    "bridge_native.mbt": [ "native" ],
+    "bridge_js.mbt": [ "js" ],
+    "bridge_wasm.mbt": [ "wasm", "wasm-gc" ],
+  },
+)

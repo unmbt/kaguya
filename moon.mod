@@ -17,7 +17,7 @@ readme = "README.mbt.md"
 
 repository = "https://github.com/unmbt/kaguya"
 
-license = "Apache-2.0"
+license = "MIT"
 
 keywords = [ "gui", "ui", "declarative", "hmr", "native", "v8" ]
 

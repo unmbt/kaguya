@@ -16,7 +16,7 @@
   <a href="./docs/README.md"><img src="https://img.shields.io/badge/Status-Spec%20Ready-F59E0B?style=flat-square" alt="Status: Spec Ready" /></a>
   <a href="https://www.moonbitlang.com/"><img src="https://img.shields.io/badge/Language-MoonBit%20Native%20%2B%20JS-7C3AED?style=flat-square" alt="MoonBit Native + JS" /></a>
   <a href="https://github.com/unmbt/mbt-v8"><img src="https://img.shields.io/badge/Dev%20HMR-mbt--v8%20(V8Buffer)-0EA5E9?style=flat-square" alt="Dev HMR: mbt-v8" /></a>
-  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-10B981?style=flat-square" alt="License: Apache-2.0" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-10B981?style=flat-square" alt="License: MIT" /></a>
 </p>
 
 <p>
@@ -171,9 +171,9 @@ Kaguya follows a pragmatic, gated delivery plan (**SDD**) — closing the hardes
 
 | Phase | Milestone | Focus & Hard Acceptance Gate | Status |
 | :---: | :--- | :--- | :---: |
-| **Phase 0** | **Scaffold & Single-Source Protocol** | 5-layer package topology, `ui_protocol` binary codec round-trip tests, `mbt-v8` `V8Buffer` smoke path, minimal `HeadlessApp` tree dump | 🟡 `Spec Ready` |
-| **Phase 1** | **Core Closed Loop (HMR + Native AOT)** | `ui_reactive` + `ui_dsl` (explicit `component`), SoA Arena + Dirty Bitmask, MVP Flexbox + 2D & Headless PNG, `dev_host_v8` state-preserving subtree HMR + Error Overlay + **200-reload ASan 0-leak gate** | ⚪ `Planned` |
-| **Phase 2** | **Engine Polish & Zero-Boilerplate DX** | Full Flexbox/Grid, OS native text (Core Text / DirectWrite / Pango+HarfBuzz) + IME, render-thread 120Hz RK4 springs (**0 JS callbacks during animation**), **Dev-only line-preserving HMR injector** (`/// @component`) | ⚪ `Planned` |
+| **Phase 0** | **Scaffold & Single-Source Protocol** | 5-layer package topology, `ui_protocol` binary codec round-trip tests, `mbt-v8` `V8Buffer` smoke path, minimal `HeadlessApp` tree dump | 🟢 `Done` |
+| **Phase 1** | **Core Closed Loop (HMR + Native AOT)** | `ui_reactive` + `ui_dsl` (`show`/`for_each`/`component`), SoA Arena + Dirty Bitmask, Flexbox + 2D Software Rasterizer & PNG, `dev_host_v8` state-preserving subtree HMR + Error Overlay + **200-reload Context recycling & dual-mode pixel equivalence gate** | 🟢 `Done (Headless + V8 HMR)` |
+| **Phase 2** | **Engine Polish & Zero-Boilerplate DX** | Desktop native GPU window backend, full Flexbox/Grid, OS native text (Core Text / DirectWrite / Pango+HarfBuzz) + IME, render-thread 120Hz RK4 springs (**0 JS callbacks during animation**), **Dev-only line-preserving HMR injector** (`/// @component`) | ⚪ `Next` |
 | **Phase 3** | **Widget Ecosystem & DevTools** | `virtual_list` (100k rows @ 120fps), rich multi-line text input, Accessibility (A11y) tree, live Dev Inspector, optional `.mui` SFC frontend evaluation | ⚪ `Planned` |
 
 ---
@@ -200,7 +200,7 @@ All design specifications, wire contracts, invariants, and Architecture Decision
 
 ## 📄 License
 
-Licensed under the [Apache License, Version 2.0](./LICENSE).
+Licensed under the [MIT License](./LICENSE).
 
 <div align="center">
   <sub>Crafted for the <strong>MoonBit</strong> ecosystem under <strong>unmbt</strong> · Powered in Dev by <a href="https://github.com/unmbt/mbt-v8"><code>unmbt/v8</code></a></sub>

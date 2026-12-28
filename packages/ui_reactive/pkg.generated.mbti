@@ -1,0 +1,117 @@
+// Generated file, DON'T EDIT IT
+package "unmbt/kaguya/packages/ui_reactive"
+
+import {
+  "moonbitlang/core/debug",
+  "moonbitlang/core/json",
+}
+
+// Values
+pub const STATE_OP_GET : Int32 = 1
+
+pub const STATE_OP_REMOVE : Int32 = 3
+
+pub const STATE_OP_SET : Int32 = 2
+
+pub fn active_store_backend() -> String
+
+pub fn batch(() -> Unit) -> Unit
+
+pub fn clear_state_store_hook() -> Unit
+
+pub fn current_instance_path() -> String
+
+pub fn decode_state_get_request(Bytes) -> (String, String, String)?
+
+pub fn decode_state_remove_request(Bytes) -> (String, String)?
+
+pub fn decode_state_set_request(Bytes) -> (String, String, String, Bytes)?
+
+pub fn encode_state_get_request(String, String, String) -> Bytes
+
+pub fn encode_state_remove_request(String, String) -> Bytes
+
+pub fn encode_state_set_request(String, String, String, Bytes) -> Bytes
+
+pub fn external_state_get(String, String, String) -> StateLookup
+
+pub fn external_state_remove(String, String) -> Unit
+
+pub fn external_state_set(String, String, String, Bytes) -> Unit
+
+pub fn on_cleanup(() -> Unit) -> Unit
+
+pub fn set_state_store_hook(StateStoreHook) -> Unit
+
+pub fn use_effect(() -> Unit) -> Effect
+
+pub fn[T] use_ephemeral(() -> T) -> Signal[T]
+
+pub fn[T : Eq] use_memo(() -> T) -> Memo[T]
+
+pub fn[T] use_signal(T) -> Signal[T]
+
+pub fn[T : @json.ToJson + @json.FromJson] use_signal_json(String, String, T) -> Signal[T]
+
+pub fn[T] use_signal_keyed(String, T) -> Signal[T]
+
+pub fn[T : StateCodec] use_signal_retained(String, T) -> Signal[T]
+
+pub fn[T] with_instance_path(String, () -> T) -> T
+
+pub fn[T] with_scope(() -> T) -> (T, ReactiveScope)
+
+// Errors
+
+// Types and methods
+type Effect
+pub fn Effect::dispose(Self) -> Unit
+
+type Memo[T]
+pub fn[T] Memo::dispose(Self[T]) -> Unit
+pub fn[T] Memo::get(Self[T]) -> T
+
+pub struct ReactiveScope {
+  mut disposed : Bool
+  cleanups : Array[() -> Unit]
+  children : Array[ReactiveScope]
+}
+pub fn ReactiveScope::dispose(Self) -> Unit
+pub fn ReactiveScope::new() -> Self
+
+type Signal[T]
+pub fn[T] Signal::get(Self[T]) -> T
+pub fn[T] Signal::is_ephemeral(Self[T]) -> Bool
+pub fn[T] Signal::peek(Self[T]) -> T
+pub fn[T : Eq] Signal::set(Self[T], T) -> Unit
+pub fn[T] Signal::set_unchecked(Self[T], T) -> Unit
+pub fn[T] Signal::slot_key(Self[T]) -> String?
+pub fn[T : Eq] Signal::update(Self[T], (T) -> T) -> Unit
+
+#derive(Eq, @debug.Debug)
+pub(all) enum StateLookup {
+  Hit(Bytes)
+  Miss
+  TypeMismatch
+}
+
+pub(all) struct StateStoreHook {
+  get : (String, String, String) -> StateLookup
+  set : (String, String, String, Bytes) -> Unit
+  remove : (String, String) -> Unit
+}
+
+// Type aliases
+
+// Traits
+pub(open) trait StateCodec {
+  fn state_type_tag(Self) -> String
+  fn encode_state(Self) -> Bytes
+  fn decode_state(Self, Bytes) -> Self?
+}
+pub impl StateCodec for Bool
+pub impl StateCodec for Int32
+pub impl StateCodec for Int64
+pub impl StateCodec for Double
+pub impl StateCodec for String
+pub impl StateCodec for Bytes

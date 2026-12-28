@@ -16,7 +16,7 @@
   <a href="./docs/README.md"><img src="https://img.shields.io/badge/状态-Spec%20Ready-F59E0B?style=flat-square" alt="状态: Spec Ready" /></a>
   <a href="https://www.moonbitlang.com/"><img src="https://img.shields.io/badge/语言-MoonBit%20Native%20%2B%20JS-7C3AED?style=flat-square" alt="MoonBit Native + JS" /></a>
   <a href="https://github.com/unmbt/mbt-v8"><img src="https://img.shields.io/badge/Dev%20热重载-mbt--v8%20(V8Buffer)-0EA5E9?style=flat-square" alt="Dev 热重载: mbt-v8" /></a>
-  <a href="./LICENSE"><img src="https://img.shields.io/badge/协议-Apache--2.0-10B981?style=flat-square" alt="协议: Apache-2.0" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/协议-MIT-10B981?style=flat-square" alt="协议: MIT" /></a>
 </p>
 
 <p>
@@ -177,9 +177,9 @@ Kaguya 遵循强门禁 **SDD** 节奏，先攻克最具差异化的双模式 HMR
 
 | 阶段 | 里程碑 | 核心目标与硬性验收门禁 | 状态 |
 | :---: | :--- | :--- | :---: |
-| **Phase 0** | **骨架与单源协议底座** | 五层包拓扑、`ui_protocol` 往返与畸形帧测试、`mbt-v8` `V8Buffer` 冒烟通路、最小 `HeadlessApp` 树导出 | 🟡 `Spec Ready` |
-| **Phase 1** | **核心闭环（HMR + 原生 AOT）** | `ui_reactive` + `ui_dsl`（显式 `component`）、SoA Arena + Dirty Bitmask、基础 Flexbox + 2D & Headless PNG、`dev_host_v8` 状态保留子树热更 + Error Overlay + **200 次热更 ASan 0 泄漏门禁** | ⚪ `Planned` |
-| **Phase 2** | **渲染打磨与零样板 DX** | 完整 Flexbox/Grid、三平台原生文本（Core Text / DirectWrite / Pango+HarfBuzz）与 IME、渲染线程 120Hz RK4 弹簧（**动画期间 JS 回调 = 0**）、**方案 A Dev-only 保留行号 HMR 注入器** | ⚪ `Planned` |
+| **Phase 0** | **骨架与单源协议底座** | 五层包拓扑、`ui_protocol` 往返与畸形帧测试、`mbt-v8` `V8Buffer` 冒烟通路、最小 `HeadlessApp` 树导出 | 🟢 `Done` |
+| **Phase 1** | **核心闭环（HMR + 原生 AOT）** | `ui_reactive` + `ui_dsl`（`show`/`for_each`/`component`）、SoA Arena + Dirty Bitmask、Flexbox + 2D 软件光栅与 PNG 导出、`dev_host_v8` 状态保留子树热更 + Error Overlay + **200 次热更 Context 轮转与双模式像素一致性门禁** | 🟢 `Done (Headless + V8 HMR)` |
+| **Phase 2** | **渲染打磨与零样板 DX** | 桌面原生 GPU 窗口后端、完整 Flexbox/Grid、三平台原生文本（Core Text / DirectWrite / Pango+HarfBuzz）与 IME、渲染线程 120Hz RK4 弹簧（**动画期间 JS 回调 = 0**）、**方案 A Dev-only 保留行号 HMR 注入器** | ⚪ `Next` |
 | **Phase 3** | **组件生态与开发者工具** | `virtual_list`（10 万行 120fps）、富文本/多行输入、无障碍（A11y）树、实时 Dev Inspector、按需评估可选 `.mui` SFC 薄层前端 | ⚪ `Planned` |
 
 ---
@@ -206,7 +206,7 @@ Kaguya 遵循强门禁 **SDD** 节奏，先攻克最具差异化的双模式 HMR
 
 ## 📄 开源协议
 
-本项目基于 [Apache License 2.0](./LICENSE) 协议开源。
+本项目基于 [MIT License](./LICENSE) 协议开源。
 
 <div align="center">
   <sub>由 <strong>unmbt</strong> 为 <strong>MoonBit</strong> 生态打造 · 开发期热重载引擎由 <a href="https://github.com/unmbt/mbt-v8"><code>unmbt/v8</code></a> 驱动</sub>

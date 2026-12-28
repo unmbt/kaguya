@@ -1,0 +1,1011 @@
+///|
+/// Axis-aligned 2D layout bounding rectangle.
+#derive(Eq, Debug)
+pub(all) struct Rect {
+  x : Float
+  y : Float
+  width : Float
+  height : Float
+}
+
+///|
+/// Zero-initialized rectangle.
+pub fn Rect::zero() -> Rect {
+  { x: 0.0, y: 0.0, width: 0.0, height: 0.0, }
+}
+
+///|
+/// Return true when point `(px, py)` falls inside this rectangle.
+pub fn Rect::contains(self : Rect, px : Float, py : Float) -> Bool {
+  px >= self.x &&
+  px <= self.x + self.width &&
+  py >= self.y &&
+  py <= self.y + self.height
+}
+
+///|
+/// Diagnostic metrics collected during dirty-tree traversal and frame flushes.
+#derive(Eq, Debug)
+pub(all) struct FrameStats {
+  mut visited_nodes : Int32
+  mut skipped_subtrees : Int32
+  mut layout_nodes : Int32
+  mut paint_nodes : Int32
+  mut total_applied_commands : Int32
+}
+
+///|
+/// Create zeroed frame diagnostics.
+pub fn FrameStats::empty() -> FrameStats {
+  {
+    visited_nodes: 0,
+    skipped_subtrees: 0,
+    layout_nodes: 0,
+    paint_nodes: 0,
+    total_applied_commands: 0,
+  }
+}
+
+///|
+/// Structure-of-Arrays (SoA) retained node arena with intrusive hierarchy and dirty bitmasks.
+pub struct NodeArena {
+  // Maps protocol NodeId.value -> dense SoA slot index
+  id_to_slot : Map[UInt32, Int32]
+  test_id_to_slot : Map[String, Int32]
+  slot_to_id : Array[UInt32]
+  generations : Array[UInt32]
+  alive : Array[Bool]
+  parent : Array[Int32]
+  first_child : Array[Int32]
+  last_child : Array[Int32]
+  prev_sibling : Array[Int32]
+  next_sibling : Array[Int32]
+  node_kind : Array[@ui_protocol.NodeKind]
+  dirty_self : Array[UInt32]
+  dirty_subtree : Array[UInt32]
+  layout_style : Array[@ui_protocol.LayoutStyle]
+  visual_style : Array[@ui_protocol.VisualStyle]
+  transform : Array[@ui_protocol.Transform2D]
+  text_content : Array[String]
+  text_style : Array[@ui_protocol.TextStyle]
+  component_id : Array[String]
+  instance_path : Array[String]
+  test_id : Array[String]
+  event_handlers : Array[Map[Byte, UInt32]]
+  scroll_x : Array[Float]
+  scroll_y : Array[Float]
+  layout_rect : Array[Rect]
+  free_list : Array[Int32]
+  mut root_slot : Int32
+  mut focused_slot : Int32
+  mut live_count : Int32
+}
+
+///|
+/// Construct an empty SoA retained node arena.
+pub fn NodeArena::new() -> NodeArena {
+  {
+    id_to_slot: {},
+    test_id_to_slot: {},
+    slot_to_id: [],
+    generations: [],
+    alive: [],
+    parent: [],
+    first_child: [],
+    last_child: [],
+    prev_sibling: [],
+    next_sibling: [],
+    node_kind: [],
+    dirty_self: [],
+    dirty_subtree: [],
+    layout_style: [],
+    visual_style: [],
+    transform: [],
+    text_content: [],
+    text_style: [],
+    component_id: [],
+    instance_path: [],
+    test_id: [],
+    event_handlers: [],
+    scroll_x: [],
+    scroll_y: [],
+    layout_rect: [],
+    free_list: [],
+    root_slot: -1,
+    focused_slot: -1,
+    live_count: 0,
+  }
+}
+
+///|
+/// Deep-clone the arena state for atomic HMR transaction rollback.
+pub fn NodeArena::clone_snapshot(self : NodeArena) -> NodeArena {
+  let id_to_slot : Map[UInt32, Int32] = Map([])
+  self.id_to_slot.each(fn(k, v) { id_to_slot[k] = v })
+  let test_id_to_slot : Map[String, Int32] = Map([])
+  self.test_id_to_slot.each(fn(k, v) { test_id_to_slot[k] = v })
+  let event_handlers : Array[Map[Byte, UInt32]] = []
+  for m in self.event_handlers {
+    let copied : Map[Byte, UInt32] = Map([])
+    m.each(fn(k, v) { copied[k] = v })
+    event_handlers.push(copied)
+  }
+  {
+    id_to_slot,
+    test_id_to_slot,
+    slot_to_id: self.slot_to_id.copy(),
+    generations: self.generations.copy(),
+    alive: self.alive.copy(),
+    parent: self.parent.copy(),
+    first_child: self.first_child.copy(),
+    last_child: self.last_child.copy(),
+    prev_sibling: self.prev_sibling.copy(),
+    next_sibling: self.next_sibling.copy(),
+    node_kind: self.node_kind.copy(),
+    dirty_self: self.dirty_self.copy(),
+    dirty_subtree: self.dirty_subtree.copy(),
+    layout_style: self.layout_style.copy(),
+    visual_style: self.visual_style.copy(),
+    transform: self.transform.copy(),
+    text_content: self.text_content.copy(),
+    text_style: self.text_style.copy(),
+    component_id: self.component_id.copy(),
+    instance_path: self.instance_path.copy(),
+    test_id: self.test_id.copy(),
+    event_handlers,
+    scroll_x: self.scroll_x.copy(),
+    scroll_y: self.scroll_y.copy(),
+    layout_rect: self.layout_rect.copy(),
+    free_list: self.free_list.copy(),
+    root_slot: self.root_slot,
+    focused_slot: self.focused_slot,
+    live_count: self.live_count,
+  }
+}
+
+///|
+/// Overwrite this arena in place from a previously captured `NodeArena` snapshot.
+pub fn NodeArena::restore_from(self : NodeArena, snap : NodeArena) -> Unit {
+  self.id_to_slot.clear()
+  snap.id_to_slot.each(fn(k, v) { self.id_to_slot[k] = v })
+  self.test_id_to_slot.clear()
+  snap.test_id_to_slot.each(fn(k, v) { self.test_id_to_slot[k] = v })
+  self.slot_to_id.clear()
+  for v in snap.slot_to_id {
+    self.slot_to_id.push(v)
+  }
+  self.generations.clear()
+  for v in snap.generations {
+    self.generations.push(v)
+  }
+  self.alive.clear()
+  for v in snap.alive {
+    self.alive.push(v)
+  }
+  self.parent.clear()
+  for v in snap.parent {
+    self.parent.push(v)
+  }
+  self.first_child.clear()
+  for v in snap.first_child {
+    self.first_child.push(v)
+  }
+  self.last_child.clear()
+  for v in snap.last_child {
+    self.last_child.push(v)
+  }
+  self.prev_sibling.clear()
+  for v in snap.prev_sibling {
+    self.prev_sibling.push(v)
+  }
+  self.next_sibling.clear()
+  for v in snap.next_sibling {
+    self.next_sibling.push(v)
+  }
+  self.node_kind.clear()
+  for v in snap.node_kind {
+    self.node_kind.push(v)
+  }
+  self.dirty_self.clear()
+  for v in snap.dirty_self {
+    self.dirty_self.push(v)
+  }
+  self.dirty_subtree.clear()
+  for v in snap.dirty_subtree {
+    self.dirty_subtree.push(v)
+  }
+  self.layout_style.clear()
+  for v in snap.layout_style {
+    self.layout_style.push(v)
+  }
+  self.visual_style.clear()
+  for v in snap.visual_style {
+    self.visual_style.push(v)
+  }
+  self.transform.clear()
+  for v in snap.transform {
+    self.transform.push(v)
+  }
+  self.text_content.clear()
+  for v in snap.text_content {
+    self.text_content.push(v)
+  }
+  self.text_style.clear()
+  for v in snap.text_style {
+    self.text_style.push(v)
+  }
+  self.component_id.clear()
+  for v in snap.component_id {
+    self.component_id.push(v)
+  }
+  self.instance_path.clear()
+  for v in snap.instance_path {
+    self.instance_path.push(v)
+  }
+  self.test_id.clear()
+  for v in snap.test_id {
+    self.test_id.push(v)
+  }
+  self.event_handlers.clear()
+  for m in snap.event_handlers {
+    let copied : Map[Byte, UInt32] = Map([])
+    m.each(fn(k, v) { copied[k] = v })
+    self.event_handlers.push(copied)
+  }
+  self.scroll_x.clear()
+  for v in snap.scroll_x {
+    self.scroll_x.push(v)
+  }
+  self.scroll_y.clear()
+  for v in snap.scroll_y {
+    self.scroll_y.push(v)
+  }
+  self.layout_rect.clear()
+  for v in snap.layout_rect {
+    self.layout_rect.push(v)
+  }
+  self.free_list.clear()
+  for v in snap.free_list {
+    self.free_list.push(v)
+  }
+  self.root_slot = snap.root_slot
+  self.focused_slot = snap.focused_slot
+  self.live_count = snap.live_count
+}
+
+///|
+/// Clear all nodes and reset the arena to an empty state.
+pub fn NodeArena::clear(self : NodeArena) -> Unit {
+  self.restore_from(NodeArena::new())
+}
+
+///|
+/// Total number of currently alive nodes in the arena.
+pub fn NodeArena::live_node_count(self : NodeArena) -> Int32 {
+  self.live_count
+}
+
+///|
+/// Total allocated slot capacity (including reusable free slots).
+pub fn NodeArena::slot_capacity(self : NodeArena) -> Int32 {
+  self.alive.length()
+}
+
+///|
+/// Look up dense slot index for a protocol `NodeId`.
+pub fn NodeArena::slot_of(self : NodeArena, id : @ui_protocol.NodeId) -> Int32? {
+  match self.id_to_slot.get(id.value) {
+    Some(slot) => if self.alive[slot] { Some(slot) } else { None }
+    None => None
+  }
+}
+
+///|
+/// Look up dense slot index by assigned `test_id`.
+pub fn NodeArena::slot_by_test_id(self : NodeArena, test_id : String) -> Int32? {
+  match self.test_id_to_slot.get(test_id) {
+    Some(slot) => if self.alive[slot] { Some(slot) } else { None }
+    None => None
+  }
+}
+
+///|
+/// Look up protocol `NodeId` by assigned `test_id`.
+pub fn NodeArena::node_id_by_test_id(
+  self : NodeArena,
+  test_id : String,
+) -> @ui_protocol.NodeId? {
+  self
+  .slot_by_test_id(test_id)
+  .map(fn(s) { @ui_protocol.NodeId::new(self.slot_to_id[s]) })
+}
+
+///|
+/// Return the computed layout rectangle for a node.
+pub fn NodeArena::layout_rect_of(
+  self : NodeArena,
+  id : @ui_protocol.NodeId,
+) -> Rect? {
+  self.slot_of(id).map(fn(s) { self.layout_rect[s] })
+}
+
+///|
+/// Return the currently focused node identifier, if any.
+pub fn NodeArena::focused_node_id(self : NodeArena) -> @ui_protocol.NodeId? {
+  if self.focused_slot >= 0 && self.alive[self.focused_slot] {
+    Some(@ui_protocol.NodeId::new(self.slot_to_id[self.focused_slot]))
+  } else {
+    None
+  }
+}
+
+///|
+/// Set keyboard focus to the specified node identifier.
+pub fn NodeArena::set_focus(self : NodeArena, id : @ui_protocol.NodeId) -> Unit {
+  match self.slot_of(id) {
+    Some(slot) => self.focused_slot = slot
+    None => self.focused_slot = -1
+  }
+}
+
+///|
+/// Read the retained scroll offset `(scroll_x, scroll_y)` for a node.
+pub fn NodeArena::scroll_offset(
+  self : NodeArena,
+  id : @ui_protocol.NodeId,
+) -> (Float, Float) {
+  match self.slot_of(id) {
+    Some(slot) => (self.scroll_x[slot], self.scroll_y[slot])
+    None => (0.0, 0.0)
+  }
+}
+
+///|
+/// Update the scroll offset for a node and mark transform/hit-test dirty.
+pub fn NodeArena::set_scroll_offset(
+  self : NodeArena,
+  id : @ui_protocol.NodeId,
+  x : Float,
+  y : Float,
+) -> Unit {
+  if self.slot_of(id) is Some(slot) {
+    self.scroll_x[slot] = x
+    self.scroll_y[slot] = y
+    self.mark_dirty(slot, DIRTY_TRANSFORM | DIRTY_HIT_TEST | DIRTY_PAINT)
+  }
+}
+
+///|
+/// Current generation counter for a dense arena slot.
+pub fn NodeArena::slot_generation(self : NodeArena, slot : Int32) -> UInt32 {
+  self.generations[slot]
+}
+
+///|
+/// Current dirty flags of a node slot (`dirty_self`).
+pub fn NodeArena::node_dirty_self(
+  self : NodeArena,
+  id : @ui_protocol.NodeId,
+) -> UInt32 {
+  match self.slot_of(id) {
+    Some(slot) => self.dirty_self[slot]
+    None => DIRTY_NONE
+  }
+}
+
+///|
+/// Current subtree aggregate dirty flags of a node slot (`dirty_subtree`).
+pub fn NodeArena::node_dirty_subtree(
+  self : NodeArena,
+  id : @ui_protocol.NodeId,
+) -> UInt32 {
+  match self.slot_of(id) {
+    Some(slot) => self.dirty_subtree[slot]
+    None => DIRTY_NONE
+  }
+}
+
+///|
+/// Read the retained text payload for a node.
+pub fn NodeArena::node_text(
+  self : NodeArena,
+  id : @ui_protocol.NodeId,
+) -> String? {
+  match self.slot_of(id) {
+    Some(slot) => Some(self.text_content[slot])
+    None => None
+  }
+}
+
+///|
+/// Allocate or reuse an arena slot for `id` and `kind`.
+pub fn NodeArena::create_node(
+  self : NodeArena,
+  id : @ui_protocol.NodeId,
+  kind : @ui_protocol.NodeKind,
+) -> Int32 {
+  if self.slot_of(id) is Some(existing) {
+    self.node_kind[existing] = kind
+    self.mark_dirty(existing, DIRTY_LAYOUT | DIRTY_PAINT)
+    return existing
+  }
+  let slot = match self.free_list.pop() {
+    Some(reused) => {
+      self.slot_to_id[reused] = id.value
+      self.generations[reused] = self.generations[reused] + 1U
+      self.alive[reused] = true
+      self.parent[reused] = -1
+      self.first_child[reused] = -1
+      self.last_child[reused] = -1
+      self.prev_sibling[reused] = -1
+      self.next_sibling[reused] = -1
+      self.node_kind[reused] = kind
+      self.dirty_self[reused] = DIRTY_LAYOUT | DIRTY_PAINT
+      self.dirty_subtree[reused] = DIRTY_NONE
+      self.layout_style[reused] = @ui_protocol.LayoutStyle::empty()
+      self.visual_style[reused] = @ui_protocol.VisualStyle::empty()
+      self.transform[reused] = @ui_protocol.Transform2D::identity()
+      self.text_content[reused] = ""
+      self.text_style[reused] = @ui_protocol.TextStyle::default()
+      self.component_id[reused] = ""
+      self.instance_path[reused] = ""
+      self.test_id[reused] = ""
+      self.event_handlers[reused].clear()
+      self.scroll_x[reused] = 0.0
+      self.scroll_y[reused] = 0.0
+      self.layout_rect[reused] = Rect::zero()
+      reused
+    }
+    None => {
+      let next_slot = self.alive.length()
+      self.slot_to_id.push(id.value)
+      self.generations.push(1U)
+      self.alive.push(true)
+      self.parent.push(-1)
+      self.first_child.push(-1)
+      self.last_child.push(-1)
+      self.prev_sibling.push(-1)
+      self.next_sibling.push(-1)
+      self.node_kind.push(kind)
+      self.dirty_self.push(DIRTY_LAYOUT | DIRTY_PAINT)
+      self.dirty_subtree.push(DIRTY_NONE)
+      self.layout_style.push(@ui_protocol.LayoutStyle::empty())
+      self.visual_style.push(@ui_protocol.VisualStyle::empty())
+      self.transform.push(@ui_protocol.Transform2D::identity())
+      self.text_content.push("")
+      self.text_style.push(@ui_protocol.TextStyle::default())
+      self.component_id.push("")
+      self.instance_path.push("")
+      self.test_id.push("")
+      self.event_handlers.push({})
+      self.scroll_x.push(0.0)
+      self.scroll_y.push(0.0)
+      self.layout_rect.push(Rect::zero())
+      next_slot
+    }
+  }
+  self.id_to_slot[id.value] = slot
+  self.live_count = self.live_count + 1
+  if self.root_slot == -1 {
+    self.root_slot = slot
+  }
+  slot
+}
+
+///|
+/// Mark `slot` dirty with `flags` and propagate upward until an ancestor already carries `flags`.
+pub fn NodeArena::mark_dirty(
+  self : NodeArena,
+  slot : Int32,
+  flags : UInt32,
+) -> Unit {
+  if slot < 0 || slot >= self.alive.length() || !self.alive[slot] {
+    return
+  }
+  self.dirty_self[slot] = self.dirty_self[slot] | flags
+  let mut cursor = self.parent[slot]
+  while cursor != -1 {
+    let existing = self.dirty_subtree[cursor]
+    if (existing & flags) == flags {
+      break
+    }
+    self.dirty_subtree[cursor] = existing | flags
+    cursor = self.parent[cursor]
+  }
+}
+
+///|
+fn NodeArena::detach_from_parent(self : NodeArena, slot : Int32) -> Unit {
+  let p = self.parent[slot]
+  if p == -1 {
+    return
+  }
+  let prev = self.prev_sibling[slot]
+  let next = self.next_sibling[slot]
+  if prev != -1 {
+    self.next_sibling[prev] = next
+  } else {
+    self.first_child[p] = next
+  }
+  if next != -1 {
+    self.prev_sibling[next] = prev
+  } else {
+    self.last_child[p] = prev
+  }
+  self.parent[slot] = -1
+  self.prev_sibling[slot] = -1
+  self.next_sibling[slot] = -1
+  self.mark_dirty(p, DIRTY_LAYOUT | DIRTY_HIT_TEST)
+}
+
+///|
+/// Insert `child` into `parent` at `index` (`-1` appends to the tail).
+pub fn NodeArena::insert_child(
+  self : NodeArena,
+  parent_id : @ui_protocol.NodeId,
+  child_id : @ui_protocol.NodeId,
+  index : Int32,
+) -> Unit {
+  let p = match self.slot_of(parent_id) {
+    Some(s) => s
+    None => return
+  }
+  let c = match self.slot_of(child_id) {
+    Some(s) => s
+    None => return
+  }
+  if p == c {
+    return
+  }
+  self.detach_from_parent(c)
+  if self.root_slot == c {
+    self.root_slot = p
+  }
+  self.parent[c] = p
+  if index < 0 || self.first_child[p] == -1 {
+    let tail = self.last_child[p]
+    if tail == -1 {
+      self.first_child[p] = c
+      self.last_child[p] = c
+    } else {
+      self.next_sibling[tail] = c
+      self.prev_sibling[c] = tail
+      self.last_child[p] = c
+    }
+  } else {
+    let mut cur = self.first_child[p]
+    let mut pos = 0
+    while cur != -1 && pos < index {
+      cur = self.next_sibling[cur]
+      pos = pos + 1
+    }
+    if cur == -1 {
+      let tail = self.last_child[p]
+      self.next_sibling[tail] = c
+      self.prev_sibling[c] = tail
+      self.last_child[p] = c
+    } else {
+      let prev = self.prev_sibling[cur]
+      self.prev_sibling[c] = prev
+      self.next_sibling[c] = cur
+      self.prev_sibling[cur] = c
+      if prev != -1 {
+        self.next_sibling[prev] = c
+      } else {
+        self.first_child[p] = c
+      }
+    }
+  }
+  let child_agg = self.dirty_self[c] | self.dirty_subtree[c]
+  self.mark_dirty(p, DIRTY_LAYOUT | DIRTY_HIT_TEST | child_agg)
+}
+
+///|
+fn NodeArena::slot_in_subtree(
+  self : NodeArena,
+  root_slot : Int32,
+  target_slot : Int32,
+) -> Bool {
+  if root_slot < 0 || target_slot < 0 {
+    return false
+  }
+  let mut cur = target_slot
+  while cur != -1 {
+    if cur == root_slot {
+      return true
+    }
+    cur = self.parent[cur]
+  }
+  false
+}
+
+///|
+fn NodeArena::recycle_subtree(self : NodeArena, slot : Int32) -> Unit {
+  if slot < 0 || !self.alive[slot] {
+    return
+  }
+  let mut child = self.first_child[slot]
+  while child != -1 {
+    let next = self.next_sibling[child]
+    self.recycle_subtree(child)
+    child = next
+  }
+  let raw_id = self.slot_to_id[slot]
+  self.id_to_slot.remove(raw_id)
+  let tid = self.test_id[slot]
+  if tid.length() > 0 && self.test_id_to_slot.get(tid) == Some(slot) {
+    self.test_id_to_slot.remove(tid)
+  }
+  if self.focused_slot == slot {
+    self.focused_slot = -1
+  }
+  self.alive[slot] = false
+  self.parent[slot] = -1
+  self.first_child[slot] = -1
+  self.last_child[slot] = -1
+  self.prev_sibling[slot] = -1
+  self.next_sibling[slot] = -1
+  self.dirty_self[slot] = DIRTY_NONE
+  self.dirty_subtree[slot] = DIRTY_NONE
+  self.test_id[slot] = ""
+  self.event_handlers[slot].clear()
+  self.scroll_x[slot] = 0.0
+  self.scroll_y[slot] = 0.0
+  self.free_list.push(slot)
+  self.live_count = self.live_count - 1
+  if self.root_slot == slot {
+    self.root_slot = -1
+  }
+}
+
+///|
+/// Remove a node and recycle its entire subtree into `free_list`.
+pub fn NodeArena::remove_node(
+  self : NodeArena,
+  id : @ui_protocol.NodeId,
+) -> Unit {
+  match self.slot_of(id) {
+    Some(slot) => {
+      self.detach_from_parent(slot)
+      self.recycle_subtree(slot)
+    }
+    None => ()
+  }
+}
+
+///|
+/// Replace `old_root` in `parent` with `new_root` in place, preserving sibling order,
+/// scroll offset, and focus mapping.
+pub fn NodeArena::replace_subtree(
+  self : NodeArena,
+  parent_id : @ui_protocol.NodeId,
+  old_root_id : @ui_protocol.NodeId,
+  new_root_id : @ui_protocol.NodeId,
+) -> Unit {
+  let old_slot = match self.slot_of(old_root_id) {
+    Some(s) => s
+    None => return
+  }
+  let new_slot = match self.slot_of(new_root_id) {
+    Some(s) => s
+    None => return
+  }
+  // Preserve transient scroll offset and focus state across HMR subtree swap.
+  let saved_scroll_x = self.scroll_x[old_slot]
+  let saved_scroll_y = self.scroll_y[old_slot]
+  let had_focus = self.slot_in_subtree(old_slot, self.focused_slot)
+  let focused_tid = if had_focus { self.test_id[self.focused_slot] } else { "" }
+
+  if parent_id == @ui_protocol.NodeId::invalid() && self.root_slot == old_slot {
+    self.detach_from_parent(new_slot)
+    self.root_slot = new_slot
+    self.scroll_x[new_slot] = saved_scroll_x
+    self.scroll_y[new_slot] = saved_scroll_y
+    self.recycle_subtree(old_slot)
+    if had_focus {
+      if focused_tid.length() > 0 &&
+        self.slot_by_test_id(focused_tid) is Some(restored) {
+        self.focused_slot = restored
+      } else {
+        self.focused_slot = new_slot
+      }
+    }
+    self.mark_dirty(new_slot, DIRTY_LAYOUT | DIRTY_PAINT | DIRTY_HIT_TEST)
+    return
+  }
+
+  let p = match self.slot_of(parent_id) {
+    Some(s) => s
+    None => return
+  }
+  if self.parent[old_slot] != p {
+    return
+  }
+  self.detach_from_parent(new_slot)
+  let prev = self.prev_sibling[old_slot]
+  let next = self.next_sibling[old_slot]
+  self.parent[new_slot] = p
+  self.prev_sibling[new_slot] = prev
+  self.next_sibling[new_slot] = next
+  if prev != -1 {
+    self.next_sibling[prev] = new_slot
+  } else {
+    self.first_child[p] = new_slot
+  }
+  if next != -1 {
+    self.prev_sibling[next] = new_slot
+  } else {
+    self.last_child[p] = new_slot
+  }
+  self.scroll_x[new_slot] = saved_scroll_x
+  self.scroll_y[new_slot] = saved_scroll_y
+  self.parent[old_slot] = -1
+  self.prev_sibling[old_slot] = -1
+  self.next_sibling[old_slot] = -1
+  self.recycle_subtree(old_slot)
+  if had_focus {
+    if focused_tid.length() > 0 &&
+      self.slot_by_test_id(focused_tid) is Some(restored) {
+      self.focused_slot = restored
+    } else {
+      self.focused_slot = new_slot
+    }
+  }
+  self.mark_dirty(p, DIRTY_LAYOUT | DIRTY_PAINT | DIRTY_HIT_TEST)
+}
+
+///|
+/// Merge non-empty layout delta fields onto an existing style record.
+fn merge_layout(
+  dst : @ui_protocol.LayoutStyle,
+  delta : @ui_protocol.LayoutStyle,
+) -> @ui_protocol.LayoutStyle {
+  {
+    direction: match delta.direction {
+      Some(_) => delta.direction
+      None => dst.direction
+    },
+    gap: match delta.gap {
+      Some(_) => delta.gap
+      None => dst.gap
+    },
+    padding: match delta.padding {
+      Some(_) => delta.padding
+      None => dst.padding
+    },
+    align: match delta.align {
+      Some(_) => delta.align
+      None => dst.align
+    },
+    justify: match delta.justify {
+      Some(_) => delta.justify
+      None => dst.justify
+    },
+    width: match delta.width {
+      Some(_) => delta.width
+      None => dst.width
+    },
+    height: match delta.height {
+      Some(_) => delta.height
+      None => dst.height
+    },
+    flex_grow: match delta.flex_grow {
+      Some(_) => delta.flex_grow
+      None => dst.flex_grow
+    },
+  }
+}
+
+///|
+/// Merge non-empty visual delta fields onto an existing visual style record.
+fn merge_visual(
+  dst : @ui_protocol.VisualStyle,
+  delta : @ui_protocol.VisualStyle,
+) -> @ui_protocol.VisualStyle {
+  {
+    bg_color: match delta.bg_color {
+      Some(_) => delta.bg_color
+      None => dst.bg_color
+    },
+    radius: match delta.radius {
+      Some(_) => delta.radius
+      None => dst.radius
+    },
+    opacity: match delta.opacity {
+      Some(_) => delta.opacity
+      None => dst.opacity
+    },
+    border_width: match delta.border_width {
+      Some(_) => delta.border_width
+      None => dst.border_width
+    },
+    border_color: match delta.border_color {
+      Some(_) => delta.border_color
+      None => dst.border_color
+    },
+  }
+}
+
+///|
+/// Apply a single decoded protocol `Command` directly onto the retained SoA arena.
+pub fn NodeArena::apply_command(
+  self : NodeArena,
+  cmd : @ui_protocol.Command,
+) -> Unit {
+  match cmd {
+    CreateNode(id~, kind~, ..) => {
+      let _ = self.create_node(id, kind)
+    }
+    RemoveNode(id~) => self.remove_node(id)
+    InsertChild(parent~, child~, index~) =>
+      self.insert_child(parent, child, index)
+    ReplaceSubtree(parent~, old_root~, new_root~) =>
+      self.replace_subtree(parent, old_root, new_root)
+    SetLayoutStyle(id~, style~) =>
+      if self.slot_of(id) is Some(slot) {
+        self.layout_style[slot] = merge_layout(self.layout_style[slot], style)
+        self.mark_dirty(slot, DIRTY_LAYOUT | DIRTY_HIT_TEST)
+      }
+    SetVisualStyle(id~, style~) =>
+      if self.slot_of(id) is Some(slot) {
+        self.visual_style[slot] = merge_visual(self.visual_style[slot], style)
+        // Paint-only mutation never sets DIRTY_LAYOUT.
+        self.mark_dirty(slot, DIRTY_PAINT)
+      }
+    SetTransform(id~, transform~) =>
+      if self.slot_of(id) is Some(slot) {
+        self.transform[slot] = transform
+        self.mark_dirty(slot, DIRTY_TRANSFORM | DIRTY_HIT_TEST)
+      }
+    SetTransition(id~, ..) =>
+      if self.slot_of(id) is Some(slot) {
+        self.mark_dirty(slot, DIRTY_ANIMATION)
+      }
+    SetText(id~, content~) =>
+      if self.slot_of(id) is Some(slot) {
+        if self.text_content[slot] != content {
+          self.text_content[slot] = content
+          self.mark_dirty(slot, DIRTY_TEXT | DIRTY_LAYOUT | DIRTY_PAINT)
+        }
+      }
+    SetTextStyle(id~, style~) =>
+      if self.slot_of(id) is Some(slot) {
+        self.text_style[slot] = style
+        self.mark_dirty(slot, DIRTY_TEXT | DIRTY_LAYOUT | DIRTY_PAINT)
+      }
+    BindEvent(id~, kind~, handler_id~) =>
+      if self.slot_of(id) is Some(slot) {
+        if handler_id.value == 0U {
+          self.event_handlers[slot].remove(kind.to_byte())
+        } else {
+          self.event_handlers[slot][kind.to_byte()] = handler_id.value
+        }
+        self.mark_dirty(slot, DIRTY_HIT_TEST)
+      }
+    MarkComponentBoundary(id~, component_id~, instance_path~) =>
+      if self.slot_of(id) is Some(slot) {
+        self.component_id[slot] = component_id
+        self.instance_path[slot] = instance_path
+      }
+    SetTestId(id~, test_id~) =>
+      if self.slot_of(id) is Some(slot) {
+        let prev_tid = self.test_id[slot]
+        if prev_tid.length() > 0 &&
+          self.test_id_to_slot.get(prev_tid) == Some(slot) {
+          self.test_id_to_slot.remove(prev_tid)
+        }
+        self.test_id[slot] = test_id
+        if test_id.length() > 0 {
+          self.test_id_to_slot[test_id] = slot
+        }
+      }
+    BeginTx(..) | CommitTx(..) => ()
+  }
+}
+
+///|
+/// Pruned dirty-subtree flush pass: skips clean subtrees in O(1) and clears processed bits.
+pub fn NodeArena::flush_dirty_tree(
+  self : NodeArena,
+  mask~ : UInt32 = DIRTY_ALL,
+) -> FrameStats {
+  let stats = FrameStats::empty()
+  if self.root_slot != -1 {
+    self.visit_dirty_slot(self.root_slot, mask, stats)
+  }
+  stats
+}
+
+///|
+fn NodeArena::visit_dirty_slot(
+  self : NodeArena,
+  slot : Int32,
+  mask : UInt32,
+  stats : FrameStats,
+) -> Unit {
+  if slot < 0 || !self.alive[slot] {
+    return
+  }
+  let combined = self.dirty_self[slot] | self.dirty_subtree[slot]
+  if (combined & mask) == DIRTY_NONE {
+    stats.skipped_subtrees = stats.skipped_subtrees + 1
+    return
+  }
+  stats.visited_nodes = stats.visited_nodes + 1
+  let self_bits = self.dirty_self[slot] & mask
+  if (self_bits & (DIRTY_LAYOUT | DIRTY_TEXT)) != DIRTY_NONE {
+    stats.layout_nodes = stats.layout_nodes + 1
+  }
+  if (self_bits & (DIRTY_PAINT | DIRTY_TRANSFORM | DIRTY_TEXT)) != DIRTY_NONE {
+    stats.paint_nodes = stats.paint_nodes + 1
+  }
+  if (self.dirty_subtree[slot] & mask) != DIRTY_NONE {
+    let mut child = self.first_child[slot]
+    while child != -1 {
+      self.visit_dirty_slot(child, mask, stats)
+      child = self.next_sibling[child]
+    }
+  }
+  self.dirty_self[slot] = self.dirty_self[slot] & mask.lnot()
+  self.dirty_subtree[slot] = self.dirty_subtree[slot] & mask.lnot()
+}
+
+///|
+fn kind_label(kind : @ui_protocol.NodeKind) -> String {
+  match kind {
+    Box => "Box"
+    Text => "Text"
+    Image => "Image"
+    Scroll => "Scroll"
+    Custom => "Custom"
+  }
+}
+
+///|
+/// Format the retained node tree into a deterministic indented snapshot string.
+pub fn NodeArena::dump_tree(self : NodeArena) -> String {
+  if self.root_slot == -1 {
+    return "<empty>"
+  }
+  let buf = StringBuilder(capacity=256)
+  self.dump_slot(self.root_slot, 0, buf)
+  buf.to_string()
+}
+
+///|
+fn NodeArena::dump_slot(
+  self : NodeArena,
+  slot : Int32,
+  depth : Int32,
+  buf : StringBuilder,
+) -> Unit {
+  if slot < 0 || !self.alive[slot] {
+    return
+  }
+  for _ in 0..<depth {
+    buf.write_string("  ")
+  }
+  buf.write_string(kind_label(self.node_kind[slot]))
+  buf.write_string("#")
+  buf.write_string(self.slot_to_id[slot].to_string())
+  if self.test_id[slot].length() > 0 {
+    buf.write_string(" @")
+    buf.write_string(self.test_id[slot])
+  }
+  if self.component_id[slot].length() > 0 {
+    buf.write_string(" [")
+    buf.write_string(self.component_id[slot])
+    buf.write_string("]")
+  }
+  if self.node_kind[slot] == @ui_protocol.NodeKind::Text {
+    buf.write_string(" \"")
+    buf.write_string(self.text_content[slot])
+    buf.write_string("\"")
+  }
+  buf.write_string("\n")
+  let mut child = self.first_child[slot]
+  while child != -1 {
+    self.dump_slot(child, depth + 1, buf)
+    child = self.next_sibling[child]
+  }
+}

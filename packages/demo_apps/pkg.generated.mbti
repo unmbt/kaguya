@@ -1,0 +1,30 @@
+// Generated file, DON'T EDIT IT
+package "unmbt/kaguya/packages/demo_apps"
+
+import {
+  "moonbitlang/core/debug",
+  "moonbitlang/core/json",
+  "unmbt/kaguya/packages/ui_dsl",
+  "unmbt/kaguya/packages/ui_protocol",
+}
+
+// Values
+pub fn counter_app(title? : String, accent? : @ui_protocol.Color, on_mount? : () -> Unit) -> @ui_dsl.Node
+
+pub fn todo_app() -> @ui_dsl.Node
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct TodoItem {
+  id : Int32
+  title : String
+  done : Bool
+}
+pub impl @json.FromJson for TodoItem
+pub impl @json.ToJson for TodoItem
+
+// Type aliases
+
+// Traits

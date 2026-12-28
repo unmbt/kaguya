@@ -1,0 +1,728 @@
+///|
+/// Protocol framing constants shared between Host and Guest.
+pub const PROTOCOL_MAGIC : UInt16 = 0x4B47
+
+///|
+/// Current binary command wire protocol version.
+pub const PROTOCOL_VERSION : Byte = b'\x01'
+
+///|
+/// Fixed header size in bytes: magic(2) + version(1) + flags(1) + cmd_count(4).
+pub const BATCH_HEADER_SIZE : Int32 = 8
+
+///|
+/// Batch flag indicating commands belong to an HMR transaction.
+pub const BATCH_FLAG_HMR_TRANSACTION : Byte = b'\x01'
+
+///|
+/// Batch flag indicating transaction commit.
+pub const BATCH_FLAG_COMMIT_TX : Byte = b'\x02'
+
+///|
+/// Batch flag indicating transaction rollback.
+pub const BATCH_FLAG_ROLLBACK_TX : Byte = b'\x04'
+
+///|
+/// Layout style bitmask flags for compact delta encoding.
+pub const LAYOUT_MASK_DIRECTION : UInt32 = 1U << 0
+
+///|
+pub const LAYOUT_MASK_GAP : UInt32 = 1U << 1
+
+///|
+pub const LAYOUT_MASK_PADDING : UInt32 = 1U << 2
+
+///|
+pub const LAYOUT_MASK_ALIGN : UInt32 = 1U << 3
+
+///|
+pub const LAYOUT_MASK_JUSTIFY : UInt32 = 1U << 4
+
+///|
+pub const LAYOUT_MASK_WIDTH : UInt32 = 1U << 5
+
+///|
+pub const LAYOUT_MASK_HEIGHT : UInt32 = 1U << 6
+
+///|
+pub const LAYOUT_MASK_FLEX_GROW : UInt32 = 1U << 7
+
+///|
+/// Visual style bitmask flags (paint-only, never triggers layout).
+pub const VISUAL_MASK_BG_COLOR : UInt32 = 1U << 0
+
+///|
+pub const VISUAL_MASK_RADIUS : UInt32 = 1U << 1
+
+///|
+pub const VISUAL_MASK_OPACITY : UInt32 = 1U << 2
+
+///|
+pub const VISUAL_MASK_BORDER_WIDTH : UInt32 = 1U << 3
+
+///|
+pub const VISUAL_MASK_BORDER_COLOR : UInt32 = 1U << 4
+
+///|
+/// Unique node identifier across Host and Guest.
+#derive(Eq, Hash, Debug)
+pub(all) struct NodeId {
+  value : UInt32
+}
+
+///|
+/// Create a node identifier from a raw unsigned index.
+pub fn NodeId::new(value : UInt32) -> NodeId {
+  { value, }
+}
+
+///|
+/// Sentinel invalid node identifier.
+pub fn NodeId::invalid() -> NodeId {
+  { value: 0U, }
+}
+
+///|
+/// Unique event callback handler identifier.
+#derive(Eq, Hash, Debug)
+pub(all) struct HandlerId {
+  value : UInt32
+}
+
+///|
+/// Create a handler identifier.
+pub fn HandlerId::new(value : UInt32) -> HandlerId {
+  { value, }
+}
+
+///|
+/// Retained engine node categories.
+#derive(Eq, Debug)
+pub(all) enum NodeKind {
+  Box
+  Text
+  Image
+  Scroll
+  Custom
+}
+
+///|
+/// Convert node kind to wire byte.
+pub fn NodeKind::to_byte(self : NodeKind) -> Byte {
+  match self {
+    Box => b'\x00'
+    Text => b'\x01'
+    Image => b'\x02'
+    Scroll => b'\x03'
+    Custom => b'\x04'
+  }
+}
+
+///|
+/// Decode node kind from wire byte.
+pub fn NodeKind::from_byte(tag : Byte) -> NodeKind raise ProtocolError {
+  match tag {
+    b'\x00' => Box
+    b'\x01' => Text
+    b'\x02' => Image
+    b'\x03' => Scroll
+    b'\x04' => Custom
+    _ => raise ProtocolError::InvalidEnumTag(kind="NodeKind", tag=tag.to_int())
+  }
+}
+
+///|
+/// Binary command opcodes.
+#derive(Eq, Debug)
+pub(all) enum Opcode {
+  CreateNode
+  RemoveNode
+  InsertChild
+  ReplaceSubtree
+  SetLayoutStyle
+  SetVisualStyle
+  SetTransform
+  SetTransition
+  SetText
+  SetTextStyle
+  BindEvent
+  MarkComponentBoundary
+  SetTestId
+  BeginTx
+  CommitTx
+}
+
+///|
+/// Encode opcode into a single wire byte.
+pub fn Opcode::to_byte(self : Opcode) -> Byte {
+  match self {
+    CreateNode => b'\x01'
+    RemoveNode => b'\x02'
+    InsertChild => b'\x03'
+    ReplaceSubtree => b'\x04'
+    SetLayoutStyle => b'\x10'
+    SetVisualStyle => b'\x11'
+    SetTransform => b'\x12'
+    SetTransition => b'\x13'
+    SetText => b'\x20'
+    SetTextStyle => b'\x21'
+    BindEvent => b'\x30'
+    MarkComponentBoundary => b'\x40'
+    SetTestId => b'\x41'
+    BeginTx => b'\x50'
+    CommitTx => b'\x51'
+  }
+}
+
+///|
+/// Decode opcode from a single wire byte.
+pub fn Opcode::from_byte(byte : Byte) -> Opcode raise ProtocolError {
+  match byte {
+    b'\x01' => CreateNode
+    b'\x02' => RemoveNode
+    b'\x03' => InsertChild
+    b'\x04' => ReplaceSubtree
+    b'\x10' => SetLayoutStyle
+    b'\x11' => SetVisualStyle
+    b'\x12' => SetTransform
+    b'\x13' => SetTransition
+    b'\x20' => SetText
+    b'\x21' => SetTextStyle
+    b'\x30' => BindEvent
+    b'\x40' => MarkComponentBoundary
+    b'\x41' => SetTestId
+    b'\x50' => BeginTx
+    b'\x51' => CommitTx
+    _ => raise ProtocolError::UnknownOpcode(opcode=byte.to_int())
+  }
+}
+
+///|
+/// Flex container main-axis direction.
+#derive(Eq, Debug)
+pub(all) enum Direction {
+  Column
+  Row
+}
+
+///|
+/// Encode direction to wire byte.
+pub fn Direction::to_byte(self : Direction) -> Byte {
+  match self {
+    Column => b'\x00'
+    Row => b'\x01'
+  }
+}
+
+///|
+/// Decode direction from wire byte.
+pub fn Direction::from_byte(tag : Byte) -> Direction raise ProtocolError {
+  match tag {
+    b'\x00' => Column
+    b'\x01' => Row
+    _ => raise ProtocolError::InvalidEnumTag(kind="Direction", tag=tag.to_int())
+  }
+}
+
+///|
+/// Cross-axis alignment.
+#derive(Eq, Debug)
+pub(all) enum Align {
+  Start
+  Center
+  End
+  Stretch
+}
+
+///|
+/// Encode cross-axis alignment to wire byte.
+pub fn Align::to_byte(self : Align) -> Byte {
+  match self {
+    Start => b'\x00'
+    Center => b'\x01'
+    End => b'\x02'
+    Stretch => b'\x03'
+  }
+}
+
+///|
+/// Decode cross-axis alignment from wire byte.
+pub fn Align::from_byte(tag : Byte) -> Align raise ProtocolError {
+  match tag {
+    b'\x00' => Start
+    b'\x01' => Center
+    b'\x02' => End
+    b'\x03' => Stretch
+    _ => raise ProtocolError::InvalidEnumTag(kind="Align", tag=tag.to_int())
+  }
+}
+
+///|
+/// Main-axis justification.
+#derive(Eq, Debug)
+pub(all) enum Justify {
+  Start
+  Center
+  End
+  SpaceBetween
+  SpaceAround
+  SpaceEvenly
+}
+
+///|
+/// Encode main-axis justification to wire byte.
+pub fn Justify::to_byte(self : Justify) -> Byte {
+  match self {
+    Start => b'\x00'
+    Center => b'\x01'
+    End => b'\x02'
+    SpaceBetween => b'\x03'
+    SpaceAround => b'\x04'
+    SpaceEvenly => b'\x05'
+  }
+}
+
+///|
+/// Decode main-axis justification from wire byte.
+pub fn Justify::from_byte(tag : Byte) -> Justify raise ProtocolError {
+  match tag {
+    b'\x00' => Start
+    b'\x01' => Center
+    b'\x02' => End
+    b'\x03' => SpaceBetween
+    b'\x04' => SpaceAround
+    b'\x05' => SpaceEvenly
+    _ => raise ProtocolError::InvalidEnumTag(kind="Justify", tag=tag.to_int())
+  }
+}
+
+///|
+/// Sizing constraint along a layout axis.
+#derive(Eq, Debug)
+pub(all) enum Size {
+  Auto
+  Fill
+  Px(Float)
+}
+
+///|
+/// Edge inset values for padding or margins.
+#derive(Eq, Debug)
+pub(all) struct Edge {
+  top : Float
+  right : Float
+  bottom : Float
+  left : Float
+}
+
+///|
+/// Create uniform edge insets.
+pub fn Edge::all(value : Float) -> Edge {
+  { top: value, right: value, bottom: value, left: value, }
+}
+
+///|
+/// Create symmetric vertical/horizontal edge insets.
+pub fn Edge::symmetric(
+  vertical~ : Float = 0.0,
+  horizontal~ : Float = 0.0,
+) -> Edge {
+  { top: vertical, right: horizontal, bottom: vertical, left: horizontal, }
+}
+
+///|
+/// Create per-side edge insets.
+pub fn Edge::only(
+  top~ : Float = 0.0,
+  right~ : Float = 0.0,
+  bottom~ : Float = 0.0,
+  left~ : Float = 0.0,
+) -> Edge {
+  { top, right, bottom, left, }
+}
+
+///|
+/// RGBA 8-bit color value.
+#derive(Eq, Debug)
+pub(all) struct Color {
+  r : Byte
+  g : Byte
+  b : Byte
+  a : Byte
+}
+
+///|
+/// Construct opaque RGB color.
+pub fn Color::rgb(r : Int32, g : Int32, b : Int32) -> Color {
+  { r: r.to_byte(), g: g.to_byte(), b: b.to_byte(), a: b'\xFF', }
+}
+
+///|
+/// Construct RGBA color with alpha in `[0.0, 1.0]`.
+pub fn Color::rgba(r : Int32, g : Int32, b : Int32, a : Double) -> Color {
+  let clamped = if a < 0.0 { 0.0 } else if a > 1.0 { 1.0 } else { a }
+  let alpha = (clamped * 255.0 + 0.5).to_int().to_byte()
+  { r: r.to_byte(), g: g.to_byte(), b: b.to_byte(), a: alpha, }
+}
+
+///|
+/// Construct opaque color from 24-bit `0xRRGGBB` hex literal.
+pub fn Color::hex(code : UInt32) -> Color {
+  let r = ((code >> 16) & 0xFFU).reinterpret_as_int().to_byte()
+  let g = ((code >> 8) & 0xFFU).reinterpret_as_int().to_byte()
+  let b = (code & 0xFFU).reinterpret_as_int().to_byte()
+  { r, g, b, a: b'\xFF', }
+}
+
+///|
+/// Pack color into big-endian `0xRRGGBBAA` unsigned 32-bit word.
+pub fn Color::to_rgba_u32(self : Color) -> UInt32 {
+  (self.r.to_uint() << 24) |
+  (self.g.to_uint() << 16) |
+  (self.b.to_uint() << 8) |
+  self.a.to_uint()
+}
+
+///|
+/// Unpack `0xRRGGBBAA` unsigned 32-bit word into `Color`.
+pub fn Color::from_rgba_u32(packed : UInt32) -> Color {
+  {
+    r: ((packed >> 24) & 0xFFU).reinterpret_as_int().to_byte(),
+    g: ((packed >> 16) & 0xFFU).reinterpret_as_int().to_byte(),
+    b: ((packed >> 8) & 0xFFU).reinterpret_as_int().to_byte(),
+    a: (packed & 0xFFU).reinterpret_as_int().to_byte(),
+  }
+}
+
+///|
+/// Typography weight levels.
+#derive(Eq, Debug)
+pub(all) enum FontWeight {
+  Regular
+  Medium
+  SemiBold
+  Bold
+}
+
+///|
+/// Encode font weight to numeric CSS weight (`400`..`700`).
+pub fn FontWeight::to_u16(self : FontWeight) -> UInt16 {
+  match self {
+    Regular => 400
+    Medium => 500
+    SemiBold => 600
+    Bold => 700
+  }
+}
+
+///|
+/// Decode numeric font weight.
+pub fn FontWeight::from_u16(raw : UInt16) -> FontWeight raise ProtocolError {
+  match raw {
+    400 => Regular
+    500 => Medium
+    600 => SemiBold
+    700 => Bold
+    _ =>
+      raise ProtocolError::InvalidEnumTag(kind="FontWeight", tag=raw.to_int())
+  }
+}
+
+///|
+/// Horizontal text alignment.
+#derive(Eq, Debug)
+pub(all) enum TextAlign {
+  Left
+  Center
+  Right
+}
+
+///|
+/// Encode text alignment to wire byte.
+pub fn TextAlign::to_byte(self : TextAlign) -> Byte {
+  match self {
+    Left => b'\x00'
+    Center => b'\x01'
+    Right => b'\x02'
+  }
+}
+
+///|
+/// Decode text alignment from wire byte.
+pub fn TextAlign::from_byte(tag : Byte) -> TextAlign raise ProtocolError {
+  match tag {
+    b'\x00' => Left
+    b'\x01' => Center
+    b'\x02' => Right
+    _ => raise ProtocolError::InvalidEnumTag(kind="TextAlign", tag=tag.to_int())
+  }
+}
+
+///|
+/// Standard tween easing curves.
+#derive(Eq, Debug)
+pub(all) enum Easing {
+  Linear
+  EaseIn
+  EaseOut
+  EaseInOut
+}
+
+///|
+/// Encode easing tag.
+pub fn Easing::to_byte(self : Easing) -> Byte {
+  match self {
+    Linear => b'\x00'
+    EaseIn => b'\x01'
+    EaseOut => b'\x02'
+    EaseInOut => b'\x03'
+  }
+}
+
+///|
+/// Decode easing tag.
+pub fn Easing::from_byte(tag : Byte) -> Easing raise ProtocolError {
+  match tag {
+    b'\x00' => Linear
+    b'\x01' => EaseIn
+    b'\x02' => EaseOut
+    b'\x03' => EaseInOut
+    _ => raise ProtocolError::InvalidEnumTag(kind="Easing", tag=tag.to_int())
+  }
+}
+
+///|
+/// Render-thread animation transition specification.
+#derive(Eq, Debug)
+pub(all) enum Transition {
+  Instant
+  Spring(stiffness~ : Float, damping~ : Float, mass~ : Float)
+  Tween(duration_ms~ : Float, easing~ : Easing)
+}
+
+///|
+/// Construct a spring transition with balanced defaults.
+pub fn Transition::spring(
+  stiffness~ : Float = 280.0,
+  damping~ : Float = 24.0,
+  mass~ : Float = 1.0,
+) -> Transition {
+  Spring(stiffness~, damping~, mass~)
+}
+
+///|
+/// Layout properties affecting geometry and hit-testing.
+#derive(Eq, Debug)
+pub(all) struct LayoutStyle {
+  direction : Direction?
+  gap : Float?
+  padding : Edge?
+  align : Align?
+  justify : Justify?
+  width : Size?
+  height : Size?
+  flex_grow : Float?
+}
+
+///|
+/// Construct an empty layout delta (all fields unset).
+pub fn LayoutStyle::empty() -> LayoutStyle {
+  {
+    direction: None,
+    gap: None,
+    padding: None,
+    align: None,
+    justify: None,
+    width: None,
+    height: None,
+    flex_grow: None,
+  }
+}
+
+///|
+/// Paint-only visual properties (never trigger layout).
+#derive(Eq, Debug)
+pub(all) struct VisualStyle {
+  bg_color : Color?
+  radius : Float?
+  opacity : Float?
+  border_width : Float?
+  border_color : Color?
+}
+
+///|
+/// Construct an empty visual delta.
+pub fn VisualStyle::empty() -> VisualStyle {
+  {
+    bg_color: None,
+    radius: None,
+    opacity: None,
+    border_width: None,
+    border_color: None,
+  }
+}
+
+///|
+/// 2D affine transform parameters.
+#derive(Eq, Debug)
+pub(all) struct Transform2D {
+  tx : Float
+  ty : Float
+  sx : Float
+  sy : Float
+  rotation : Float
+}
+
+///|
+/// Identity 2D transform.
+pub fn Transform2D::identity() -> Transform2D {
+  { tx: 0.0, ty: 0.0, sx: 1.0, sy: 1.0, rotation: 0.0, }
+}
+
+///|
+/// Typography styling payload.
+#derive(Eq, Debug)
+pub(all) struct TextStyle {
+  font_size : Float
+  weight : FontWeight
+  color : Color
+  align : TextAlign
+}
+
+///|
+/// Default text styling.
+pub fn TextStyle::default() -> TextStyle {
+  {
+    font_size: 14.0,
+    weight: Regular,
+    color: Color::hex(0x0F172AU),
+    align: Left,
+  }
+}
+
+///|
+/// Host-to-Guest event kinds.
+#derive(Eq, Debug)
+pub(all) enum EventKind {
+  PointerDown
+  PointerUp
+  PointerMove
+  Click
+  Scroll
+  KeyDown
+  KeyUp
+  TextInput
+  ImeCommit
+  FocusChange
+  WindowResize
+}
+
+///|
+/// Encode event kind to wire byte.
+pub fn EventKind::to_byte(self : EventKind) -> Byte {
+  match self {
+    PointerDown => b'\x01'
+    PointerUp => b'\x02'
+    PointerMove => b'\x03'
+    Click => b'\x04'
+    Scroll => b'\x05'
+    KeyDown => b'\x06'
+    KeyUp => b'\x07'
+    TextInput => b'\x08'
+    ImeCommit => b'\x09'
+    FocusChange => b'\x0A'
+    WindowResize => b'\x0B'
+  }
+}
+
+///|
+/// Decode event kind from wire byte.
+pub fn EventKind::from_byte(tag : Byte) -> EventKind raise ProtocolError {
+  match tag {
+    b'\x01' => PointerDown
+    b'\x02' => PointerUp
+    b'\x03' => PointerMove
+    b'\x04' => Click
+    b'\x05' => Scroll
+    b'\x06' => KeyDown
+    b'\x07' => KeyUp
+    b'\x08' => TextInput
+    b'\x09' => ImeCommit
+    b'\x0A' => FocusChange
+    b'\x0B' => WindowResize
+    _ => raise ProtocolError::InvalidEnumTag(kind="EventKind", tag=tag.to_int())
+  }
+}
+
+///|
+/// Structured Host-to-Guest input/window event payload.
+#derive(Eq, Debug)
+pub(all) enum EventFrame {
+  Pointer(
+    kind~ : EventKind,
+    x~ : Float,
+    y~ : Float,
+    local_x~ : Float,
+    local_y~ : Float,
+    button~ : Byte,
+    modifiers~ : Byte,
+  )
+  Scroll(dx~ : Float, dy~ : Float, scroll_x~ : Float, scroll_y~ : Float)
+  Key(kind~ : EventKind, key_code~ : UInt32, modifiers~ : Byte, repeat~ : Bool)
+  Text(kind~ : EventKind, content~ : String)
+  Focus(focused~ : Bool)
+  WindowResize(width~ : Float, height~ : Float, scale_factor~ : Float)
+}
+
+///|
+/// Wire batch header metadata.
+#derive(Eq, Debug)
+pub(all) struct BatchHeader {
+  magic : UInt16
+  version : Byte
+  flags : Byte
+  cmd_count : UInt32
+}
+
+///|
+/// Decoded binary protocol command.
+#derive(Eq, Debug)
+pub(all) enum Command {
+  CreateNode(
+    id~ : NodeId,
+    kind~ : NodeKind,
+    flags~ : Byte,
+    component_slot_id~ : UInt32,
+  )
+  RemoveNode(id~ : NodeId)
+  InsertChild(parent~ : NodeId, child~ : NodeId, index~ : Int32)
+  ReplaceSubtree(parent~ : NodeId, old_root~ : NodeId, new_root~ : NodeId)
+  SetLayoutStyle(id~ : NodeId, style~ : LayoutStyle)
+  SetVisualStyle(id~ : NodeId, style~ : VisualStyle)
+  SetTransform(id~ : NodeId, transform~ : Transform2D)
+  SetTransition(id~ : NodeId, prop_bits~ : UInt32, transition~ : Transition)
+  SetText(id~ : NodeId, content~ : String)
+  SetTextStyle(id~ : NodeId, style~ : TextStyle)
+  BindEvent(id~ : NodeId, kind~ : EventKind, handler_id~ : HandlerId)
+  MarkComponentBoundary(
+    id~ : NodeId,
+    component_id~ : String,
+    instance_path~ : String,
+  )
+  SetTestId(id~ : NodeId, test_id~ : String)
+  BeginTx(tx_id~ : UInt32)
+  CommitTx(tx_id~ : UInt32)
+}
+
+///|
+/// Typed protocol decoding / framing errors (never panic on malformed bytes).
+#derive(Eq, Debug)
+pub(all) suberror ProtocolError {
+  InvalidMagic(actual~ : UInt16)
+  UnsupportedVersion(version~ : Int32)
+  UnknownOpcode(opcode~ : Int32)
+  InvalidEnumTag(kind~ : String, tag~ : Int32)
+  UnexpectedEof(needed~ : Int32, remaining~ : Int32)
+  InvalidUtf8
+  CountMismatch(expected~ : UInt32, actual~ : UInt32)
+}

@@ -1,0 +1,319 @@
+///|
+test "command batch round-trip across all opcodes" {
+  let writer = @ui_protocol.CommandWriter::new(
+    flags=@ui_protocol.BATCH_FLAG_HMR_TRANSACTION,
+  )
+  let commands : Array[@ui_protocol.Command] = [
+    @ui_protocol.Command::BeginTx(tx_id=7U),
+    @ui_protocol.Command::CreateNode(
+      id=@ui_protocol.NodeId::new(1U),
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x03',
+      component_slot_id=42U,
+    ),
+    @ui_protocol.Command::CreateNode(
+      id=@ui_protocol.NodeId::new(2U),
+      kind=@ui_protocol.NodeKind::Text,
+      flags=b'\x00',
+      component_slot_id=42U,
+    ),
+    @ui_protocol.Command::InsertChild(
+      parent=@ui_protocol.NodeId::new(1U),
+      child=@ui_protocol.NodeId::new(2U),
+      index=-1,
+    ),
+    @ui_protocol.Command::SetLayoutStyle(id=@ui_protocol.NodeId::new(1U), style={
+      direction: Some(@ui_protocol.Direction::Column),
+      gap: Some(12.0),
+      padding: Some(@ui_protocol.Edge::symmetric(vertical=8.0, horizontal=16.0)),
+      align: Some(@ui_protocol.Align::Center),
+      justify: Some(@ui_protocol.Justify::SpaceBetween),
+      width: Some(@ui_protocol.Size::Fill),
+      height: Some(@ui_protocol.Size::Px(320.5)),
+      flex_grow: Some(1.0),
+    }),
+    @ui_protocol.Command::SetVisualStyle(id=@ui_protocol.NodeId::new(1U), style={
+      bg_color: Some(@ui_protocol.Color::rgba(17, 25, 54, 0.9)),
+      radius: Some(10.0),
+      opacity: Some(0.95),
+      border_width: Some(1.5),
+      border_color: Some(@ui_protocol.Color::hex(0x38BDF8U)),
+    }),
+    @ui_protocol.Command::SetTransform(id=@ui_protocol.NodeId::new(1U), transform={
+      tx: 10.0,
+      ty: -4.5,
+      sx: 1.0,
+      sy: 1.0,
+      rotation: 0.25,
+    }),
+    @ui_protocol.Command::SetTransition(
+      id=@ui_protocol.NodeId::new(1U),
+      prop_bits=0x03U,
+      transition=@ui_protocol.Transition::spring(stiffness=300.0, damping=26.0),
+    ),
+    @ui_protocol.Command::SetTransition(
+      id=@ui_protocol.NodeId::new(2U),
+      prop_bits=0x01U,
+      transition=@ui_protocol.Transition::Tween(
+        duration_ms=180.0,
+        easing=@ui_protocol.Easing::EaseInOut,
+      ),
+    ),
+    @ui_protocol.Command::SetText(
+      id=@ui_protocol.NodeId::new(2U),
+      content="Kaguya 辉夜 かぐや 🌙",
+    ),
+    @ui_protocol.Command::SetTextStyle(id=@ui_protocol.NodeId::new(2U), style={
+      font_size: 24.0,
+      weight: @ui_protocol.FontWeight::Bold,
+      color: @ui_protocol.Color::rgb(255, 251, 235),
+      align: @ui_protocol.TextAlign::Center,
+    }),
+    @ui_protocol.Command::BindEvent(
+      id=@ui_protocol.NodeId::new(1U),
+      kind=@ui_protocol.EventKind::Click,
+      handler_id=@ui_protocol.HandlerId::new(99U),
+    ),
+    @ui_protocol.Command::MarkComponentBoundary(
+      id=@ui_protocol.NodeId::new(1U),
+      component_id="app/counter::counter",
+      instance_path="root/counter#0",
+    ),
+    @ui_protocol.Command::SetTestId(
+      id=@ui_protocol.NodeId::new(1U),
+      test_id="counter-root",
+    ),
+    @ui_protocol.Command::ReplaceSubtree(
+      parent=@ui_protocol.NodeId::new(1U),
+      old_root=@ui_protocol.NodeId::new(2U),
+      new_root=@ui_protocol.NodeId::new(3U),
+    ),
+    @ui_protocol.Command::RemoveNode(id=@ui_protocol.NodeId::new(2U)),
+    @ui_protocol.Command::CommitTx(tx_id=7U),
+  ]
+  for cmd in commands {
+    writer.write_command(cmd)
+  }
+  assert_eq(writer.command_count(), commands.length().reinterpret_as_uint())
+  let encoded = writer.finish()
+  let (header, decoded) = @ui_protocol.decode_batch(encoded)
+  assert_eq(header.magic, @ui_protocol.PROTOCOL_MAGIC)
+  assert_eq(header.version, @ui_protocol.PROTOCOL_VERSION)
+  assert_eq(header.flags, @ui_protocol.BATCH_FLAG_HMR_TRANSACTION)
+  assert_eq(header.cmd_count, commands.length().reinterpret_as_uint())
+  assert_eq(decoded, commands)
+}
+
+///|
+test "event frames round-trip across all kinds" {
+  let events : Array[@ui_protocol.EventFrame] = [
+    @ui_protocol.EventFrame::Pointer(
+      kind=@ui_protocol.EventKind::Click,
+      x=120.5,
+      y=45.25,
+      local_x=12.0,
+      local_y=8.0,
+      button=b'\x00',
+      modifiers=b'\x01',
+    ),
+    @ui_protocol.EventFrame::Scroll(
+      dx=0.0,
+      dy=-36.0,
+      scroll_x=0.0,
+      scroll_y=144.0,
+    ),
+    @ui_protocol.EventFrame::Key(
+      kind=@ui_protocol.EventKind::KeyDown,
+      key_code=13U,
+      modifiers=b'\x02',
+      repeat=true,
+    ),
+    @ui_protocol.EventFrame::Text(
+      kind=@ui_protocol.EventKind::ImeCommit,
+      content="辉夜姬",
+    ),
+    @ui_protocol.EventFrame::Focus(focused=true),
+    @ui_protocol.EventFrame::WindowResize(
+      width=1440.0,
+      height=900.0,
+      scale_factor=2.0,
+    ),
+  ]
+  for evt in events {
+    let encoded = @ui_protocol.encode_event(evt)
+    let decoded = @ui_protocol.decode_event(encoded)
+    assert_eq(decoded, evt)
+  }
+}
+
+///|
+test "high-volume 1000-command batch round-trip" {
+  let writer = @ui_protocol.CommandWriter::new(capacity=32768)
+  for i in 1..<=1000 {
+    let id = @ui_protocol.NodeId::new(i.reinterpret_as_uint())
+    writer.write_command(
+      @ui_protocol.Command::CreateNode(
+        id~,
+        kind=@ui_protocol.NodeKind::Box,
+        flags=b'\x00',
+        component_slot_id=0U,
+      ),
+    )
+  }
+  let bytes = writer.finish()
+  let (header, decoded) = @ui_protocol.decode_batch(bytes)
+  assert_eq(header.cmd_count, 1000U)
+  assert_eq(decoded.length(), 1000)
+  assert_eq(
+    decoded[0],
+    @ui_protocol.Command::CreateNode(
+      id=@ui_protocol.NodeId::new(1U),
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  assert_eq(
+    decoded[999],
+    @ui_protocol.Command::CreateNode(
+      id=@ui_protocol.NodeId::new(1000U),
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+}
+
+///|
+test "malformed and truncated binary frames return typed protocol errors" {
+  let decode_res = fn(
+    raw : Bytes,
+  ) -> Result[
+    (@ui_protocol.BatchHeader, Array[@ui_protocol.Command]),
+    @ui_protocol.ProtocolError,
+  ] {
+    Ok(@ui_protocol.decode_batch(raw)) catch {
+      e => Err(e)
+    }
+  }
+  // Too short for header
+  let short_res = decode_res(b"\x47\x4B\x01")
+  assert_true(short_res is Err(@ui_protocol.ProtocolError::UnexpectedEof(..)))
+
+  // Invalid magic
+  let bad_magic = b"\x00\x00\x01\x00\x00\x00\x00\x00"
+  let magic_res = decode_res(bad_magic)
+  assert_true(magic_res is Err(@ui_protocol.ProtocolError::InvalidMagic(..)))
+
+  // Unsupported protocol version
+  let bad_ver = b"\x47\x4B\x99\x00\x00\x00\x00\x00"
+  let ver_res = decode_res(bad_ver)
+  assert_true(
+    ver_res is Err(@ui_protocol.ProtocolError::UnsupportedVersion(version=153)),
+  )
+
+  // Unknown opcode
+  let bad_op = b"\x47\x4B\x01\x00\x01\x00\x00\x00\xFE\x00\x01\x00\x00\x00"
+  let op_res = decode_res(bad_op)
+  assert_true(
+    op_res is Err(@ui_protocol.ProtocolError::UnknownOpcode(opcode=254)),
+  )
+
+  // Truncated UTF-8 length payload (claims 100 bytes but provides only 2)
+  let trunc_text = b"\x47\x4B\x01\x00\x01\x00\x00\x00\x20\x00\x01\x00\x00\x00\x64\x00\x00\x00hi"
+  let trunc_res = decode_res(trunc_text)
+  assert_true(trunc_res is Err(@ui_protocol.ProtocolError::UnexpectedEof(..)))
+
+  // Header cmd_count mismatch (claims 2 commands, contains 1 RemoveNode)
+  let mismatch = b"\x47\x4B\x01\x00\x02\x00\x00\x00\x02\x00\x01\x00\x00\x00"
+  let mm_res = decode_res(mismatch)
+  assert_true(
+    mm_res
+    is Err(@ui_protocol.ProtocolError::CountMismatch(expected=2U, actual=1U)),
+  )
+}
+
+///|
+test "bridge batches commands and flushes through batch sink" {
+  @ui_protocol.reset_bridge()
+  @ui_protocol.clear_direct_sink()
+  let flushed : Array[Bytes] = []
+  @ui_protocol.set_batch_sink(fn(bytes) {
+    flushed.push(bytes)
+    0
+  })
+  let n1 = @ui_protocol.alloc_node_id()
+  @ui_protocol.emit_create_node(n1, @ui_protocol.NodeKind::Text)
+  @ui_protocol.emit_set_text(n1, "Moonlit")
+  assert_eq(@ui_protocol.flush_frame(), 0)
+  @ui_protocol.clear_batch_sink()
+  assert_eq(flushed.length(), 1)
+  let (_, cmds) = @ui_protocol.decode_batch(flushed[0])
+  assert_eq(cmds.length(), 2)
+}
+
+///|
+test "bridge automatically flushes segments when threshold is exceeded" {
+  @ui_protocol.reset_bridge()
+  @ui_protocol.clear_direct_sink()
+  @ui_protocol.set_auto_flush_threshold(96)
+  let batches : Array[Bytes] = []
+  @ui_protocol.set_batch_sink(fn(bytes) {
+    batches.push(bytes)
+    0
+  })
+  for _ in 0..<20 {
+    let nid = @ui_protocol.alloc_node_id()
+    @ui_protocol.emit_create_node(nid, @ui_protocol.NodeKind::Box)
+  }
+  assert_eq(@ui_protocol.flush_frame(), 0)
+  @ui_protocol.clear_batch_sink()
+  @ui_protocol.reset_bridge()
+  assert_true(batches.length() >= 2)
+  let mut total_cmds = 0
+  for b in batches {
+    let (_, cmds) = @ui_protocol.decode_batch(b)
+    total_cmds = total_cmds + cmds.length()
+  }
+  assert_eq(total_cmds, 20)
+}
+
+///|
+test "dispatch_event_bytes decodes event, invokes handler, and flushes commands" {
+  @ui_protocol.reset_bridge()
+  @ui_protocol.clear_direct_sink()
+  let flushed : Array[Bytes] = []
+  @ui_protocol.set_batch_sink(fn(bytes) {
+    flushed.push(bytes)
+    0
+  })
+  let clicked : Ref[Bool] = Ref(false)
+  let nid = @ui_protocol.alloc_node_id()
+  let hid = @ui_protocol.register_handler(fn(evt) {
+    match evt {
+      @ui_protocol.EventFrame::Pointer(kind=@ui_protocol.EventKind::Click, ..) => {
+        clicked.val = true
+        @ui_protocol.emit_set_text(nid, "Clicked!")
+      }
+      _ => ()
+    }
+  })
+  let encoded_evt = @ui_protocol.encode_event(
+    @ui_protocol.EventFrame::Pointer(
+      kind=@ui_protocol.EventKind::Click,
+      x=10.0,
+      y=20.0,
+      local_x=2.0,
+      local_y=3.0,
+      button=b'\x00',
+      modifiers=b'\x00',
+    ),
+  )
+  let rc = @ui_protocol.dispatch_event_bytes(hid.value, encoded_evt)
+  @ui_protocol.clear_batch_sink()
+  assert_eq(rc, 1)
+  assert_true(clicked.val)
+  assert_eq(flushed.length(), 1)
+  let (_, cmds) = @ui_protocol.decode_batch(flushed[0])
+  assert_eq(cmds, [@ui_protocol.Command::SetText(id=nid, content="Clicked!")])
+}

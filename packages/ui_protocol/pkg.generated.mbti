@@ -1,0 +1,383 @@
+// Generated file, DON'T EDIT IT
+package "unmbt/kaguya/packages/ui_protocol"
+
+import {
+  "moonbitlang/core/buffer",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub const BATCH_FLAG_COMMIT_TX : Byte = b'\x02'
+
+pub const BATCH_FLAG_HMR_TRANSACTION : Byte = b'\x01'
+
+pub const BATCH_FLAG_ROLLBACK_TX : Byte = b'\x04'
+
+pub const BATCH_HEADER_SIZE : Int32 = 8
+
+pub const DEFAULT_AUTO_FLUSH_BYTES : Int32 = 3145728
+
+pub const LAYOUT_MASK_ALIGN : UInt32 = 8
+
+pub const LAYOUT_MASK_DIRECTION : UInt32 = 1
+
+pub const LAYOUT_MASK_FLEX_GROW : UInt32 = 128
+
+pub const LAYOUT_MASK_GAP : UInt32 = 2
+
+pub const LAYOUT_MASK_HEIGHT : UInt32 = 64
+
+pub const LAYOUT_MASK_JUSTIFY : UInt32 = 16
+
+pub const LAYOUT_MASK_PADDING : UInt32 = 4
+
+pub const LAYOUT_MASK_WIDTH : UInt32 = 32
+
+pub const PROTOCOL_MAGIC : UInt16 = 0x4B47
+
+pub const PROTOCOL_VERSION : Byte = b'\x01'
+
+pub const VISUAL_MASK_BG_COLOR : UInt32 = 1
+
+pub const VISUAL_MASK_BORDER_COLOR : UInt32 = 16
+
+pub const VISUAL_MASK_BORDER_WIDTH : UInt32 = 8
+
+pub const VISUAL_MASK_OPACITY : UInt32 = 4
+
+pub const VISUAL_MASK_RADIUS : UInt32 = 2
+
+pub fn active_transport() -> String
+
+pub fn alloc_node_id() -> NodeId
+
+pub fn clear_batch_sink() -> Unit
+
+pub fn clear_direct_sink() -> Unit
+
+pub fn decode_batch(Bytes) -> (BatchHeader, Array[Command]) raise ProtocolError
+
+pub fn decode_event(Bytes) -> EventFrame raise ProtocolError
+
+pub fn dispatch_event(HandlerId, EventFrame) -> Bool
+
+pub fn dispatch_event_bytes(UInt32, Bytes) -> Int32
+
+pub fn emit_begin_tx(UInt32) -> Unit
+
+pub fn emit_bind_event(NodeId, EventKind, HandlerId) -> Unit
+
+pub fn emit_command(Command) -> Unit
+
+pub fn emit_commit_tx(UInt32) -> Unit
+
+pub fn emit_component_boundary(NodeId, String, String) -> Unit
+
+pub fn emit_create_node(NodeId, NodeKind, flags? : Byte, component_slot_id? : UInt32) -> Unit
+
+pub fn emit_insert_child(NodeId, NodeId, index? : Int32) -> Unit
+
+pub fn emit_remove_node(NodeId) -> Unit
+
+pub fn emit_replace_subtree(NodeId, NodeId, NodeId) -> Unit
+
+pub fn emit_set_layout(NodeId, LayoutStyle) -> Unit
+
+pub fn emit_set_test_id(NodeId, String) -> Unit
+
+pub fn emit_set_text(NodeId, String) -> Unit
+
+pub fn emit_set_text_style(NodeId, TextStyle) -> Unit
+
+pub fn emit_set_transform(NodeId, Transform2D) -> Unit
+
+pub fn emit_set_transition(NodeId, UInt32, Transition) -> Unit
+
+pub fn emit_set_visual(NodeId, VisualStyle) -> Unit
+
+pub fn encode_event(EventFrame) -> Bytes
+
+pub fn flush_frame() -> Int32
+
+pub fn install_event_bridge() -> Unit
+
+pub fn register_handler((EventFrame) -> Unit) -> HandlerId
+
+pub fn reset_bridge() -> Unit
+
+pub fn set_auto_flush_threshold(Int32) -> Unit
+
+pub fn set_batch_sink((Bytes) -> Int32) -> Unit
+
+pub fn set_direct_sink((Command) -> Unit) -> Unit
+
+pub fn unregister_handler(HandlerId) -> Unit
+
+// Errors
+#derive(Eq, @debug.Debug)
+pub(all) suberror ProtocolError {
+  InvalidMagic(actual~ : UInt16)
+  UnsupportedVersion(version~ : Int32)
+  UnknownOpcode(opcode~ : Int32)
+  InvalidEnumTag(kind~ : String, tag~ : Int32)
+  UnexpectedEof(needed~ : Int32, remaining~ : Int32)
+  InvalidUtf8
+  CountMismatch(expected~ : UInt32, actual~ : UInt32)
+}
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum Align {
+  Start
+  Center
+  End
+  Stretch
+}
+pub fn Align::from_byte(Byte) -> Self raise ProtocolError
+pub fn Align::to_byte(Self) -> Byte
+
+#derive(Eq, @debug.Debug)
+pub(all) struct BatchHeader {
+  magic : UInt16
+  version : Byte
+  flags : Byte
+  cmd_count : UInt32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Color {
+  r : Byte
+  g : Byte
+  b : Byte
+  a : Byte
+}
+pub fn Color::from_rgba_u32(UInt32) -> Self
+pub fn Color::hex(UInt32) -> Self
+pub fn Color::rgb(Int32, Int32, Int32) -> Self
+pub fn Color::rgba(Int32, Int32, Int32, Double) -> Self
+pub fn Color::to_rgba_u32(Self) -> UInt32
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Command {
+  CreateNode(id~ : NodeId, kind~ : NodeKind, flags~ : Byte, component_slot_id~ : UInt32)
+  RemoveNode(id~ : NodeId)
+  InsertChild(parent~ : NodeId, child~ : NodeId, index~ : Int32)
+  ReplaceSubtree(parent~ : NodeId, old_root~ : NodeId, new_root~ : NodeId)
+  SetLayoutStyle(id~ : NodeId, style~ : LayoutStyle)
+  SetVisualStyle(id~ : NodeId, style~ : VisualStyle)
+  SetTransform(id~ : NodeId, transform~ : Transform2D)
+  SetTransition(id~ : NodeId, prop_bits~ : UInt32, transition~ : Transition)
+  SetText(id~ : NodeId, content~ : String)
+  SetTextStyle(id~ : NodeId, style~ : TextStyle)
+  BindEvent(id~ : NodeId, kind~ : EventKind, handler_id~ : HandlerId)
+  MarkComponentBoundary(id~ : NodeId, component_id~ : String, instance_path~ : String)
+  SetTestId(id~ : NodeId, test_id~ : String)
+  BeginTx(tx_id~ : UInt32)
+  CommitTx(tx_id~ : UInt32)
+}
+
+pub struct CommandWriter {
+  mut flags : Byte
+  mut cmd_count : UInt32
+  buf : @buffer.Buffer
+}
+pub fn CommandWriter::byte_len(Self) -> Int32
+pub fn CommandWriter::command_count(Self) -> UInt32
+pub fn CommandWriter::finish(Self) -> Bytes
+pub fn CommandWriter::new(capacity? : Int32, flags? : Byte) -> Self
+pub fn CommandWriter::reset(Self, flags? : Byte) -> Unit
+pub fn CommandWriter::set_flags(Self, Byte) -> Unit
+pub fn CommandWriter::write_command(Self, Command) -> Unit
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Direction {
+  Column
+  Row
+}
+pub fn Direction::from_byte(Byte) -> Self raise ProtocolError
+pub fn Direction::to_byte(Self) -> Byte
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Easing {
+  Linear
+  EaseIn
+  EaseOut
+  EaseInOut
+}
+pub fn Easing::from_byte(Byte) -> Self raise ProtocolError
+pub fn Easing::to_byte(Self) -> Byte
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Edge {
+  top : Float
+  right : Float
+  bottom : Float
+  left : Float
+}
+pub fn Edge::all(Float) -> Self
+pub fn Edge::only(top? : Float, right? : Float, bottom? : Float, left? : Float) -> Self
+pub fn Edge::symmetric(vertical? : Float, horizontal? : Float) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum EventFrame {
+  Pointer(kind~ : EventKind, x~ : Float, y~ : Float, local_x~ : Float, local_y~ : Float, button~ : Byte, modifiers~ : Byte)
+  Scroll(dx~ : Float, dy~ : Float, scroll_x~ : Float, scroll_y~ : Float)
+  Key(kind~ : EventKind, key_code~ : UInt32, modifiers~ : Byte, repeat~ : Bool)
+  Text(kind~ : EventKind, content~ : String)
+  Focus(focused~ : Bool)
+  WindowResize(width~ : Float, height~ : Float, scale_factor~ : Float)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum EventKind {
+  PointerDown
+  PointerUp
+  PointerMove
+  Click
+  Scroll
+  KeyDown
+  KeyUp
+  TextInput
+  ImeCommit
+  FocusChange
+  WindowResize
+}
+pub fn EventKind::from_byte(Byte) -> Self raise ProtocolError
+pub fn EventKind::to_byte(Self) -> Byte
+
+#derive(Eq, @debug.Debug)
+pub(all) enum FontWeight {
+  Regular
+  Medium
+  SemiBold
+  Bold
+}
+pub fn FontWeight::from_u16(UInt16) -> Self raise ProtocolError
+pub fn FontWeight::to_u16(Self) -> UInt16
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) struct HandlerId {
+  value : UInt32
+}
+pub fn HandlerId::new(UInt32) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Justify {
+  Start
+  Center
+  End
+  SpaceBetween
+  SpaceAround
+  SpaceEvenly
+}
+pub fn Justify::from_byte(Byte) -> Self raise ProtocolError
+pub fn Justify::to_byte(Self) -> Byte
+
+#derive(Eq, @debug.Debug)
+pub(all) struct LayoutStyle {
+  direction : Direction?
+  gap : Float?
+  padding : Edge?
+  align : Align?
+  justify : Justify?
+  width : Size?
+  height : Size?
+  flex_grow : Float?
+}
+pub fn LayoutStyle::empty() -> Self
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) struct NodeId {
+  value : UInt32
+}
+pub fn NodeId::invalid() -> Self
+pub fn NodeId::new(UInt32) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum NodeKind {
+  Box
+  Text
+  Image
+  Scroll
+  Custom
+}
+pub fn NodeKind::from_byte(Byte) -> Self raise ProtocolError
+pub fn NodeKind::to_byte(Self) -> Byte
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Opcode {
+  CreateNode
+  RemoveNode
+  InsertChild
+  ReplaceSubtree
+  SetLayoutStyle
+  SetVisualStyle
+  SetTransform
+  SetTransition
+  SetText
+  SetTextStyle
+  BindEvent
+  MarkComponentBoundary
+  SetTestId
+  BeginTx
+  CommitTx
+}
+pub fn Opcode::from_byte(Byte) -> Self raise ProtocolError
+pub fn Opcode::to_byte(Self) -> Byte
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Size {
+  Auto
+  Fill
+  Px(Float)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum TextAlign {
+  Left
+  Center
+  Right
+}
+pub fn TextAlign::from_byte(Byte) -> Self raise ProtocolError
+pub fn TextAlign::to_byte(Self) -> Byte
+
+#derive(Eq, @debug.Debug)
+pub(all) struct TextStyle {
+  font_size : Float
+  weight : FontWeight
+  color : Color
+  align : TextAlign
+}
+pub fn TextStyle::default() -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Transform2D {
+  tx : Float
+  ty : Float
+  sx : Float
+  sy : Float
+  rotation : Float
+}
+pub fn Transform2D::identity() -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Transition {
+  Instant
+  Spring(stiffness~ : Float, damping~ : Float, mass~ : Float)
+  Tween(duration_ms~ : Float, easing~ : Easing)
+}
+pub fn Transition::spring(stiffness? : Float, damping? : Float, mass? : Float) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct VisualStyle {
+  bg_color : Color?
+  radius : Float?
+  opacity : Float?
+  border_width : Float?
+  border_color : Color?
+}
+pub fn VisualStyle::empty() -> Self
+
+// Type aliases
+
+// Traits

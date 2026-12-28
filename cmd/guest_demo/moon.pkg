@@ -1,0 +1,10 @@
+import {
+  "unmbt/kaguya/packages/demo_apps",
+  "unmbt/kaguya/packages/ui_dsl",
+  "unmbt/kaguya/packages/ui_protocol",
+  "unmbt/kaguya/packages/ui_reactive",
+}
+
+pkgtype(kind: "executable")
+
+supported_targets = "js"

@@ -1,0 +1,127 @@
+// Generated file, DON'T EDIT IT
+package "unmbt/kaguya-dev-host-v8"
+
+import {
+  "moonbitlang/core/debug",
+  "moonbitlang/core/ref",
+  "unmbt/kaguya/packages/engine_core",
+  "unmbt/kaguya/packages/ui_protocol",
+  "unmbt/kaguya/packages/ui_reactive",
+  "unmbt/v8",
+}
+
+// Values
+pub const DEFAULT_CMD_BUF_BYTES : Int32 = 4194304
+
+pub const DEFAULT_EVT_BUF_BYTES : Int32 = 65536
+
+pub const DEFAULT_RECYCLE_AFTER_RELOADS : Int32 = 50
+
+pub const DEFAULT_RECYCLE_DETACHED_CONTEXTS : UInt64 = 8
+
+pub const DEFAULT_RECYCLE_HEAP_BYTES : UInt64 = 134217728
+
+pub const DEFAULT_TIMEOUT_MS : Int32 = 500
+
+pub fn read_utf8_file(String) -> String raise DevHostError
+
+// Errors
+#derive(Eq, @debug.Debug)
+pub(all) suberror DevHostError {
+  V8Failure(message~ : String)
+  ProtocolFailure(err~ : @ui_protocol.ProtocolError)
+  IoFailure(path~ : String)
+  Disposed
+}
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct ComponentManifestEntry {
+  id : String
+  body_hash : String
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct DevHostConfig {
+  cmd_buf_bytes : Int32
+  evt_buf_bytes : Int32
+  timeout_ms : Int32
+  max_heap_mb : Int32
+  viewport_width : Int32
+  viewport_height : Int32
+  recycle_after_reloads : Int32
+  recycle_heap_threshold_bytes : UInt64
+  recycle_detached_contexts : UInt64
+}
+pub fn DevHostConfig::default() -> Self
+
+pub struct DevHostRuntime {
+  config : DevHostConfig
+  isolate : @v8.Isolate
+  context_ref : @ref.Ref[@v8.Context]
+  cmd_buf : @v8.V8Buffer
+  evt_buf : @v8.V8Buffer
+  app : @engine_core.HeadlessApp
+  state_store : HostStateStore
+  component_hashes : Map[String, String]
+  mut last_good_esm_specifier : String
+  mut last_good_esm_source : Bytes
+  mut last_good_bootstrap_js : String
+  mut reload_count : Int32
+  mut reloads_since_recycle : Int32
+  mut recycle_count : Int32
+  mut render_frozen : Bool
+  flush_counter : @ref.Ref[Int32]
+  command_counter : @ref.Ref[Int32]
+  last_protocol_error : @ref.Ref[@ui_protocol.ProtocolError?]
+  last_dispatch_error : @ref.Ref[String?]
+  mut disposed : Bool
+}
+pub fn DevHostRuntime::advance_frame(Self, ms? : Double) -> Unit
+pub fn DevHostRuntime::app(Self) -> @engine_core.HeadlessApp
+pub fn DevHostRuntime::applied_command_count(Self) -> Int32
+pub fn DevHostRuntime::apply_hmr_esm(Self, String, Bytes, resolver? : (String, String) -> (String, Bytes) raise @v8.V8Error) -> HmrOutcome raise DevHostError
+pub fn DevHostRuntime::clear_error_overlay(Self) -> Unit
+pub fn DevHostRuntime::click_by_id(Self, String) -> Unit raise @engine_core.HeadlessError
+pub fn DevHostRuntime::dispatch_event(Self, @ui_protocol.HandlerId, @ui_protocol.EventFrame) -> Int32 raise DevHostError
+pub fn DevHostRuntime::dispose(Self) -> Unit
+pub fn DevHostRuntime::dump_tree(Self) -> String
+pub fn DevHostRuntime::eval_guest_file(Self, String) -> String raise DevHostError
+pub fn DevHostRuntime::eval_guest_js(Self, String, filename? : String) -> String raise DevHostError
+pub fn DevHostRuntime::flush_count(Self) -> Int32
+pub fn DevHostRuntime::heap_statistics(Self) -> @v8.HeapStatistics raise DevHostError
+pub fn DevHostRuntime::last_protocol_error(Self) -> @ui_protocol.ProtocolError?
+pub fn DevHostRuntime::new(config? : DevHostConfig) -> Self raise DevHostError
+pub fn DevHostRuntime::recycle_context_now(Self, resolver? : (String, String) -> (String, Bytes) raise @v8.V8Error) -> Unit raise DevHostError
+pub fn DevHostRuntime::recycle_count(Self) -> Int32
+pub fn DevHostRuntime::reload_count(Self) -> Int32
+pub fn DevHostRuntime::render_png_bytes(Self) -> Bytes
+pub fn DevHostRuntime::report_compile_error(Self, String, location? : String, details? : String) -> Unit
+pub fn DevHostRuntime::set_recycle_bootstrap(Self, String) -> Unit
+pub fn DevHostRuntime::state_store(Self) -> HostStateStore
+pub fn DevHostRuntime::type_text(Self, String) -> Bool
+pub fn DevHostRuntime::used_heap_bytes(Self) -> UInt64 raise DevHostError
+
+#derive(Eq, @debug.Debug)
+pub(all) enum HmrOutcome {
+  Applied(changed_components~ : Array[String], recycled~ : Bool)
+  NoChanges
+  RolledBack(overlay~ : @engine_core.ErrorOverlay)
+}
+
+pub struct HostStateStore {
+  entries : Map[String, (String, Bytes)]
+  warnings : Array[String]
+}
+pub fn HostStateStore::clear(Self) -> Unit
+pub fn HostStateStore::get(Self, String, String, String) -> @ui_reactive.StateLookup
+pub fn HostStateStore::handle_wire_op(Self, Int32, Bytes, @v8.V8Buffer) -> Int32
+pub fn HostStateStore::len(Self) -> Int32
+pub fn HostStateStore::new() -> Self
+pub fn HostStateStore::remove(Self, String, String) -> Unit
+pub fn HostStateStore::set(Self, String, String, String, Bytes) -> Unit
+pub fn HostStateStore::warnings(Self) -> Array[String]
+
+// Type aliases
+
+// Traits

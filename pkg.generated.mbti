@@ -1,12 +1,119 @@
 // Generated file, DON'T EDIT IT
 package "unmbt/kaguya"
 
+import {
+  "moonbitlang/core/json",
+  "unmbt/kaguya/packages/engine_core",
+  "unmbt/kaguya/packages/ui_dsl",
+  "unmbt/kaguya/packages/ui_protocol",
+  "unmbt/kaguya/packages/ui_reactive",
+  "unmbt/kaguya/packages/ui_widgets",
+}
+
 // Values
+pub fn batch(() -> Unit) -> Unit
+
+pub fn button(String, variant? : @ui_widgets.ButtonVariant, disabled? : Bool, test_id? : String?, on_click? : () -> Unit) -> @ui_dsl.Node
+
+pub fn column(gap? : Float, padding? : @ui_protocol.Edge, align? : @ui_protocol.Align, justify? : @ui_protocol.Justify, width? : @ui_protocol.Size, height? : @ui_protocol.Size, flex_grow? : Float?, bg? : @ui_protocol.Color?, radius? : Float, opacity? : Float?, border_width? : Float?, border_color? : @ui_protocol.Color?, animate? : @ui_protocol.Transition, test_id? : String?, children? : Array[@ui_dsl.Node]) -> @ui_dsl.Node
+
+pub fn component(String, () -> @ui_dsl.Node, instance_path? : String) -> @ui_dsl.Node
+
+pub fn diff_framebuffer(@engine_core.Framebuffer, @engine_core.Framebuffer, tolerance? : Int32) -> @engine_core.PixelDiffResult
+
+pub fn encode_png(@engine_core.Framebuffer) -> Bytes
+
+pub fn[T, K : Eq + Hash] for_each(() -> Array[T], key~ : (T) -> K, (T) -> @ui_dsl.Node, direction? : @ui_protocol.Direction, gap? : Float, test_id? : String?) -> @ui_dsl.Node
+
+pub fn hot_swap_component(String, () -> @ui_dsl.Node) -> Int32
+
+pub fn mount_headless_batched(@engine_core.HeadlessApp, () -> @ui_dsl.Node) -> (@ui_dsl.Node, @ui_reactive.ReactiveScope)
+
+pub fn mount_headless_direct(@engine_core.HeadlessApp, () -> @ui_dsl.Node) -> (@ui_dsl.Node, @ui_reactive.ReactiveScope)
+
+pub fn on_cleanup(() -> Unit) -> Unit
+
+pub fn reset_dsl_mounts() -> Unit
+
+pub fn row(gap? : Float, padding? : @ui_protocol.Edge, align? : @ui_protocol.Align, justify? : @ui_protocol.Justify, width? : @ui_protocol.Size, height? : @ui_protocol.Size, flex_grow? : Float?, bg? : @ui_protocol.Color?, radius? : Float, opacity? : Float?, border_width? : Float?, border_color? : @ui_protocol.Color?, animate? : @ui_protocol.Transition, test_id? : String?, children? : Array[@ui_dsl.Node]) -> @ui_dsl.Node
+
+pub fn scroll_view(width? : @ui_protocol.Size, height? : @ui_protocol.Size, test_id? : String?, children? : Array[@ui_dsl.Node]) -> @ui_dsl.Node
+
+pub fn show(() -> Bool, fallback? : () -> @ui_dsl.Node, () -> @ui_dsl.Node) -> @ui_dsl.Node
+
+pub fn text(String, size? : Float, weight? : @ui_protocol.FontWeight, color? : @ui_protocol.Color, align? : @ui_protocol.TextAlign, test_id? : String?) -> @ui_dsl.Node
+
+pub fn text_dyn(() -> String, size? : Float, weight? : @ui_protocol.FontWeight, color? : @ui_protocol.Color, align? : @ui_protocol.TextAlign, test_id? : String?) -> @ui_dsl.Node
+
+pub fn text_input(@ui_reactive.Signal[String], placeholder? : String, disabled? : Bool, width? : @ui_protocol.Size, test_id? : String?, on_submit? : (String) -> Unit) -> @ui_dsl.Node
+
+pub fn use_effect(() -> Unit) -> @ui_reactive.Effect
+
+pub fn[T] use_ephemeral(() -> T) -> @ui_reactive.Signal[T]
+
+pub fn[T : Eq] use_memo(() -> T) -> @ui_reactive.Memo[T]
+
+pub fn[T] use_signal(T) -> @ui_reactive.Signal[T]
+
+pub fn[T : @json.ToJson + @json.FromJson] use_signal_json(String, String, T) -> @ui_reactive.Signal[T]
+
+pub fn[T] use_signal_keyed(String, T) -> @ui_reactive.Signal[T]
+
+pub fn[T : @ui_reactive.StateCodec] use_signal_retained(String, T) -> @ui_reactive.Signal[T]
+
+pub fn[T] with_instance_path(String, () -> T) -> T
 
 // Errors
 
 // Types and methods
 
 // Type aliases
+pub using @ui_protocol {type Align}
+
+pub using @ui_widgets {type ButtonVariant}
+
+pub using @ui_protocol {type Color}
+
+pub using @ui_protocol {type Direction}
+
+pub using @ui_protocol {type Edge}
+
+pub using @ui_reactive {type Effect}
+
+pub using @engine_core {type ErrorOverlay}
+
+pub using @ui_protocol {type FontWeight}
+
+pub using @engine_core {type FrameStats}
+
+pub using @engine_core {type Framebuffer}
+
+pub using @engine_core {type HeadlessApp}
+
+pub using @engine_core {type HeadlessError}
+
+pub using @ui_protocol {type Justify}
+
+pub using @ui_reactive {type Memo}
+
+pub using @ui_dsl {type Node}
+
+pub using @engine_core {type NodeArena}
+
+pub using @engine_core {type PixelDiffResult}
+
+pub using @ui_reactive {type ReactiveScope}
+
+pub using @engine_core {type Rect}
+
+pub using @ui_reactive {type Signal}
+
+pub using @ui_protocol {type Size}
+
+pub using @ui_reactive {type StateLookup}
+
+pub using @ui_reactive {type StateStoreHook}
+
+pub using @ui_protocol {type Transition}
 
 // Traits

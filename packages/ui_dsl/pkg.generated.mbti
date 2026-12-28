@@ -1,0 +1,53 @@
+// Generated file, DON'T EDIT IT
+package "unmbt/kaguya/packages/ui_dsl"
+
+import {
+  "moonbitlang/core/debug",
+  "unmbt/kaguya/packages/ui_protocol",
+}
+
+// Values
+pub fn column(gap? : Float, padding? : @ui_protocol.Edge, align? : @ui_protocol.Align, justify? : @ui_protocol.Justify, width? : @ui_protocol.Size, height? : @ui_protocol.Size, flex_grow? : Float?, bg? : @ui_protocol.Color?, radius? : Float, opacity? : Float?, border_width? : Float?, border_color? : @ui_protocol.Color?, animate? : @ui_protocol.Transition, test_id? : String?, children? : Array[Node]) -> Node
+
+pub fn component(String, () -> Node, instance_path? : String) -> Node
+
+pub fn[T, K : Eq + Hash] for_each(() -> Array[T], key~ : (T) -> K, (T) -> Node, direction? : @ui_protocol.Direction, gap? : Float, test_id? : String?) -> Node
+
+pub fn hot_swap_component(String, () -> Node) -> Int32
+
+pub fn reset_dsl_mounts() -> Unit
+
+pub fn row(gap? : Float, padding? : @ui_protocol.Edge, align? : @ui_protocol.Align, justify? : @ui_protocol.Justify, width? : @ui_protocol.Size, height? : @ui_protocol.Size, flex_grow? : Float?, bg? : @ui_protocol.Color?, radius? : Float, opacity? : Float?, border_width? : Float?, border_color? : @ui_protocol.Color?, animate? : @ui_protocol.Transition, test_id? : String?, children? : Array[Node]) -> Node
+
+pub fn scroll_container(width? : @ui_protocol.Size, height? : @ui_protocol.Size, test_id? : String?, children? : Array[Node]) -> Node
+
+pub fn show(() -> Bool, fallback? : () -> Node, () -> Node) -> Node
+
+pub fn text(String, size? : Float, weight? : @ui_protocol.FontWeight, color? : @ui_protocol.Color, align? : @ui_protocol.TextAlign, test_id? : String?) -> Node
+
+pub fn text_dyn(() -> String, size? : Float, weight? : @ui_protocol.FontWeight, color? : @ui_protocol.Color, align? : @ui_protocol.TextAlign, test_id? : String?) -> Node
+
+pub fn theme_accent_primary() -> @ui_protocol.Color
+
+pub fn theme_border() -> @ui_protocol.Color
+
+pub fn theme_danger() -> @ui_protocol.Color
+
+pub fn theme_surface_secondary() -> @ui_protocol.Color
+
+pub fn theme_text_muted() -> @ui_protocol.Color
+
+pub fn theme_text_primary() -> @ui_protocol.Color
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub struct Node {
+  id : @ui_protocol.NodeId
+}
+pub fn Node::id(Self) -> @ui_protocol.NodeId
+
+// Type aliases
+
+// Traits

@@ -1,3 +1,105 @@
-// Main package file for your library code.
-// Put public APIs and shared helpers here.
-// Keep blocks small and focused for easy refactors.
+///|
+/// Mount a declarative UI root onto a `HeadlessApp` using direct in-process command routing.
+pub fn mount_headless_direct(
+  app : @engine_core.HeadlessApp,
+  root : () -> @ui_dsl.Node,
+) -> (@ui_dsl.Node, @ui_reactive.ReactiveScope) {
+  @ui_protocol.reset_bridge()
+  @ui_dsl.reset_dsl_mounts()
+  @ui_protocol.clear_batch_sink()
+  @ui_protocol.set_direct_sink(fn(cmd) { app.apply_command(cmd) })
+  let mounted = @ui_reactive.with_scope(root)
+  app.advance()
+  mounted
+}
+
+///|
+/// Mount a declarative UI root onto a `HeadlessApp` using binary batch command transport.
+pub fn mount_headless_batched(
+  app : @engine_core.HeadlessApp,
+  root : () -> @ui_dsl.Node,
+) -> (@ui_dsl.Node, @ui_reactive.ReactiveScope) {
+  @ui_protocol.reset_bridge()
+  @ui_dsl.reset_dsl_mounts()
+  @ui_protocol.clear_direct_sink()
+  @ui_protocol.set_batch_sink(fn(bytes) {
+    try {
+      let _ = app.apply_binary_batch(bytes)
+      0
+    } catch {
+      _ => -1
+    }
+  })
+  let mounted = @ui_reactive.with_scope(root)
+  let _ = @ui_protocol.flush_frame()
+  app.advance()
+  mounted
+}
+
+///|
+/// Re-export common declarative primitives for concise application code.
+pub using @ui_dsl {
+  type Node,
+  column,
+  component,
+  for_each,
+  hot_swap_component,
+  reset_dsl_mounts,
+  row,
+  show,
+  text,
+  text_dyn,
+}
+
+///|
+/// Re-export common reactive hooks.
+pub using @ui_reactive {
+  type Effect,
+  type Memo,
+  type ReactiveScope,
+  type Signal,
+  type StateLookup,
+  type StateStoreHook,
+  batch,
+  on_cleanup,
+  use_effect,
+  use_ephemeral,
+  use_memo,
+  use_signal,
+  use_signal_json,
+  use_signal_keyed,
+  use_signal_retained,
+  with_instance_path,
+}
+
+///|
+/// Re-export common protocol style types.
+pub using @ui_protocol {
+  type Align,
+  type Color,
+  type Direction,
+  type Edge,
+  type FontWeight,
+  type Justify,
+  type Size,
+  type Transition,
+}
+
+///|
+/// Re-export standard widgets.
+pub using @ui_widgets {type ButtonVariant, button, scroll_view, text_input}
+
+///|
+/// Re-export headless test host and offscreen rendering primitives.
+pub using @engine_core {
+  type ErrorOverlay,
+  type FrameStats,
+  type Framebuffer,
+  type HeadlessApp,
+  type HeadlessError,
+  type NodeArena,
+  type PixelDiffResult,
+  type Rect,
+  diff_framebuffer,
+  encode_png,
+}

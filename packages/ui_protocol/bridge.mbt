@@ -1,0 +1,277 @@
+///|
+/// Default automatic segmented flush threshold (3 MiB, safely below 4 MiB shared buffer).
+pub const DEFAULT_AUTO_FLUSH_BYTES : Int32 = 3 * 1024 * 1024
+
+///|
+/// Active bridge runtime state managing node allocation and command batching.
+priv struct BridgeState {
+  mut next_node_id : UInt32
+  mut next_handler_id : UInt32
+  mut auto_flush_bytes : Int32
+  writer : CommandWriter
+  mut direct_sink : ((Command) -> Unit)?
+  mut batch_sink : ((Bytes) -> Int32)?
+  handlers : Map[UInt32, (EventFrame) -> Unit]
+}
+
+///|
+let bridge_state : BridgeState = {
+  next_node_id: 1U,
+  next_handler_id: 1U,
+  auto_flush_bytes: DEFAULT_AUTO_FLUSH_BYTES,
+  writer: CommandWriter::new(),
+  direct_sink: None,
+  batch_sink: None,
+  handlers: {},
+}
+
+///|
+/// Reset bridge allocators, pending command buffer, and handler registry.
+pub fn reset_bridge() -> Unit {
+  bridge_state.next_node_id = 1U
+  bridge_state.next_handler_id = 1U
+  bridge_state.auto_flush_bytes = DEFAULT_AUTO_FLUSH_BYTES
+  bridge_state.writer.reset()
+  bridge_state.handlers.clear()
+}
+
+///|
+/// Configure the automatic segmented flush threshold in bytes for batched transport.
+pub fn set_auto_flush_threshold(bytes : Int32) -> Unit {
+  bridge_state.auto_flush_bytes = if bytes < 64 { 64 } else { bytes }
+}
+
+///|
+/// Install target-specific reverse event bridge hooks (e.g. `globalThis.__kaguya_dispatch` on JS).
+pub fn install_event_bridge() -> Unit {
+  transport_install_event_bridge(fn(handler_id, payload) {
+    dispatch_event_bytes(handler_id, payload)
+  })
+}
+
+///|
+/// Install a direct in-process command sink (used in Native Release / Headless mode).
+pub fn set_direct_sink(sink : (Command) -> Unit) -> Unit {
+  bridge_state.direct_sink = Some(sink)
+}
+
+///|
+/// Clear any installed direct command sink.
+pub fn clear_direct_sink() -> Unit {
+  bridge_state.direct_sink = None
+}
+
+///|
+/// Install a custom binary batch sink (e.g., for testing or custom transports).
+pub fn set_batch_sink(sink : (Bytes) -> Int32) -> Unit {
+  bridge_state.batch_sink = Some(sink)
+}
+
+///|
+/// Clear any installed binary batch sink.
+pub fn clear_batch_sink() -> Unit {
+  bridge_state.batch_sink = None
+}
+
+///|
+/// Allocate the next sequential node identifier.
+pub fn alloc_node_id() -> NodeId {
+  let id = bridge_state.next_node_id
+  bridge_state.next_node_id = id + 1U
+  NodeId::new(id)
+}
+
+///|
+/// Register an event callback and return its stable `HandlerId`.
+pub fn register_handler(handler : (EventFrame) -> Unit) -> HandlerId {
+  let id = bridge_state.next_handler_id
+  bridge_state.next_handler_id = id + 1U
+  bridge_state.handlers[id] = handler
+  HandlerId::new(id)
+}
+
+///|
+/// Unregister an event callback handler.
+pub fn unregister_handler(handler_id : HandlerId) -> Unit {
+  bridge_state.handlers.remove(handler_id.value)
+}
+
+///|
+/// Dispatch a decoded event frame to a registered handler.
+pub fn dispatch_event(handler_id : HandlerId, event : EventFrame) -> Bool {
+  match bridge_state.handlers.get(handler_id.value) {
+    Some(cb) => {
+      cb(event)
+      true
+    }
+    None => false
+  }
+}
+
+///|
+/// Decode a binary event frame, invoke its registered handler, and flush pending commands.
+/// Returns `1` if handled, `0` if handler not found, `-1` on decode error, or negative flush error.
+pub fn dispatch_event_bytes(handler_id : UInt32, payload : Bytes) -> Int32 {
+  let event = decode_event(payload) catch { _ => return -1 }
+  let handled = dispatch_event(HandlerId::new(handler_id), event)
+  let flush_rc = flush_frame()
+  if flush_rc < 0 {
+    return flush_rc
+  }
+  if handled {
+    1
+  } else {
+    0
+  }
+}
+
+///|
+/// Emit a command through the direct sink if installed, otherwise buffer for batch flush.
+pub fn emit_command(cmd : Command) -> Unit {
+  match bridge_state.direct_sink {
+    Some(sink) => sink(cmd)
+    None => {
+      bridge_state.writer.write_command(cmd)
+      if bridge_state.writer.byte_len() >= bridge_state.auto_flush_bytes {
+        let _ = flush_frame()
+      }
+    }
+  }
+}
+
+///|
+/// Emit node creation command.
+pub fn emit_create_node(
+  id : NodeId,
+  kind : NodeKind,
+  flags~ : Byte = b'\x00',
+  component_slot_id~ : UInt32 = 0U,
+) -> Unit {
+  emit_command(Command::CreateNode(id~, kind~, flags~, component_slot_id~))
+}
+
+///|
+/// Emit node removal command.
+pub fn emit_remove_node(id : NodeId) -> Unit {
+  emit_command(Command::RemoveNode(id~))
+}
+
+///|
+/// Emit child insertion command.
+pub fn emit_insert_child(
+  parent : NodeId,
+  child : NodeId,
+  index~ : Int32 = -1,
+) -> Unit {
+  emit_command(Command::InsertChild(parent~, child~, index~))
+}
+
+///|
+/// Emit atomic subtree replacement command.
+pub fn emit_replace_subtree(
+  parent : NodeId,
+  old_root : NodeId,
+  new_root : NodeId,
+) -> Unit {
+  emit_command(Command::ReplaceSubtree(parent~, old_root~, new_root~))
+}
+
+///|
+/// Emit layout style update command.
+pub fn emit_set_layout(id : NodeId, style : LayoutStyle) -> Unit {
+  emit_command(Command::SetLayoutStyle(id~, style~))
+}
+
+///|
+/// Emit paint-only visual style update command.
+pub fn emit_set_visual(id : NodeId, style : VisualStyle) -> Unit {
+  emit_command(Command::SetVisualStyle(id~, style~))
+}
+
+///|
+/// Emit transform update command.
+pub fn emit_set_transform(id : NodeId, transform : Transform2D) -> Unit {
+  emit_command(Command::SetTransform(id~, transform~))
+}
+
+///|
+/// Emit render-thread transition configuration command.
+pub fn emit_set_transition(
+  id : NodeId,
+  prop_bits : UInt32,
+  transition : Transition,
+) -> Unit {
+  emit_command(Command::SetTransition(id~, prop_bits~, transition~))
+}
+
+///|
+/// Emit text content update command.
+pub fn emit_set_text(id : NodeId, content : String) -> Unit {
+  emit_command(Command::SetText(id~, content~))
+}
+
+///|
+/// Emit text typography style update command.
+pub fn emit_set_text_style(id : NodeId, style : TextStyle) -> Unit {
+  emit_command(Command::SetTextStyle(id~, style~))
+}
+
+///|
+/// Emit event binding command.
+pub fn emit_bind_event(
+  id : NodeId,
+  kind : EventKind,
+  handler_id : HandlerId,
+) -> Unit {
+  emit_command(Command::BindEvent(id~, kind~, handler_id~))
+}
+
+///|
+/// Emit component boundary marker for HMR and Inspector tracking.
+pub fn emit_component_boundary(
+  id : NodeId,
+  component_id : String,
+  instance_path : String,
+) -> Unit {
+  emit_command(
+    Command::MarkComponentBoundary(id~, component_id~, instance_path~),
+  )
+}
+
+///|
+/// Emit stable test identifier tag for deterministic queries and scripted clicks.
+pub fn emit_set_test_id(id : NodeId, test_id : String) -> Unit {
+  emit_command(Command::SetTestId(id~, test_id~))
+}
+
+///|
+/// Emit transaction begin boundary.
+pub fn emit_begin_tx(tx_id : UInt32) -> Unit {
+  emit_command(Command::BeginTx(tx_id~))
+}
+
+///|
+/// Emit transaction commit boundary.
+pub fn emit_commit_tx(tx_id : UInt32) -> Unit {
+  emit_command(Command::CommitTx(tx_id~))
+}
+
+///|
+/// Flush buffered commands to the active batch sink or target transport.
+pub fn flush_frame() -> Int32 {
+  if bridge_state.writer.command_count() == 0U {
+    return 0
+  }
+  let frame = bridge_state.writer.finish()
+  bridge_state.writer.reset()
+  match bridge_state.batch_sink {
+    Some(sink) => sink(frame)
+    None => transport_submit_batch(frame)
+  }
+}
+
+///|
+/// Return the active target transport identifier (`native`, `js`, or `wasm`).
+pub fn active_transport() -> String {
+  transport_name()
+}
