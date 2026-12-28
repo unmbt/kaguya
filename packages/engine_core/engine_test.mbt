@@ -95,11 +95,8 @@ test "visual style mutation sets paint dirty without triggering layout" {
   app.advance()
   app.apply_command(
     @ui_protocol.Command::SetVisualStyle(id=n1, style={
+      ..@ui_protocol.VisualStyle::empty(),
       bg_color: Some(@ui_protocol.Color::hex(0x38BDF8U)),
-      radius: None,
-      opacity: None,
-      border_width: None,
-      border_color: None,
     }),
   )
   assert_eq(app.arena().node_dirty_self(n1), @engine_core.DIRTY_PAINT)
@@ -218,11 +215,9 @@ test "flexbox layout computes exact geometry and hit-testing dispatches clicks" 
   )
   app.apply_command(
     @ui_protocol.Command::SetVisualStyle(id=btn_a, style={
+      ..@ui_protocol.VisualStyle::empty(),
       bg_color: Some(@ui_protocol.Color::hex(0x4F46E5U)),
       radius: Some(8.0),
-      opacity: None,
-      border_width: None,
-      border_color: None,
     }),
   )
   app.apply_command(@ui_protocol.Command::SetTestId(id=btn_a, test_id="btn-a"))
@@ -1094,4 +1089,549 @@ test "gpu scene compiler packs instanced quads, caches glyph atlas with 0 steady
   assert_eq(batch2.atlas_uploads.length(), 0)
   assert_eq(batch2.quad_count, 11)
   assert_eq(compiler.quad_buffer_capacity(), cap_after_first)
+}
+
+///|
+test "transparent NodeKind::Group flattens children in Flex/Grid layout, hit-test, and paint" {
+  let app = @engine_core.HeadlessApp::new(width=400, height=200)
+  let root = @ui_protocol.NodeId::new(1U)
+  let grp = @ui_protocol.NodeId::new(2U)
+  let item_a = @ui_protocol.NodeId::new(3U)
+  let item_b = @ui_protocol.NodeId::new(4U)
+  let clicked : Ref[Bool] = Ref(false)
+  let hid = @ui_protocol.register_handler(fn(_) { clicked.val = true })
+
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=root,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=root, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      direction: Some(@ui_protocol.Direction::Row),
+      gap: Some(12.0),
+      width: Some(@ui_protocol.Size::Px(400.0)),
+      height: Some(@ui_protocol.Size::Px(200.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=grp,
+      kind=@ui_protocol.NodeKind::Group,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=item_a,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=item_a, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Px(80.0)),
+      height: Some(@ui_protocol.Size::Px(40.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetVisualStyle(id=item_a, style={
+      ..@ui_protocol.VisualStyle::empty(),
+      bg_color: Some(@ui_protocol.Color::hex(0x3B82F6U)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=item_b,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=item_b, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Px(90.0)),
+      height: Some(@ui_protocol.Size::Px(40.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetVisualStyle(id=item_b, style={
+      ..@ui_protocol.VisualStyle::empty(),
+      bg_color: Some(@ui_protocol.Color::hex(0x10B981U)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::BindEvent(
+      id=item_b,
+      kind=@ui_protocol.EventKind::Click,
+      handler_id=hid,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=grp, index=-1),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=grp, child=item_a, index=-1),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=grp, child=item_b, index=-1),
+  )
+
+  app.advance()
+  assert_eq(
+    app.arena().layout_rect_of(item_a),
+    Some({ x: 0.0, y: 0.0, width: 80.0, height: 40.0, }),
+  )
+  // Item B sits directly beside Item A (x = 80 + 12 gap = 92), proving Group creates no box.
+  assert_eq(
+    app.arena().layout_rect_of(item_b),
+    Some({ x: 92.0, y: 0.0, width: 90.0, height: 40.0, }),
+  )
+  // Paint produces exactly 2 FillRoundedRect ops (Group emits nothing).
+  assert_eq(app.build_display_list().length(), 2)
+  // Hit-testing passes cleanly through Group into Item B.
+  assert_true(app.click(120.0, 20.0))
+  assert_true(clicked.val)
+}
+
+///|
+test "3000-row tight relayout boundary keeps single-label update strictly O(delta)" {
+  let app = @engine_core.HeadlessApp::new(width=400, height=600)
+  let root = @ui_protocol.NodeId::new(1U)
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=root,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=root, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      direction: Some(@ui_protocol.Direction::Column),
+      width: Some(@ui_protocol.Size::Px(400.0)),
+      height: Some(@ui_protocol.Size::Px(600.0)),
+    }),
+  )
+  let row_style : @ui_protocol.LayoutStyle = {
+    ..@ui_protocol.LayoutStyle::empty(),
+    direction: Some(@ui_protocol.Direction::Row),
+    width: Some(@ui_protocol.Size::Px(400.0)),
+    height: Some(@ui_protocol.Size::Px(32.0)),
+  }
+  let mut target_row = @ui_protocol.NodeId::invalid()
+  let mut target_label = @ui_protocol.NodeId::invalid()
+  for i in 0..<3000 {
+    let row_id = @ui_protocol.NodeId::new((i * 2 + 2).reinterpret_as_uint())
+    let lbl_id = @ui_protocol.NodeId::new((i * 2 + 3).reinterpret_as_uint())
+    if i == 1500 {
+      target_row = row_id
+      target_label = lbl_id
+    }
+    app.apply_command(
+      @ui_protocol.Command::CreateNode(
+        id=row_id,
+        kind=@ui_protocol.NodeKind::Box,
+        flags=b'\x00',
+        component_slot_id=0U,
+      ),
+    )
+    app.apply_command(
+      @ui_protocol.Command::SetLayoutStyle(id=row_id, style=row_style),
+    )
+    app.apply_command(
+      @ui_protocol.Command::CreateNode(
+        id=lbl_id,
+        kind=@ui_protocol.NodeKind::Text,
+        flags=b'\x00',
+        component_slot_id=0U,
+      ),
+    )
+    app.apply_command(
+      @ui_protocol.Command::SetText(id=lbl_id, content="Row static"),
+    )
+    app.apply_command(
+      @ui_protocol.Command::InsertChild(parent=row_id, child=lbl_id, index=-1),
+    )
+    app.apply_command(
+      @ui_protocol.Command::InsertChild(parent=root, child=row_id, index=-1),
+    )
+  }
+
+  // Initial full layout establishes NODE_FLAG_TIGHT on all fixed-size rows.
+  app.advance()
+  assert_true(app.arena().is_tight_boundary(target_row))
+  assert_eq(app.stats().nodes_laid_out, 6001)
+
+  // Mutate a single label in row #1500: tight boundary intercepts DIRTY_LAYOUT -> <= 4 nodes laid out!
+  app.apply_command(
+    @ui_protocol.Command::SetText(id=target_label, content="Row 1500 updated!"),
+  )
+  app.advance()
+  assert_true(app.stats().nodes_laid_out <= 4)
+  assert_eq(app.stats().nodes_laid_out, 2)
+  assert_eq(app.stats().texts_shaped, 1)
+  assert_eq(app.stats().visited_nodes, 3)
+
+  // Changing the row's own height conservatively clears NODE_FLAG_TIGHT and relayouts ancestors.
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=target_row, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      height: Some(@ui_protocol.Size::Px(40.0)),
+    }),
+  )
+  assert_eq(app.arena().is_tight_boundary(target_row), false)
+  app.advance()
+  assert_true(app.arena().is_tight_boundary(target_row))
+  assert_eq(app.stats().nodes_laid_out, 6001)
+}
+
+///|
+test "deferred retirement reclaims slots at end of frame and native inter_state updates without V8 round-trips" {
+  let app = @engine_core.HeadlessApp::new(width=300, height=200)
+  let root = @ui_protocol.NodeId::new(1U)
+  let btn = @ui_protocol.NodeId::new(2U)
+  let lbl = @ui_protocol.NodeId::new(3U)
+  let dispatched : Ref[Int32] = Ref(0)
+  app.set_event_dispatcher(fn(_, _) { dispatched.val = dispatched.val + 1 })
+
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=root,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=root, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Px(300.0)),
+      height: Some(@ui_protocol.Size::Px(200.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=btn,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=btn, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Px(120.0)),
+      height: Some(@ui_protocol.Size::Px(40.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=lbl,
+      kind=@ui_protocol.NodeKind::Text,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(@ui_protocol.Command::SetText(id=lbl, content="Hover me"))
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=btn, index=-1),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=btn, child=lbl, index=-1),
+  )
+  app.advance()
+
+  // Hover & press on node without PointerMove/Down handlers -> 0 event dispatcher calls, paint-only dirty.
+  assert_eq(app.pointer_move(100.0, 20.0), false)
+  assert_eq(dispatched.val, 0)
+  assert_eq(app.arena().inter_state_of(btn), @engine_core.INTER_HOVER)
+  assert_eq(app.arena().node_dirty_self(btn), @engine_core.DIRTY_PAINT)
+  app.advance()
+  assert_eq(app.stats().nodes_laid_out, 0)
+
+  assert_eq(app.pointer_down(100.0, 20.0), false)
+  assert_eq(
+    app.arena().inter_state_of(btn).to_int(),
+    @engine_core.INTER_HOVER.to_int() | @engine_core.INTER_PRESSED.to_int(),
+  )
+  assert_eq(app.pointer_up(100.0, 20.0), false)
+  assert_eq(app.arena().inter_state_of(btn), @engine_core.INTER_HOVER)
+  assert_eq(dispatched.val, 0)
+
+  // Deferred retirement detaches immediately, holds slots until end-of-frame flush_retired().
+  let cap_before = app.arena().slot_capacity()
+  app.arena().retire_node(btn)
+  assert_eq(app.live_node_count(), 1)
+  assert_eq(app.arena().deferred_retirement_count(), 2)
+  app.advance()
+  assert_eq(app.arena().deferred_retirement_count(), 0)
+  // Re-allocating reuses retired slots with zero arena growth.
+  let replacement = @ui_protocol.NodeId::new(10U)
+  let _ = app.arena().create_node(replacement, @ui_protocol.NodeKind::Box)
+  assert_eq(app.arena().slot_capacity(), cap_before)
+}
+
+///|
+test "catch_up prevents idle dt spike, settle converges spring_duration, minimize 0x0 is safe, and TransientSnapshot preserves caret" {
+  let app = @engine_core.HeadlessApp::new(width=400, height=300)
+  let root = @ui_protocol.NodeId::new(1U)
+  let input = @ui_protocol.NodeId::new(2U)
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=root,
+      kind=@ui_protocol.NodeKind::Scroll,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetTestId(id=root, test_id="scroller"),
+  )
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=input,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetTestId(id=input, test_id="name-input"),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=input, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Px(120.0)),
+      height: Some(@ui_protocol.Size::Px(32.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=input, index=-1),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetTransition(
+      id=input,
+      prop_bits=@engine_core.ANIM_BIT_TX,
+      transition=@ui_protocol.Transition::spring_duration(
+        duration_s=0.3,
+        bounce=0.0,
+      ),
+    ),
+  )
+  app.advance_to(16.666)
+
+  // Idle for 5 full seconds -> idle_skipped is true.
+  app.advance_to(5000.0)
+  assert_eq(app.stats().idle_skipped, true)
+
+  // Start a spring after 5s idle: catch_up ensures first frame steps only 8.333ms (no jump to 200.0!).
+  app.catch_up_clock(5000.0)
+  app.apply_command(
+    @ui_protocol.Command::SetTransform(id=input, transform={
+      ..@ui_protocol.Transform2D::identity(),
+      tx: 200.0,
+    }),
+  )
+  app.advance_to(5008.333)
+  let first_tx = match app.arena().transform_of(input) {
+    Some(tr) => tr.tx
+    None => (0.0 : Float)
+  }
+  assert_true(first_tx > (0.0 : Float) && first_tx < (40.0 : Float))
+
+  // settle() advances until spring fully converges.
+  let settled_frames = app.settle(max_frames=240, step_ms=8.333)
+  assert_true(settled_frames > 5 && settled_frames < 240)
+  assert_eq(app.active_animation_count(), 0)
+  assert_eq(
+    app.arena().transform_of(input),
+    Some({ ..@ui_protocol.Transform2D::identity(), tx: 200.0, }),
+  )
+
+  // Window minimize 0x0 guard never crashes and recovers cleanly on restore.
+  app.resize(0, 0)
+  assert_eq(app.is_minimized(), true)
+  app.advance()
+  assert_eq(app.stats().idle_skipped, true)
+  app.resize(400, 300)
+  assert_eq(app.is_minimized(), false)
+  app.advance()
+
+  // Full TransientSnapshot preserves focus, scroll offset, text caret/selection across arena rebuild.
+  app.arena().set_scroll_offset(root, 12.0, 84.0)
+  app.arena().set_focus(input)
+  app.arena().set_text_selection(input, 5, 2, 5)
+  let snap = app.arena().capture_transient_snapshot()
+  app.arena().clear()
+  let _ = app.arena().create_node(root, @ui_protocol.NodeKind::Scroll)
+  app.apply_command(
+    @ui_protocol.Command::SetTestId(id=root, test_id="scroller"),
+  )
+  let _ = app.arena().create_node(input, @ui_protocol.NodeKind::Box)
+  app.apply_command(
+    @ui_protocol.Command::SetTestId(id=input, test_id="name-input"),
+  )
+  app.arena().insert_child(root, input, -1)
+  app.arena().restore_transient_snapshot(snap)
+  assert_eq(app.arena().focused_node_id(), Some(input))
+  assert_eq(app.arena().inter_state_of(input), @engine_core.INTER_FOCUSED)
+  assert_eq(app.arena().scroll_offset(root), ((12.0 : Float), (84.0 : Float)))
+  assert_eq(app.arena().text_selection_of(input), Some((5, 2, 5)))
+}
+
+///|
+test "HiDPI two-edge pixel snapping eliminates seams and overlaps at fractional DPI" {
+  let left : @engine_core.Rect = {
+    x: 10.333,
+    y: 5.5,
+    width: 33.333,
+    height: 19.333,
+  }
+  let right : @engine_core.Rect = {
+    x: left.x + left.width,
+    y: 5.5,
+    width: 33.334,
+    height: 19.333,
+  }
+  for scale in [(1.25 : Float), (1.5 : Float), (1.75 : Float)] {
+    let sl = @engine_core.snap_rect_to_physical(left, scale)
+    let sr = @engine_core.snap_rect_to_physical(right, scale)
+    // Shared edge snaps identically -> 0px seam and 0px overlap.
+    assert_eq(sl.x + sl.width, sr.x)
+    assert_eq(sl.y, sr.y)
+    assert_eq(sl.height, sr.height)
+  }
+}
+
+///|
+test "analytic erf box shadow and ImageRGBA render on CPU and pack cleanly into GPU Uber-Quad batch" {
+  // erf_approx basic invariants: odd symmetry, zero at origin, saturates near +-1.
+  assert_eq(@engine_core.erf_approx(0.0), (0.0 : Float))
+  let e1 = @engine_core.erf_approx(1.0)
+  let em1 = @engine_core.erf_approx(-1.0)
+  assert_true(e1 > (0.84 : Float) && e1 < (0.85 : Float))
+  assert_eq(e1, -em1)
+  assert_true(@engine_core.erf_approx(4.0) > (0.999 : Float))
+
+  // Build a scene with a shadowed card + a 4x4 translucent RGBA8 image.
+  let app = @engine_core.HeadlessApp::new(width=200, height=160)
+  let root = @ui_protocol.NodeId::new(1U)
+  let card = @ui_protocol.NodeId::new(2U)
+  let img = @ui_protocol.NodeId::new(3U)
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=root,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=root, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Fill),
+      height: Some(@ui_protocol.Size::Fill),
+      padding: Some(@ui_protocol.Edge::all(24.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=card,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=card, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Px(80.0)),
+      height: Some(@ui_protocol.Size::Px(60.0)),
+      padding: Some(@ui_protocol.Edge::all(8.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetVisualStyle(id=card, style={
+      ..@ui_protocol.VisualStyle::empty(),
+      bg_color: Some(@ui_protocol.Color::hex(0xFFFFFFU)),
+      radius: Some(10.0),
+      shadow: Some(
+        @ui_protocol.BoxShadow::new(
+          offset_x=0.0,
+          offset_y=8.0,
+          blur=16.0,
+          spread=0.0,
+          color=@ui_protocol.Color::rgba(0, 0, 0, 0.5),
+        ),
+      ),
+    }),
+  )
+  // 2x2 red/green/blue/semi-white RGBA image.
+  let pixels = b"\xFF\x00\x00\xFF\x00\xFF\x00\xFF\x00\x00\xFF\xFF\xFF\xFF\xFF\x80"
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=img,
+      kind=@ui_protocol.NodeKind::Image,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=img, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Px(32.0)),
+      height: Some(@ui_protocol.Size::Px(32.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetImage(
+      id=img,
+      image_id=77U,
+      width=2,
+      height=2,
+      rgba=pixels,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=card, child=img, index=-1),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=card, index=-1),
+  )
+  app.advance()
+
+  // CPU rasterizer renders shadow outside card bottom edge (y = 24 + 60 + 4 = 88) darker than white bg!
+  let white = @ui_protocol.Color::hex(0xFFFFFFU)
+  let fb = app.render_framebuffer(bg=white)
+  let shadow_px = fb.pixel_at(64, 88)
+  assert_true(shadow_px.r.to_int() < 245)
+  // Inside top-left quadrant of image (x = 24+8+4 = 36, y = 24+8+4 = 36) should be strongly red.
+  let img_px = fb.pixel_at(36, 36)
+  assert_true(img_px.r.to_int() > 200 && img_px.g.to_int() < 80)
+
+  // GPU compiler packs BoxShadow + FillRoundedRect + ImageRGBA into 3 quads and lazily initializes RGBA atlas once.
+  let compiler = @engine_core.GpuSceneCompiler::new()
+  let ops = app.build_display_list()
+  let b1 = compiler.compile(200, 160, ops, bg=white, scale_factor=1.5)
+  assert_eq(b1.quad_count, 3)
+  assert_eq(b1.rgba_atlas_reset, true)
+  assert_eq(b1.rgba_atlas_uploads.length(), 1)
+  assert_eq(b1.rgba_atlas_image_count, 1)
+
+  // Steady-state frame 2 performs 0 RGBA atlas uploads and 0 resets.
+  let b2 = compiler.compile(200, 160, ops, bg=white, scale_factor=1.5)
+  assert_eq(b2.quad_count, 3)
+  assert_eq(b2.rgba_atlas_reset, false)
+  assert_eq(b2.rgba_atlas_uploads.length(), 0)
+  assert_eq(b2.rgba_atlas_image_count, 1)
 }

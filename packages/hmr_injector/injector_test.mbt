@@ -30,7 +30,10 @@ test "injector preserves 1:1 line numbers and emits typed indirection slot for p
     lines[1].has_prefix("fn __hmr_impl_counter(title : String) -> Node {"),
   )
   assert_true(
-    lines[2].contains("let count = use_signal_retained(\"count#0\", 0)"),
+    lines[2].contains(
+      "let count = use_signal_retained(\"count#0\", init_hash=0x",
+    ) &&
+    lines[2].has_suffix(", 0)"),
   )
   assert_eq(lines[5], "}")
   // Epilogue sits strictly after original line 6.
@@ -152,4 +155,79 @@ test "injector handles multiline headers, strings/comments with use_signal, and 
       "pub fn[T] generic_box(item : T) -> Node { @ui_dsl.hmr_boundary(\"app/cards::generic_box\"",
     ),
   )
+}
+
+///|
+test "injector emits normalized init_hash for initial-value-aware use_signal hot reset" {
+  let v1 =
+    #|/// @component
+    #|pub fn panel() -> Node {
+    #|  let count = use_signal(0)
+    #|  let title = use_signal("Hello")
+    #|  text(title.peek())
+    #|}
+  let v1_ws =
+    #|/// @component
+    #|pub fn panel() -> Node {
+    #|  let count = use_signal(
+    #|    // keep comment inside initializer
+    #|    0
+    #|  )
+    #|  let title = use_signal( "Hello" )
+    #|  text("Body changed: \{title.peek()}")
+    #|}
+  let v2_init_changed =
+    #|/// @component
+    #|pub fn panel() -> Node {
+    #|  let count = use_signal(100)
+    #|  let title = use_signal("Hello")
+    #|  text("Body changed: \{title.peek()}")
+    #|}
+
+  let r1 = @hmr_injector.inject_hmr_source("app/panel", v1)
+  let r1_ws = @hmr_injector.inject_hmr_source("app/panel", v1_ws)
+  let r2 = @hmr_injector.inject_hmr_source("app/panel", v2_init_changed)
+
+  assert_eq(r1.preserved_line_count, r1.original_line_count)
+  assert_eq(r1_ws.preserved_line_count, r1_ws.original_line_count)
+  assert_eq(r2.preserved_line_count, r2.original_line_count)
+
+  // Extract lines for `count` and `title`.
+  let lines_of = fn(code : String) -> Array[String] {
+    let out : Array[String] = []
+    for p in code.split("\n") {
+      out.push(p.to_owned())
+    }
+    out
+  }
+  let l1 = lines_of(r1.code)
+  let l1_ws = lines_of(r1_ws.code)
+  let l2 = lines_of(r2.code)
+
+  // Whitespace/comment inside use_signal(0) produces the exact same init_hash!
+  let extract_init_hash = fn(line : String) -> String {
+    let mut found = ""
+    for part in line.split("init_hash=") {
+      found = part.to_owned()
+    }
+    let sb = StringBuilder()
+    for ch in found {
+      if ch == ',' {
+        break
+      }
+      sb.write_char(ch)
+    }
+    sb.to_string()
+  }
+  let h1_count = extract_init_hash(l1[2])
+  let h1_ws_count = extract_init_hash(l1_ws[2])
+  let h2_count = extract_init_hash(l2[2])
+  let h1_title = extract_init_hash(l1[3])
+  let h2_title = extract_init_hash(l2[3])
+
+  assert_true(h1_count.has_prefix("0x"))
+  assert_eq(h1_count, h1_ws_count)
+  // Changing initial value `0` -> `100` flips count's init_hash while leaving title's init_hash untouched!
+  assert_true(h1_count != h2_count)
+  assert_eq(h1_title, h2_title)
 }

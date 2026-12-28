@@ -160,13 +160,16 @@ typedef ptrdiff_t KgyGLintptr;
 #define KGY_GL_RENDERER              0x1F01
 #define KGY_GL_VERSION               0x1F02
 #define KGY_GL_NEAREST               0x2600
+#define KGY_GL_LINEAR                0x2601
 #define KGY_GL_TEXTURE_MAG_FILTER    0x2800
 #define KGY_GL_TEXTURE_MIN_FILTER    0x2801
 #define KGY_GL_TEXTURE_WRAP_S        0x2802
 #define KGY_GL_TEXTURE_WRAP_T        0x2803
+#define KGY_GL_RGBA8                 0x8058
 #define KGY_GL_CLAMP_TO_EDGE         0x812F
 #define KGY_GL_R8                    0x8229
 #define KGY_GL_TEXTURE0              0x84C0
+#define KGY_GL_TEXTURE1              0x84C1
 #define KGY_GL_ARRAY_BUFFER          0x8892
 #define KGY_GL_STREAM_DRAW           0x88E0
 #define KGY_GL_FRAGMENT_SHADER       0x8B30
@@ -232,8 +235,12 @@ typedef struct {
   KgyGLuint atlas_tex;
   int32_t atlas_w;
   int32_t atlas_h;
+  KgyGLuint rgba_tex;
+  int32_t rgba_w;
+  int32_t rgba_h;
   KgyGLint u_viewport;
   KgyGLint u_atlas;
+  KgyGLint u_rgba_atlas;
 #if defined(_WIN32)
   HMODULE gl_mod;
   HDC hdc;
@@ -269,7 +276,14 @@ static const char *KGY_GLSL_VS_BODY =
   "  if (vid == 1) c = vec2(1.0, 0.0);\n"
   "  else if (vid == 2 || vid == 4) c = vec2(1.0, 1.0);\n"
   "  else if (vid == 5) c = vec2(0.0, 1.0);\n"
-  "  vec2 pad = (a_params.z < 1.5 && (a_params.z >= 0.5 || a_params.x > 0.01)) ? vec2(1.0, 1.0) : vec2(0.0, 0.0);\n"
+  "  float kind = a_params.z;\n"
+  "  vec2 pad = vec2(0.0, 0.0);\n"
+  "  if (kind >= 2.5 && kind < 3.5) {\n"
+  "    float sh_pad = ceil(3.0 * max(a_params.y, 0.0)) + 1.0;\n"
+  "    pad = vec2(sh_pad, sh_pad);\n"
+  "  } else if (kind < 1.5 && (kind >= 0.5 || a_params.x > 0.01)) {\n"
+  "    pad = vec2(1.0, 1.0);\n"
+  "  }\n"
   "  vec2 px = (a_rect.xy - pad) + c * (a_rect.zw + pad * 2.0);\n"
   "  vec2 vp = max(u_viewport, vec2(1.0, 1.0));\n"
   "  vec2 ndc = vec2((px.x / vp.x) * 2.0 - 1.0, 1.0 - (px.y / vp.y) * 2.0);\n"
@@ -284,20 +298,86 @@ static const char *KGY_GLSL_VS_BODY =
 static const char *KGY_GLSL_FS_BODY =
   "uniform vec2 u_viewport;\n"
   "uniform sampler2D u_atlas;\n"
+  "uniform sampler2D u_rgba_atlas;\n"
   "in vec4 v_rect;\n"
   "in vec4 v_clip;\n"
   "in vec4 v_color;\n"
   "in vec2 v_uv;\n"
   "in vec4 v_params;\n"
   "out vec4 frag_color;\n"
+  "float kgy_erf(float x) {\n"
+  "  float s = sign(x);\n"
+  "  float a = abs(x);\n"
+  "  float t = 1.0 + (0.278393 + (0.230389 + (0.000972 + 0.078108 * a) * a) * a) * a;\n"
+  "  float t2 = t * t;\n"
+  "  return s - s / (t2 * t2);\n"
+  "}\n"
+  "float kgy_box_shadow(vec2 p, vec4 rect, float radius, float sigma) {\n"
+  "  vec2 half_sz = rect.zw * 0.5;\n"
+  "  if (half_sz.x <= 0.0 || half_sz.y <= 0.0) return 0.0;\n"
+  "  vec2 center = rect.xy + half_sz;\n"
+  "  float r = clamp(radius, 0.0, min(half_sz.x, half_sz.y));\n"
+  "  if (sigma <= 0.05) {\n"
+  "    vec2 q = abs(p - center) - (half_sz - vec2(r));\n"
+  "    float d = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - r;\n"
+  "    return clamp(0.5 - d, 0.0, 1.0);\n"
+  "  }\n"
+  "  vec2 rel = p - center;\n"
+  "  float inv_s = 1.0 / (1.41421356 * sigma);\n"
+  "  if (r <= 0.01) {\n"
+  "    float sx = 0.5 * (kgy_erf((rel.x + half_sz.x) * inv_s) - kgy_erf((rel.x - half_sz.x) * inv_s));\n"
+  "    float sy = 0.5 * (kgy_erf((rel.y + half_sz.y) * inv_s) - kgy_erf((rel.y - half_sz.y) * inv_s));\n"
+  "    return clamp(sx * sy, 0.0, 1.0);\n"
+  "  }\n"
+  "  float span = 3.0 * sigma;\n"
+  "  float low = max(-half_sz.y, rel.y - span);\n"
+  "  float high = min(half_sz.y, rel.y + span);\n"
+  "  if (high <= low) return 0.0;\n"
+  "  float step_y = (high - low) * 0.25;\n"
+  "  float acc = 0.0;\n"
+  "  float ya = low;\n"
+  "  float erf_prev = kgy_erf((ya - rel.y) * inv_s);\n"
+  "  for (int i = 0; i < 4; i++) {\n"
+  "    float yb = ya + step_y;\n"
+  "    float erf_next = kgy_erf((yb - rel.y) * inv_s);\n"
+  "    float w = 0.5 * (erf_next - erf_prev);\n"
+  "    float ym = 0.5 * (ya + yb);\n"
+  "    float delta = min(half_sz.y - r - abs(ym), 0.0);\n"
+  "    float curved = half_sz.x - r + sqrt(max(0.0, r * r - delta * delta));\n"
+  "    float sx = 0.5 * (kgy_erf((rel.x + curved) * inv_s) - kgy_erf((rel.x - curved) * inv_s));\n"
+  "    acc += sx * w;\n"
+  "    ya = yb;\n"
+  "    erf_prev = erf_next;\n"
+  "  }\n"
+  "  return clamp(acc, 0.0, 1.0);\n"
+  "}\n"
   "void main() {\n"
   "  vec2 p = vec2(gl_FragCoord.x, u_viewport.y - gl_FragCoord.y);\n"
   "  if (p.x < v_clip.x || p.y < v_clip.y || p.x > v_clip.x + v_clip.z || p.y > v_clip.y + v_clip.w) {\n"
   "    discard;\n"
   "  }\n"
-  "  float cov = 1.0;\n"
   "  float kind = v_params.z;\n"
-  "  if (kind >= 1.5) {\n"
+  "  if (kind >= 3.5) {\n"
+  "    float mask = 1.0;\n"
+  "    if (v_params.x > 0.01) {\n"
+  "      vec2 half_sz = v_rect.zw * 0.5;\n"
+  "      vec2 center = v_rect.xy + half_sz;\n"
+  "      float r = clamp(v_params.x, 0.0, min(half_sz.x, half_sz.y));\n"
+  "      vec2 q = abs(p - center) - (half_sz - vec2(r));\n"
+  "      float d = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - r;\n"
+  "      mask = clamp(0.5 - d, 0.0, 1.0);\n"
+  "    }\n"
+  "    vec4 tex = texture(u_rgba_atlas, v_uv);\n"
+  "    float scale = v_color.a * mask;\n"
+  "    float out_a = tex.a * scale;\n"
+  "    if (out_a <= 0.001) discard;\n"
+  "    frag_color = vec4(tex.rgb * v_color.rgb * scale, out_a);\n"
+  "    return;\n"
+  "  }\n"
+  "  float cov = 1.0;\n"
+  "  if (kind >= 2.5) {\n"
+  "    cov = kgy_box_shadow(p, v_rect, v_params.x, v_params.y);\n"
+  "  } else if (kind >= 1.5) {\n"
   "    cov = texture(u_atlas, v_uv).r;\n"
   "  } else {\n"
   "    vec2 half_sz = v_rect.zw * 0.5;\n"
@@ -316,7 +396,7 @@ static const char *KGY_GLSL_FS_BODY =
   "  }\n"
   "  float a = v_color.a * cov;\n"
   "  if (a <= 0.001) discard;\n"
-  "  frag_color = vec4(v_color.rgb, a);\n"
+  "  frag_color = vec4(v_color.rgb * a, a);\n"
   "}\n";
 
 static KgyGLuint kgy_gl_compile_shader(KgyGlFns *fn, KgyGLenum type, const char *header, const char *body) {
@@ -365,6 +445,7 @@ static int kgy_gl_init_pipeline(KgyGlBackend *gl) {
   gl->program = prog;
   gl->u_viewport = gl->fn.glGetUniformLocation(prog, "u_viewport");
   gl->u_atlas = gl->fn.glGetUniformLocation(prog, "u_atlas");
+  gl->u_rgba_atlas = gl->fn.glGetUniformLocation(prog, "u_rgba_atlas");
 
   gl->fn.glGenVertexArrays(1, &gl->vao);
   gl->fn.glGenBuffers(1, &gl->vbo);
@@ -398,12 +479,28 @@ static int kgy_gl_init_pipeline(KgyGlBackend *gl) {
   gl->fn.glTexImage2D(KGY_GL_TEXTURE_2D, 0, KGY_GL_R8, 1, 1, 0, KGY_GL_RED, KGY_GL_UNSIGNED_BYTE, &zero);
   gl->atlas_w = 1;
   gl->atlas_h = 1;
+
+  gl->fn.glGenTextures(1, &gl->rgba_tex);
+  gl->fn.glBindTexture(KGY_GL_TEXTURE_2D, gl->rgba_tex);
+  gl->fn.glTexParameteri(KGY_GL_TEXTURE_2D, KGY_GL_TEXTURE_MIN_FILTER, KGY_GL_LINEAR);
+  gl->fn.glTexParameteri(KGY_GL_TEXTURE_2D, KGY_GL_TEXTURE_MAG_FILTER, KGY_GL_LINEAR);
+  gl->fn.glTexParameteri(KGY_GL_TEXTURE_2D, KGY_GL_TEXTURE_WRAP_S, KGY_GL_CLAMP_TO_EDGE);
+  gl->fn.glTexParameteri(KGY_GL_TEXTURE_2D, KGY_GL_TEXTURE_WRAP_T, KGY_GL_CLAMP_TO_EDGE);
+  gl->fn.glPixelStorei(KGY_GL_UNPACK_ALIGNMENT, 1);
+  uint8_t zero_rgba[4] = { 0, 0, 0, 0 };
+  gl->fn.glTexImage2D(KGY_GL_TEXTURE_2D, 0, KGY_GL_RGBA8, 1, 1, 0, KGY_GL_RGBA, KGY_GL_UNSIGNED_BYTE, zero_rgba);
+  gl->rgba_w = 1;
+  gl->rgba_h = 1;
   gl->fn.glBindTexture(KGY_GL_TEXTURE_2D, 0);
   return 1;
 }
 
 static void kgy_gl_destroy_pipeline(KgyGlBackend *gl) {
   if (!gl) return;
+  if (gl->rgba_tex && gl->fn.glDeleteTextures) {
+    gl->fn.glDeleteTextures(1, &gl->rgba_tex);
+    gl->rgba_tex = 0;
+  }
   if (gl->atlas_tex && gl->fn.glDeleteTextures) {
     gl->fn.glDeleteTextures(1, &gl->atlas_tex);
     gl->atlas_tex = 0;
@@ -453,6 +550,37 @@ static int32_t kgy_gl_atlas_upload(
   return 1;
 }
 
+static int32_t kgy_gl_rgba_atlas_reset(KgyGlBackend *gl, int32_t w, int32_t h) {
+  if (!gl || !gl->rgba_tex || w <= 0 || h <= 0) return 0;
+  uint8_t *zeros = (uint8_t *)calloc((size_t)w * (size_t)h * 4, 1);
+  if (!zeros) return 0;
+  gl->fn.glBindTexture(KGY_GL_TEXTURE_2D, gl->rgba_tex);
+  gl->fn.glPixelStorei(KGY_GL_UNPACK_ALIGNMENT, 1);
+  gl->fn.glTexImage2D(KGY_GL_TEXTURE_2D, 0, KGY_GL_RGBA8, w, h, 0, KGY_GL_RGBA, KGY_GL_UNSIGNED_BYTE, zeros);
+  gl->fn.glBindTexture(KGY_GL_TEXTURE_2D, 0);
+  free(zeros);
+  gl->rgba_w = w;
+  gl->rgba_h = h;
+  return 1;
+}
+
+static int32_t kgy_gl_rgba_atlas_upload(
+  KgyGlBackend *gl,
+  int32_t x,
+  int32_t y,
+  int32_t w,
+  int32_t h,
+  const uint8_t *rgba
+) {
+  if (!gl || !gl->rgba_tex || !rgba || w <= 0 || h <= 0) return 0;
+  if (x < 0 || y < 0 || x + w > gl->rgba_w || y + h > gl->rgba_h) return 0;
+  gl->fn.glBindTexture(KGY_GL_TEXTURE_2D, gl->rgba_tex);
+  gl->fn.glPixelStorei(KGY_GL_UNPACK_ALIGNMENT, 1);
+  gl->fn.glTexSubImage2D(KGY_GL_TEXTURE_2D, 0, x, y, w, h, KGY_GL_RGBA, KGY_GL_UNSIGNED_BYTE, rgba);
+  gl->fn.glBindTexture(KGY_GL_TEXTURE_2D, 0);
+  return 1;
+}
+
 static void kgy_gl_draw_quads(
   KgyGlBackend *gl,
   int32_t phys_w,
@@ -469,7 +597,8 @@ static void kgy_gl_draw_quads(
   gl->fn.glDisable(KGY_GL_CULL_FACE);
   gl->fn.glDisable(KGY_GL_SCISSOR_TEST);
   gl->fn.glEnable(KGY_GL_BLEND);
-  gl->fn.glBlendFuncSeparate(KGY_GL_SRC_ALPHA, KGY_GL_ONE_MINUS_SRC_ALPHA, KGY_GL_ONE, KGY_GL_ONE_MINUS_SRC_ALPHA);
+  /* Unified premultiplied alpha blending (ONE, ONE_MINUS_SRC_ALPHA) per ADR-007. */
+  gl->fn.glBlendFuncSeparate(KGY_GL_ONE, KGY_GL_ONE_MINUS_SRC_ALPHA, KGY_GL_ONE, KGY_GL_ONE_MINUS_SRC_ALPHA);
   gl->fn.glClearColor(bg_r, bg_g, bg_b, bg_a);
   gl->fn.glClear(KGY_GL_COLOR_BUFFER_BIT);
 
@@ -480,6 +609,9 @@ static void kgy_gl_draw_quads(
     gl->fn.glActiveTexture(KGY_GL_TEXTURE0);
     gl->fn.glBindTexture(KGY_GL_TEXTURE_2D, gl->atlas_tex);
     gl->fn.glUniform1i(gl->u_atlas, 0);
+    gl->fn.glActiveTexture(KGY_GL_TEXTURE1);
+    gl->fn.glBindTexture(KGY_GL_TEXTURE_2D, gl->rgba_tex);
+    gl->fn.glUniform1i(gl->u_rgba_atlas, 1);
 
     gl->fn.glBindVertexArray(gl->vao);
     gl->fn.glBindBuffer(KGY_GL_ARRAY_BUFFER, gl->vbo);
@@ -600,10 +732,15 @@ typedef struct {
   ID3D11BlendState *blend_state;
   ID3D11RasterizerState *rast_state;
   ID3D11SamplerState *sampler;
+  ID3D11SamplerState *rgba_sampler;
   ID3D11Texture2D *atlas_tex;
   ID3D11ShaderResourceView *atlas_srv;
   int32_t atlas_w;
   int32_t atlas_h;
+  ID3D11Texture2D *rgba_tex;
+  ID3D11ShaderResourceView *rgba_srv;
+  int32_t rgba_w;
+  int32_t rgba_h;
   int32_t swap_w;
   int32_t swap_h;
 } KgyD3D11Backend;
@@ -634,7 +771,14 @@ static const char *KGY_HLSL_SRC =
   "    float2(0.0, 0.0), float2(1.0, 1.0), float2(0.0, 1.0)\n"
   "  };\n"
   "  float2 c = corners[inp.vid % 6];\n"
-  "  float2 pad = (inp.params.z < 1.5 && (inp.params.z >= 0.5 || inp.params.x > 0.01)) ? float2(1.0, 1.0) : float2(0.0, 0.0);\n"
+  "  float kind = inp.params.z;\n"
+  "  float2 pad = float2(0.0, 0.0);\n"
+  "  if (kind >= 2.5 && kind < 3.5) {\n"
+  "    float sh_pad = ceil(3.0 * max(inp.params.y, 0.0)) + 1.0;\n"
+  "    pad = float2(sh_pad, sh_pad);\n"
+  "  } else if (kind < 1.5 && (kind >= 0.5 || inp.params.x > 0.01)) {\n"
+  "    pad = float2(1.0, 1.0);\n"
+  "  }\n"
   "  float2 px = (inp.rect.xy - pad) + c * (inp.rect.zw + pad * 2.0);\n"
   "  float2 vp = max(u_viewport.xy, float2(1.0, 1.0));\n"
   "  float2 ndc = float2((px.x / vp.x) * 2.0 - 1.0, 1.0 - (px.y / vp.y) * 2.0);\n"
@@ -647,16 +791,83 @@ static const char *KGY_HLSL_SRC =
   "  o.params = inp.params;\n"
   "  return o;\n"
   "}\n"
-  "Texture2D<float> u_atlas : register(t0);\n"
-  "SamplerState u_sampler : register(s0);\n"
+  "Texture2D<float>  u_atlas      : register(t0);\n"
+  "Texture2D<float4> u_rgba_atlas : register(t1);\n"
+  "SamplerState u_sampler      : register(s0);\n"
+  "SamplerState u_rgba_sampler : register(s1);\n"
+  "float kgy_erf(float x) {\n"
+  "  float s = sign(x);\n"
+  "  float a = abs(x);\n"
+  "  float t = 1.0 + (0.278393 + (0.230389 + (0.000972 + 0.078108 * a) * a) * a) * a;\n"
+  "  float t2 = t * t;\n"
+  "  return s - s / (t2 * t2);\n"
+  "}\n"
+  "float kgy_box_shadow(float2 p, float4 rect, float radius, float sigma) {\n"
+  "  float2 half_sz = rect.zw * 0.5;\n"
+  "  if (half_sz.x <= 0.0 || half_sz.y <= 0.0) return 0.0;\n"
+  "  float2 center = rect.xy + half_sz;\n"
+  "  float r = clamp(radius, 0.0, min(half_sz.x, half_sz.y));\n"
+  "  if (sigma <= 0.05) {\n"
+  "    float2 q = abs(p - center) - (half_sz - float2(r, r));\n"
+  "    float d = length(max(q, float2(0.0, 0.0))) + min(max(q.x, q.y), 0.0) - r;\n"
+  "    return clamp(0.5 - d, 0.0, 1.0);\n"
+  "  }\n"
+  "  float2 rel = p - center;\n"
+  "  float inv_s = 1.0 / (1.41421356 * sigma);\n"
+  "  if (r <= 0.01) {\n"
+  "    float sx = 0.5 * (kgy_erf((rel.x + half_sz.x) * inv_s) - kgy_erf((rel.x - half_sz.x) * inv_s));\n"
+  "    float sy = 0.5 * (kgy_erf((rel.y + half_sz.y) * inv_s) - kgy_erf((rel.y - half_sz.y) * inv_s));\n"
+  "    return clamp(sx * sy, 0.0, 1.0);\n"
+  "  }\n"
+  "  float span = 3.0 * sigma;\n"
+  "  float low = max(-half_sz.y, rel.y - span);\n"
+  "  float high = min(half_sz.y, rel.y + span);\n"
+  "  if (high <= low) return 0.0;\n"
+  "  float step_y = (high - low) * 0.25;\n"
+  "  float acc = 0.0;\n"
+  "  float ya = low;\n"
+  "  float erf_prev = kgy_erf((ya - rel.y) * inv_s);\n"
+  "  [unroll]\n"
+  "  for (int i = 0; i < 4; i++) {\n"
+  "    float yb = ya + step_y;\n"
+  "    float erf_next = kgy_erf((yb - rel.y) * inv_s);\n"
+  "    float w = 0.5 * (erf_next - erf_prev);\n"
+  "    float ym = 0.5 * (ya + yb);\n"
+  "    float delta = min(half_sz.y - r - abs(ym), 0.0);\n"
+  "    float curved = half_sz.x - r + sqrt(max(0.0, r * r - delta * delta));\n"
+  "    float sx = 0.5 * (kgy_erf((rel.x + curved) * inv_s) - kgy_erf((rel.x - curved) * inv_s));\n"
+  "    acc += sx * w;\n"
+  "    ya = yb;\n"
+  "    erf_prev = erf_next;\n"
+  "  }\n"
+  "  return clamp(acc, 0.0, 1.0);\n"
+  "}\n"
   "float4 ps_main(PSIn inp) : SV_TARGET {\n"
   "  float2 p = inp.pos.xy;\n"
   "  if (p.x < inp.clip.x || p.y < inp.clip.y || p.x > inp.clip.x + inp.clip.z || p.y > inp.clip.y + inp.clip.w) {\n"
   "    discard;\n"
   "  }\n"
-  "  float cov = 1.0;\n"
   "  float kind = inp.params.z;\n"
-  "  if (kind >= 1.5) {\n"
+  "  if (kind >= 3.5) {\n"
+  "    float mask = 1.0;\n"
+  "    if (inp.params.x > 0.01) {\n"
+  "      float2 half_sz = inp.rect.zw * 0.5;\n"
+  "      float2 center = inp.rect.xy + half_sz;\n"
+  "      float r = clamp(inp.params.x, 0.0, min(half_sz.x, half_sz.y));\n"
+  "      float2 q = abs(p - center) - (half_sz - float2(r, r));\n"
+  "      float d = length(max(q, float2(0.0, 0.0))) + min(max(q.x, q.y), 0.0) - r;\n"
+  "      mask = clamp(0.5 - d, 0.0, 1.0);\n"
+  "    }\n"
+  "    float4 tex = u_rgba_atlas.Sample(u_rgba_sampler, inp.uv);\n"
+  "    float scale = inp.color.a * mask;\n"
+  "    float out_a = tex.a * scale;\n"
+  "    if (out_a <= 0.001) discard;\n"
+  "    return float4(tex.rgb * inp.color.rgb * scale, out_a);\n"
+  "  }\n"
+  "  float cov = 1.0;\n"
+  "  if (kind >= 2.5) {\n"
+  "    cov = kgy_box_shadow(p, inp.rect, inp.params.x, inp.params.y);\n"
+  "  } else if (kind >= 1.5) {\n"
   "    cov = u_atlas.Sample(u_sampler, inp.uv);\n"
   "  } else {\n"
   "    float2 half_sz = inp.rect.zw * 0.5;\n"
@@ -675,7 +886,7 @@ static const char *KGY_HLSL_SRC =
   "  }\n"
   "  float a = inp.color.a * cov;\n"
   "  if (a <= 0.001) discard;\n"
-  "  return float4(inp.color.rgb, a);\n"
+  "  return float4(inp.color.rgb * a, a);\n"
   "}\n";
 
 static void kgy_d3d11_destroy(KgyD3D11Backend *d) {
@@ -684,8 +895,11 @@ static void kgy_d3d11_destroy(KgyD3D11Backend *d) {
     ID3D11DeviceContext_ClearState(d->ctx);
     ID3D11DeviceContext_Flush(d->ctx);
   }
+  if (d->rgba_srv) ID3D11ShaderResourceView_Release(d->rgba_srv);
+  if (d->rgba_tex) ID3D11Texture2D_Release(d->rgba_tex);
   if (d->atlas_srv) ID3D11ShaderResourceView_Release(d->atlas_srv);
   if (d->atlas_tex) ID3D11Texture2D_Release(d->atlas_tex);
+  if (d->rgba_sampler) ID3D11SamplerState_Release(d->rgba_sampler);
   if (d->sampler) ID3D11SamplerState_Release(d->sampler);
   if (d->rast_state) ID3D11RasterizerState_Release(d->rast_state);
   if (d->blend_state) ID3D11BlendState_Release(d->blend_state);
@@ -776,6 +990,69 @@ static int32_t kgy_d3d11_atlas_upload(
   box.bottom = (UINT)(y + h);
   box.back = 1;
   ID3D11DeviceContext_UpdateSubresource(d->ctx, (ID3D11Resource *)d->atlas_tex, 0, &box, alpha, (UINT)w, 0);
+  return 1;
+}
+
+static int32_t kgy_d3d11_rgba_atlas_reset(KgyD3D11Backend *d, int32_t w, int32_t h) {
+  if (!d || !d->device || w <= 0 || h <= 0) return 0;
+  if (d->rgba_srv) {
+    ID3D11ShaderResourceView_Release(d->rgba_srv);
+    d->rgba_srv = NULL;
+  }
+  if (d->rgba_tex) {
+    ID3D11Texture2D_Release(d->rgba_tex);
+    d->rgba_tex = NULL;
+  }
+  uint8_t *zeros = (uint8_t *)calloc((size_t)w * (size_t)h * 4, 1);
+  if (!zeros) return 0;
+  D3D11_TEXTURE2D_DESC td;
+  memset(&td, 0, sizeof(td));
+  td.Width = (UINT)w;
+  td.Height = (UINT)h;
+  td.MipLevels = 1;
+  td.ArraySize = 1;
+  td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+  td.SampleDesc.Count = 1;
+  td.Usage = D3D11_USAGE_DEFAULT;
+  td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+  D3D11_SUBRESOURCE_DATA init_data;
+  memset(&init_data, 0, sizeof(init_data));
+  init_data.pSysMem = zeros;
+  init_data.SysMemPitch = (UINT)(w * 4);
+  HRESULT hr = ID3D11Device_CreateTexture2D(d->device, &td, &init_data, &d->rgba_tex);
+  free(zeros);
+  if (FAILED(hr) || !d->rgba_tex) return 0;
+
+  D3D11_SHADER_RESOURCE_VIEW_DESC srvd;
+  memset(&srvd, 0, sizeof(srvd));
+  srvd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+  srvd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+  srvd.Texture2D.MipLevels = 1;
+  hr = ID3D11Device_CreateShaderResourceView(d->device, (ID3D11Resource *)d->rgba_tex, &srvd, &d->rgba_srv);
+  if (FAILED(hr) || !d->rgba_srv) return 0;
+  d->rgba_w = w;
+  d->rgba_h = h;
+  return 1;
+}
+
+static int32_t kgy_d3d11_rgba_atlas_upload(
+  KgyD3D11Backend *d,
+  int32_t x,
+  int32_t y,
+  int32_t w,
+  int32_t h,
+  const uint8_t *rgba
+) {
+  if (!d || !d->ctx || !d->rgba_tex || !rgba || w <= 0 || h <= 0) return 0;
+  if (x < 0 || y < 0 || x + w > d->rgba_w || y + h > d->rgba_h) return 0;
+  D3D11_BOX box;
+  box.left = (UINT)x;
+  box.top = (UINT)y;
+  box.front = 0;
+  box.right = (UINT)(x + w);
+  box.bottom = (UINT)(y + h);
+  box.back = 1;
+  ID3D11DeviceContext_UpdateSubresource(d->ctx, (ID3D11Resource *)d->rgba_tex, 0, &box, rgba, (UINT)(w * 4), 0);
   return 1;
 }
 
@@ -983,8 +1260,9 @@ static int kgy_d3d11_try_init(KgyNativeWindow *win, char *err_out, size_t err_ca
 
   D3D11_BLEND_DESC bd;
   memset(&bd, 0, sizeof(bd));
+  /* Unified premultiplied alpha blending (ONE, INV_SRC_ALPHA) per ADR-007. */
   bd.RenderTarget[0].BlendEnable = TRUE;
-  bd.RenderTarget[0].SrcBlend = D3D11_BLEND_SRC_ALPHA;
+  bd.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;
   bd.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
   bd.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
   bd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
@@ -1022,9 +1300,28 @@ static int kgy_d3d11_try_init(KgyNativeWindow *win, char *err_out, size_t err_ca
     return 0;
   }
 
+  D3D11_SAMPLER_DESC lsd;
+  memset(&lsd, 0, sizeof(lsd));
+  lsd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+  lsd.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
+  lsd.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
+  lsd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+  lsd.ComparisonFunc = D3D11_COMPARISON_NEVER;
+  lsd.MaxLOD = D3D11_FLOAT32_MAX;
+  if (FAILED(ID3D11Device_CreateSamplerState(d->device, &lsd, &d->rgba_sampler))) {
+    kgy_d3d11_destroy(d);
+    kgy_copy_str(err_out, err_cap, "D3D11 RGBA linear sampler state failed");
+    return 0;
+  }
+
   if (!kgy_d3d11_atlas_reset(d, 1, 1)) {
     kgy_d3d11_destroy(d);
     kgy_copy_str(err_out, err_cap, "D3D11 initial glyph atlas failed");
+    return 0;
+  }
+  if (!kgy_d3d11_rgba_atlas_reset(d, 1, 1)) {
+    kgy_d3d11_destroy(d);
+    kgy_copy_str(err_out, err_cap, "D3D11 initial RGBA atlas failed");
     return 0;
   }
 
@@ -1034,6 +1331,8 @@ static int kgy_d3d11_try_init(KgyNativeWindow *win, char *err_out, size_t err_ca
   win->gpu.swap_h = h;
   win->gpu.atlas_w = 1;
   win->gpu.atlas_h = 1;
+  win->gpu.rgba_atlas_w = 1;
+  win->gpu.rgba_atlas_h = 1;
   kgy_copy_str(win->gpu.adapter_name, sizeof(win->gpu.adapter_name), adapter_utf8);
   win->gpu.fallback_reason[0] = '\0';
   return 1;
@@ -1122,9 +1421,11 @@ static int32_t kgy_d3d11_draw_pass(
     ID3D11DeviceContext_IASetPrimitiveTopology(d->ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     ID3D11DeviceContext_VSSetShader(d->ctx, d->vs, NULL, 0);
     ID3D11DeviceContext_VSSetConstantBuffers(d->ctx, 0, 1, &d->cb_viewport);
+    ID3D11ShaderResourceView *srvs[2] = { d->atlas_srv, d->rgba_srv };
+    ID3D11SamplerState *samps[2] = { d->sampler, d->rgba_sampler };
     ID3D11DeviceContext_PSSetShader(d->ctx, d->ps, NULL, 0);
-    ID3D11DeviceContext_PSSetShaderResources(d->ctx, 0, 1, &d->atlas_srv);
-    ID3D11DeviceContext_PSSetSamplers(d->ctx, 0, 1, &d->sampler);
+    ID3D11DeviceContext_PSSetShaderResources(d->ctx, 0, 2, srvs);
+    ID3D11DeviceContext_PSSetSamplers(d->ctx, 0, 2, samps);
     ID3D11DeviceContext_OMSetBlendState(d->ctx, d->blend_state, blend_factor, 0xFFFFFFFFU);
     ID3D11DeviceContext_RSSetState(d->ctx, d->rast_state);
     ID3D11DeviceContext_DrawInstanced(d->ctx, 6, (UINT)quad_count, 0, 0);
@@ -2117,6 +2418,74 @@ int32_t kgy_gpu_atlas_upload(
   return ok;
 }
 
+int32_t kgy_gpu_rgba_atlas_reset(KgyNativeWindow *win, int32_t atlas_w, int32_t atlas_h) {
+  if (!win || !win->gpu.impl || win->gpu.backend == KGY_RENDER_BACKEND_CPU) return 0;
+  int32_t ok = 0;
+#if defined(_WIN32)
+  if (win->gpu.backend == KGY_RENDER_BACKEND_WIN32_D3D11) {
+    ok = kgy_d3d11_rgba_atlas_reset((KgyD3D11Backend *)win->gpu.impl, atlas_w, atlas_h);
+  } else if (win->gpu.backend == KGY_RENDER_BACKEND_WIN32_OPENGL3) {
+    KgyGlBackend *gl = (KgyGlBackend *)win->gpu.impl;
+    gl->wglMakeCurrent(gl->hdc, gl->hglrc);
+    ok = kgy_gl_rgba_atlas_reset(gl, atlas_w, atlas_h);
+  }
+#elif defined(__linux__)
+  if (win->gpu.backend == KGY_RENDER_BACKEND_LINUX_GLX_OPENGL3) {
+    KgyGlBackend *gl = (KgyGlBackend *)win->gpu.impl;
+    g_kgy_glx.glXMakeCurrent(win->x_display, win->x_window, gl->glx_ctx);
+    ok = kgy_gl_rgba_atlas_reset(gl, atlas_w, atlas_h);
+  } else if (win->gpu.backend == KGY_RENDER_BACKEND_LINUX_EGL_GLES3) {
+    KgyGlBackend *gl = (KgyGlBackend *)win->gpu.impl;
+    g_kgy_egl.eglMakeCurrent(gl->egl_display, gl->egl_surface, gl->egl_surface, gl->egl_ctx);
+    ok = kgy_gl_rgba_atlas_reset(gl, atlas_w, atlas_h);
+  }
+#endif
+  if (ok) {
+    win->gpu.rgba_atlas_w = atlas_w;
+    win->gpu.rgba_atlas_h = atlas_h;
+  } else {
+    kgy_gpu_fallback_to_cpu(win, "GPU RGBA atlas allocation failed; fell back to CPU");
+  }
+  return ok;
+}
+
+int32_t kgy_gpu_rgba_atlas_upload(
+  KgyNativeWindow *win,
+  int32_t x,
+  int32_t y,
+  int32_t w,
+  int32_t h,
+  const uint8_t *rgba,
+  int32_t rgba_len
+) {
+  if (!win || !win->gpu.impl || win->gpu.backend == KGY_RENDER_BACKEND_CPU) return 0;
+  if (!rgba || w <= 0 || h <= 0 || rgba_len < w * h * 4) return 0;
+  int32_t ok = 0;
+#if defined(_WIN32)
+  if (win->gpu.backend == KGY_RENDER_BACKEND_WIN32_D3D11) {
+    ok = kgy_d3d11_rgba_atlas_upload((KgyD3D11Backend *)win->gpu.impl, x, y, w, h, rgba);
+  } else if (win->gpu.backend == KGY_RENDER_BACKEND_WIN32_OPENGL3) {
+    KgyGlBackend *gl = (KgyGlBackend *)win->gpu.impl;
+    gl->wglMakeCurrent(gl->hdc, gl->hglrc);
+    ok = kgy_gl_rgba_atlas_upload(gl, x, y, w, h, rgba);
+  }
+#elif defined(__linux__)
+  if (win->gpu.backend == KGY_RENDER_BACKEND_LINUX_GLX_OPENGL3) {
+    KgyGlBackend *gl = (KgyGlBackend *)win->gpu.impl;
+    g_kgy_glx.glXMakeCurrent(win->x_display, win->x_window, gl->glx_ctx);
+    ok = kgy_gl_rgba_atlas_upload(gl, x, y, w, h, rgba);
+  } else if (win->gpu.backend == KGY_RENDER_BACKEND_LINUX_EGL_GLES3) {
+    KgyGlBackend *gl = (KgyGlBackend *)win->gpu.impl;
+    g_kgy_egl.eglMakeCurrent(gl->egl_display, gl->egl_surface, gl->egl_surface, gl->egl_ctx);
+    ok = kgy_gl_rgba_atlas_upload(gl, x, y, w, h, rgba);
+  }
+#endif
+  if (!ok) {
+    kgy_gpu_fallback_to_cpu(win, "GPU RGBA atlas upload failed; fell back to CPU");
+  }
+  return ok;
+}
+
 static int32_t kgy_gpu_render_impl(
   KgyNativeWindow *win,
   int32_t phys_w,
@@ -2130,9 +2499,11 @@ static int32_t kgy_gpu_render_impl(
   int count_frame
 ) {
   if (!win || !win->gpu.impl || win->gpu.backend == KGY_RENDER_BACKEND_CPU) return 0;
+  /* Guard minimized/collapsed 0x0 windows cleanly without triggering CPU fallback (ADR-007). */
+  if (!win->headless && (win->width <= 0 || win->height <= 0)) return 1;
   int32_t target_w = (!win->headless && win->width > 0) ? win->width : phys_w;
   int32_t target_h = (!win->headless && win->height > 0) ? win->height : phys_h;
-  if (target_w <= 0 || target_h <= 0) return 0;
+  if (target_w <= 0 || target_h <= 0) return 1;
   double t0 = kgy_monotonic_ms();
   int32_t ok = 0;
 #if defined(_WIN32)

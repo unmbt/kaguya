@@ -340,3 +340,172 @@ test "untracked prevents dependency capture and context resolves along scope cha
   root_scope.dispose()
   assert_eq(@ui_reactive.use_context(theme_ctx), "light")
 }
+
+///|
+test "reactive diagnostics detect untracked component reads, disposed memos, and effect cycles" {
+  let _ = @ui_reactive.take_diagnostics()
+  @ui_reactive.set_diagnostics_enabled(true)
+  @ui_reactive.reset_effect_run_count()
+
+  // 1. Untracked read inside a component scope emits UntrackedRead, while peek() and untracked() do not.
+  let count = @ui_reactive.use_signal_keyed("count", 1)
+  let (_, scope) = @ui_reactive.with_instance_path("root/counter#0", fn() {
+    @ui_reactive.with_scope(fn() {
+      let _ = count.peek()
+      let _ = @ui_reactive.untracked(fn() { count.get() })
+      // Accidental direct read in component body -> triggers UntrackedRead warning.
+      let _ = count.get()
+      // Tracked read inside effect -> no UntrackedRead warning.
+      let _ = @ui_reactive.use_effect(fn() { let _ = count.get() })
+    })
+  })
+  assert_eq(@ui_reactive.effect_run_count(), 1)
+  let diags1 = @ui_reactive.take_diagnostics()
+  assert_eq(diags1, [
+    @ui_reactive.ReactiveDiagnostic::UntrackedRead(
+      instance_path="root/counter#0",
+      slot_key=Some("count"),
+    ),
+  ])
+  scope.dispose()
+
+  // 2. Reading a disposed Memo warns with DisposedMemoRead and returns last cached snapshot safely.
+  let base = @ui_reactive.use_signal(10)
+  let (leaked_memo, memo_scope) = @ui_reactive.with_scope(fn() {
+    let m = @ui_reactive.use_memo(fn() { base.get() * 2 })
+    let _ = m.get()
+    m
+  })
+  assert_eq(leaked_memo.is_disposed(), false)
+  memo_scope.dispose()
+  assert_eq(leaked_memo.is_disposed(), true)
+  base.set(99)
+  assert_eq(leaked_memo.get(), 20)
+  let diags2 = @ui_reactive.take_diagnostics()
+  assert_eq(diags2.length(), 1)
+  assert_true(
+    diags2[0] is @ui_reactive.ReactiveDiagnostic::DisposedMemoRead(..),
+  )
+
+  // 3. Unconditional self-writing Effect breaks cleanly at MAX_FLUSH_PASSES without hanging.
+  let loop_sig = @ui_reactive.use_signal(0)
+  let cycle_seen : Ref[Int32] = Ref(0)
+  @ui_reactive.set_diagnostic_handler(
+    Some(fn(diag) {
+      if diag is @ui_reactive.ReactiveDiagnostic::EffectCycleDetected(..) {
+        cycle_seen.val = cycle_seen.val + 1
+      }
+    }),
+  )
+  let bad_eff = @ui_reactive.use_effect(fn() {
+    let cur = loop_sig.get()
+    loop_sig.set(cur + 1)
+  })
+  assert_eq(cycle_seen.val, 1)
+  assert_eq(loop_sig.peek(), @ui_reactive.MAX_FLUSH_PASSES + 1)
+  let diags3 = @ui_reactive.take_diagnostics()
+  assert_eq(diags3.length(), 1)
+  assert_true(
+    diags3[0]
+    is @ui_reactive.ReactiveDiagnostic::EffectCycleDetected(passes=32, ..),
+  )
+  bad_eff.dispose()
+  @ui_reactive.set_diagnostic_handler(None)
+  @ui_reactive.set_diagnostics_enabled(false)
+}
+
+///|
+test "use_signal_retained preserves mutated state when init_hash matches and resets when init_hash changes" {
+  let backing : Map[String, (String, Bytes)] = Map([])
+  @ui_reactive.set_state_store_hook({
+    get: fn(path, key, expected_tag) {
+      let full = "\{path}::\{key}"
+      match backing.get(full) {
+        Some((tag, data)) =>
+          if tag == expected_tag {
+            @ui_reactive.StateLookup::Hit(data)
+          } else {
+            backing.remove(full)
+            @ui_reactive.StateLookup::TypeMismatch
+          }
+        None => @ui_reactive.StateLookup::Miss
+      }
+    },
+    set: fn(path, key, tag, data) { backing["\{path}::\{key}"] = (tag, data) },
+    remove: fn(path, key) { backing.remove("\{path}::\{key}") },
+  })
+
+  let hash_zero : UInt64 = 0x1111_2222_3333_4444UL
+  let hash_hundred : UInt64 = 0x5555_6666_7777_8888UL
+  let hash_title : UInt64 = 0x9999_AAAA_BBBB_CCCCUL
+
+  // Initial mount: count=0, title="Init", user mutates count->42 and title->"Edited".
+  let (c0, t0) = @ui_reactive.with_instance_path("root/counter#0", fn() {
+    let count = @ui_reactive.use_signal_retained(
+      "count#0",
+      0,
+      init_hash=hash_zero,
+    )
+    let title = @ui_reactive.use_signal_retained(
+      "title#0",
+      "Init",
+      init_hash=hash_title,
+    )
+    let initial_pair = (count.peek(), title.peek())
+    count.set(42)
+    title.set("Edited")
+    initial_pair
+  })
+  assert_eq(c0, 0)
+  assert_eq(t0, "Init")
+
+  // Hot reload 1 (body-only edit, init_hash unchanged): both mutated values survive!
+  let (c1, t1) = @ui_reactive.with_instance_path("root/counter#0", fn() {
+    let count = @ui_reactive.use_signal_retained(
+      "count#0",
+      0,
+      init_hash=hash_zero,
+    )
+    let title = @ui_reactive.use_signal_retained(
+      "title#0",
+      "Init",
+      init_hash=hash_title,
+    )
+    (count.peek(), title.peek())
+  })
+  assert_eq(c1, 42)
+  assert_eq(t1, "Edited")
+
+  // Hot reload 2 (developer changed `use_signal(0)` -> `use_signal(100)`):
+  // `count` resets cleanly to 100 while untouched sibling `title` keeps "Edited"!
+  let (c2, t2) = @ui_reactive.with_instance_path("root/counter#0", fn() {
+    let count = @ui_reactive.use_signal_retained(
+      "count#0",
+      100,
+      init_hash=hash_hundred,
+    )
+    let title = @ui_reactive.use_signal_retained(
+      "title#0",
+      "Init",
+      init_hash=hash_title,
+    )
+    let pair = (count.peek(), title.peek())
+    count.set(105)
+    pair
+  })
+  assert_eq(c2, 100)
+  assert_eq(t2, "Edited")
+
+  // Hot reload 3 (init_hash stays `hash_hundred`): newly mutated 105 persists!
+  let c3 = @ui_reactive.with_instance_path("root/counter#0", fn() {
+    let count = @ui_reactive.use_signal_retained(
+      "count#0",
+      100,
+      init_hash=hash_hundred,
+    )
+    count.peek()
+  })
+  assert_eq(c3, 105)
+
+  @ui_reactive.clear_state_store_hook()
+}

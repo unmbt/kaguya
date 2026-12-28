@@ -154,3 +154,117 @@ pub fn scroll_view(
 ) -> @ui_dsl.Node {
   @ui_dsl.scroll_container(width~, height~, test_id~, children~)
 }
+
+///|
+/// High-performance virtualized list widget mounting only the visible viewport window
+/// plus `overscan` buffer items. Handles 100,000+ rows in O(viewport) retained nodes.
+pub fn virtual_list(
+  item_count : () -> Int32,
+  item_height~ : Float,
+  viewport_height~ : Float,
+  width~ : @ui_protocol.Size = @ui_protocol.Size::Fill,
+  overscan~ : Int32 = 3,
+  test_id~ : String? = None,
+  render_item : (Int32) -> @ui_dsl.Node,
+) -> @ui_dsl.Node {
+  let row_h = if item_height < (1.0 : Float) {
+    (1.0 : Float)
+  } else {
+    item_height
+  }
+  let vp_h = if viewport_height < (1.0 : Float) {
+    (1.0 : Float)
+  } else {
+    viewport_height
+  }
+  let pad_rows = if overscan < 0 { 0 } else { overscan }
+  let scroll_y = @ui_reactive.use_signal((0.0 : Float))
+
+  let window = @ui_reactive.use_memo(fn() {
+    let raw_total = item_count()
+    let total = if raw_total < 0 { 0 } else { raw_total }
+    let sy = scroll_y.get()
+    let clamped_sy = if sy < (0.0 : Float) { (0.0 : Float) } else { sy }
+    let first_visible = (clamped_sy / row_h).to_int()
+    let visible_rows = (vp_h / row_h).to_int() + 1
+    let start_raw = first_visible - pad_rows
+    let start = if start_raw < 0 {
+      0
+    } else if start_raw > total {
+      total
+    } else {
+      start_raw
+    }
+    let end_raw = first_visible + visible_rows + pad_rows
+    let end = if end_raw < start {
+      start
+    } else if end_raw > total {
+      total
+    } else {
+      end_raw
+    }
+    (start, end, total)
+  })
+
+  let top_spacer = @ui_dsl.column(width=@ui_protocol.Size::Fill)
+  let bottom_spacer = @ui_dsl.column(width=@ui_protocol.Size::Fill)
+
+  let _ = @ui_reactive.use_effect(fn() {
+    let (start, end, total) = window.get()
+    let top_h = Float::from_int(start) * row_h
+    let bottom_h = Float::from_int(total - end) * row_h
+    @ui_protocol.emit_set_layout(top_spacer.id(), {
+      ..@ui_protocol.LayoutStyle::empty(),
+      height: Some(@ui_protocol.Size::Px(top_h)),
+    })
+    @ui_protocol.emit_set_layout(bottom_spacer.id(), {
+      ..@ui_protocol.LayoutStyle::empty(),
+      height: Some(@ui_protocol.Size::Px(bottom_h)),
+    })
+  })
+
+  let visible_indices = @ui_reactive.use_memo(fn() {
+    let (start, end, _) = window.get()
+    let out : Array[Int32] = Array(capacity=end - start)
+    for i in start..<end {
+      out.push(i)
+    }
+    out
+  })
+
+  let list_body = @ui_dsl.for_each(
+    fn() { visible_indices.get() },
+    key=fn(idx) { idx },
+    fn(idx) {
+      @ui_dsl.row(
+        width=@ui_protocol.Size::Fill,
+        height=@ui_protocol.Size::Px(row_h),
+        children=[render_item(idx)],
+      )
+    },
+  )
+
+  let scroller = @ui_dsl.scroll_container(
+    width~,
+    height=@ui_protocol.Size::Px(vp_h),
+    test_id~,
+    children=[top_spacer, list_body, bottom_spacer],
+  )
+
+  let scroll_handler = @ui_protocol.register_handler(fn(evt) {
+    match evt {
+      @ui_protocol.EventFrame::Scroll(scroll_y=next_y, ..) =>
+        scroll_y.set(next_y)
+      _ => ()
+    }
+  })
+  @ui_protocol.emit_bind_event(
+    scroller.id(),
+    @ui_protocol.EventKind::Scroll,
+    scroll_handler,
+  )
+  @ui_reactive.on_cleanup(fn() {
+    @ui_protocol.unregister_handler(scroll_handler)
+  })
+  scroller
+}

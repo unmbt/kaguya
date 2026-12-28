@@ -217,6 +217,18 @@ pub fn emit_set_text_style(id : NodeId, style : TextStyle) -> Unit {
 }
 
 ///|
+/// Emit RGBA8 image payload update command for a `NodeKind::Image` node.
+pub fn emit_set_image(
+  id : NodeId,
+  image_id : UInt32,
+  width : Int32,
+  height : Int32,
+  rgba : Bytes,
+) -> Unit {
+  emit_command(Command::SetImage(id~, image_id~, width~, height~, rgba~))
+}
+
+///|
 /// Emit event binding command.
 pub fn emit_bind_event(
   id : NodeId,

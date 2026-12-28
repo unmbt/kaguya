@@ -44,7 +44,9 @@ pub using @ui_dsl {
   component,
   for_each,
   grid,
+  group,
   hot_swap_component,
+  image_rgba,
   reset_dsl_mounts,
   row,
   show,
@@ -58,6 +60,7 @@ pub using @ui_reactive {
   type Context,
   type Effect,
   type Memo,
+  type ReactiveDiagnostic,
   type ReactiveScope,
   type Signal,
   type StateLookup,
@@ -66,6 +69,8 @@ pub using @ui_reactive {
   create_context,
   on_cleanup,
   provide,
+  set_diagnostics_enabled,
+  take_diagnostics,
   untracked,
   use_context,
   use_effect,
@@ -82,6 +87,7 @@ pub using @ui_reactive {
 /// Re-export common protocol style types.
 pub using @ui_protocol {
   type Align,
+  type BoxShadow,
   type Color,
   type Direction,
   type DisplayMode,
@@ -96,7 +102,13 @@ pub using @ui_protocol {
 
 ///|
 /// Re-export standard widgets.
-pub using @ui_widgets {type ButtonVariant, button, scroll_view, text_input}
+pub using @ui_widgets {
+  type ButtonVariant,
+  button,
+  scroll_view,
+  text_input,
+  virtual_list,
+}
 
 ///|
 /// Re-export headless test host and offscreen rendering primitives.

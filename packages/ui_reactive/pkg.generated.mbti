@@ -7,6 +7,8 @@ import {
 }
 
 // Values
+pub const MAX_FLUSH_PASSES : Int32 = 32
+
 pub const STATE_OP_GET : Int32 = 1
 
 pub const STATE_OP_REMOVE : Int32 = 3
@@ -29,6 +31,8 @@ pub fn decode_state_remove_request(Bytes) -> (String, String)?
 
 pub fn decode_state_set_request(Bytes) -> (String, String, String, Bytes)?
 
+pub fn effect_run_count() -> Int32
+
 pub fn encode_state_get_request(String, String, String) -> Bytes
 
 pub fn encode_state_remove_request(String, String) -> Bytes
@@ -41,11 +45,21 @@ pub fn external_state_remove(String, String) -> Unit
 
 pub fn external_state_set(String, String, String, Bytes) -> Unit
 
+pub fn is_diagnostics_enabled() -> Bool
+
 pub fn on_cleanup(() -> Unit) -> Unit
 
 pub fn[T, R] provide(Context[T], T, () -> R) -> R
 
+pub fn reset_effect_run_count() -> Unit
+
+pub fn set_diagnostic_handler(((ReactiveDiagnostic) -> Unit)?) -> Unit
+
+pub fn set_diagnostics_enabled(Bool) -> Unit
+
 pub fn set_state_store_hook(StateStoreHook) -> Unit
+
+pub fn take_diagnostics() -> Array[ReactiveDiagnostic]
 
 pub fn[T] untracked(() -> T) -> T
 
@@ -59,11 +73,11 @@ pub fn[T : Eq] use_memo(() -> T) -> Memo[T]
 
 pub fn[T] use_signal(T) -> Signal[T]
 
-pub fn[T : @json.ToJson + @json.FromJson] use_signal_json(String, String, T) -> Signal[T]
+pub fn[T : @json.ToJson + @json.FromJson] use_signal_json(String, String, T, init_hash? : UInt64) -> Signal[T]
 
 pub fn[T] use_signal_keyed(String, T) -> Signal[T]
 
-pub fn[T : StateCodec] use_signal_retained(String, T) -> Signal[T]
+pub fn[T : StateCodec] use_signal_retained(String, T, init_hash? : UInt64) -> Signal[T]
 
 pub fn[T] with_instance_path(String, () -> T) -> T
 
@@ -80,7 +94,15 @@ pub fn Effect::dispose(Self) -> Unit
 type Memo[T]
 pub fn[T] Memo::dispose(Self[T]) -> Unit
 pub fn[T] Memo::get(Self[T]) -> T
+pub fn[T] Memo::is_disposed(Self[T]) -> Bool
 pub fn[T] Memo::peek(Self[T]) -> T
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ReactiveDiagnostic {
+  UntrackedRead(instance_path~ : String, slot_key~ : String?)
+  DisposedMemoRead(memo_id~ : UInt32)
+  EffectCycleDetected(effect_id~ : UInt32, passes~ : Int32)
+}
 
 pub struct ReactiveScope {
   id : UInt32

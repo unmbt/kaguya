@@ -32,6 +32,11 @@ pub(all) struct FrameStats {
   mut layout_nodes : Int32
   mut paint_nodes : Int32
   mut total_applied_commands : Int32
+  mut nodes_laid_out : Int32
+  mut texts_shaped : Int32
+  mut texts_wrapped : Int32
+  mut active_animations : Int32
+  mut idle_skipped : Bool
 }
 
 ///|
@@ -43,7 +48,33 @@ pub fn FrameStats::empty() -> FrameStats {
     layout_nodes: 0,
     paint_nodes: 0,
     total_applied_commands: 0,
+    nodes_laid_out: 0,
+    texts_shaped: 0,
+    texts_wrapped: 0,
+    active_animations: 0,
+    idle_skipped: false,
   }
+}
+
+///|
+/// Snapshot of transient UI interaction state (focus, scroll offsets, text caret/selection, IME)
+/// captured before HMR subtree replacement or silent V8 Context recycling.
+#derive(Eq, Debug)
+pub(all) struct TransientSnapshot {
+  focused_key : String
+  scroll_offsets : Map[String, (Float, Float)]
+  text_selections : Map[String, (Int32, Int32, Int32)]
+  ime_composition : ImeComposition?
+}
+
+///|
+/// Sparse cold-field RGBA8 image payload stored only for `NodeKind::Image` slots.
+#derive(Eq, Debug)
+pub(all) struct ImagePayload {
+  image_id : UInt32
+  width : Int32
+  height : Int32
+  rgba : Bytes
 }
 
 ///|
@@ -52,6 +83,7 @@ pub struct NodeArena {
   // Maps protocol NodeId.value -> dense SoA slot index
   id_to_slot : Map[UInt32, Int32]
   test_id_to_slot : Map[String, Int32]
+  image_data : Map[Int32, ImagePayload]
   slot_to_id : Array[UInt32]
   generations : Array[UInt32]
   alive : Array[Bool]
@@ -63,11 +95,16 @@ pub struct NodeArena {
   node_kind : Array[@ui_protocol.NodeKind]
   dirty_self : Array[UInt32]
   dirty_subtree : Array[UInt32]
+  node_flags : Array[UInt32]
+  inter_state : Array[Byte]
   layout_style : Array[@ui_protocol.LayoutStyle]
   visual_style : Array[@ui_protocol.VisualStyle]
   transform : Array[@ui_protocol.Transform2D]
   text_content : Array[String]
   text_style : Array[@ui_protocol.TextStyle]
+  caret_pos : Array[Int32]
+  selection_start : Array[Int32]
+  selection_end : Array[Int32]
   component_id : Array[String]
   instance_path : Array[String]
   test_id : Array[String]
@@ -80,18 +117,24 @@ pub struct NodeArena {
   animations : AnimationTrackArena
   text_cache : TextLayoutCache
   mut ime_composition : ImeComposition?
+  tight_dirty : Array[Int32]
+  retired : Array[Int32]
   free_list : Array[Int32]
   mut root_slot : Int32
   mut focused_slot : Int32
+  mut hovered_slot : Int32
+  mut pressed_slot : Int32
   mut live_count : Int32
+  mut last_layout_count : Int32
 }
 
 ///|
 /// Construct an empty SoA retained node arena.
 pub fn NodeArena::new() -> NodeArena {
   {
-    id_to_slot: {},
-    test_id_to_slot: {},
+    id_to_slot: Map([]),
+    test_id_to_slot: Map([]),
+    image_data: Map([]),
     slot_to_id: [],
     generations: [],
     alive: [],
@@ -103,11 +146,16 @@ pub fn NodeArena::new() -> NodeArena {
     node_kind: [],
     dirty_self: [],
     dirty_subtree: [],
+    node_flags: [],
+    inter_state: [],
     layout_style: [],
     visual_style: [],
     transform: [],
     text_content: [],
     text_style: [],
+    caret_pos: [],
+    selection_start: [],
+    selection_end: [],
     component_id: [],
     instance_path: [],
     test_id: [],
@@ -120,10 +168,15 @@ pub fn NodeArena::new() -> NodeArena {
     animations: AnimationTrackArena::new(),
     text_cache: TextLayoutCache::new(),
     ime_composition: None,
+    tight_dirty: [],
+    retired: [],
     free_list: [],
     root_slot: -1,
     focused_slot: -1,
+    hovered_slot: -1,
+    pressed_slot: -1,
     live_count: 0,
+    last_layout_count: 0,
   }
 }
 
@@ -134,6 +187,8 @@ pub fn NodeArena::clone_snapshot(self : NodeArena) -> NodeArena {
   self.id_to_slot.each(fn(k, v) { id_to_slot[k] = v })
   let test_id_to_slot : Map[String, Int32] = Map([])
   self.test_id_to_slot.each(fn(k, v) { test_id_to_slot[k] = v })
+  let image_data : Map[Int32, ImagePayload] = Map([])
+  self.image_data.each(fn(k, v) { image_data[k] = v })
   let event_handlers : Array[Map[Byte, UInt32]] = []
   for m in self.event_handlers {
     let copied : Map[Byte, UInt32] = Map([])
@@ -143,6 +198,7 @@ pub fn NodeArena::clone_snapshot(self : NodeArena) -> NodeArena {
   {
     id_to_slot,
     test_id_to_slot,
+    image_data,
     slot_to_id: self.slot_to_id.copy(),
     generations: self.generations.copy(),
     alive: self.alive.copy(),
@@ -154,11 +210,16 @@ pub fn NodeArena::clone_snapshot(self : NodeArena) -> NodeArena {
     node_kind: self.node_kind.copy(),
     dirty_self: self.dirty_self.copy(),
     dirty_subtree: self.dirty_subtree.copy(),
+    node_flags: self.node_flags.copy(),
+    inter_state: self.inter_state.copy(),
     layout_style: self.layout_style.copy(),
     visual_style: self.visual_style.copy(),
     transform: self.transform.copy(),
     text_content: self.text_content.copy(),
     text_style: self.text_style.copy(),
+    caret_pos: self.caret_pos.copy(),
+    selection_start: self.selection_start.copy(),
+    selection_end: self.selection_end.copy(),
     component_id: self.component_id.copy(),
     instance_path: self.instance_path.copy(),
     test_id: self.test_id.copy(),
@@ -171,10 +232,15 @@ pub fn NodeArena::clone_snapshot(self : NodeArena) -> NodeArena {
     animations: self.animations.clone_snapshot(),
     text_cache: TextLayoutCache::new(),
     ime_composition: self.ime_composition,
+    tight_dirty: self.tight_dirty.copy(),
+    retired: self.retired.copy(),
     free_list: self.free_list.copy(),
     root_slot: self.root_slot,
     focused_slot: self.focused_slot,
+    hovered_slot: self.hovered_slot,
+    pressed_slot: self.pressed_slot,
     live_count: self.live_count,
+    last_layout_count: self.last_layout_count,
   }
 }
 
@@ -185,6 +251,8 @@ pub fn NodeArena::restore_from(self : NodeArena, snap : NodeArena) -> Unit {
   snap.id_to_slot.each(fn(k, v) { self.id_to_slot[k] = v })
   self.test_id_to_slot.clear()
   snap.test_id_to_slot.each(fn(k, v) { self.test_id_to_slot[k] = v })
+  self.image_data.clear()
+  snap.image_data.each(fn(k, v) { self.image_data[k] = v })
   self.slot_to_id.clear()
   for v in snap.slot_to_id {
     self.slot_to_id.push(v)
@@ -229,6 +297,14 @@ pub fn NodeArena::restore_from(self : NodeArena, snap : NodeArena) -> Unit {
   for v in snap.dirty_subtree {
     self.dirty_subtree.push(v)
   }
+  self.node_flags.clear()
+  for v in snap.node_flags {
+    self.node_flags.push(v)
+  }
+  self.inter_state.clear()
+  for v in snap.inter_state {
+    self.inter_state.push(v)
+  }
   self.layout_style.clear()
   for v in snap.layout_style {
     self.layout_style.push(v)
@@ -248,6 +324,18 @@ pub fn NodeArena::restore_from(self : NodeArena, snap : NodeArena) -> Unit {
   self.text_style.clear()
   for v in snap.text_style {
     self.text_style.push(v)
+  }
+  self.caret_pos.clear()
+  for v in snap.caret_pos {
+    self.caret_pos.push(v)
+  }
+  self.selection_start.clear()
+  for v in snap.selection_start {
+    self.selection_start.push(v)
+  }
+  self.selection_end.clear()
+  for v in snap.selection_end {
+    self.selection_end.push(v)
   }
   self.component_id.clear()
   for v in snap.component_id {
@@ -289,13 +377,24 @@ pub fn NodeArena::restore_from(self : NodeArena, snap : NodeArena) -> Unit {
   }
   self.animations.restore_from(snap.animations)
   self.ime_composition = snap.ime_composition
+  self.tight_dirty.clear()
+  for v in snap.tight_dirty {
+    self.tight_dirty.push(v)
+  }
+  self.retired.clear()
+  for v in snap.retired {
+    self.retired.push(v)
+  }
   self.free_list.clear()
   for v in snap.free_list {
     self.free_list.push(v)
   }
   self.root_slot = snap.root_slot
   self.focused_slot = snap.focused_slot
+  self.hovered_slot = snap.hovered_slot
+  self.pressed_slot = snap.pressed_slot
   self.live_count = snap.live_count
+  self.last_layout_count = snap.last_layout_count
 }
 
 ///|
@@ -388,12 +487,194 @@ pub fn NodeArena::clear_ime_composition(self : NodeArena) -> Unit {
 }
 
 ///|
-/// Set keyboard focus to the specified node identifier.
+/// Set keyboard focus to the specified node identifier, updating native `INTER_FOCUSED` bits.
 pub fn NodeArena::set_focus(self : NodeArena, id : @ui_protocol.NodeId) -> Unit {
   self.clear_ime_composition()
+  if self.focused_slot >= 0 && self.alive[self.focused_slot] {
+    self.set_inter_state_mask(self.focused_slot, INTER_FOCUSED, false)
+  }
   match self.slot_of(id) {
-    Some(slot) => self.focused_slot = slot
+    Some(slot) => {
+      self.focused_slot = slot
+      self.set_inter_state_mask(slot, INTER_FOCUSED, true)
+    }
     None => self.focused_slot = -1
+  }
+}
+
+///|
+/// Set or clear an interaction state bit directly in `engine_core`, marking only `DIRTY_PAINT` on change.
+fn NodeArena::set_inter_state_mask(
+  self : NodeArena,
+  slot : Int32,
+  bit : Byte,
+  enabled : Bool,
+) -> Unit {
+  if slot < 0 || slot >= self.alive.length() || !self.alive[slot] {
+    return
+  }
+  let cur = self.inter_state[slot]
+  let next = if enabled {
+    (cur.to_int() | bit.to_int()).to_byte()
+  } else {
+    (cur.to_int() & bit.to_int().lnot()).to_byte()
+  }
+  if next != cur {
+    self.inter_state[slot] = next
+    self.mark_dirty(slot, DIRTY_PAINT)
+  }
+}
+
+///|
+/// Read the native engine-managed interaction state bitmask (`INTER_*`) for `id`.
+pub fn NodeArena::inter_state_of(
+  self : NodeArena,
+  id : @ui_protocol.NodeId,
+) -> Byte {
+  match self.slot_of(id) {
+    Some(slot) => self.inter_state[slot]
+    None => INTER_NONE
+  }
+}
+
+///|
+/// Return whether `id` is currently marked as a tight relayout boundary (`NODE_FLAG_TIGHT`).
+pub fn NodeArena::is_tight_boundary(
+  self : NodeArena,
+  id : @ui_protocol.NodeId,
+) -> Bool {
+  match self.slot_of(id) {
+    Some(slot) => (self.node_flags[slot] & NODE_FLAG_TIGHT) != 0U
+    None => false
+  }
+}
+
+///|
+/// Record text input caret position and selection range on a node.
+pub fn NodeArena::set_text_selection(
+  self : NodeArena,
+  id : @ui_protocol.NodeId,
+  caret : Int32,
+  selection_start : Int32,
+  selection_end : Int32,
+) -> Unit {
+  if self.slot_of(id) is Some(slot) {
+    self.caret_pos[slot] = caret
+    self.selection_start[slot] = selection_start
+    self.selection_end[slot] = selection_end
+    self.mark_dirty(slot, DIRTY_PAINT)
+  }
+}
+
+///|
+/// Read the retained text input `(caret, selection_start, selection_end)` for `id`.
+pub fn NodeArena::text_selection_of(
+  self : NodeArena,
+  id : @ui_protocol.NodeId,
+) -> (Int32, Int32, Int32)? {
+  self
+  .slot_of(id)
+  .map(fn(slot) {
+    (self.caret_pos[slot], self.selection_start[slot], self.selection_end[slot])
+  })
+}
+
+///|
+fn NodeArena::transient_key_for_slot(self : NodeArena, slot : Int32) -> String {
+  if slot < 0 || !self.alive[slot] {
+    return ""
+  }
+  if self.test_id[slot].length() > 0 {
+    "tid:\{self.test_id[slot]}"
+  } else if self.instance_path[slot].length() > 0 {
+    "path:\{self.instance_path[slot]}"
+  } else {
+    ""
+  }
+}
+
+///|
+/// Capture a full `TransientSnapshot` (focus, scroll offsets, text caret/selection, IME)
+/// across the arena for HMR subtree replacement or silent V8 Context recycling.
+pub fn NodeArena::capture_transient_snapshot(
+  self : NodeArena,
+) -> TransientSnapshot {
+  let focused_key = self.transient_key_for_slot(self.focused_slot)
+  let scroll_offsets : Map[String, (Float, Float)] = Map([])
+  let text_selections : Map[String, (Int32, Int32, Int32)] = Map([])
+  for slot in 0..<self.alive.length() {
+    if !self.alive[slot] {
+      continue
+    }
+    let key = self.transient_key_for_slot(slot)
+    if key.length() == 0 {
+      continue
+    }
+    if self.scroll_x[slot] != (0.0 : Float) ||
+      self.scroll_y[slot] != (0.0 : Float) {
+      scroll_offsets[key] = (self.scroll_x[slot], self.scroll_y[slot])
+    }
+    if self.caret_pos[slot] != 0 ||
+      self.selection_start[slot] != 0 ||
+      self.selection_end[slot] != 0 {
+      text_selections[key] = (
+        self.caret_pos[slot],
+        self.selection_start[slot],
+        self.selection_end[slot],
+      )
+    }
+  }
+  {
+    focused_key,
+    scroll_offsets,
+    text_selections,
+    ime_composition: self.ime_composition,
+  }
+}
+
+///|
+/// Restore transient UI state (focus, scroll offsets, text caret/selection, IME)
+/// onto matching nodes after HMR subtree replacement or Context recycling.
+pub fn NodeArena::restore_transient_snapshot(
+  self : NodeArena,
+  snap : TransientSnapshot,
+) -> Unit {
+  let mut restored_focus_slot = -1
+  for slot in 0..<self.alive.length() {
+    if !self.alive[slot] {
+      continue
+    }
+    let key = self.transient_key_for_slot(slot)
+    if key.length() == 0 {
+      continue
+    }
+    if snap.focused_key.length() > 0 && key == snap.focused_key {
+      restored_focus_slot = slot
+    }
+    if snap.scroll_offsets.get(key) is Some((sx, sy)) {
+      self.scroll_x[slot] = sx
+      self.scroll_y[slot] = sy
+      self.mark_dirty(
+        slot,
+        DIRTY_SCROLL | DIRTY_TRANSFORM | DIRTY_HIT_TEST | DIRTY_PAINT,
+      )
+    }
+    if snap.text_selections.get(key) is Some((caret, sel_s, sel_e)) {
+      self.caret_pos[slot] = caret
+      self.selection_start[slot] = sel_s
+      self.selection_end[slot] = sel_e
+      self.mark_dirty(slot, DIRTY_PAINT)
+    }
+  }
+  if restored_focus_slot >= 0 {
+    self.focused_slot = restored_focus_slot
+    self.set_inter_state_mask(restored_focus_slot, INTER_FOCUSED, true)
+    if snap.ime_composition is Some(comp) {
+      self.ime_composition = Some({
+        ..comp,
+        node_id: @ui_protocol.NodeId::new(self.slot_to_id[restored_focus_slot]),
+      })
+    }
   }
 }
 
@@ -491,15 +772,21 @@ pub fn NodeArena::create_node(
       self.node_kind[reused] = kind
       self.dirty_self[reused] = DIRTY_LAYOUT | DIRTY_PAINT
       self.dirty_subtree[reused] = DIRTY_NONE
+      self.node_flags[reused] = 0U
+      self.inter_state[reused] = INTER_NONE
       self.layout_style[reused] = @ui_protocol.LayoutStyle::empty()
       self.visual_style[reused] = @ui_protocol.VisualStyle::empty()
       self.transform[reused] = @ui_protocol.Transform2D::identity()
       self.text_content[reused] = ""
       self.text_style[reused] = @ui_protocol.TextStyle::default()
+      self.caret_pos[reused] = 0
+      self.selection_start[reused] = 0
+      self.selection_end[reused] = 0
       self.component_id[reused] = ""
       self.instance_path[reused] = ""
       self.test_id[reused] = ""
       self.event_handlers[reused].clear()
+      self.image_data.remove(reused)
       self.scroll_x[reused] = 0.0
       self.scroll_y[reused] = 0.0
       self.layout_rect[reused] = Rect::zero()
@@ -520,15 +807,20 @@ pub fn NodeArena::create_node(
       self.node_kind.push(kind)
       self.dirty_self.push(DIRTY_LAYOUT | DIRTY_PAINT)
       self.dirty_subtree.push(DIRTY_NONE)
+      self.node_flags.push(0U)
+      self.inter_state.push(INTER_NONE)
       self.layout_style.push(@ui_protocol.LayoutStyle::empty())
       self.visual_style.push(@ui_protocol.VisualStyle::empty())
       self.transform.push(@ui_protocol.Transform2D::identity())
       self.text_content.push("")
       self.text_style.push(@ui_protocol.TextStyle::default())
+      self.caret_pos.push(0)
+      self.selection_start.push(0)
+      self.selection_end.push(0)
       self.component_id.push("")
       self.instance_path.push("")
       self.test_id.push("")
-      self.event_handlers.push({})
+      self.event_handlers.push(Map([]))
       self.scroll_x.push(0.0)
       self.scroll_y.push(0.0)
       self.layout_rect.push(Rect::zero())
@@ -547,6 +839,8 @@ pub fn NodeArena::create_node(
 
 ///|
 /// Mark `slot` dirty with `flags` and propagate upward until an ancestor already carries `flags`.
+/// When layout/text invalidation reaches a `NODE_FLAG_TIGHT` relayout boundary ancestor,
+/// layout propagation stops at that boundary and queues it in `tight_dirty` for O(delta) local relayout.
 pub fn NodeArena::mark_dirty(
   self : NodeArena,
   slot : Int32,
@@ -556,13 +850,43 @@ pub fn NodeArena::mark_dirty(
     return
   }
   self.dirty_self[slot] = self.dirty_self[slot] | flags
+  let layout_mask = DIRTY_LAYOUT | DIRTY_TEXT | DIRTY_TEXT_WRAP
+  let mut up_flags = flags
+  // If this tight boundary itself receives a child/internal layout dirty mark (not its own size change),
+  // keep it local; if its own style changed, SetLayoutStyle already cleared NODE_FLAG_TIGHT first.
+  if (self.node_flags[slot] & NODE_FLAG_TIGHT) != 0U &&
+    (up_flags & layout_mask) != DIRTY_NONE {
+    if (self.node_flags[slot] & NODE_FLAG_IN_TIGHT_QUEUE) == 0U {
+      self.node_flags[slot] = self.node_flags[slot] | NODE_FLAG_IN_TIGHT_QUEUE
+      self.tight_dirty.push(slot)
+    }
+    up_flags = up_flags & layout_mask.lnot()
+    if up_flags == DIRTY_NONE {
+      return
+    }
+  }
   let mut cursor = self.parent[slot]
   while cursor != -1 {
     let existing = self.dirty_subtree[cursor]
-    if (existing & flags) == flags {
+    if (self.node_flags[cursor] & NODE_FLAG_TIGHT) != 0U &&
+      (up_flags & layout_mask) != DIRTY_NONE {
+      self.dirty_subtree[cursor] = existing | up_flags
+      if (self.node_flags[cursor] & NODE_FLAG_IN_TIGHT_QUEUE) == 0U {
+        self.node_flags[cursor] = self.node_flags[cursor] |
+          NODE_FLAG_IN_TIGHT_QUEUE
+        self.tight_dirty.push(cursor)
+      }
+      up_flags = up_flags & layout_mask.lnot()
+      if up_flags == DIRTY_NONE {
+        break
+      }
+      cursor = self.parent[cursor]
+      continue
+    }
+    if (existing & up_flags) == up_flags {
       break
     }
-    self.dirty_subtree[cursor] = existing | flags
+    self.dirty_subtree[cursor] = existing | up_flags
     cursor = self.parent[cursor]
   }
 }
@@ -650,7 +974,43 @@ pub fn NodeArena::insert_child(
     }
   }
   let child_agg = self.dirty_self[c] | self.dirty_subtree[c]
-  self.mark_dirty(p, DIRTY_LAYOUT | DIRTY_HIT_TEST | child_agg)
+  if child_agg != DIRTY_NONE {
+    self.dirty_subtree[p] = self.dirty_subtree[p] | child_agg
+  }
+  self.mark_dirty(p, DIRTY_LAYOUT | DIRTY_HIT_TEST)
+  if child_agg != DIRTY_NONE {
+    // Propagate child subtree dirty flags to ancestors of `p` without polluting `dirty_self[p]`.
+    let mut anc = self.parent[p]
+    let mut up = child_agg
+    let layout_mask = DIRTY_LAYOUT | DIRTY_TEXT | DIRTY_TEXT_WRAP
+    if (self.node_flags[p] & NODE_FLAG_TIGHT) != 0U &&
+      (up & layout_mask) != DIRTY_NONE {
+      if (self.node_flags[p] & NODE_FLAG_IN_TIGHT_QUEUE) == 0U {
+        self.node_flags[p] = self.node_flags[p] | NODE_FLAG_IN_TIGHT_QUEUE
+        self.tight_dirty.push(p)
+      }
+      up = up & layout_mask.lnot()
+    }
+    while anc != -1 && up != DIRTY_NONE {
+      let existing = self.dirty_subtree[anc]
+      if (self.node_flags[anc] & NODE_FLAG_TIGHT) != 0U &&
+        (up & layout_mask) != DIRTY_NONE {
+        self.dirty_subtree[anc] = existing | up
+        if (self.node_flags[anc] & NODE_FLAG_IN_TIGHT_QUEUE) == 0U {
+          self.node_flags[anc] = self.node_flags[anc] | NODE_FLAG_IN_TIGHT_QUEUE
+          self.tight_dirty.push(anc)
+        }
+        up = up & layout_mask.lnot()
+        anc = self.parent[anc]
+        continue
+      }
+      if (existing & up) == up {
+        break
+      }
+      self.dirty_subtree[anc] = existing | up
+      anc = self.parent[anc]
+    }
+  }
 }
 
 ///|
@@ -693,6 +1053,12 @@ fn NodeArena::recycle_subtree(self : NodeArena, slot : Int32) -> Unit {
     self.focused_slot = -1
     self.ime_composition = None
   }
+  if self.hovered_slot == slot {
+    self.hovered_slot = -1
+  }
+  if self.pressed_slot == slot {
+    self.pressed_slot = -1
+  }
   self.alive[slot] = false
   self.parent[slot] = -1
   self.first_child[slot] = -1
@@ -701,8 +1067,14 @@ fn NodeArena::recycle_subtree(self : NodeArena, slot : Int32) -> Unit {
   self.next_sibling[slot] = -1
   self.dirty_self[slot] = DIRTY_NONE
   self.dirty_subtree[slot] = DIRTY_NONE
+  self.node_flags[slot] = 0U
+  self.inter_state[slot] = INTER_NONE
+  self.caret_pos[slot] = 0
+  self.selection_start[slot] = 0
+  self.selection_end[slot] = 0
   self.test_id[slot] = ""
   self.event_handlers[slot].clear()
+  self.image_data.remove(slot)
   self.scroll_x[slot] = 0.0
   self.scroll_y[slot] = 0.0
   self.transition_bits[slot] = 0U
@@ -713,6 +1085,99 @@ fn NodeArena::recycle_subtree(self : NodeArena, slot : Int32) -> Unit {
   if self.root_slot == slot {
     self.root_slot = -1
   }
+}
+
+///|
+fn NodeArena::mark_subtree_retired(self : NodeArena, slot : Int32) -> Unit {
+  if slot < 0 || !self.alive[slot] {
+    return
+  }
+  let mut child = self.first_child[slot]
+  while child != -1 {
+    let next = self.next_sibling[child]
+    self.mark_subtree_retired(child)
+    child = next
+  }
+  let raw_id = self.slot_to_id[slot]
+  self.id_to_slot.remove(raw_id)
+  let tid = self.test_id[slot]
+  if tid.length() > 0 && self.test_id_to_slot.get(tid) == Some(slot) {
+    self.test_id_to_slot.remove(tid)
+  }
+  if self.focused_slot == slot {
+    self.focused_slot = -1
+    self.ime_composition = None
+  }
+  if self.hovered_slot == slot {
+    self.hovered_slot = -1
+  }
+  if self.pressed_slot == slot {
+    self.pressed_slot = -1
+  }
+  self.alive[slot] = false
+  self.node_flags[slot] = self.node_flags[slot] | NODE_FLAG_REMOVED
+  self.parent[slot] = -1
+  self.first_child[slot] = -1
+  self.last_child[slot] = -1
+  self.prev_sibling[slot] = -1
+  self.next_sibling[slot] = -1
+  self.live_count = self.live_count - 1
+  if self.root_slot == slot {
+    self.root_slot = -1
+  }
+  self.retired.push(slot)
+}
+
+///|
+/// Defer node retirement until end-of-frame `flush_retired()` to prevent mid-frame dangling reads
+/// during Paint/HitTest while immediately detaching the subtree from the live hierarchy.
+pub fn NodeArena::retire_node(
+  self : NodeArena,
+  id : @ui_protocol.NodeId,
+) -> Unit {
+  match self.slot_of(id) {
+    Some(slot) => {
+      self.detach_from_parent(slot)
+      self.mark_subtree_retired(slot)
+    }
+    None => ()
+  }
+}
+
+///|
+/// Reclaim all deferred-retired slots at end-of-frame (Present completion),
+/// clearing side tables, reaping animation tracks, and returning slots to `free_list`.
+pub fn NodeArena::flush_retired(self : NodeArena) -> Int32 {
+  let count = self.retired.length()
+  if count == 0 {
+    return 0
+  }
+  for slot in self.retired {
+    self.dirty_self[slot] = DIRTY_NONE
+    self.dirty_subtree[slot] = DIRTY_NONE
+    self.node_flags[slot] = 0U
+    self.inter_state[slot] = INTER_NONE
+    self.caret_pos[slot] = 0
+    self.selection_start[slot] = 0
+    self.selection_end[slot] = 0
+    self.test_id[slot] = ""
+    self.event_handlers[slot].clear()
+    self.image_data.remove(slot)
+    self.scroll_x[slot] = 0.0
+    self.scroll_y[slot] = 0.0
+    self.transition_bits[slot] = 0U
+    self.transition_cfg[slot] = @ui_protocol.Transition::Instant
+    self.animations.reap_node(slot)
+    self.free_list.push(slot)
+  }
+  self.retired.clear()
+  count
+}
+
+///|
+/// Number of node slots awaiting end-of-frame deferred retirement.
+pub fn NodeArena::deferred_retirement_count(self : NodeArena) -> Int32 {
+  self.retired.length()
 }
 
 ///|
@@ -747,24 +1212,57 @@ pub fn NodeArena::replace_subtree(
     Some(s) => s
     None => return
   }
-  // Preserve transient scroll offset and focus state across HMR subtree swap.
+  // Preserve transient scroll offset, focus, text caret/selection, and IME state across HMR subtree swap.
   let saved_scroll_x = self.scroll_x[old_slot]
   let saved_scroll_y = self.scroll_y[old_slot]
+  let saved_caret = self.caret_pos[old_slot]
+  let saved_sel_start = self.selection_start[old_slot]
+  let saved_sel_end = self.selection_end[old_slot]
   let had_focus = self.slot_in_subtree(old_slot, self.focused_slot)
   let focused_tid = if had_focus { self.test_id[self.focused_slot] } else { "" }
+  let saved_focused_caret = if had_focus {
+    self.caret_pos[self.focused_slot]
+  } else {
+    0
+  }
+  let saved_focused_sel_start = if had_focus {
+    self.selection_start[self.focused_slot]
+  } else {
+    0
+  }
+  let saved_focused_sel_end = if had_focus {
+    self.selection_end[self.focused_slot]
+  } else {
+    0
+  }
+  let saved_ime = if had_focus { self.ime_composition } else { None }
 
   if parent_id == @ui_protocol.NodeId::invalid() && self.root_slot == old_slot {
     self.detach_from_parent(new_slot)
     self.root_slot = new_slot
     self.scroll_x[new_slot] = saved_scroll_x
     self.scroll_y[new_slot] = saved_scroll_y
+    self.caret_pos[new_slot] = saved_caret
+    self.selection_start[new_slot] = saved_sel_start
+    self.selection_end[new_slot] = saved_sel_end
     self.recycle_subtree(old_slot)
     if had_focus {
-      if focused_tid.length() > 0 &&
+      let target_focus = if focused_tid.length() > 0 &&
         self.slot_by_test_id(focused_tid) is Some(restored) {
-        self.focused_slot = restored
+        restored
       } else {
-        self.focused_slot = new_slot
+        new_slot
+      }
+      self.focused_slot = target_focus
+      self.set_inter_state_mask(target_focus, INTER_FOCUSED, true)
+      self.caret_pos[target_focus] = saved_focused_caret
+      self.selection_start[target_focus] = saved_focused_sel_start
+      self.selection_end[target_focus] = saved_focused_sel_end
+      if saved_ime is Some(comp) {
+        self.ime_composition = Some({
+          ..comp,
+          node_id: @ui_protocol.NodeId::new(self.slot_to_id[target_focus]),
+        })
       }
     }
     self.mark_dirty(new_slot, DIRTY_LAYOUT | DIRTY_PAINT | DIRTY_HIT_TEST)
@@ -796,16 +1294,30 @@ pub fn NodeArena::replace_subtree(
   }
   self.scroll_x[new_slot] = saved_scroll_x
   self.scroll_y[new_slot] = saved_scroll_y
+  self.caret_pos[new_slot] = saved_caret
+  self.selection_start[new_slot] = saved_sel_start
+  self.selection_end[new_slot] = saved_sel_end
   self.parent[old_slot] = -1
   self.prev_sibling[old_slot] = -1
   self.next_sibling[old_slot] = -1
   self.recycle_subtree(old_slot)
   if had_focus {
-    if focused_tid.length() > 0 &&
+    let target_focus = if focused_tid.length() > 0 &&
       self.slot_by_test_id(focused_tid) is Some(restored) {
-      self.focused_slot = restored
+      restored
     } else {
-      self.focused_slot = new_slot
+      new_slot
+    }
+    self.focused_slot = target_focus
+    self.set_inter_state_mask(target_focus, INTER_FOCUSED, true)
+    self.caret_pos[target_focus] = saved_focused_caret
+    self.selection_start[target_focus] = saved_focused_sel_start
+    self.selection_end[target_focus] = saved_focused_sel_end
+    if saved_ime is Some(comp) {
+      self.ime_composition = Some({
+        ..comp,
+        node_id: @ui_protocol.NodeId::new(self.slot_to_id[target_focus]),
+      })
     }
   }
   self.mark_dirty(p, DIRTY_LAYOUT | DIRTY_PAINT | DIRTY_HIT_TEST)
@@ -936,6 +1448,10 @@ fn merge_visual(
       Some(_) => delta.border_color
       None => dst.border_color
     },
+    shadow: match delta.shadow {
+      Some(_) => delta.shadow
+      None => dst.shadow
+    },
   }
 }
 
@@ -957,6 +1473,8 @@ pub fn NodeArena::apply_command(
     SetLayoutStyle(id~, style~) =>
       if self.slot_of(id) is Some(slot) {
         self.layout_style[slot] = merge_layout(self.layout_style[slot], style)
+        // Conservatively clear NODE_FLAG_TIGHT whenever layout style changes so parent relayout runs.
+        self.node_flags[slot] = self.node_flags[slot] & NODE_FLAG_TIGHT.lnot()
         self.mark_dirty(slot, DIRTY_LAYOUT | DIRTY_HIT_TEST)
       }
     SetVisualStyle(id~, style~) =>
@@ -1072,6 +1590,10 @@ pub fn NodeArena::apply_command(
             border_color: match style.border_color {
               Some(_) => style.border_color
               None => cur.border_color
+            },
+            shadow: match style.shadow {
+              Some(_) => style.shadow
+              None => cur.shadow
             },
           }
           let anim_flag = if spawned { DIRTY_ANIMATION } else { DIRTY_NONE }
@@ -1196,6 +1718,11 @@ pub fn NodeArena::apply_command(
         self.text_style[slot] = style
         self.mark_dirty(slot, DIRTY_TEXT | DIRTY_LAYOUT | DIRTY_PAINT)
       }
+    SetImage(id~, image_id~, width~, height~, rgba~) =>
+      if self.slot_of(id) is Some(slot) {
+        self.image_data[slot] = { image_id, width, height, rgba, }
+        self.mark_dirty(slot, DIRTY_LAYOUT | DIRTY_PAINT)
+      }
     BindEvent(id~, kind~, handler_id~) =>
       if self.slot_of(id) is Some(slot) {
         if handler_id.value == 0U {
@@ -1281,6 +1808,7 @@ fn kind_label(kind : @ui_protocol.NodeKind) -> String {
     Image => "Image"
     Scroll => "Scroll"
     Custom => "Custom"
+    Group => "Group"
   }
 }
 

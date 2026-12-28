@@ -400,6 +400,7 @@ fn build_container(
   opacity : Float?,
   border_width : Float?,
   border_color : @ui_protocol.Color?,
+  shadow : @ui_protocol.BoxShadow?,
   animate : @ui_protocol.Transition,
   test_id : String?,
   children : Array[Node],
@@ -432,7 +433,8 @@ fn build_container(
     radius > 0.0 ||
     opacity is Some(_) ||
     border_width is Some(_) ||
-    border_color is Some(_) {
+    border_color is Some(_) ||
+    shadow is Some(_) {
     @ui_protocol.emit_set_visual(id, {
       bg_color: bg,
       radius: if radius > 0.0 {
@@ -443,6 +445,7 @@ fn build_container(
       opacity,
       border_width,
       border_color,
+      shadow,
     })
   }
   if animate != @ui_protocol.Transition::Instant {
@@ -483,6 +486,7 @@ pub fn column(
   opacity~ : Float? = None,
   border_width~ : Float? = None,
   border_color~ : @ui_protocol.Color? = None,
+  shadow~ : @ui_protocol.BoxShadow? = None,
   animate~ : @ui_protocol.Transition = @ui_protocol.Transition::Instant,
   test_id~ : String? = None,
   children~ : Array[Node] = [],
@@ -512,6 +516,7 @@ pub fn column(
     opacity,
     border_width,
     border_color,
+    shadow,
     animate,
     test_id,
     children,
@@ -544,6 +549,7 @@ pub fn row(
   opacity~ : Float? = None,
   border_width~ : Float? = None,
   border_color~ : @ui_protocol.Color? = None,
+  shadow~ : @ui_protocol.BoxShadow? = None,
   animate~ : @ui_protocol.Transition = @ui_protocol.Transition::Instant,
   test_id~ : String? = None,
   children~ : Array[Node] = [],
@@ -573,6 +579,7 @@ pub fn row(
     opacity,
     border_width,
     border_color,
+    shadow,
     animate,
     test_id,
     children,
@@ -597,6 +604,7 @@ pub fn grid(
   opacity~ : Float? = None,
   border_width~ : Float? = None,
   border_color~ : @ui_protocol.Color? = None,
+  shadow~ : @ui_protocol.BoxShadow? = None,
   animate~ : @ui_protocol.Transition = @ui_protocol.Transition::Instant,
   test_id~ : String? = None,
   children~ : Array[Node] = [],
@@ -621,7 +629,8 @@ pub fn grid(
     radius > 0.0 ||
     opacity is Some(_) ||
     border_width is Some(_) ||
-    border_color is Some(_) {
+    border_color is Some(_) ||
+    shadow is Some(_) {
     @ui_protocol.emit_set_visual(id, {
       bg_color: bg,
       radius: if radius > 0.0 {
@@ -632,6 +641,7 @@ pub fn grid(
       opacity,
       border_width,
       border_color,
+      shadow,
     })
   }
   if animate != @ui_protocol.Transition::Instant {
@@ -724,24 +734,73 @@ pub fn text_dyn(
 }
 
 ///|
+/// Retained RGBA8 bitmap image primitive (`NodeKind::Image`) with optional rounded-corner clip
+/// and outer drop shadow. Uses intrinsic image dimensions when `width` / `height` is `Size::Auto`.
+pub fn image_rgba(
+  rgba : Bytes,
+  img_width~ : Int32,
+  img_height~ : Int32,
+  image_id~ : UInt32 = 0U,
+  width~ : @ui_protocol.Size = @ui_protocol.Size::Auto,
+  height~ : @ui_protocol.Size = @ui_protocol.Size::Auto,
+  radius~ : Float = 0.0,
+  opacity~ : Float? = None,
+  shadow~ : @ui_protocol.BoxShadow? = None,
+  test_id~ : String? = None,
+) -> Node {
+  let id = @ui_protocol.alloc_node_id()
+  @ui_protocol.emit_create_node(id, @ui_protocol.NodeKind::Image)
+  @ui_protocol.emit_set_layout(id, {
+    ..@ui_protocol.LayoutStyle::empty(),
+    width: Some(width),
+    height: Some(height),
+  })
+  if radius > 0.0 || opacity is Some(_) || shadow is Some(_) {
+    @ui_protocol.emit_set_visual(id, {
+      ..@ui_protocol.VisualStyle::empty(),
+      radius: if radius > 0.0 {
+        Some(radius)
+      } else {
+        None
+      },
+      opacity,
+      shadow,
+    })
+  }
+  let resolved_id = if image_id != 0U {
+    image_id
+  } else {
+    @ui_protocol.hash_rgba_image(img_width, img_height, rgba)
+  }
+  @ui_protocol.emit_set_image(id, resolved_id, img_width, img_height, rgba)
+  if test_id is Some(tid) {
+    @ui_protocol.emit_set_test_id(id, tid)
+  }
+  { id, }
+}
+
+///|
+/// Transparent grouping container (`NodeKind::Group`, analogous to CSS `display: contents`).
+/// Flattens children into the enclosing Flex/Grid layout without introducing an extra layout box.
+pub fn group(children~ : Array[Node] = []) -> Node {
+  let id = @ui_protocol.alloc_node_id()
+  @ui_protocol.emit_create_node(id, @ui_protocol.NodeKind::Group)
+  for child in children {
+    attach_child_to_parent(id, child.id)
+  }
+  { id, }
+}
+
+///|
 /// Conditional mounting primitive with isolated `ReactiveScope` per branch.
+/// Backed by a transparent `NodeKind::Group` anchor so conditional branches never disturb parent Flex/Grid layout.
 pub fn show(
   when : () -> Bool,
-  fallback~ : () -> Node = fn() { column() },
+  fallback~ : () -> Node = fn() { group() },
   child : () -> Node,
 ) -> Node {
   let host_id = @ui_protocol.alloc_node_id()
-  @ui_protocol.emit_create_node(host_id, @ui_protocol.NodeKind::Box)
-  @ui_protocol.emit_set_layout(host_id, {
-    ..@ui_protocol.LayoutStyle::empty(),
-    direction: Some(@ui_protocol.Direction::Column),
-    gap: Some(0.0),
-    padding: Some(@ui_protocol.Edge::all(0.0)),
-    align: Some(@ui_protocol.Align::Start),
-    justify: Some(@ui_protocol.Justify::Start),
-    width: Some(@ui_protocol.Size::Auto),
-    height: Some(@ui_protocol.Size::Auto),
-  })
+  @ui_protocol.emit_create_node(host_id, @ui_protocol.NodeKind::Group)
   let base_path = @ui_reactive.current_instance_path()
   let active_branch : Ref[Bool?] = Ref(None)
   let current_node : Ref[Node?] = Ref(None)

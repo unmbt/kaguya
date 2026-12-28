@@ -248,5 +248,14 @@ test "renderer auto-detection, explicit CpuSoftware preference, and mid-flight f
   assert_eq(info_c.fallback_reason, "simulated device lost")
   assert_true(win_cpu.render_and_present(app))
   assert_eq(win_cpu.present_count(), 1)
+
+  // Minimized 0x0 viewport is skipped safely without crashing or advancing present_count.
+  app.resize(0, 0)
+  assert_eq(app.is_minimized(), true)
+  assert_true(win_cpu.render_and_present(app))
+  assert_eq(win_cpu.present_count(), 1)
+  app.resize(320, 200)
+  assert_true(win_cpu.render_and_present(app))
+  assert_eq(win_cpu.present_count(), 2)
   win_cpu.close()
 }

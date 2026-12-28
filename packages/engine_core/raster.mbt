@@ -25,6 +25,22 @@ pub(all) enum DisplayOp {
     color~ : @ui_protocol.Color,
     opacity~ : Float,
   )
+  BoxShadow(
+    rect~ : Rect,
+    radius~ : Float,
+    blur~ : Float,
+    color~ : @ui_protocol.Color,
+    opacity~ : Float,
+  )
+  DrawImageRgba(
+    rect~ : Rect,
+    radius~ : Float,
+    image_id~ : UInt32,
+    img_width~ : Int32,
+    img_height~ : Int32,
+    rgba~ : Bytes,
+    opacity~ : Float,
+  )
   DrawText(
     x~ : Float,
     y~ : Float,
@@ -280,6 +296,297 @@ fn Framebuffer::blend_pixel(
   self.pixels[idx + 1] = og_.to_byte()
   self.pixels[idx + 2] = ob_.to_byte()
   self.pixels[idx + 3] = b'\xFF'
+}
+
+///|
+/// Blend a premultiplied floating-point RGBA pixel (`pr, pg, pb, pa` in `0.0..1.0`)
+/// using Porter-Duff `source-over` (`ONE, ONE_MINUS_SRC_ALPHA`).
+fn Framebuffer::blend_premul_pixel(
+  self : Framebuffer,
+  x : Int32,
+  y : Int32,
+  pr : Float,
+  pg : Float,
+  pb : Float,
+  pa : Float,
+) -> Unit {
+  if x < 0 || x >= self.width || y < 0 || y >= self.height {
+    return
+  }
+  let a = clamp_f32(pa, 0.0, 1.0)
+  if a <= (0.001 : Float) {
+    return
+  }
+  let idx = (y * self.width + x) * 4
+  let inv = (1.0 : Float) - a
+  let dr = Float::from_int(self.pixels[idx].to_int()) / (255.0 : Float)
+  let dg = Float::from_int(self.pixels[idx + 1].to_int()) / (255.0 : Float)
+  let db = Float::from_int(self.pixels[idx + 2].to_int()) / (255.0 : Float)
+  let or_ = clamp_i32(
+    ((pr + dr * inv) * (255.0 : Float) + (0.5 : Float)).to_int(),
+    0,
+    255,
+  )
+  let og_ = clamp_i32(
+    ((pg + dg * inv) * (255.0 : Float) + (0.5 : Float)).to_int(),
+    0,
+    255,
+  )
+  let ob_ = clamp_i32(
+    ((pb + db * inv) * (255.0 : Float) + (0.5 : Float)).to_int(),
+    0,
+    255,
+  )
+  self.pixels[idx] = or_.to_byte()
+  self.pixels[idx + 1] = og_.to_byte()
+  self.pixels[idx + 2] = ob_.to_byte()
+  self.pixels[idx + 3] = b'\xFF'
+}
+
+///|
+/// Fast Abramowitz & Stegun 7.1.27 rational approximation to the Gaussian error function `erf(x)`
+/// (max error `< 5e-4`, identical to the GPU GLSL/HLSL Uber-Quad shadow shader).
+pub fn erf_approx(x : Float) -> Float {
+  let s : Float = if x < (0.0 : Float) { -1.0 } else { 1.0 }
+  let a = abs_f32(x)
+  let t : Float = (1.0 : Float) +
+    (
+      (0.278393 : Float) +
+      ((0.230389 : Float) + ((0.000972 : Float) + (0.078108 : Float) * a) * a) *
+      a
+    ) *
+    a
+  let t2 = t * t
+  s - s / (t2 * t2)
+}
+
+///|
+/// Analytic single-pass Gaussian outer box shadow coverage (`0.0..1.0`) for a rounded box.
+/// Uses exact separable 2D `erf` for sharp corners and exact `erf`-weighted 4-slice
+/// Evan Wallace integration for rounded corners (matching GPU GLSL/HLSL shaders).
+pub fn analytic_box_shadow_coverage(
+  px : Float,
+  py : Float,
+  rect : Rect,
+  radius : Float,
+  sigma : Float,
+) -> Float {
+  let half_w = rect.width * (0.5 : Float)
+  let half_h = rect.height * (0.5 : Float)
+  if half_w <= (0.0 : Float) || half_h <= (0.0 : Float) {
+    return 0.0
+  }
+  let cx = rect.x + half_w
+  let cy = rect.y + half_h
+  let r = clamp_f32(radius, 0.0, min_f32(half_w, half_h))
+  if sigma <= (0.05 : Float) {
+    let d = rounded_box_sdf(px, py, cx, cy, half_w, half_h, r)
+    return clamp_f32((0.5 : Float) - d, 0.0, 1.0)
+  }
+  let rel_x = px - cx
+  let rel_y = py - cy
+  let inv_s = (1.0 : Float) / ((1.41421356 : Float) * sigma)
+  if r <= (0.01 : Float) {
+    let sx = (0.5 : Float) *
+      (
+        erf_approx((rel_x + half_w) * inv_s) -
+        erf_approx((rel_x - half_w) * inv_s)
+      )
+    let sy = (0.5 : Float) *
+      (
+        erf_approx((rel_y + half_h) * inv_s) -
+        erf_approx((rel_y - half_h) * inv_s)
+      )
+    return clamp_f32(sx * sy, 0.0, 1.0)
+  }
+  let span = (3.0 : Float) * sigma
+  let low = max_f32(-half_h, rel_y - span)
+  let high = min_f32(half_h, rel_y + span)
+  if high <= low {
+    return 0.0
+  }
+  let step = (high - low) * (0.25 : Float)
+  let mut acc : Float = 0.0
+  let mut ya = low
+  let mut erf_prev = erf_approx((ya - rel_y) * inv_s)
+  for _ in 0..<4 {
+    let yb = ya + step
+    let erf_next = erf_approx((yb - rel_y) * inv_s)
+    let w = (0.5 : Float) * (erf_next - erf_prev)
+    let ym = (0.5 : Float) * (ya + yb)
+    let delta = min_f32(half_h - r - abs_f32(ym), (0.0 : Float))
+    let rad_sq = r * r - delta * delta
+    let curved = half_w -
+      r +
+      (if rad_sq > (0.0 : Float) { rad_sq.sqrt() } else { (0.0 : Float) })
+    let sx = (0.5 : Float) *
+      (
+        erf_approx((rel_x + curved) * inv_s) -
+        erf_approx((rel_x - curved) * inv_s)
+      )
+    acc = acc + sx * w
+    ya = yb
+    erf_prev = erf_next
+  }
+  clamp_f32(acc, 0.0, 1.0)
+}
+
+///|
+fn Framebuffer::draw_box_shadow(
+  self : Framebuffer,
+  rect : Rect,
+  radius : Float,
+  blur : Float,
+  color : @ui_protocol.Color,
+  opacity : Float,
+  clip : Rect,
+) -> Unit {
+  if rect.width <= (0.0 : Float) || rect.height <= (0.0 : Float) {
+    return
+  }
+  let sigma = max_f32((0.0 : Float), blur * (0.5 : Float))
+  let pad = Float::from_int(((3.0 : Float) * sigma + (1.999 : Float)).to_int())
+  let expanded : Rect = {
+    x: rect.x - pad,
+    y: rect.y - pad,
+    width: rect.width + pad * (2.0 : Float),
+    height: rect.height + pad * (2.0 : Float),
+  }
+  let bounds = intersect_rect(expanded, clip)
+  if bounds.width <= (0.0 : Float) || bounds.height <= (0.0 : Float) {
+    return
+  }
+  let x0 = clamp_i32(bounds.x.to_int(), 0, self.width)
+  let y0 = clamp_i32(bounds.y.to_int(), 0, self.height)
+  let x1 = clamp_i32(
+    (bounds.x + bounds.width + (0.999 : Float)).to_int(),
+    0,
+    self.width,
+  )
+  let y1 = clamp_i32(
+    (bounds.y + bounds.height + (0.999 : Float)).to_int(),
+    0,
+    self.height,
+  )
+  for py in y0..<y1 {
+    let fy = Float::from_int(py) + (0.5 : Float)
+    for px in x0..<x1 {
+      let fx = Float::from_int(px) + (0.5 : Float)
+      let cov = analytic_box_shadow_coverage(fx, fy, rect, radius, sigma)
+      if cov > (0.001 : Float) {
+        self.blend_pixel(px, py, color, opacity * cov)
+      }
+    }
+  }
+}
+
+///|
+fn sample_rgba_premul(
+  rgba : Bytes,
+  img_w : Int32,
+  img_h : Int32,
+  tx : Int32,
+  ty : Int32,
+) -> (Float, Float, Float, Float) {
+  let cx = clamp_i32(tx, 0, img_w - 1)
+  let cy = clamp_i32(ty, 0, img_h - 1)
+  let off = (cy * img_w + cx) * 4
+  let inv255 : Float = (1.0 : Float) / (255.0 : Float)
+  let a = Float::from_int(rgba[off + 3].to_int()) * inv255
+  let r = Float::from_int(rgba[off + 0].to_int()) * inv255 * a
+  let g = Float::from_int(rgba[off + 1].to_int()) * inv255 * a
+  let b = Float::from_int(rgba[off + 2].to_int()) * inv255 * a
+  (r, g, b, a)
+}
+
+///|
+fn Framebuffer::draw_image_rgba(
+  self : Framebuffer,
+  rect : Rect,
+  radius : Float,
+  img_w : Int32,
+  img_h : Int32,
+  rgba : Bytes,
+  opacity : Float,
+  clip : Rect,
+) -> Unit {
+  if rect.width <= (0.0 : Float) ||
+    rect.height <= (0.0 : Float) ||
+    img_w <= 0 ||
+    img_h <= 0 ||
+    rgba.length() < img_w * img_h * 4 {
+    return
+  }
+  let bounds = intersect_rect(rect, clip)
+  if bounds.width <= (0.0 : Float) || bounds.height <= (0.0 : Float) {
+    return
+  }
+  let x0 = clamp_i32(bounds.x.to_int(), 0, self.width)
+  let y0 = clamp_i32(bounds.y.to_int(), 0, self.height)
+  let x1 = clamp_i32(
+    (bounds.x + bounds.width + (0.999 : Float)).to_int(),
+    0,
+    self.width,
+  )
+  let y1 = clamp_i32(
+    (bounds.y + bounds.height + (0.999 : Float)).to_int(),
+    0,
+    self.height,
+  )
+  let half_w = rect.width * (0.5 : Float)
+  let half_h = rect.height * (0.5 : Float)
+  let cx = rect.x + half_w
+  let cy = rect.y + half_h
+  let r = clamp_f32(radius, 0.0, min_f32(half_w, half_h))
+  let iw_f = Float::from_int(img_w)
+  let ih_f = Float::from_int(img_h)
+  for py in y0..<y1 {
+    let fy = Float::from_int(py) + (0.5 : Float)
+    let v = (fy - rect.y) / rect.height
+    let sy = v * ih_f - (0.5 : Float)
+    let ty0 = sy.to_double().floor().to_int()
+    let fy_w = sy - Float::from_int(ty0)
+    let ty1 = ty0 + 1
+    for px in x0..<x1 {
+      let fx = Float::from_int(px) + (0.5 : Float)
+      let mask : Float = if r <= (0.01 : Float) {
+        1.0
+      } else {
+        let d = rounded_box_sdf(fx, fy, cx, cy, half_w, half_h, r)
+        clamp_f32((0.5 : Float) - d, 0.0, 1.0)
+      }
+      if mask <= (0.001 : Float) {
+        continue
+      }
+      let u = (fx - rect.x) / rect.width
+      let sx = u * iw_f - (0.5 : Float)
+      let tx0 = sx.to_double().floor().to_int()
+      let fx_w = sx - Float::from_int(tx0)
+      let tx1 = tx0 + 1
+      let (r00, g00, b00, a00) = sample_rgba_premul(
+        rgba, img_w, img_h, tx0, ty0,
+      )
+      let (r10, g10, b10, a10) = sample_rgba_premul(
+        rgba, img_w, img_h, tx1, ty0,
+      )
+      let (r01, g01, b01, a01) = sample_rgba_premul(
+        rgba, img_w, img_h, tx0, ty1,
+      )
+      let (r11, g11, b11, a11) = sample_rgba_premul(
+        rgba, img_w, img_h, tx1, ty1,
+      )
+      let w00 = ((1.0 : Float) - fx_w) * ((1.0 : Float) - fy_w)
+      let w10 = fx_w * ((1.0 : Float) - fy_w)
+      let w01 = ((1.0 : Float) - fx_w) * fy_w
+      let w11 = fx_w * fy_w
+      let scale = opacity * mask
+      let pr = (r00 * w00 + r10 * w10 + r01 * w01 + r11 * w11) * scale
+      let pg = (g00 * w00 + g10 * w10 + g01 * w01 + g11 * w11) * scale
+      let pb = (b00 * w00 + b10 * w10 + b01 * w01 + b11 * w11) * scale
+      let pa = (a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11) * scale
+      self.blend_premul_pixel(px, py, pr, pg, pb, pa)
+    }
+  }
 }
 
 ///|
@@ -622,6 +929,14 @@ fn NodeArena::emit_display_slot(
   if slot < 0 || !self.alive[slot] {
     return
   }
+  if self.node_kind[slot] == @ui_protocol.NodeKind::Group {
+    let mut child = self.first_child[slot]
+    while child != -1 {
+      self.emit_display_slot(child, ox, oy, parent_opacity, ops)
+      child = self.next_sibling[child]
+    }
+    return
+  }
   let rect = self.layout_rect[slot]
   let tr = self.transform[slot]
   let draw_rect : Rect = {
@@ -640,10 +955,53 @@ fn NodeArena::emit_display_slot(
     Some(r) => r
     None => (0.0 : Float)
   }
+  if visual.shadow is Some(sh) && sh.color.a > b'\x00' {
+    let sw = max_f32((0.0 : Float), draw_rect.width + sh.spread * (2.0 : Float))
+    let sh_h = max_f32(
+      (0.0 : Float),
+      draw_rect.height + sh.spread * (2.0 : Float),
+    )
+    if sw > (0.0 : Float) && sh_h > (0.0 : Float) {
+      let sh_rect : Rect = {
+        x: draw_rect.x + sh.offset_x - sh.spread,
+        y: draw_rect.y + sh.offset_y - sh.spread,
+        width: sw,
+        height: sh_h,
+      }
+      let sh_radius = max_f32((0.0 : Float), radius + sh.spread)
+      ops.push(
+        DisplayOp::BoxShadow(
+          rect=sh_rect,
+          radius=sh_radius,
+          blur=max_f32((0.0 : Float), sh.blur),
+          color=sh.color,
+          opacity~,
+        ),
+      )
+    }
+  }
   if visual.bg_color is Some(bg) {
     ops.push(
       DisplayOp::FillRoundedRect(rect=draw_rect, radius~, color=bg, opacity~),
     )
+  }
+  if self.node_kind[slot] == @ui_protocol.NodeKind::Image {
+    if self.image_data.get(slot) is Some(img) &&
+      img.width > 0 &&
+      img.height > 0 &&
+      img.rgba.length() >= img.width * img.height * 4 {
+      ops.push(
+        DisplayOp::DrawImageRgba(
+          rect=draw_rect,
+          radius~,
+          image_id=img.image_id,
+          img_width=img.width,
+          img_height=img.height,
+          rgba=img.rgba,
+          opacity~,
+        ),
+      )
+    }
   }
   match (visual.border_width, visual.border_color) {
     (Some(bw), Some(bc)) =>
@@ -855,8 +1213,27 @@ pub fn NodeArena::build_display_list(
 }
 
 ///|
+/// Convert a logical DIP rectangle to physical pixels using HiDPI Two-Edge Pixel Snapping
+/// (`x0 = floor(x * s + 0.5)`, `x1 = floor((x + w) * s + 0.5)`), eliminating subpixel seams
+/// and overlaps between adjacent sibling containers at fractional DPI scales (1.25x / 1.5x).
+pub fn snap_rect_to_physical(r : Rect, s : Float) -> Rect {
+  let sd = s.to_double()
+  let x0 = Float::from_double((r.x.to_double() * sd + 0.5).floor())
+  let y0 = Float::from_double((r.y.to_double() * sd + 0.5).floor())
+  let x1 = Float::from_double(
+    ((r.x.to_double() + r.width.to_double()) * sd + 0.5).floor(),
+  )
+  let y1 = Float::from_double(
+    ((r.y.to_double() + r.height.to_double()) * sd + 0.5).floor(),
+  )
+  let w = if x1 > x0 { x1 - x0 } else { (0.0 : Float) }
+  let h = if y1 > y0 { y1 - y0 } else { (0.0 : Float) }
+  { x: x0, y: y0, width: w, height: h, }
+}
+
+///|
 fn scale_rect(r : Rect, s : Float) -> Rect {
-  { x: r.x * s, y: r.y * s, width: r.width * s, height: r.height * s, }
+  snap_rect_to_physical(r, s)
 }
 
 ///|
@@ -903,6 +1280,33 @@ pub fn rasterize_display_list(
           radius * s,
           width * s,
           color,
+          opacity,
+          cur_clip,
+        )
+      BoxShadow(rect~, radius~, blur~, color~, opacity~) =>
+        fb.draw_box_shadow(
+          scale_rect(rect, s),
+          radius * s,
+          blur * s,
+          color,
+          opacity,
+          cur_clip,
+        )
+      DrawImageRgba(
+        rect~,
+        radius~,
+        image_id=_,
+        img_width~,
+        img_height~,
+        rgba~,
+        opacity~,
+      ) =>
+        fb.draw_image_rgba(
+          scale_rect(rect, s),
+          radius * s,
+          img_width,
+          img_height,
+          rgba,
           opacity,
           cur_clip,
         )

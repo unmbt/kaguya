@@ -12,11 +12,14 @@ pub struct HeadlessApp {
   arena : NodeArena
   mut width : Int32
   mut height : Int32
+  mut minimized : Bool
   mut scale_factor : Double
   mut virtual_time_ms : Double
   mut frame_count : Int32
   mut last_stats : FrameStats
   mut applied_commands : Int32
+  mut last_shape_misses : Int32
+  mut last_wrap_misses : Int32
   mut error_overlay : ErrorOverlay?
   mut event_dispatcher : (@ui_protocol.HandlerId, @ui_protocol.EventFrame) -> Unit
 }
@@ -28,15 +31,27 @@ pub fn HeadlessApp::new(
   height~ : Int32 = 600,
   scale_factor~ : Double = 1.0,
 ) -> HeadlessApp {
+  let minimized = width <= 0 || height <= 0
   {
     arena: NodeArena::new(),
-    width,
-    height,
+    width: if width < 0 {
+      0
+    } else {
+      width
+    },
+    height: if height < 0 {
+      0
+    } else {
+      height
+    },
+    minimized,
     scale_factor,
     virtual_time_ms: 0.0,
     frame_count: 0,
     last_stats: FrameStats::empty(),
     applied_commands: 0,
+    last_shape_misses: 0,
+    last_wrap_misses: 0,
     error_overlay: None,
     event_dispatcher: fn(hid, evt) {
       let _ = @ui_protocol.dispatch_event(hid, evt)
@@ -118,23 +133,34 @@ pub fn HeadlessApp::set_scale_factor(
 }
 
 ///|
+/// Return whether the viewport is currently minimized (`width <= 0 || height <= 0`).
+pub fn HeadlessApp::is_minimized(self : HeadlessApp) -> Bool {
+  self.minimized
+}
+
+///|
 /// Resize the logical viewport and mark the root layout dirty (reusing Tier-1 text shaping cache).
+/// Safely guards `width <= 0 || height <= 0` (window minimized) by skipping rendering without crashing.
 pub fn HeadlessApp::resize(
   self : HeadlessApp,
   width : Int32,
   height : Int32,
 ) -> Unit {
-  let w = if width < 1 { 1 } else { width }
-  let h = if height < 1 { 1 } else { height }
-  if self.width == w && self.height == h {
+  if width <= 0 || height <= 0 {
+    self.minimized = true
     return
   }
-  self.width = w
-  self.height = h
+  let was_minimized = self.minimized
+  self.minimized = false
+  if !was_minimized && self.width == width && self.height == height {
+    return
+  }
+  self.width = width
+  self.height = height
   if self.arena.root_slot != -1 && self.arena.alive[self.arena.root_slot] {
     self.arena.mark_dirty(
       self.arena.root_slot,
-      DIRTY_LAYOUT | DIRTY_PAINT | DIRTY_HIT_TEST,
+      DIRTY_LAYOUT | DIRTY_TEXT_WRAP | DIRTY_PAINT | DIRTY_HIT_TEST,
     )
   }
 }
@@ -192,26 +218,124 @@ pub fn HeadlessApp::apply_binary_batch(
 }
 
 ///|
+/// Align the virtual clock to `now_ms` before processing events or reactive updates (`catch_up`).
+/// Prevents idle durations (e.g., 5 seconds without animation) from spilling into the first frame's `dt`
+/// when a new spring animation starts.
+pub fn HeadlessApp::catch_up_clock(self : HeadlessApp, now_ms : Double) -> Unit {
+  if now_ms > self.virtual_time_ms && self.arena.active_animation_count() == 0 {
+    self.virtual_time_ms = now_ms
+  }
+}
+
+///|
+/// Step the deterministic virtual clock to monotonic timestamp `now_ms` with automatic `catch_up`:
+/// when no animations were active before this frame, elapsed idle time is absorbed without jumping
+/// newly started tracks (first frame samples `dt = 0.0`).
+pub fn HeadlessApp::advance_to(self : HeadlessApp, now_ms : Double) -> Unit {
+  let dt = if now_ms <= self.virtual_time_ms {
+    0.0
+  } else if self.arena.active_animation_count() == 0 {
+    self.virtual_time_ms = now_ms
+    0.0
+  } else {
+    now_ms - self.virtual_time_ms
+  }
+  self.advance(ms=dt)
+}
+
+///|
 /// Step the deterministic virtual clock forward, advance 120Hz render-thread animations,
-/// recompute layout when dirty, and flush dirty subtrees.
+/// recompute full or tight-boundary layout when dirty, flush dirty subtrees, and reclaim retired nodes.
 pub fn HeadlessApp::advance(self : HeadlessApp, ms~ : Double = 16.666) -> Unit {
   self.virtual_time_ms = self.virtual_time_ms + ms
   self.frame_count = self.frame_count + 1
+  if self.minimized {
+    let stats = FrameStats::empty()
+    stats.total_applied_commands = self.applied_commands
+    stats.active_animations = self.arena.active_animation_count()
+    stats.idle_skipped = true
+    self.last_stats = stats
+    return
+  }
+
+  let pre_active = self.arena.active_animation_count()
+  let pre_root_dirty = if self.arena.root_slot != -1 {
+    let r = self.arena.root_slot
+    self.arena.dirty_self[r] | self.arena.dirty_subtree[r]
+  } else {
+    DIRTY_NONE
+  }
+  if pre_active == 0 &&
+    pre_root_dirty == DIRTY_NONE &&
+    self.arena.tight_dirty.length() == 0 &&
+    self.arena.retired.length() == 0 {
+    let stats = FrameStats::empty()
+    stats.skipped_subtrees = if self.arena.root_slot != -1 { 1 } else { 0 }
+    stats.total_applied_commands = self.applied_commands
+    stats.idle_skipped = true
+    self.last_stats = stats
+    return
+  }
+
   let _ = self.arena.step_animations(ms)
+  let mut laid_out = 0
   if self.arena.root_slot != -1 {
     let root = self.arena.root_slot
     let root_dirty = self.arena.dirty_self[root] |
       self.arena.dirty_subtree[root]
-    if (root_dirty & (DIRTY_LAYOUT | DIRTY_TEXT)) != DIRTY_NONE {
+    if (root_dirty & (DIRTY_LAYOUT | DIRTY_TEXT | DIRTY_TEXT_WRAP)) !=
+      DIRTY_NONE {
       self.arena.compute_layout(
         Float::from_int(self.width),
         Float::from_int(self.height),
       )
+      laid_out = self.arena.last_layout_count
+    } else if self.arena.tight_dirty.length() > 0 {
+      laid_out = self.arena.compute_tight_layouts()
     }
   }
   let stats = self.arena.flush_dirty_tree()
+  let tc = self.arena.text_cache_stats()
+  let shaped_delta = tc.shaping_misses - self.last_shape_misses
+  let wrapped_delta = tc.linebreak_misses - self.last_wrap_misses
+  self.last_shape_misses = tc.shaping_misses
+  self.last_wrap_misses = tc.linebreak_misses
+  stats.nodes_laid_out = laid_out
+  stats.texts_shaped = if shaped_delta > 0 { shaped_delta } else { 0 }
+  stats.texts_wrapped = if wrapped_delta > 0 { wrapped_delta } else { 0 }
+  stats.active_animations = self.arena.active_animation_count()
   stats.total_applied_commands = self.applied_commands
   self.last_stats = stats
+  let _ = self.arena.flush_retired()
+}
+
+///|
+/// Advance the virtual clock in fixed steps until all active animations settle and the tree is clean
+/// (capped at `max_frames` to guarantee termination). Returns the number of frames executed.
+pub fn HeadlessApp::settle(
+  self : HeadlessApp,
+  max_frames~ : Int32 = 240,
+  step_ms~ : Double = 8.333,
+) -> Int32 {
+  let limit = if max_frames < 0 { 0 } else { max_frames }
+  let mut frames = 0
+  while frames < limit {
+    let root_dirty = if self.arena.root_slot != -1 {
+      let r = self.arena.root_slot
+      self.arena.dirty_self[r] | self.arena.dirty_subtree[r]
+    } else {
+      DIRTY_NONE
+    }
+    if self.arena.active_animation_count() == 0 &&
+      root_dirty == DIRTY_NONE &&
+      self.arena.tight_dirty.length() == 0 &&
+      self.arena.retired.length() == 0 {
+      break
+    }
+    self.advance(ms=step_ms)
+    frames = frames + 1
+  }
+  frames
 }
 
 ///|
@@ -230,12 +354,128 @@ pub fn HeadlessApp::query_rect(self : HeadlessApp, test_id : String) -> Rect? {
 }
 
 ///|
+/// Move pointer to `(x, y)`, updating native engine `INTER_HOVER` bits (paint-only, zero layout).
+/// Only invokes `event_dispatcher` if a hit node explicitly subscribed to `EventKind::PointerMove`.
+pub fn HeadlessApp::pointer_move(
+  self : HeadlessApp,
+  x : Float,
+  y : Float,
+) -> Bool {
+  let prev = self.arena.hovered_slot
+  let next = match self.arena.hit_test_top_slot(x, y) {
+    Some(s) => s
+    None => -1
+  }
+  if prev != next {
+    if prev >= 0 {
+      self.arena.set_inter_state_mask(prev, INTER_HOVER, false)
+    }
+    self.arena.hovered_slot = next
+    if next >= 0 {
+      self.arena.set_inter_state_mask(next, INTER_HOVER, true)
+    }
+  }
+  match self.arena.hit_test(x, y, @ui_protocol.EventKind::PointerMove) {
+    Some(hit) => {
+      let evt = @ui_protocol.EventFrame::Pointer(
+        kind=@ui_protocol.EventKind::PointerMove,
+        x~,
+        y~,
+        local_x=hit.local_x,
+        local_y=hit.local_y,
+        button=b'\x00',
+        modifiers=b'\x00',
+      )
+      (self.event_dispatcher)(hit.handler_id, evt)
+      true
+    }
+    None => false
+  }
+}
+
+///|
+/// Press pointer at `(x, y)`, updating native engine `INTER_PRESSED` bits (paint-only).
+/// Only invokes `event_dispatcher` if a hit node explicitly subscribed to `EventKind::PointerDown`.
+pub fn HeadlessApp::pointer_down(
+  self : HeadlessApp,
+  x : Float,
+  y : Float,
+  button~ : Byte = b'\x00',
+) -> Bool {
+  let prev = self.arena.pressed_slot
+  let next = match self.arena.hit_test_top_slot(x, y) {
+    Some(s) => s
+    None => -1
+  }
+  if prev != next {
+    if prev >= 0 {
+      self.arena.set_inter_state_mask(prev, INTER_PRESSED, false)
+    }
+    self.arena.pressed_slot = next
+    if next >= 0 {
+      self.arena.set_inter_state_mask(next, INTER_PRESSED, true)
+    }
+  }
+  match self.arena.hit_test(x, y, @ui_protocol.EventKind::PointerDown) {
+    Some(hit) => {
+      let evt = @ui_protocol.EventFrame::Pointer(
+        kind=@ui_protocol.EventKind::PointerDown,
+        x~,
+        y~,
+        local_x=hit.local_x,
+        local_y=hit.local_y,
+        button~,
+        modifiers=b'\x00',
+      )
+      (self.event_dispatcher)(hit.handler_id, evt)
+      true
+    }
+    None => false
+  }
+}
+
+///|
+/// Release pointer at `(x, y)`, clearing native `INTER_PRESSED` bits (paint-only).
+/// Only invokes `event_dispatcher` if a hit node explicitly subscribed to `EventKind::PointerUp`.
+pub fn HeadlessApp::pointer_up(
+  self : HeadlessApp,
+  x : Float,
+  y : Float,
+  button~ : Byte = b'\x00',
+) -> Bool {
+  if self.arena.pressed_slot >= 0 {
+    self.arena.set_inter_state_mask(
+      self.arena.pressed_slot,
+      INTER_PRESSED,
+      false,
+    )
+    self.arena.pressed_slot = -1
+  }
+  match self.arena.hit_test(x, y, @ui_protocol.EventKind::PointerUp) {
+    Some(hit) => {
+      let evt = @ui_protocol.EventFrame::Pointer(
+        kind=@ui_protocol.EventKind::PointerUp,
+        x~,
+        y~,
+        local_x=hit.local_x,
+        local_y=hit.local_y,
+        button~,
+        modifiers=b'\x00',
+      )
+      (self.event_dispatcher)(hit.handler_id, evt)
+      true
+    }
+    None => false
+  }
+}
+
+///|
 /// Perform hit-testing at `(x, y)` and dispatch a `Click` event to the matched handler.
-/// Updates keyboard focus to the hit node. Returns true if a handler was invoked.
+/// Updates keyboard focus and native `INTER_FOCUSED` bit on the hit node.
 pub fn HeadlessApp::click(self : HeadlessApp, x : Float, y : Float) -> Bool {
   match self.arena.hit_test(x, y, @ui_protocol.EventKind::Click) {
     Some(hit) => {
-      self.arena.focused_slot = hit.slot
+      self.arena.set_focus(hit.node_id)
       let evt = @ui_protocol.EventFrame::Pointer(
         kind=@ui_protocol.EventKind::Click,
         x~,

@@ -171,6 +171,25 @@ extern "c" fn c_win_gpu_atlas_upload(
 ) -> Bool = "kaguya_win_gpu_atlas_upload"
 
 ///|
+#borrow(win)
+extern "c" fn c_win_gpu_rgba_atlas_reset(
+  win : RawWindow,
+  atlas_w : Int32,
+  atlas_h : Int32,
+) -> Bool = "kaguya_win_gpu_rgba_atlas_reset"
+
+///|
+#borrow(win, rgba)
+extern "c" fn c_win_gpu_rgba_atlas_upload(
+  win : RawWindow,
+  x : Int32,
+  y : Int32,
+  w : Int32,
+  h : Int32,
+  rgba : Bytes,
+) -> Bool = "kaguya_win_gpu_rgba_atlas_upload"
+
+///|
 #borrow(win, quad_bytes)
 extern "c" fn c_win_gpu_render_quads(
   win : RawWindow,
@@ -449,6 +468,11 @@ pub fn NativeWindow::render_and_present(
   if !self.is_open() {
     return false
   }
+  if app.is_minimized() ||
+    app.viewport_width() <= 0 ||
+    app.viewport_height() <= 0 {
+    return true
+  }
   if self.is_gpu_accelerated() {
     let ops = app.build_display_list()
     let batch = self.gpu_compiler.compile(
@@ -475,6 +499,28 @@ pub fn NativeWindow::render_and_present(
             up.width,
             up.height,
             up.alpha,
+          ) {
+          gpu_ok = false
+          break
+        }
+      }
+    }
+    if gpu_ok && batch.rgba_atlas_reset {
+      gpu_ok = c_win_gpu_rgba_atlas_reset(
+        self.raw,
+        batch.rgba_atlas_width,
+        batch.rgba_atlas_height,
+      )
+    }
+    if gpu_ok {
+      for up in batch.rgba_atlas_uploads {
+        if !c_win_gpu_rgba_atlas_upload(
+            self.raw,
+            up.x,
+            up.y,
+            up.width,
+            up.height,
+            up.rgba,
           ) {
           gpu_ok = false
           break

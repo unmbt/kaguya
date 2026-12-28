@@ -1,4 +1,18 @@
 ///|
+/// Maximum re-execution passes allowed for a single `Effect` within one flush wave
+/// before the scheduler breaks the cycle and reports `EffectCycleDetected`.
+pub const MAX_FLUSH_PASSES : Int32 = 32
+
+///|
+/// Runtime diagnostics emitted by `ui_reactive` guardrails (Dev / Headless mode).
+#derive(Eq, Debug)
+pub(all) enum ReactiveDiagnostic {
+  UntrackedRead(instance_path~ : String, slot_key~ : String?)
+  DisposedMemoRead(memo_id~ : UInt32)
+  EffectCycleDetected(effect_id~ : UInt32, passes~ : Int32)
+}
+
+///|
 /// Push-Pull evaluation state for reactive subscribers (`Memo` and `Effect`).
 #derive(Eq)
 priv enum NodeState {
@@ -44,6 +58,10 @@ priv struct ReactiveRuntime {
   mut flushing : Bool
   pending_effects : Array[SubscriberNode]
   pending_ids : Map[UInt32, Bool]
+  mut diagnostics_enabled : Bool
+  diagnostics : Array[ReactiveDiagnostic]
+  mut diagnostic_handler : ((ReactiveDiagnostic) -> Unit)?
+  mut effect_runs_total : Int32
 }
 
 ///|
@@ -57,6 +75,60 @@ let runtime : ReactiveRuntime = {
   flushing: false,
   pending_effects: [],
   pending_ids: {},
+  diagnostics_enabled: false,
+  diagnostics: [],
+  diagnostic_handler: None,
+  effect_runs_total: 0,
+}
+
+///|
+fn emit_diagnostic(diag : ReactiveDiagnostic) -> Unit {
+  if runtime.diagnostics.length() < 256 {
+    runtime.diagnostics.push(diag)
+  }
+  if runtime.diagnostic_handler is Some(handler) {
+    handler(diag)
+  }
+}
+
+///|
+/// Enable or disable Dev/Headless reactive guardrail diagnostics (untracked reads, disposed memos).
+pub fn set_diagnostics_enabled(enabled : Bool) -> Unit {
+  runtime.diagnostics_enabled = enabled
+}
+
+///|
+/// Return whether Dev/Headless reactive guardrail diagnostics are currently enabled.
+pub fn is_diagnostics_enabled() -> Bool {
+  runtime.diagnostics_enabled
+}
+
+///|
+/// Install or clear a callback invoked immediately whenever a reactive diagnostic is emitted.
+pub fn set_diagnostic_handler(
+  handler : ((ReactiveDiagnostic) -> Unit)?,
+) -> Unit {
+  runtime.diagnostic_handler = handler
+}
+
+///|
+/// Drain and return all buffered reactive diagnostics since the last call.
+pub fn take_diagnostics() -> Array[ReactiveDiagnostic] {
+  let out = runtime.diagnostics.copy()
+  runtime.diagnostics.clear()
+  out
+}
+
+///|
+/// Return the cumulative number of `Effect` executions (used for O(delta) `bindings_run` assertions).
+pub fn effect_run_count() -> Int32 {
+  runtime.effect_runs_total
+}
+
+///|
+/// Reset the cumulative `Effect` execution counter to `0`.
+pub fn reset_effect_run_count() -> Unit {
+  runtime.effect_runs_total = 0
 }
 
 ///|
@@ -396,6 +468,7 @@ fn flush_pending() -> Unit {
     return
   }
   runtime.flushing = true
+  let pass_counts : Map[UInt32, Int32] = Map([])
   while runtime.pending_effects.length() > 0 {
     let eff = runtime.pending_effects.remove(0)
     runtime.pending_ids.remove(eff.id)
@@ -403,6 +476,22 @@ fn flush_pending() -> Unit {
       continue
     }
     if verify_needs_run(eff) {
+      let next_pass = match pass_counts.get(eff.id) {
+        Some(c) => c + 1
+        None => 1
+      }
+      if next_pass > MAX_FLUSH_PASSES {
+        emit_diagnostic(
+          ReactiveDiagnostic::EffectCycleDetected(
+            effect_id=eff.id,
+            passes=MAX_FLUSH_PASSES,
+          ),
+        )
+        runtime.pending_effects.clear()
+        runtime.pending_ids.clear()
+        break
+      }
+      pass_counts[eff.id] = next_pass
       (eff.run_effect)(eff)
     }
   }
@@ -464,10 +553,14 @@ pub fn[T] use_signal_keyed(key : String, initial : T) -> Signal[T] {
 
 ///|
 /// Create a retained keyed signal synchronized with the externalized host state store in Dev mode.
+/// When `init_hash != 0UL` (injected automatically by `hmr_injector`), changing the source initial-value
+/// expression resets this signal to the new initial value on hot reload while unchanged initializers
+/// preserve live mutated state.
 /// On Native Release builds without an active external store, this incurs zero serialization overhead.
 pub fn[T : StateCodec] use_signal_retained(
   key : String,
   initial : T,
+  init_hash~ : UInt64 = 0UL,
 ) -> Signal[T] {
   if !has_active_external_store() {
     return {
@@ -479,7 +572,12 @@ pub fn[T : StateCodec] use_signal_retained(
     }
   }
   let path = current_instance_path()
-  let type_tag = initial.state_type_tag()
+  let base_tag = initial.state_type_tag()
+  let type_tag = if init_hash != 0UL {
+    "\{base_tag}@\{init_hash}"
+  } else {
+    base_tag
+  }
   let restored = match external_state_get(path, key, type_tag) {
     StateLookup::Hit(bytes) =>
       match initial.decode_state(bytes) {
@@ -507,10 +605,12 @@ pub fn[T : StateCodec] use_signal_retained(
 
 ///|
 /// Create a JSON-serialized retained keyed signal for structured application state across HMR.
+/// Supports optional `init_hash` for initial-value-aware hot reset.
 pub fn[T : ToJson + @json.FromJson] use_signal_json(
   key : String,
   type_tag : String,
   initial : T,
+  init_hash~ : UInt64 = 0UL,
 ) -> Signal[T] {
   if !has_active_external_store() {
     return {
@@ -522,7 +622,11 @@ pub fn[T : ToJson + @json.FromJson] use_signal_json(
     }
   }
   let path = current_instance_path()
-  let full_tag = "json:\{type_tag}"
+  let full_tag = if init_hash != 0UL {
+    "json:\{type_tag}@\{init_hash}"
+  } else {
+    "json:\{type_tag}"
+  }
   let encode = fn(v : T) -> Bytes {
     @utf8.encode(ToJson::to_json(v).stringify())
   }
@@ -573,7 +677,19 @@ pub fn[T] use_ephemeral(init : () -> T) -> Signal[T] {
 
 ///|
 /// Read the current value and register dependency if inside an effect or memo.
+/// When Dev/Headless diagnostics are enabled, warns if called directly inside a component scope
+/// without an active observer or `untracked(...)` wrapper.
 pub fn[T] Signal::get(self : Signal[T]) -> T {
+  if runtime.diagnostics_enabled &&
+    runtime.scope_stack.length() > 0 &&
+    runtime.tracking_stack.length() == 0 {
+    emit_diagnostic(
+      ReactiveDiagnostic::UntrackedRead(
+        instance_path=current_instance_path(),
+        slot_key=self.key,
+      ),
+    )
+  }
   track_source(self.source)
   self.value
 }
@@ -662,6 +778,7 @@ pub fn use_effect(run : () -> Unit) -> Effect {
     if sub.disposed {
       return
     }
+    runtime.effect_runs_total = runtime.effect_runs_total + 1
     run_sub_cleanups_lifo(sub)
     detach_deps(sub)
     sub.state = Clean
@@ -774,8 +891,17 @@ pub fn[T : Eq] use_memo(compute : () -> T) -> Memo[T] {
 }
 
 ///|
+/// Return whether this memo has been disposed (either explicitly or by its enclosing `ReactiveScope`).
+pub fn[T] Memo::is_disposed(self : Memo[T]) -> Bool {
+  self.sub.disposed
+}
+
+///|
 /// Read the memoized value (lazily recomputing if dirty) and register dependency if tracked.
 pub fn[T] Memo::get(self : Memo[T]) -> T {
+  if self.sub.disposed && runtime.diagnostics_enabled {
+    emit_diagnostic(ReactiveDiagnostic::DisposedMemoRead(memo_id=self.sub.id))
+  }
   let _ = (self.source.pull)(self.source)
   track_source(self.source)
   match self.value.val {
@@ -787,6 +913,9 @@ pub fn[T] Memo::get(self : Memo[T]) -> T {
 ///|
 /// Read the memoized value without registering a reactive dependency.
 pub fn[T] Memo::peek(self : Memo[T]) -> T {
+  if self.sub.disposed && runtime.diagnostics_enabled {
+    emit_diagnostic(ReactiveDiagnostic::DisposedMemoRead(memo_id=self.sub.id))
+  }
   let _ = (self.source.pull)(self.source)
   match self.value.val {
     Some(v) => v
@@ -796,6 +925,8 @@ pub fn[T] Memo::peek(self : Memo[T]) -> T {
 
 ///|
 /// Dispose this memo and immediately detach all upstream dependencies.
+/// Retains the last computed snapshot value so leaked closures reading a disposed memo
+/// trigger `DisposedMemoRead` diagnostics instead of crashing the host.
 pub fn[T] Memo::dispose(self : Memo[T]) -> Unit {
   if self.sub.disposed {
     return
@@ -806,5 +937,4 @@ pub fn[T] Memo::dispose(self : Memo[T]) -> Unit {
   self.source.pull = fn(_) { false }
   self.sub.as_source = None
   self.sub.run_effect = fn(_) {  }
-  self.value.val = None
 }

@@ -147,3 +147,45 @@ test "hot_swap_component replaces only changed child while sibling keeps NodeId 
   scope.dispose()
   @ui_protocol.clear_direct_sink()
 }
+
+///|
+test "virtual_list handles 100000 rows in O(viewport) mounted nodes and updates smoothly on scroll" {
+  let app = @kaguya.HeadlessApp::new(width=400, height=320)
+  let total = @kaguya.use_signal(100000)
+  let (_, scope) = @kaguya.mount_headless_direct(app, fn() {
+    @kaguya.virtual_list(
+      fn() { total.get() },
+      item_height=32.0,
+      viewport_height=320.0,
+      overscan=2,
+      test_id=Some("big-list"),
+      fn(idx) { @kaguya.text("Item #\{idx}") },
+    )
+  })
+
+  // Viewport is 320px / 32px = 10 rows + 1 + 2 overscan = 13 rows -> << 80 retained nodes total (not 200,000!).
+  assert_true(app.live_node_count() < 80)
+  let dump0 = app.dump_tree()
+  assert_true(dump0.contains("Item #0"))
+  assert_true(dump0.contains("Item #10"))
+  assert_true(!dump0.contains("Item #50000"))
+
+  // Jump scroll to row ~50,000 (50000 * 32px = 1,600,000px).
+  assert_true(app.scroll(50.0, 50.0, 0.0, 1600000.0))
+  app.advance()
+  assert_true(app.live_node_count() < 80)
+  let dump1 = app.dump_tree()
+  assert_true(dump1.contains("Item #50000"))
+  assert_true(dump1.contains("Item #50005"))
+  assert_true(!dump1.contains("Item #0"))
+
+  // Incremental 1-row scroll reuses existing visible rows with steady node count.
+  assert_true(app.scroll(50.0, 50.0, 0.0, 32.0))
+  app.advance()
+  assert_true(app.live_node_count() < 80)
+  let dump2 = app.dump_tree()
+  assert_true(dump2.contains("Item #50001"))
+
+  scope.dispose()
+  @ui_protocol.clear_direct_sink()
+}

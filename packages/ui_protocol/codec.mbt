@@ -335,6 +335,9 @@ pub fn CommandWriter::write_command(
       if style.border_color is Some(_) {
         mask = mask | VISUAL_MASK_BORDER_COLOR
       }
+      if style.shadow is Some(_) {
+        mask = mask | VISUAL_MASK_SHADOW
+      }
       write_u32_le(self.buf, mask)
       if style.bg_color is Some(c) {
         write_u32_le(self.buf, c.to_rgba_u32())
@@ -350,6 +353,13 @@ pub fn CommandWriter::write_command(
       }
       if style.border_color is Some(bc) {
         write_u32_le(self.buf, bc.to_rgba_u32())
+      }
+      if style.shadow is Some(sh) {
+        write_f32_le(self.buf, sh.offset_x)
+        write_f32_le(self.buf, sh.offset_y)
+        write_f32_le(self.buf, sh.blur)
+        write_f32_le(self.buf, sh.spread)
+        write_u32_le(self.buf, sh.color.to_rgba_u32())
       }
     }
     SetTransform(id~, transform~) => {
@@ -394,6 +404,14 @@ pub fn CommandWriter::write_command(
       write_u16_le(self.buf, style.weight.to_u16())
       write_u32_le(self.buf, style.color.to_rgba_u32())
       self.buf.write_byte(style.align.to_byte())
+    }
+    SetImage(id~, image_id~, width~, height~, rgba~) => {
+      self.write_cmd_prefix(Opcode::SetImage, b'\x00', id)
+      write_u32_le(self.buf, image_id)
+      write_i32_le(self.buf, width)
+      write_i32_le(self.buf, height)
+      write_u32_le(self.buf, rgba.length().reinterpret_as_uint())
+      self.buf.write_bytesview(rgba[:])
     }
     BindEvent(id~, kind~, handler_id~) => {
       self.write_cmd_prefix(Opcode::BindEvent, b'\x00', id)
@@ -799,12 +817,23 @@ pub fn decode_batch(
         } else {
           None
         }
+        let shadow : BoxShadow? = if (mask & VISUAL_MASK_SHADOW) != 0U {
+          let offset_x = reader.read_f32_le()
+          let offset_y = reader.read_f32_le()
+          let blur = reader.read_f32_le()
+          let spread = reader.read_f32_le()
+          let color = Color::from_rgba_u32(reader.read_u32_le())
+          Some({ offset_x, offset_y, blur, spread, color, })
+        } else {
+          None
+        }
         Command::SetVisualStyle(id=target_id, style={
           bg_color,
           radius,
           opacity,
           border_width,
           border_color,
+          shadow,
         })
       }
       SetTransform => {
@@ -858,6 +887,23 @@ pub fn decode_batch(
           color,
           align,
         })
+      }
+      SetImage => {
+        let image_id = reader.read_u32_le()
+        let width = reader.read_i32_le()
+        let height = reader.read_i32_le()
+        let raw_len = reader.read_u32_le()
+        if raw_len > 0x7FFF_FFFFU {
+          raise ProtocolError::UnexpectedEof(
+            needed=0x7FFF_FFFF,
+            remaining=reader.remaining(),
+          )
+        }
+        let byte_len = raw_len.reinterpret_as_int()
+        reader.ensure(byte_len)
+        let rgba = reader.data[reader.cursor:reader.cursor + byte_len].to_owned()
+        reader.cursor = reader.cursor + byte_len
+        Command::SetImage(id=target_id, image_id~, width~, height~, rgba~)
       }
       BindEvent => {
         let kind = EventKind::from_byte(reader.read_u8())

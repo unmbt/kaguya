@@ -17,6 +17,12 @@ pub const GPU_QUAD_KIND_STROKE_RECT : Float = 1.0
 pub const GPU_QUAD_KIND_GLYPH : Float = 2.0
 
 ///|
+pub const GPU_QUAD_KIND_BOX_SHADOW : Float = 3.0
+
+///|
+pub const GPU_QUAD_KIND_IMAGE_RGBA : Float = 4.0
+
+///|
 /// Rectangular 8-bit grayscale glyph bitmap delta to upload into the R8 GPU Glyph Atlas texture.
 #derive(Eq, Debug)
 pub(all) struct GpuAtlasUpload {
@@ -25,6 +31,17 @@ pub(all) struct GpuAtlasUpload {
   width : Int32
   height : Int32
   alpha : Bytes
+}
+
+///|
+/// Rectangular premultiplied RGBA8 image tile delta to upload into the RGBA8 GPU Image Atlas texture.
+#derive(Eq, Debug)
+pub(all) struct GpuRgbaAtlasUpload {
+  x : Int32
+  y : Int32
+  width : Int32
+  height : Int32
+  rgba : Bytes
 }
 
 ///|
@@ -41,6 +58,11 @@ pub(all) struct GpuFrameBatch {
   atlas_reset : Bool
   atlas_uploads : Array[GpuAtlasUpload]
   atlas_glyph_count : Int32
+  rgba_atlas_width : Int32
+  rgba_atlas_height : Int32
+  rgba_atlas_reset : Bool
+  rgba_atlas_uploads : Array[GpuRgbaAtlasUpload]
+  rgba_atlas_image_count : Int32
 }
 
 ///|
@@ -56,56 +78,97 @@ priv struct AtlasGlyphSlot {
 }
 
 ///|
-/// Stateful backend-agnostic GPU 2D scene compiler & shelf-packed R8 glyph atlas planner.
-/// Keeps a persistent glyph atlas and geometrically-grown instance buffer so steady-state
+priv struct AtlasImageSlot {
+  width : Int32
+  height : Int32
+  u0 : Float
+  v0 : Float
+  u1 : Float
+  v1 : Float
+}
+
+///|
+/// Stateful backend-agnostic GPU 2D scene compiler & shelf-packed R8 glyph + RGBA8 image atlas planner.
+/// Keeps persistent atlases and a geometrically-grown instance buffer so steady-state
 /// 120Hz frames perform 0 atlas uploads and 0 instance buffer reallocations.
 pub struct GpuSceneCompiler {
   atlas_width : Int32
   atlas_height : Int32
+  rgba_atlas_width : Int32
+  rgba_atlas_height : Int32
   priv mut shelf_x : Int32
   priv mut shelf_y : Int32
   priv mut shelf_row_h : Int32
   priv mut atlas_dirty_reset : Bool
+  priv mut rgba_shelf_x : Int32
+  priv mut rgba_shelf_y : Int32
+  priv mut rgba_shelf_row_h : Int32
+  priv mut rgba_atlas_dirty_reset : Bool
   priv mut last_raster_epoch : Int32
   priv entries : Map[String, AtlasGlyphSlot]
+  priv rgba_entries : Map[String, AtlasImageSlot]
   priv mut quad_buf : FixedArray[Byte]
 }
 
 ///|
-/// Create a new GPU 2D scene compiler with an R8 glyph atlas of `atlas_width x atlas_height`.
+/// Create a new GPU 2D scene compiler with an R8 glyph atlas and an RGBA8 image atlas.
 pub fn GpuSceneCompiler::new(
   atlas_width~ : Int32 = 1024,
   atlas_height~ : Int32 = 1024,
+  rgba_atlas_width~ : Int32 = 1024,
+  rgba_atlas_height~ : Int32 = 1024,
 ) -> GpuSceneCompiler {
   let aw = if atlas_width < 256 { 256 } else { atlas_width }
   let ah = if atlas_height < 256 { 256 } else { atlas_height }
+  let rw = if rgba_atlas_width < 256 { 256 } else { rgba_atlas_width }
+  let rh = if rgba_atlas_height < 256 { 256 } else { rgba_atlas_height }
   {
     atlas_width: aw,
     atlas_height: ah,
+    rgba_atlas_width: rw,
+    rgba_atlas_height: rh,
     shelf_x: 1,
     shelf_y: 1,
     shelf_row_h: 0,
     atlas_dirty_reset: true,
+    rgba_shelf_x: 1,
+    rgba_shelf_y: 1,
+    rgba_shelf_row_h: 0,
+    rgba_atlas_dirty_reset: true,
     last_raster_epoch: native_glyph_rasterizer_epoch(),
     entries: Map([]),
+    rgba_entries: Map([]),
     quad_buf: FixedArray::make(GPU_QUAD_STRIDE_BYTES * 256, b'\x00'),
   }
 }
 
 ///|
-/// Clear the GPU glyph atlas cache and request a fresh GPU texture reset on the next frame.
+/// Clear the GPU glyph and RGBA image atlas caches and request fresh GPU texture resets on the next frame.
 pub fn GpuSceneCompiler::reset_atlas(self : GpuSceneCompiler) -> Unit {
   self.entries.clear()
   self.shelf_x = 1
   self.shelf_y = 1
   self.shelf_row_h = 0
   self.atlas_dirty_reset = true
+  self.rgba_entries.clear()
+  self.rgba_shelf_x = 1
+  self.rgba_shelf_y = 1
+  self.rgba_shelf_row_h = 0
+  self.rgba_atlas_dirty_reset = true
 }
 
 ///|
 /// Current number of cached glyph slots packed in the GPU glyph atlas.
 pub fn GpuSceneCompiler::atlas_glyph_count(self : GpuSceneCompiler) -> Int32 {
   self.entries.length()
+}
+
+///|
+/// Current number of cached RGBA8 image tiles packed in the GPU image atlas.
+pub fn GpuSceneCompiler::rgba_atlas_image_count(
+  self : GpuSceneCompiler,
+) -> Int32 {
+  self.rgba_entries.length()
 }
 
 ///|
@@ -164,7 +227,20 @@ fn GpuSceneCompiler::push_quad(
   stroke_width : Float,
   kind : Float,
 ) -> Int32 {
-  let visible = intersect_rect(rect, clip)
+  let cull_rect = if kind >= (2.5 : Float) && kind < (3.5 : Float) {
+    let pad = Float::from_int(
+      ((3.0 : Float) * max_f32((0.0 : Float), stroke_width) + (1.999 : Float)).to_int(),
+    )
+    {
+      x: rect.x - pad,
+      y: rect.y - pad,
+      width: rect.width + pad * (2.0 : Float),
+      height: rect.height + pad * (2.0 : Float),
+    }
+  } else {
+    rect
+  }
+  let visible = intersect_rect(cull_rect, clip)
   if visible.width <= (0.0 : Float) || visible.height <= (0.0 : Float) {
     return index
   }
@@ -334,6 +410,91 @@ fn GpuSceneCompiler::alloc_atlas_slot(
 }
 
 ///|
+fn premultiply_rgba_bytes(width : Int32, height : Int32, rgba : Bytes) -> Bytes {
+  let pixel_count = width * height
+  let out = FixedArray::make(pixel_count * 4, b'\x00')
+  for i in 0..<pixel_count {
+    let off = i * 4
+    let a = rgba[off + 3].to_int()
+    if a == 255 {
+      out[off + 0] = rgba[off + 0]
+      out[off + 1] = rgba[off + 1]
+      out[off + 2] = rgba[off + 2]
+      out[off + 3] = b'\xFF'
+    } else if a > 0 {
+      out[off + 0] = ((rgba[off + 0].to_int() * a + 127) / 255).to_byte()
+      out[off + 1] = ((rgba[off + 1].to_int() * a + 127) / 255).to_byte()
+      out[off + 2] = ((rgba[off + 2].to_int() * a + 127) / 255).to_byte()
+      out[off + 3] = a.to_byte()
+    }
+  }
+  Bytes::from_array(out)
+}
+
+///|
+fn GpuSceneCompiler::alloc_rgba_slot(
+  self : GpuSceneCompiler,
+  key : String,
+  img_w : Int32,
+  img_h : Int32,
+  rgba : Bytes,
+  uploads : Array[GpuRgbaAtlasUpload],
+  atlas_reset_flag : Ref[Bool],
+) -> AtlasImageSlot {
+  if img_w <= 0 || img_h <= 0 || rgba.length() < img_w * img_h * 4 {
+    return { width: 0, height: 0, u0: 0.0, v0: 0.0, u1: 0.0, v1: 0.0, }
+  }
+  if self.rgba_atlas_dirty_reset {
+    self.rgba_atlas_dirty_reset = false
+    atlas_reset_flag.val = true
+  }
+  let pad_w = img_w + 1
+  let pad_h = img_h + 1
+  if self.rgba_shelf_x + pad_w > self.rgba_atlas_width {
+    self.rgba_shelf_x = 1
+    self.rgba_shelf_y = self.rgba_shelf_y + self.rgba_shelf_row_h + 1
+    self.rgba_shelf_row_h = 0
+  }
+  if self.rgba_shelf_y + pad_h > self.rgba_atlas_height {
+    self.rgba_entries.clear()
+    uploads.clear()
+    self.rgba_shelf_x = 1
+    self.rgba_shelf_y = 1
+    self.rgba_shelf_row_h = 0
+    atlas_reset_flag.val = true
+  }
+  if pad_w > self.rgba_atlas_width - 1 || pad_h > self.rgba_atlas_height - 1 {
+    return { width: 0, height: 0, u0: 0.0, v0: 0.0, u1: 0.0, v1: 0.0, }
+  }
+  let x = self.rgba_shelf_x
+  let y = self.rgba_shelf_y
+  self.rgba_shelf_x = self.rgba_shelf_x + pad_w
+  if img_h > self.rgba_shelf_row_h {
+    self.rgba_shelf_row_h = img_h
+  }
+  let aw_f = Float::from_int(self.rgba_atlas_width)
+  let ah_f = Float::from_int(self.rgba_atlas_height)
+  // Half-texel inset avoids bilinear bleed into the 1px transparent gutter.
+  let u0 = (Float::from_int(x) + (0.5 : Float)) / aw_f
+  let v0 = (Float::from_int(y) + (0.5 : Float)) / ah_f
+  let u1 = if img_w > 1 {
+    (Float::from_int(x + img_w) - (0.5 : Float)) / aw_f
+  } else {
+    u0
+  }
+  let v1 = if img_h > 1 {
+    (Float::from_int(y + img_h) - (0.5 : Float)) / ah_f
+  } else {
+    v0
+  }
+  let slot : AtlasImageSlot = { width: img_w, height: img_h, u0, v0, u1, v1, }
+  self.rgba_entries[key] = slot
+  let premul = premultiply_rgba_bytes(img_w, img_h, rgba)
+  uploads.push({ x, y, width: img_w, height: img_h, rgba: premul, })
+  slot
+}
+
+///|
 /// Compile a flat `DisplayList` into a packed GPU instanced quad batch and minimal
 /// R8 glyph atlas delta uploads at physical HiDPI resolution.
 pub fn GpuSceneCompiler::compile(
@@ -351,6 +512,7 @@ pub fn GpuSceneCompiler::compile(
   }
   let atlas_reset_flag : Ref[Bool] = Ref(self.atlas_dirty_reset)
   self.atlas_dirty_reset = false
+  let rgba_reset_flag : Ref[Bool] = Ref(false)
 
   let s_d = if scale_factor < 0.5 {
     0.5
@@ -384,6 +546,7 @@ pub fn GpuSceneCompiler::compile(
   }
   let clip_stack : Array[Rect] = [root_clip]
   let uploads : Array[GpuAtlasUpload] = []
+  let rgba_uploads : Array[GpuRgbaAtlasUpload] = []
   let mut quad_count = 0
   let has_native_raster = native_glyph_rasterizer.val is Some(_)
 
@@ -422,6 +585,57 @@ pub fn GpuSceneCompiler::compile(
             GPU_QUAD_KIND_STROKE_RECT,
           )
         }
+      BoxShadow(rect~, radius~, blur~, color~, opacity~) => {
+        let sigma = max_f32((0.0 : Float), blur * (0.5 : Float) * s)
+        quad_count = self.push_quad(
+          quad_count,
+          scale_rect(rect, s),
+          cur_clip,
+          color,
+          opacity,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          radius * s,
+          sigma,
+          GPU_QUAD_KIND_BOX_SHADOW,
+        )
+      }
+      DrawImageRgba(
+        rect~,
+        radius~,
+        image_id~,
+        img_width~,
+        img_height~,
+        rgba~,
+        opacity~,
+      ) => {
+        let key = "I:\{image_id}:\{img_width}x\{img_height}"
+        let slot = match self.rgba_entries.get(key) {
+          Some(existing) => existing
+          None =>
+            self.alloc_rgba_slot(
+              key, img_width, img_height, rgba, rgba_uploads, rgba_reset_flag,
+            )
+        }
+        if slot.width > 0 && slot.height > 0 {
+          quad_count = self.push_quad(
+            quad_count,
+            scale_rect(rect, s),
+            cur_clip,
+            @ui_protocol.Color::rgb(255, 255, 255),
+            opacity,
+            slot.u0,
+            slot.v0,
+            slot.u1,
+            slot.v1,
+            radius * s,
+            0.0,
+            GPU_QUAD_KIND_IMAGE_RGBA,
+          )
+        }
+      }
       DrawText(x~, y~, content~, style~, opacity~) => {
         let effective_size = if style.font_size < (6.0 : Float) {
           (6.0 : Float)
@@ -536,5 +750,10 @@ pub fn GpuSceneCompiler::compile(
     atlas_reset: atlas_reset_flag.val,
     atlas_uploads: uploads,
     atlas_glyph_count: self.entries.length(),
+    rgba_atlas_width: self.rgba_atlas_width,
+    rgba_atlas_height: self.rgba_atlas_height,
+    rgba_atlas_reset: rgba_reset_flag.val,
+    rgba_atlas_uploads: rgba_uploads,
+    rgba_atlas_image_count: self.rgba_entries.length(),
   }
 }

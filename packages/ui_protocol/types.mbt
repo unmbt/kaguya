@@ -103,6 +103,9 @@ pub const VISUAL_MASK_BORDER_WIDTH : UInt32 = 1U << 3
 pub const VISUAL_MASK_BORDER_COLOR : UInt32 = 1U << 4
 
 ///|
+pub const VISUAL_MASK_SHADOW : UInt32 = 1U << 5
+
+///|
 /// Unique node identifier across Host and Guest.
 #derive(Eq, Hash, Debug)
 pub(all) struct NodeId {
@@ -143,6 +146,7 @@ pub(all) enum NodeKind {
   Image
   Scroll
   Custom
+  Group
 }
 
 ///|
@@ -154,6 +158,7 @@ pub fn NodeKind::to_byte(self : NodeKind) -> Byte {
     Image => b'\x02'
     Scroll => b'\x03'
     Custom => b'\x04'
+    Group => b'\x05'
   }
 }
 
@@ -166,6 +171,7 @@ pub fn NodeKind::from_byte(tag : Byte) -> NodeKind raise ProtocolError {
     b'\x02' => Image
     b'\x03' => Scroll
     b'\x04' => Custom
+    b'\x05' => Group
     _ => raise ProtocolError::InvalidEnumTag(kind="NodeKind", tag=tag.to_int())
   }
 }
@@ -184,6 +190,7 @@ pub(all) enum Opcode {
   SetTransition
   SetText
   SetTextStyle
+  SetImage
   BindEvent
   MarkComponentBoundary
   SetTestId
@@ -205,6 +212,7 @@ pub fn Opcode::to_byte(self : Opcode) -> Byte {
     SetTransition => b'\x13'
     SetText => b'\x20'
     SetTextStyle => b'\x21'
+    SetImage => b'\x22'
     BindEvent => b'\x30'
     MarkComponentBoundary => b'\x40'
     SetTestId => b'\x41'
@@ -227,6 +235,7 @@ pub fn Opcode::from_byte(byte : Byte) -> Opcode raise ProtocolError {
     b'\x13' => SetTransition
     b'\x20' => SetText
     b'\x21' => SetTextStyle
+    b'\x22' => SetImage
     b'\x30' => BindEvent
     b'\x40' => MarkComponentBoundary
     b'\x41' => SetTestId
@@ -614,6 +623,37 @@ pub fn Transition::spring(
 }
 
 ///|
+/// Construct a SwiftUI / Rune-style semantic spring transition from perceptual `duration_s`
+/// and `bounce` (`-1.0` overdamped .. `0.0` critically damped .. `+1.0` underdamped).
+pub fn Transition::spring_duration(
+  duration_s~ : Float = 0.25,
+  bounce~ : Float = 0.0,
+) -> Transition {
+  let d = if duration_s.to_double() < 0.01 {
+    0.01
+  } else {
+    duration_s.to_double()
+  }
+  let b = if bounce.to_double() < -0.95 {
+    -0.95
+  } else if bounce.to_double() > 0.95 {
+    0.95
+  } else {
+    bounce.to_double()
+  }
+  let two_pi = 6.283185307179586
+  let omega = two_pi / d
+  let stiffness = omega * omega
+  let zeta = if b >= 0.0 { 1.0 - b } else { 1.0 / (1.0 + b) }
+  let damping = 2.0 * zeta * omega
+  Spring(
+    stiffness=Float::from_double(stiffness),
+    damping=Float::from_double(damping),
+    mass=(1.0 : Float),
+  )
+}
+
+///|
 /// Layout properties affecting geometry and hit-testing (Flexbox + 2D Grid).
 #derive(Eq, Debug)
 pub(all) struct LayoutStyle {
@@ -671,6 +711,50 @@ pub fn LayoutStyle::empty() -> LayoutStyle {
 }
 
 ///|
+/// Outer drop shadow rendered analytically via Gaussian `erf` in a single pass.
+#derive(Eq, Debug)
+pub(all) struct BoxShadow {
+  offset_x : Float
+  offset_y : Float
+  blur : Float
+  spread : Float
+  color : Color
+}
+
+///|
+/// Construct a drop shadow specification.
+pub fn BoxShadow::new(
+  offset_x~ : Float = 0.0,
+  offset_y~ : Float = 4.0,
+  blur~ : Float = 12.0,
+  spread~ : Float = 0.0,
+  color~ : Color = Color::rgba(15, 23, 42, 0.25),
+) -> BoxShadow {
+  { offset_x, offset_y, blur, spread, color, }
+}
+
+///|
+/// Compute a deterministic FNV-1a 32-bit cache key for an RGBA8 image buffer.
+pub fn hash_rgba_image(width : Int32, height : Int32, rgba : Bytes) -> UInt32 {
+  let mut h : UInt32 = 2166136261U
+  h = (h ^ width.reinterpret_as_uint()) * 16777619U
+  h = (h ^ height.reinterpret_as_uint()) * 16777619U
+  h = (h ^ rgba.length().reinterpret_as_uint()) * 16777619U
+  let len = rgba.length()
+  let step = if len > 4096 { len / 1024 } else { 1 }
+  let mut i = 0
+  while i < len {
+    h = (h ^ rgba[i].to_uint()) * 16777619U
+    i = i + step
+  }
+  if h == 0U {
+    1U
+  } else {
+    h
+  }
+}
+
+///|
 /// Paint-only visual properties (never trigger layout).
 #derive(Eq, Debug)
 pub(all) struct VisualStyle {
@@ -679,6 +763,7 @@ pub(all) struct VisualStyle {
   opacity : Float?
   border_width : Float?
   border_color : Color?
+  shadow : BoxShadow?
 }
 
 ///|
@@ -690,6 +775,7 @@ pub fn VisualStyle::empty() -> VisualStyle {
     opacity: None,
     border_width: None,
     border_color: None,
+    shadow: None,
   }
 }
 
@@ -834,6 +920,13 @@ pub(all) enum Command {
   SetTransition(id~ : NodeId, prop_bits~ : UInt32, transition~ : Transition)
   SetText(id~ : NodeId, content~ : String)
   SetTextStyle(id~ : NodeId, style~ : TextStyle)
+  SetImage(
+    id~ : NodeId,
+    image_id~ : UInt32,
+    width~ : Int32,
+    height~ : Int32,
+    rgba~ : Bytes,
+  )
   BindEvent(id~ : NodeId, kind~ : EventKind, handler_id~ : HandlerId)
   MarkComponentBoundary(
     id~ : NodeId,

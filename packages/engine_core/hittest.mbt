@@ -20,6 +20,16 @@ fn NodeArena::hit_test_slot(
   if slot < 0 || !self.alive[slot] {
     return None
   }
+  if self.node_kind[slot] == @ui_protocol.NodeKind::Group {
+    let mut child = self.last_child[slot]
+    while child != -1 {
+      if self.hit_test_slot(child, px, py, kind_byte) is Some(hit) {
+        return Some(hit)
+      }
+      child = self.prev_sibling[child]
+    }
+    return None
+  }
   let rect = self.layout_rect[slot]
   let tr = self.transform[slot]
   let adj_x = px - tr.tx
@@ -52,6 +62,58 @@ fn NodeArena::hit_test_slot(
 }
 
 ///|
+fn NodeArena::hit_test_top_slot_recursive(
+  self : NodeArena,
+  slot : Int32,
+  px : Float,
+  py : Float,
+) -> Int32? {
+  if slot < 0 || !self.alive[slot] {
+    return None
+  }
+  if self.node_kind[slot] == @ui_protocol.NodeKind::Group {
+    let mut child = self.last_child[slot]
+    while child != -1 {
+      if self.hit_test_top_slot_recursive(child, px, py) is Some(hit) {
+        return Some(hit)
+      }
+      child = self.prev_sibling[child]
+    }
+    return None
+  }
+  let rect = self.layout_rect[slot]
+  let tr = self.transform[slot]
+  let adj_x = px - tr.tx
+  let adj_y = py - tr.ty
+  if !rect.contains(adj_x, adj_y) {
+    return None
+  }
+  let child_px = adj_x + self.scroll_x[slot]
+  let child_py = adj_y + self.scroll_y[slot]
+  let mut child = self.last_child[slot]
+  while child != -1 {
+    if self.hit_test_top_slot_recursive(child, child_px, child_py) is Some(hit) {
+      return Some(hit)
+    }
+    child = self.prev_sibling[child]
+  }
+  Some(slot)
+}
+
+///|
+/// Find the top-most live non-Group node slot containing `(x, y)` (for native hover/press tracking).
+pub fn NodeArena::hit_test_top_slot(
+  self : NodeArena,
+  x : Float,
+  y : Float,
+) -> Int32? {
+  if self.root_slot == -1 {
+    return None
+  }
+  self.hit_test_top_slot_recursive(self.root_slot, x, y)
+}
+
+///|
 /// Hit-test the retained tree for the top-most node at `(x, y)` handling `kind`.
 pub fn NodeArena::hit_test(
   self : NodeArena,
@@ -73,6 +135,16 @@ fn NodeArena::hit_test_scroll_recursive(
   py : Float,
 ) -> Int32? {
   if slot < 0 || !self.alive[slot] {
+    return None
+  }
+  if self.node_kind[slot] == @ui_protocol.NodeKind::Group {
+    let mut child = self.last_child[slot]
+    while child != -1 {
+      if self.hit_test_scroll_recursive(child, px, py) is Some(found) {
+        return Some(found)
+      }
+      child = self.prev_sibling[child]
+    }
     return None
   }
   let rect = self.layout_rect[slot]

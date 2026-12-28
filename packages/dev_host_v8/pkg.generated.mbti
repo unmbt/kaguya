@@ -85,6 +85,8 @@ pub struct DevHostRuntime {
   mut reloads_since_recycle : Int32
   mut recycle_count : Int32
   mut render_frozen : Bool
+  epoch_ref : @ref.Ref[UInt32]
+  stale_drops_ref : @ref.Ref[Int32]
   flush_counter : @ref.Ref[Int32]
   command_counter : @ref.Ref[Int32]
   last_protocol_error : @ref.Ref[@ui_protocol.ProtocolError?]
@@ -104,7 +106,9 @@ pub fn DevHostRuntime::dump_tree(Self) -> String
 pub fn DevHostRuntime::eval_guest_file(Self, String) -> String raise DevHostError
 pub fn DevHostRuntime::eval_guest_js(Self, String, filename? : String) -> String raise DevHostError
 pub fn DevHostRuntime::flush_count(Self) -> Int32
+pub fn DevHostRuntime::guard_epoch(Self, UInt32) -> Bool
 pub fn DevHostRuntime::heap_statistics(Self) -> @v8.HeapStatistics raise DevHostError
+pub fn DevHostRuntime::hmr_epoch(Self) -> UInt32
 pub fn DevHostRuntime::last_protocol_error(Self) -> @ui_protocol.ProtocolError?
 pub fn DevHostRuntime::new(config? : DevHostConfig) -> Self raise DevHostError
 pub fn DevHostRuntime::prepare_mbt_file_hmr(Self, String, String, String) -> HmrSourceDiff raise DevHostError
@@ -115,6 +119,7 @@ pub fn DevHostRuntime::reload_count(Self) -> Int32
 pub fn DevHostRuntime::render_png_bytes(Self) -> Bytes
 pub fn DevHostRuntime::report_compile_error(Self, String, location? : String, details? : String) -> Unit
 pub fn DevHostRuntime::set_recycle_bootstrap(Self, String) -> Unit
+pub fn DevHostRuntime::stale_epoch_drops(Self) -> Int32
 pub fn DevHostRuntime::state_store(Self) -> HostStateStore
 pub fn DevHostRuntime::type_text(Self, String) -> Bool
 pub fn DevHostRuntime::used_heap_bytes(Self) -> UInt64 raise DevHostError
@@ -144,16 +149,22 @@ pub(all) struct HmrSourceDiff {
 }
 
 pub struct HostStateStore {
-  entries : Map[String, (String, Bytes)]
   warnings : Array[String]
+  mut current_epoch : UInt32
+  // private fields
 }
+pub fn HostStateStore::bump_epoch(Self) -> UInt32
 pub fn HostStateStore::clear(Self) -> Unit
+pub fn HostStateStore::current_epoch(Self) -> UInt32
 pub fn HostStateStore::get(Self, String, String, String) -> @ui_reactive.StateLookup
 pub fn HostStateStore::handle_wire_op(Self, Int32, Bytes, @v8.V8Buffer) -> Int32
 pub fn HostStateStore::len(Self) -> Int32
 pub fn HostStateStore::new() -> Self
+pub fn HostStateStore::prune_stale_for_prefix(Self, String, max_age? : UInt32) -> Int32
+pub fn HostStateStore::prune_stale_slots(Self, max_age? : UInt32) -> Int32
 pub fn HostStateStore::remove(Self, String, String) -> Unit
 pub fn HostStateStore::set(Self, String, String, String, Bytes) -> Unit
+pub fn HostStateStore::set_epoch(Self, UInt32) -> Unit
 pub fn HostStateStore::warnings(Self) -> Array[String]
 
 pub(all) enum ShadowBuildOutcome {

@@ -181,6 +181,8 @@ pub struct DevHostRuntime {
   mut reloads_since_recycle : Int32
   mut recycle_count : Int32
   mut render_frozen : Bool
+  epoch_ref : Ref[UInt32]
+  stale_drops_ref : Ref[Int32]
   flush_counter : Ref[Int32]
   command_counter : Ref[Int32]
   last_protocol_error : Ref[@ui_protocol.ProtocolError?]
@@ -288,6 +290,8 @@ fn configure_context(
   app : @engine_core.HeadlessApp,
   state_store : HostStateStore,
   timeout_ms : Int32,
+  epoch_ref : Ref[UInt32],
+  stale_drops_ref : Ref[Int32],
   flush_counter : Ref[Int32],
   command_counter : Ref[Int32],
   last_protocol_error : Ref[@ui_protocol.ProtocolError?],
@@ -320,6 +324,13 @@ fn configure_context(
   context.register_value_fn("__host_flush", (ctx, args) => {
     if args.length() < 1 {
       return ctx.new_int32(-1)
+    }
+    if args.length() >= 2 {
+      let req_epoch = args[1].to_int32(ctx, timeout_ms~).reinterpret_as_uint()
+      if req_epoch != epoch_ref.val {
+        stale_drops_ref.val = stale_drops_ref.val + 1
+        return ctx.new_int32(-4)
+      }
     }
     let byte_len = args[0].to_int32(ctx, timeout_ms~)
     if byte_len <= 0 || byte_len > cmd_buf.length() {
@@ -457,6 +468,8 @@ pub fn DevHostRuntime::new(
     height=config.viewport_height,
   )
   let state_store = HostStateStore::new()
+  let epoch_ref : Ref[UInt32] = Ref(1U)
+  let stale_drops_ref : Ref[Int32] = Ref(0)
   let flush_counter : Ref[Int32] = Ref(0)
   let command_counter : Ref[Int32] = Ref(0)
   let last_protocol_error : Ref[@ui_protocol.ProtocolError?] = Ref(None)
@@ -474,6 +487,8 @@ pub fn DevHostRuntime::new(
     app,
     state_store,
     config.timeout_ms,
+    epoch_ref,
+    stale_drops_ref,
     flush_counter,
     command_counter,
     last_protocol_error,
@@ -514,11 +529,39 @@ pub fn DevHostRuntime::new(
     reloads_since_recycle: 0,
     recycle_count: 0,
     render_frozen: false,
+    epoch_ref,
+    stale_drops_ref,
     flush_counter,
     command_counter,
     last_protocol_error,
     last_dispatch_error,
     disposed: false,
+  }
+}
+
+///|
+/// Return the active HMR epoch number used to fence stale async callbacks and prune orphan state slots.
+pub fn DevHostRuntime::hmr_epoch(self : DevHostRuntime) -> UInt32 {
+  self.epoch_ref.val
+}
+
+///|
+/// Return the total number of stale-epoch command batches or callbacks dropped by the epoch fence.
+pub fn DevHostRuntime::stale_epoch_drops(self : DevHostRuntime) -> Int32 {
+  self.stale_drops_ref.val
+}
+
+///|
+/// Check whether `epoch` matches the active HMR epoch; drops stale epochs and increments `stale_epoch_drops`.
+pub fn DevHostRuntime::guard_epoch(
+  self : DevHostRuntime,
+  epoch : UInt32,
+) -> Bool {
+  if epoch == self.epoch_ref.val {
+    true
+  } else {
+    self.stale_drops_ref.val = self.stale_drops_ref.val + 1
+    false
   }
 }
 
@@ -809,6 +852,8 @@ pub fn DevHostRuntime::apply_hmr_esm(
       if !is_initial {
         self.reload_count = self.reload_count + 1
         self.reloads_since_recycle = self.reloads_since_recycle + 1
+        let next_epoch = self.state_store.bump_epoch()
+        self.epoch_ref.val = next_epoch
       }
       let recycled = self.maybe_recycle_context(resolver~)
       HmrOutcome::Applied(changed_components=changed, recycled~)
@@ -858,25 +903,11 @@ pub fn DevHostRuntime::recycle_context_now(
     raise DevHostError::Disposed
   }
   self.render_frozen = true
-  // Capture transient UI anchors (scroll offsets & focused test_id) before remounting.
+  // Capture full TransientSnapshot (focus, scroll offsets, TextInput caret/selection, IME) before remounting.
   let arena = self.app.arena()
-  let saved_scrolls : Array[(String, Float, Float)] = []
-  let mut saved_focus_tid = ""
-  if arena.focused_node_id() is Some(fid) {
-    if arena.slot_of(fid) is Some(fslot) {
-      saved_focus_tid = arena.test_id[fslot]
-    }
-  }
-  arena.test_id_to_slot.each(fn(tid, slot) {
-    if arena.alive[slot] {
-      let sx = arena.scroll_x[slot]
-      let sy = arena.scroll_y[slot]
-      if sx != (0.0 : Float) || sy != (0.0 : Float) {
-        saved_scrolls.push((tid, sx, sy))
-      }
-    }
-  })
+  let transient = arena.capture_transient_snapshot()
 
+  // V8Buffer belongs to Isolate (never call detach_array_buffer); re-attach zero-copy onto new_ctx.
   let new_ctx = configure_context(
     self.isolate,
     self.cmd_buf,
@@ -884,6 +915,8 @@ pub fn DevHostRuntime::recycle_context_now(
     self.app,
     self.state_store,
     self.config.timeout_ms,
+    self.epoch_ref,
+    self.stale_drops_ref,
     self.flush_counter,
     self.command_counter,
     self.last_protocol_error,
@@ -958,18 +991,12 @@ pub fn DevHostRuntime::recycle_context_now(
     }
   }
 
-  // Restore transient scroll offsets and keyboard focus by stable test_id.
-  for entry in saved_scrolls {
-    if arena.node_id_by_test_id(entry.0) is Some(nid) {
-      arena.set_scroll_offset(nid, entry.1, entry.2)
-    }
-  }
-  if saved_focus_tid.length() > 0 {
-    if arena.node_id_by_test_id(saved_focus_tid) is Some(nid) {
-      arena.set_focus(nid)
-    }
-  }
+  // Restore full TransientSnapshot (focus, scroll offsets, TextInput caret/selection, IME).
+  arena.restore_transient_snapshot(transient)
   self.app.advance()
+
+  // All live components just remounted and refreshed their active state slots -> safe to GC orphans.
+  let _ = self.state_store.prune_stale_slots()
 
   old_ctx.dispose()
   self.isolate.low_memory_notification()
@@ -1078,6 +1105,8 @@ pub fn DevHostRuntime::apply_compiled_mbt_hmr(
       self.app.advance()
       self.reload_count = self.reload_count + 1
       self.reloads_since_recycle = self.reloads_since_recycle + 1
+      let next_epoch = self.state_store.bump_epoch()
+      self.epoch_ref.val = next_epoch
       (swapped, HmrOutcome::Applied(changed_components=[], recycled=false))
     }
   }

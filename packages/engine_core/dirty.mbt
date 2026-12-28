@@ -27,10 +27,48 @@ pub const DIRTY_ANIMATION : UInt32 = 1U << 4
 pub const DIRTY_HIT_TEST : UInt32 = 1U << 5
 
 ///|
+/// Width-only text line-break invalidation (skips Tier-1 shaping).
+pub const DIRTY_TEXT_WRAP : UInt32 = 1U << 6
+
+///|
+/// Scroll offset invalidation (translates child quads and updates clip without layout).
+pub const DIRTY_SCROLL : UInt32 = 1U << 7
+
+///|
 /// Aggregate mask covering all invalidation bits.
 pub const DIRTY_ALL : UInt32 = DIRTY_PAINT |
   DIRTY_TRANSFORM |
   DIRTY_TEXT |
   DIRTY_LAYOUT |
   DIRTY_ANIMATION |
-  DIRTY_HIT_TEST
+  DIRTY_HIT_TEST |
+  DIRTY_TEXT_WRAP |
+  DIRTY_SCROLL
+
+///|
+/// Node flag indicating an externally size-constrained relayout boundary (`Px` width & height).
+pub const NODE_FLAG_TIGHT : UInt32 = 1U << 0
+
+///|
+/// Node flag marking a slot queued for deferred end-of-frame retirement.
+pub const NODE_FLAG_REMOVED : UInt32 = 1U << 1
+
+///|
+/// Internal flag indicating this tight boundary slot is already enqueued in `tight_dirty`.
+const NODE_FLAG_IN_TIGHT_QUEUE : UInt32 = 1U << 2
+
+///|
+/// Native engine-managed interaction state bits (updated in-engine without JS/V8 round-trips).
+pub const INTER_NONE : Byte = b'\x00'
+
+///|
+pub const INTER_HOVER : Byte = b'\x01'
+
+///|
+pub const INTER_PRESSED : Byte = b'\x02'
+
+///|
+pub const INTER_FOCUSED : Byte = b'\x04'
+
+///|
+pub const INTER_DISABLED : Byte = b'\x08'

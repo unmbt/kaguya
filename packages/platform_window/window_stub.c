@@ -1258,6 +1258,24 @@ int32_t kaguya_win_gpu_atlas_upload(
 }
 
 MOONBIT_FFI_EXPORT
+int32_t kaguya_win_gpu_rgba_atlas_reset(KgyNativeWindow *win, int32_t atlas_w, int32_t atlas_h) {
+  return kgy_gpu_rgba_atlas_reset(win, atlas_w, atlas_h);
+}
+
+MOONBIT_FFI_EXPORT
+int32_t kaguya_win_gpu_rgba_atlas_upload(
+  KgyNativeWindow *win,
+  int32_t x,
+  int32_t y,
+  int32_t w,
+  int32_t h,
+  moonbit_bytes_t rgba
+) {
+  int32_t len = Moonbit_array_length(rgba);
+  return kgy_gpu_rgba_atlas_upload(win, x, y, w, h, (const uint8_t *)rgba, len);
+}
+
+MOONBIT_FFI_EXPORT
 int32_t kaguya_win_gpu_render_quads(
   KgyNativeWindow *win,
   int32_t phys_w,

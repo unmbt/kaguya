@@ -699,3 +699,60 @@ test "end-to-end auto-inject + incremental JS build + fine-grained V8 ESM HMR pr
 
   host.dispose()
 }
+
+///|
+test "HostStateStore prunes stale orphan slots by epoch while preserving active slots" {
+  let store = @dev_host_v8.HostStateStore::new()
+  assert_eq(store.current_epoch(), 1U)
+  store.set("root/counter#0", "count", "Int32", b"\x01\x00\x00\x00")
+  store.set("root/counter#0", "old_temp", "Int32", b"\x02\x00\x00\x00")
+  store.set("root/sidebar#0", "open", "Bool", b"\x01")
+  assert_eq(store.len(), 3)
+
+  // Advance 3 epochs; only `count` is refreshed during swaps, `old_temp` becomes orphaned.
+  let _ = store.bump_epoch() // epoch 2
+  let _ = store.get("root/counter#0", "count", "Int32")
+  let _ = store.bump_epoch() // epoch 3
+  let _ = store.get("root/counter#0", "count", "Int32")
+  let _ = store.bump_epoch() // epoch 4
+  let _ = store.get("root/counter#0", "count", "Int32")
+
+  // Prefix-scoped prune drops ONLY `counter#0`'s orphaned `old_temp`, leaving untouched `sidebar#0` intact.
+  let pruned_partial = store.prune_stale_for_prefix(
+    "root/counter#0",
+    max_age=2U,
+  )
+  assert_eq(pruned_partial, 1)
+  assert_eq(store.len(), 2)
+  assert_eq(
+    store.get("root/counter#0", "old_temp", "Int32"),
+    @ui_reactive.StateLookup::Miss,
+  )
+  assert_true(
+    store.get("root/sidebar#0", "open", "Bool")
+    is @ui_reactive.StateLookup::Hit(_),
+  )
+
+  // After full remount where `sidebar#0` was removed (not refreshed across 3 more epochs), global GC reclaims it.
+  let _ = store.bump_epoch() // 5
+  let _ = store.bump_epoch() // 6
+  let _ = store.bump_epoch() // 7
+  let _ = store.get("root/counter#0", "count", "Int32")
+  let pruned_global = store.prune_stale_slots(max_age=2U)
+  assert_eq(pruned_global, 1)
+  assert_eq(store.len(), 1)
+  assert_true(
+    store.get("root/counter#0", "count", "Int32")
+    is @ui_reactive.StateLookup::Hit(_),
+  )
+
+  // Initial-value hash change logs a clean initial-value reset diagnostic (distinct from type mismatch).
+  store.set("root/counter#0", "step#0", "Int32@111", b"\x05\x00\x00\x00")
+  assert_eq(
+    store.get("root/counter#0", "step#0", "Int32@222"),
+    @ui_reactive.StateLookup::TypeMismatch,
+  )
+  let warns = store.warnings()
+  assert_true(warns.length() > 0)
+  assert_true(warns[warns.length() - 1].contains("initial value changed"))
+}

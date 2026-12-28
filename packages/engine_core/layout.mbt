@@ -356,6 +356,50 @@ fn resolve_grid_tracks(
 }
 
 ///|
+/// Collect flow children of `slot`, transparently flattening `NodeKind::Group` nodes
+/// (analogous to CSS `display: contents`) so control-flow anchors never create layout boxes.
+fn NodeArena::collect_flow_children(
+  self : NodeArena,
+  slot : Int32,
+  out : Array[Int32],
+) -> Unit {
+  let mut cur = self.first_child[slot]
+  while cur != -1 {
+    if self.alive[cur] {
+      if self.node_kind[cur] == @ui_protocol.NodeKind::Group {
+        self.collect_flow_children(cur, out)
+      } else {
+        out.push(cur)
+      }
+    }
+    cur = self.next_sibling[cur]
+  }
+}
+
+///|
+/// Conservative relayout boundary eligibility check (`NODE_FLAG_TIGHT`):
+/// only true when both width and height are explicitly fixed (`Size::Px(v)` with `v > 0`)
+/// and the node is not a transparent `Group`.
+fn NodeArena::is_tight_eligible(self : NodeArena, slot : Int32) -> Bool {
+  if slot < 0 || !self.alive[slot] {
+    return false
+  }
+  if self.node_kind[slot] == @ui_protocol.NodeKind::Group {
+    return false
+  }
+  let style = self.layout_style[slot]
+  let fixed_w = match style.width {
+    Some(@ui_protocol.Size::Px(w)) => w > (0.0 : Float)
+    _ => false
+  }
+  let fixed_h = match style.height {
+    Some(@ui_protocol.Size::Px(h)) => h > (0.0 : Float)
+    _ => false
+  }
+  fixed_w && fixed_h
+}
+
+///|
 /// Measure intrinsic `(width, height)` for a node subtree given optional available bounds.
 fn NodeArena::measure_slot(
   self : NodeArena,
@@ -400,6 +444,37 @@ fn NodeArena::measure_slot(
     )
     return (w, h)
   }
+  if self.node_kind[slot] == @ui_protocol.NodeKind::Image {
+    let (iw, ih) = match self.image_data.get(slot) {
+      Some(img) =>
+        (
+          if img.width > 0 {
+            Float::from_int(img.width)
+          } else {
+            (0.0 : Float)
+          },
+          if img.height > 0 {
+            Float::from_int(img.height)
+          } else {
+            (0.0 : Float)
+          },
+        )
+      None => ((0.0 : Float), (0.0 : Float))
+    }
+    let w = clamp_min_max(
+      resolve_size_dim(style.width, iw, avail_w),
+      style.min_width,
+      style.max_width,
+      avail_w,
+    )
+    let h = clamp_min_max(
+      resolve_size_dim(style.height, ih, avail_h),
+      style.min_height,
+      style.max_height,
+      avail_h,
+    )
+    return (w, h)
+  }
 
   let pad = resolve_padding(style)
   let pad_h = pad.left + pad.right
@@ -409,11 +484,7 @@ fn NodeArena::measure_slot(
 
   if resolve_display(style) == @ui_protocol.DisplayMode::Grid {
     let children : Array[Int32] = []
-    let mut cur = self.first_child[slot]
-    while cur != -1 {
-      children.push(cur)
-      cur = self.next_sibling[cur]
-    }
+    self.collect_flow_children(slot, children)
     let col_defs = match style.grid_columns {
       Some(cols) if cols.length() > 0 => cols
       _ => [@ui_protocol.GridTrack::Fr(1.0)]
@@ -501,8 +572,9 @@ fn NodeArena::measure_slot(
     let mut total_cross : Float = 0.0
     let mut num_lines = 0
 
-    let mut child = self.first_child[slot]
-    while child != -1 {
+    let flow_children : Array[Int32] = []
+    self.collect_flow_children(slot, flow_children)
+    for child in flow_children {
       let cm = resolve_margin(self.layout_style[child])
       let (cw, ch) = self.measure_slot(child, inner_avail_w, inner_avail_h)
       let outer_w = cw + cm.left + cm.right
@@ -537,7 +609,6 @@ fn NodeArena::measure_slot(
         }
         line_count_in_row = line_count_in_row + 1
       }
-      child = self.next_sibling[child]
     }
     if line_count_in_row > 0 {
       if line_main > max_main {
@@ -570,9 +641,10 @@ fn NodeArena::measure_slot(
 
   let mut main_sum : Float = 0.0
   let mut cross_max : Float = 0.0
-  let mut count = 0
-  let mut child = self.first_child[slot]
-  while child != -1 {
+  let flow_children : Array[Int32] = []
+  self.collect_flow_children(slot, flow_children)
+  let count = flow_children.length()
+  for child in flow_children {
     let cm = resolve_margin(self.layout_style[child])
     let (cw, ch) = self.measure_slot(child, inner_avail_w, inner_avail_h)
     let outer_w = cw + cm.left + cm.right
@@ -587,8 +659,6 @@ fn NodeArena::measure_slot(
         cross_max = max_f32(cross_max, outer_h)
       }
     }
-    count = count + 1
-    child = self.next_sibling[child]
   }
   if count > 1 {
     main_sum = main_sum + gap * Float::from_int(count - 1)
@@ -625,11 +695,7 @@ fn NodeArena::layout_grid_children(
 ) -> Unit {
   let style = self.layout_style[slot]
   let children : Array[Int32] = []
-  let mut cur = self.first_child[slot]
-  while cur != -1 {
-    children.push(cur)
-    cur = self.next_sibling[cur]
-  }
+  self.collect_flow_children(slot, children)
   if children.length() == 0 {
     return
   }
@@ -1060,7 +1126,13 @@ fn NodeArena::layout_slot(
   if slot < 0 || !self.alive[slot] {
     return
   }
+  self.last_layout_count = self.last_layout_count + 1
   self.layout_rect[slot] = { x, y, width, height, }
+  if self.is_tight_eligible(slot) {
+    self.node_flags[slot] = self.node_flags[slot] | NODE_FLAG_TIGHT
+  } else {
+    self.node_flags[slot] = self.node_flags[slot] & NODE_FLAG_TIGHT.lnot()
+  }
   if self.first_child[slot] == -1 {
     return
   }
@@ -1086,14 +1158,11 @@ fn NodeArena::layout_slot(
   let children : Array[Int32] = []
   let child_w : Array[Float] = []
   let child_h : Array[Float] = []
-
-  let mut cur = self.first_child[slot]
-  while cur != -1 {
+  self.collect_flow_children(slot, children)
+  for cur in children {
     let (mw, mh) = self.measure_slot(cur, content_w, content_h)
-    children.push(cur)
     child_w.push(mw)
     child_h.push(mh)
-    cur = self.next_sibling[cur]
   }
 
   let n = children.length()
@@ -1173,6 +1242,13 @@ pub fn NodeArena::compute_layout(
   viewport_width : Float,
   viewport_height : Float,
 ) -> Unit {
+  self.last_layout_count = 0
+  for q in self.tight_dirty {
+    if q >= 0 && q < self.node_flags.length() {
+      self.node_flags[q] = self.node_flags[q] & NODE_FLAG_IN_TIGHT_QUEUE.lnot()
+    }
+  }
+  self.tight_dirty.clear()
   if self.root_slot == -1 || !self.alive[self.root_slot] {
     return
   }
@@ -1200,4 +1276,27 @@ pub fn NodeArena::compute_layout(
     viewport_height,
   )
   self.layout_slot(root, 0.0, 0.0, root_w, root_h)
+}
+
+///|
+/// Re-lay out only the queued `NODE_FLAG_TIGHT` relayout boundaries in place without touching ancestors.
+/// Returns the exact number of nodes laid out during this pass.
+pub fn NodeArena::compute_tight_layouts(self : NodeArena) -> Int32 {
+  self.last_layout_count = 0
+  if self.tight_dirty.length() == 0 {
+    return 0
+  }
+  let pending = self.tight_dirty.copy()
+  self.tight_dirty.clear()
+  for slot in pending {
+    if slot >= 0 && slot < self.node_flags.length() {
+      self.node_flags[slot] = self.node_flags[slot] &
+        NODE_FLAG_IN_TIGHT_QUEUE.lnot()
+      if self.alive[slot] {
+        let r = self.layout_rect[slot]
+        self.layout_slot(slot, r.x, r.y, r.width, r.height)
+      }
+    }
+  }
+  self.last_layout_count
 }

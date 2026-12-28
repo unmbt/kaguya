@@ -59,7 +59,23 @@ test "command batch round-trip across all opcodes" {
       opacity: Some(0.95),
       border_width: Some(1.5),
       border_color: Some(@ui_protocol.Color::hex(0x38BDF8U)),
+      shadow: Some(
+        @ui_protocol.BoxShadow::new(
+          offset_x=0.0,
+          offset_y=6.0,
+          blur=16.0,
+          spread=1.0,
+          color=@ui_protocol.Color::rgba(15, 23, 42, 0.35),
+        ),
+      ),
     }),
+    @ui_protocol.Command::SetImage(
+      id=@ui_protocol.NodeId::new(2U),
+      image_id=42U,
+      width=2,
+      height=2,
+      rgba=b"\xFF\x00\x00\xFF\x00\xFF\x00\xFF\x00\x00\xFF\xFF\xFF\xFF\xFF\x80",
+    ),
     @ui_protocol.Command::SetTransform(id=@ui_protocol.NodeId::new(1U), transform={
       tx: 10.0,
       ty: -4.5,
@@ -337,4 +353,71 @@ test "dispatch_event_bytes decodes event, invokes handler, and flushes commands"
   assert_eq(flushed.length(), 1)
   let (_, cmds) = @ui_protocol.decode_batch(flushed[0])
   assert_eq(cmds, [@ui_protocol.Command::SetText(id=nid, content="Clicked!")])
+}
+
+///|
+test "NodeKind::Group and Transition::spring_duration round-trip cleanly" {
+  let writer = @ui_protocol.CommandWriter::new()
+  let grp = @ui_protocol.NodeId::new(99U)
+  let smooth = @ui_protocol.Transition::spring_duration(
+    duration_s=0.3,
+    bounce=0.0,
+  )
+  let snappy = @ui_protocol.Transition::spring_duration(
+    duration_s=0.22,
+    bounce=0.25,
+  )
+  let heavy = @ui_protocol.Transition::spring_duration(
+    duration_s=0.3,
+    bounce=-0.5,
+  )
+  match (smooth, snappy, heavy) {
+    (
+      @ui_protocol.Transition::Spring(stiffness=k0, damping=d0, mass=m0),
+      @ui_protocol.Transition::Spring(stiffness=k1, damping=d1, ..),
+      @ui_protocol.Transition::Spring(stiffness=k2, damping=d2, ..),
+    ) => {
+      assert_eq(m0, (1.0 : Float))
+      assert_true(k0 > (100.0 : Float))
+      assert_eq(k2, k0)
+      assert_true(k1 > k0)
+      assert_true(d2 > d0)
+      assert_true(d1 > (0.0 : Float))
+    }
+    _ => assert_true(false)
+  }
+  writer.write_command(
+    @ui_protocol.Command::CreateNode(
+      id=grp,
+      kind=@ui_protocol.NodeKind::Group,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  writer.write_command(
+    @ui_protocol.Command::SetTransition(
+      id=grp,
+      prop_bits=0xFFU,
+      transition=smooth,
+    ),
+  )
+  let (_, cmds) = @ui_protocol.decode_batch(writer.finish())
+  assert_eq(cmds.length(), 2)
+  assert_eq(
+    cmds[0],
+    @ui_protocol.Command::CreateNode(
+      id=grp,
+      kind=@ui_protocol.NodeKind::Group,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  assert_eq(
+    cmds[1],
+    @ui_protocol.Command::SetTransition(
+      id=grp,
+      prop_bits=0xFFU,
+      transition=smooth,
+    ),
+  )
 }

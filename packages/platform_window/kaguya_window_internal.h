@@ -60,6 +60,8 @@ typedef struct {
   int32_t last_quad_count;
   int32_t atlas_w;
   int32_t atlas_h;
+  int32_t rgba_atlas_w;
+  int32_t rgba_atlas_h;
   int32_t swap_w;
   int32_t swap_h;
   uint8_t *last_quads;
@@ -125,6 +127,16 @@ int32_t kgy_gpu_atlas_upload(
   int32_t h,
   const uint8_t *alpha,
   int32_t alpha_len
+);
+int32_t kgy_gpu_rgba_atlas_reset(KgyNativeWindow *win, int32_t atlas_w, int32_t atlas_h);
+int32_t kgy_gpu_rgba_atlas_upload(
+  KgyNativeWindow *win,
+  int32_t x,
+  int32_t y,
+  int32_t w,
+  int32_t h,
+  const uint8_t *rgba,
+  int32_t rgba_len
 );
 int32_t kgy_gpu_render_quads(
   KgyNativeWindow *win,

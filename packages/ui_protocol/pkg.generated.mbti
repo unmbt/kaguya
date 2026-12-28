@@ -73,6 +73,8 @@ pub const VISUAL_MASK_OPACITY : UInt32 = 4
 
 pub const VISUAL_MASK_RADIUS : UInt32 = 2
 
+pub const VISUAL_MASK_SHADOW : UInt32 = 32
+
 pub fn active_transport() -> String
 
 pub fn alloc_node_id() -> NodeId
@@ -107,6 +109,8 @@ pub fn emit_remove_node(NodeId) -> Unit
 
 pub fn emit_replace_subtree(NodeId, NodeId, NodeId) -> Unit
 
+pub fn emit_set_image(NodeId, UInt32, Int32, Int32, Bytes) -> Unit
+
 pub fn emit_set_layout(NodeId, LayoutStyle) -> Unit
 
 pub fn emit_set_test_id(NodeId, String) -> Unit
@@ -124,6 +128,8 @@ pub fn emit_set_visual(NodeId, VisualStyle) -> Unit
 pub fn encode_event(EventFrame) -> Bytes
 
 pub fn flush_frame() -> Int32
+
+pub fn hash_rgba_image(Int32, Int32, Bytes) -> UInt32
 
 pub fn install_event_bridge() -> Unit
 
@@ -171,6 +177,16 @@ pub(all) struct BatchHeader {
 }
 
 #derive(Eq, @debug.Debug)
+pub(all) struct BoxShadow {
+  offset_x : Float
+  offset_y : Float
+  blur : Float
+  spread : Float
+  color : Color
+}
+pub fn BoxShadow::new(offset_x? : Float, offset_y? : Float, blur? : Float, spread? : Float, color? : Color) -> Self
+
+#derive(Eq, @debug.Debug)
 pub(all) struct Color {
   r : Byte
   g : Byte
@@ -195,6 +211,7 @@ pub(all) enum Command {
   SetTransition(id~ : NodeId, prop_bits~ : UInt32, transition~ : Transition)
   SetText(id~ : NodeId, content~ : String)
   SetTextStyle(id~ : NodeId, style~ : TextStyle)
+  SetImage(id~ : NodeId, image_id~ : UInt32, width~ : Int32, height~ : Int32, rgba~ : Bytes)
   BindEvent(id~ : NodeId, kind~ : EventKind, handler_id~ : HandlerId)
   MarkComponentBoundary(id~ : NodeId, component_id~ : String, instance_path~ : String)
   SetTestId(id~ : NodeId, test_id~ : String)
@@ -363,6 +380,7 @@ pub(all) enum NodeKind {
   Image
   Scroll
   Custom
+  Group
 }
 pub fn NodeKind::from_byte(Byte) -> Self raise ProtocolError
 pub fn NodeKind::to_byte(Self) -> Byte
@@ -379,6 +397,7 @@ pub(all) enum Opcode {
   SetTransition
   SetText
   SetTextStyle
+  SetImage
   BindEvent
   MarkComponentBoundary
   SetTestId
@@ -430,6 +449,7 @@ pub(all) enum Transition {
   Tween(duration_ms~ : Float, easing~ : Easing)
 }
 pub fn Transition::spring(stiffness? : Float, damping? : Float, mass? : Float) -> Self
+pub fn Transition::spring_duration(duration_s? : Float, bounce? : Float) -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) struct VisualStyle {
@@ -438,6 +458,7 @@ pub(all) struct VisualStyle {
   opacity : Float?
   border_width : Float?
   border_color : Color?
+  shadow : BoxShadow?
 }
 pub fn VisualStyle::empty() -> Self
 

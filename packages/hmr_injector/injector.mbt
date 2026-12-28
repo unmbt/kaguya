@@ -895,9 +895,20 @@ pub fn inject_hmr_source(
           slot_counts[var_name] = occ + 1
           let slot_key = "\{var_name}#\{occ}"
           slot_keys.push(slot_key)
+          let call_rparen = find_matching_delim(tokens, next_t, "(", ")")
+          let init_hash_arg = if call_rparen != -1 && call_rparen <= close_brace {
+            let init_hash = hash_normalized_tokens(
+              tokens,
+              next_t + 1,
+              call_rparen,
+            )
+            "init_hash=\{format_u64_hex_literal(init_hash)}, "
+          } else {
+            ""
+          }
           let span_orig = chars_to_string(chars, t.start, tokens[next_t].end)
           let repl = pad_exact_newlines(
-            "use_signal_retained(\"\{slot_key}\", ",
+            "use_signal_retained(\"\{slot_key}\", \{init_hash_arg}",
             count_newlines_str(span_orig),
           )
           patches.push({

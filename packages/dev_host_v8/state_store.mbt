@@ -1,15 +1,92 @@
 ///|
+priv struct StateEntry {
+  type_tag : String
+  payload : Bytes
+  mut last_epoch : UInt32
+}
+
+///|
 /// Native host-side externalized HMR state store keyed by `(instance_path, slot_key)`.
-/// Stores raw typed payloads (fast-path binary primitives and JSON structs) with `TypeTag` validation.
+/// Stores raw typed payloads (fast-path binary primitives and JSON structs) with `TypeTag` validation
+/// and epoch-based orphan slot garbage collection (ADR-007).
 pub struct HostStateStore {
-  entries : Map[String, (String, Bytes)]
+  priv entries : Map[String, StateEntry]
   warnings : Array[String]
+  mut current_epoch : UInt32
 }
 
 ///|
 /// Construct an empty host state store.
 pub fn HostStateStore::new() -> HostStateStore {
-  { entries: Map([]), warnings: [], }
+  { entries: Map([]), warnings: [], current_epoch: 1U, }
+}
+
+///|
+/// Return the active HMR epoch tracked by this state store.
+pub fn HostStateStore::current_epoch(self : HostStateStore) -> UInt32 {
+  self.current_epoch
+}
+
+///|
+/// Synchronize the active HMR epoch used to stamp state slot accesses.
+pub fn HostStateStore::set_epoch(self : HostStateStore, epoch : UInt32) -> Unit {
+  self.current_epoch = epoch
+}
+
+///|
+/// Advance the active HMR epoch by 1 and return the new epoch number.
+pub fn HostStateStore::bump_epoch(self : HostStateStore) -> UInt32 {
+  self.current_epoch = self.current_epoch + 1U
+  self.current_epoch
+}
+
+///|
+/// Garbage-collect orphan state slots not accessed for more than `max_age` HMR epochs
+/// (`entry.last_epoch + max_age < current_epoch`).
+/// Typically invoked after a full remount / silent Context recycle where all live components
+/// have just refreshed their active slots. Returns the number of pruned slots.
+pub fn HostStateStore::prune_stale_slots(
+  self : HostStateStore,
+  max_age~ : UInt32 = 2U,
+) -> Int32 {
+  if self.current_epoch <= max_age {
+    return 0
+  }
+  let cutoff = self.current_epoch - max_age
+  let to_remove : Array[String] = []
+  self.entries.each(fn(k, entry) {
+    if entry.last_epoch < cutoff {
+      to_remove.push(k)
+    }
+  })
+  for k in to_remove {
+    self.entries.remove(k)
+  }
+  to_remove.length()
+}
+
+///|
+/// Garbage-collect stale state slots belonging specifically to a re-executed component prefix
+/// (preserving untouched mounted sibling components during partial HMR swaps).
+pub fn HostStateStore::prune_stale_for_prefix(
+  self : HostStateStore,
+  prefix : String,
+  max_age~ : UInt32 = 2U,
+) -> Int32 {
+  if self.current_epoch <= max_age || prefix.length() == 0 {
+    return 0
+  }
+  let cutoff = self.current_epoch - max_age
+  let to_remove : Array[String] = []
+  self.entries.each(fn(k, entry) {
+    if k.contains(prefix) && entry.last_epoch < cutoff {
+      to_remove.push(k)
+    }
+  })
+  for k in to_remove {
+    self.entries.remove(k)
+  }
+  to_remove.length()
 }
 
 ///|
@@ -34,11 +111,26 @@ pub fn HostStateStore::warnings(self : HostStateStore) -> Array[String] {
 pub fn HostStateStore::clear(self : HostStateStore) -> Unit {
   self.entries.clear()
   self.warnings.clear()
+  self.current_epoch = 1U
 }
 
 ///|
-/// Query a state slot with strict `type_tag` verification.
-/// On mismatch, drops the stale slot, logs a diagnostic warning, and returns `TypeMismatch`.
+fn base_type_tag(tag : String) -> String {
+  let sb = StringBuilder()
+  for ch in tag {
+    if ch == '@' {
+      break
+    }
+    sb.write_char(ch)
+  }
+  sb.to_string()
+}
+
+///|
+/// Query a state slot with strict `type_tag` (and optional `@init_hash`) verification.
+/// On hit, refreshes `last_epoch` so active slots survive orphan GC.
+/// On initial-value hash change (same base type) or type mismatch, drops the stale slot,
+/// logs a clear diagnostic, and returns `TypeMismatch` so the signal cleanly resets.
 pub fn HostStateStore::get(
   self : HostStateStore,
   instance_path : String,
@@ -47,14 +139,23 @@ pub fn HostStateStore::get(
 ) -> @ui_reactive.StateLookup {
   let composite = make_state_key(instance_path, slot_key)
   match self.entries.get(composite) {
-    Some((stored_tag, payload)) =>
-      if stored_tag == expected_type_tag {
-        @ui_reactive.StateLookup::Hit(payload)
+    Some(entry) =>
+      if entry.type_tag == expected_type_tag {
+        entry.last_epoch = self.current_epoch
+        @ui_reactive.StateLookup::Hit(entry.payload)
       } else {
         self.entries.remove(composite)
-        self.warnings.push(
-          "HMR state type mismatch for \{composite} (expected \{expected_type_tag}, found \{stored_tag}); reset to initial value",
-        )
+        let old_base = base_type_tag(entry.type_tag)
+        let new_base = base_type_tag(expected_type_tag)
+        if old_base == new_base && old_base.length() > 0 {
+          self.warnings.push(
+            "HMR initial value changed for \{composite} (\{new_base}); reset to new initial value",
+          )
+        } else {
+          self.warnings.push(
+            "HMR state type mismatch for \{composite} (expected \{expected_type_tag}, found \{entry.type_tag}); reset to initial value",
+          )
+        }
         @ui_reactive.StateLookup::TypeMismatch
       }
     None => @ui_reactive.StateLookup::Miss
@@ -62,7 +163,7 @@ pub fn HostStateStore::get(
 }
 
 ///|
-/// Persist a typed state payload for `(instance_path, slot_key)`.
+/// Persist a typed state payload for `(instance_path, slot_key)` stamped with `current_epoch`.
 pub fn HostStateStore::set(
   self : HostStateStore,
   instance_path : String,
@@ -70,7 +171,11 @@ pub fn HostStateStore::set(
   type_tag : String,
   payload : Bytes,
 ) -> Unit {
-  self.entries[make_state_key(instance_path, slot_key)] = (type_tag, payload)
+  self.entries[make_state_key(instance_path, slot_key)] = {
+    type_tag,
+    payload,
+    last_epoch: self.current_epoch,
+  }
 }
 
 ///|
