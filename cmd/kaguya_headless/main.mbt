@@ -177,6 +177,7 @@ fn run_headless_batch(
   let (_, scope) = @kaguya.mount_headless_direct(app, fn() {
     match cfg.demo {
       "todo" => @demo_apps.todo_app()
+      "showcase" => @demo_apps.showcase_app()
       _ => @demo_apps.counter_app()
     }
   })

@@ -23,7 +23,8 @@
 #define KGY_EVT_TEXT_INPUT  9
 #define KGY_EVT_IME_PREEDIT 10
 #define KGY_EVT_IME_COMMIT  11
-#define KGY_EVT_IME_END     12
+#define KGY_EVT_IME_END       12
+#define KGY_EVT_THEME_CHANGED 13
 
 #define KGY_EVT_QUEUE_CAP 128
 

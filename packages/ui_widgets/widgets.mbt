@@ -17,32 +17,63 @@ pub fn button(
   test_id~ : String? = None,
   on_click~ : () -> Unit = fn() {  },
 ) -> @ui_dsl.Node {
-  let bg = match variant {
-    Primary => Some(@ui_dsl.theme_accent_primary())
-    Secondary => Some(@ui_dsl.theme_surface_secondary())
-    Ghost => None
-    Danger => Some(@ui_dsl.theme_danger())
+  let initial_theme = @ui_dsl.use_theme_peek()
+  let resolve_bg = fn(t : @ui_dsl.ThemeTokens) -> @ui_protocol.Color? {
+    match variant {
+      Primary => Some(t.accent_primary)
+      Secondary => Some(t.bg_surface_secondary)
+      Ghost => None
+      Danger => Some(t.danger)
+    }
   }
-  let fg = match variant {
-    Primary | Danger => @ui_protocol.Color::hex(0xFFFFFFU)
-    Secondary | Ghost => @ui_dsl.theme_text_primary()
+  let resolve_fg = fn(t : @ui_dsl.ThemeTokens) -> @ui_protocol.Color {
+    match variant {
+      Primary | Danger => t.text_on_accent
+      Secondary | Ghost => t.text_primary
+    }
   }
+  let label_node = @ui_dsl.text(
+    label,
+    size=14.0,
+    weight=@ui_protocol.FontWeight::Medium,
+    color=resolve_fg(initial_theme),
+    animate=@ui_dsl.theme_transition(),
+  )
   let node = @ui_dsl.row(
     padding=@ui_protocol.Edge::symmetric(vertical=8.0, horizontal=16.0),
     align=@ui_protocol.Align::Center,
     justify=@ui_protocol.Justify::Center,
-    bg~,
-    radius=8.0,
+    bg=resolve_bg(initial_theme),
+    radius=initial_theme.radius_md,
+    opacity=if disabled { Some((0.5 : Float)) } else { None },
+    animate=@ui_dsl.theme_transition(),
     test_id~,
-    children=[
-      @ui_dsl.text(
-        label,
-        size=14.0,
-        weight=@ui_protocol.FontWeight::Medium,
-        color=fg,
-      ),
-    ],
+    children=[label_node],
   )
+  if @ui_dsl.use_theme_signal() is Some(_) {
+    @ui_dsl.bind_visual_style(node, fn() {
+      let t = @ui_dsl.use_theme()
+      {
+        ..@ui_protocol.VisualStyle::empty(),
+        bg_color: resolve_bg(t),
+        radius: Some(t.radius_md),
+        opacity: if disabled {
+          Some((0.5 : Float))
+        } else {
+          Some((1.0 : Float))
+        },
+      }
+    })
+    @ui_dsl.bind_text_style(label_node, fn() {
+      let t = @ui_dsl.use_theme()
+      {
+        font_size: 14.0,
+        weight: @ui_protocol.FontWeight::Medium,
+        color: resolve_fg(t),
+        align: @ui_protocol.TextAlign::Left,
+      }
+    })
+  }
   let btn_state = @ui_protocol.A11Y_STATE_FOCUSABLE |
     (if disabled {
       @ui_protocol.A11Y_STATE_DISABLED
@@ -107,6 +138,7 @@ pub fn text_input(
     },
     size=font_size,
     color=@ui_dsl.theme_text_primary(),
+    animate=@ui_dsl.theme_transition(),
   )
   let sync_selection = fn() {
     let (sel_lo, sel_hi) = editor.selection_range()
@@ -118,17 +150,40 @@ pub fn text_input(
     )
   }
   sync_selection()
+  let initial_theme = @ui_dsl.use_theme_peek()
   let node = @ui_dsl.row(
     padding=@ui_protocol.Edge::symmetric(vertical=8.0, horizontal=12.0),
     align=@ui_protocol.Align::Center,
     width~,
-    bg=Some(@ui_protocol.Color::hex(0xFFFFFFU)),
-    radius=6.0,
+    bg=Some(initial_theme.bg_surface),
+    radius=initial_theme.radius_sm,
     border_width=Some(1.0),
-    border_color=Some(@ui_dsl.theme_border()),
+    border_color=Some(initial_theme.border),
+    animate=@ui_dsl.theme_transition(),
     test_id~,
     children=[text_node],
   )
+  if @ui_dsl.use_theme_signal() is Some(_) {
+    @ui_dsl.bind_visual_style(node, fn() {
+      let t = @ui_dsl.use_theme()
+      {
+        ..@ui_protocol.VisualStyle::empty(),
+        bg_color: Some(t.bg_surface),
+        radius: Some(t.radius_sm),
+        border_width: Some(1.0),
+        border_color: Some(t.border),
+      }
+    })
+    @ui_dsl.bind_text_style(text_node, fn() {
+      let t = @ui_dsl.use_theme()
+      {
+        font_size,
+        weight: @ui_protocol.FontWeight::Regular,
+        color: t.text_primary,
+        align: @ui_protocol.TextAlign::Left,
+      }
+    })
+  }
   container_id.val = Some(node.id())
   let mut input_state = @ui_protocol.A11Y_STATE_FOCUSABLE
   if disabled {
@@ -265,16 +320,39 @@ pub fn text_area(
     width=@ui_protocol.Size::Fill,
     children=[text_node],
   )
+  let initial_theme = @ui_dsl.use_theme_peek()
   let node = @ui_dsl.scroll_container(
     width~,
     height~,
-    bg=Some(@ui_protocol.Color::hex(0xFFFFFFU)),
-    radius=6.0,
+    bg=Some(initial_theme.bg_surface),
+    radius=initial_theme.radius_sm,
     border_width=Some(1.0),
-    border_color=Some(@ui_dsl.theme_border()),
+    border_color=Some(initial_theme.border),
+    animate=@ui_dsl.theme_transition(),
     test_id~,
     children=[inner],
   )
+  if @ui_dsl.use_theme_signal() is Some(_) {
+    @ui_dsl.bind_visual_style(node, fn() {
+      let t = @ui_dsl.use_theme()
+      {
+        ..@ui_protocol.VisualStyle::empty(),
+        bg_color: Some(t.bg_surface),
+        radius: Some(t.radius_sm),
+        border_width: Some(1.0),
+        border_color: Some(t.border),
+      }
+    })
+    @ui_dsl.bind_text_style(text_node, fn() {
+      let t = @ui_dsl.use_theme()
+      {
+        font_size,
+        weight: @ui_protocol.FontWeight::Regular,
+        color: t.text_primary,
+        align: @ui_protocol.TextAlign::Left,
+      }
+    })
+  }
   container_id.val = Some(node.id())
   let mut area_state = @ui_protocol.A11Y_STATE_FOCUSABLE
   if disabled {

@@ -33,6 +33,36 @@ pub const ANIM_PROP_BG_B : Byte = b'\x09'
 pub const ANIM_PROP_BG_A : Byte = b'\x0A'
 
 ///|
+pub const ANIM_PROP_BORDER_R : Byte = b'\x0B'
+
+///|
+pub const ANIM_PROP_BORDER_G : Byte = b'\x0C'
+
+///|
+pub const ANIM_PROP_BORDER_B : Byte = b'\x0D'
+
+///|
+pub const ANIM_PROP_BORDER_A : Byte = b'\x0E'
+
+///|
+pub const ANIM_PROP_TEXT_R : Byte = b'\x0F'
+
+///|
+pub const ANIM_PROP_TEXT_G : Byte = b'\x10'
+
+///|
+pub const ANIM_PROP_TEXT_B : Byte = b'\x11'
+
+///|
+pub const ANIM_PROP_TEXT_A : Byte = b'\x12'
+
+///|
+pub const ANIM_PROP_WIDTH : Byte = b'\x13'
+
+///|
+pub const ANIM_PROP_HEIGHT : Byte = b'\x14'
+
+///|
 /// Bitmask bits matching `SetTransition(id, prop_bits, transition)`.
 pub const ANIM_BIT_TX : UInt32 = 1U << 0
 
@@ -56,6 +86,18 @@ pub const ANIM_BIT_RADIUS : UInt32 = 1U << 6
 
 ///|
 pub const ANIM_BIT_BG_COLOR : UInt32 = 1U << 7
+
+///|
+pub const ANIM_BIT_BORDER_COLOR : UInt32 = 1U << 8
+
+///|
+pub const ANIM_BIT_TEXT_COLOR : UInt32 = 1U << 9
+
+///|
+pub const ANIM_BIT_WIDTH : UInt32 = 1U << 10
+
+///|
+pub const ANIM_BIT_HEIGHT : UInt32 = 1U << 11
 
 ///|
 /// Default bitmask enabling transitions across all supported transform and visual properties.
@@ -521,6 +563,63 @@ fn NodeArena::apply_animated_value(
       }
       self.visual_style[slot] = { ..vs, bg_color: Some(next_c), }
       self.mark_dirty(slot, DIRTY_PAINT | anim_flag)
+    }
+    ANIM_PROP_BORDER_R
+    | ANIM_PROP_BORDER_G
+    | ANIM_PROP_BORDER_B
+    | ANIM_PROP_BORDER_A => {
+      let vs = self.visual_style[slot]
+      let base = match vs.border_color {
+        Some(c) => c
+        None => { r: b'\x00', g: b'\x00', b: b'\x00', a: b'\xFF', }
+      }
+      let next_c : @ui_protocol.Color = match prop {
+        ANIM_PROP_BORDER_R => { ..base, r: clamp_byte_f32(value), }
+        ANIM_PROP_BORDER_G => { ..base, g: clamp_byte_f32(value), }
+        ANIM_PROP_BORDER_B => { ..base, b: clamp_byte_f32(value), }
+        _ => { ..base, a: clamp_byte_f32(value), }
+      }
+      self.visual_style[slot] = { ..vs, border_color: Some(next_c), }
+      self.mark_dirty(slot, DIRTY_PAINT | anim_flag)
+    }
+    ANIM_PROP_TEXT_R | ANIM_PROP_TEXT_G | ANIM_PROP_TEXT_B | ANIM_PROP_TEXT_A => {
+      let ts = self.text_style[slot]
+      let base = ts.color
+      let next_c : @ui_protocol.Color = match prop {
+        ANIM_PROP_TEXT_R => { ..base, r: clamp_byte_f32(value), }
+        ANIM_PROP_TEXT_G => { ..base, g: clamp_byte_f32(value), }
+        ANIM_PROP_TEXT_B => { ..base, b: clamp_byte_f32(value), }
+        _ => { ..base, a: clamp_byte_f32(value), }
+      }
+      self.text_style[slot] = { ..ts, color: next_c, }
+      // Text color interpolation is strictly paint-only (0 layout, 0 re-shaping).
+      self.mark_dirty(slot, DIRTY_PAINT | anim_flag)
+    }
+    ANIM_PROP_WIDTH => {
+      let clamped = if value < (0.0 : Float) { (0.0 : Float) } else { value }
+      let ls = self.layout_style[slot]
+      self.layout_style[slot] = {
+        ..ls,
+        width: Some(@ui_protocol.Size::Px(clamped)),
+      }
+      self.node_flags[slot] = self.node_flags[slot] & NODE_FLAG_TIGHT.lnot()
+      self.mark_dirty(
+        slot,
+        DIRTY_LAYOUT | DIRTY_HIT_TEST | DIRTY_PAINT | anim_flag,
+      )
+    }
+    ANIM_PROP_HEIGHT => {
+      let clamped = if value < (0.0 : Float) { (0.0 : Float) } else { value }
+      let ls = self.layout_style[slot]
+      self.layout_style[slot] = {
+        ..ls,
+        height: Some(@ui_protocol.Size::Px(clamped)),
+      }
+      self.node_flags[slot] = self.node_flags[slot] & NODE_FLAG_TIGHT.lnot()
+      self.mark_dirty(
+        slot,
+        DIRTY_LAYOUT | DIRTY_HIT_TEST | DIRTY_PAINT | anim_flag,
+      )
     }
     _ => ()
   }

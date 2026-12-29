@@ -84,6 +84,122 @@ static void kgy_rgba_to_bgra_impl(
 }
 
 #if defined(_WIN32)
+typedef LONG(WINAPI *KgyRegOpenKeyExWFn)(HKEY, LPCWSTR, DWORD, REGSAM, PHKEY);
+typedef LONG(WINAPI *KgyRegQueryValueExWFn)(HKEY, LPCWSTR, LPDWORD, LPDWORD, LPBYTE, LPDWORD);
+typedef LONG(WINAPI *KgyRegCloseKeyFn)(HKEY);
+typedef HRESULT(WINAPI *KgyDwmSetWindowAttributeFn)(HWND, DWORD, LPCVOID, DWORD);
+
+static int32_t kgy_system_prefers_dark_theme(void) {
+  HMODULE adv = LoadLibraryW(L"advapi32.dll");
+  if (!adv) return 0;
+  KgyRegOpenKeyExWFn p_open =
+    (KgyRegOpenKeyExWFn)(void *)GetProcAddress(adv, "RegOpenKeyExW");
+  KgyRegQueryValueExWFn p_query =
+    (KgyRegQueryValueExWFn)(void *)GetProcAddress(adv, "RegQueryValueExW");
+  KgyRegCloseKeyFn p_close =
+    (KgyRegCloseKeyFn)(void *)GetProcAddress(adv, "RegCloseKey");
+  int32_t is_dark = 0;
+  if (p_open && p_query && p_close) {
+    HKEY hkey = NULL;
+    if (p_open(
+          HKEY_CURRENT_USER,
+          L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+          0,
+          KEY_READ,
+          &hkey) == ERROR_SUCCESS && hkey) {
+      DWORD val = 1;
+      DWORD type = 0;
+      DWORD cb = sizeof(val);
+      if (p_query(hkey, L"AppsUseLightTheme", NULL, &type, (LPBYTE)&val, &cb) ==
+            ERROR_SUCCESS &&
+          type == REG_DWORD) {
+        is_dark = (val == 0) ? 1 : 0;
+      }
+      p_close(hkey);
+    }
+  }
+  FreeLibrary(adv);
+  return is_dark;
+}
+#elif defined(__linux__)
+static int kgy_str_contains_ci(const char *hay, const char *needle) {
+  if (!hay || !needle || !*needle) return 0;
+  size_t nlen = strlen(needle);
+  for (const char *p = hay; *p; p++) {
+    size_t i = 0;
+    while (i < nlen && p[i]) {
+      char a = p[i];
+      char b = needle[i];
+      if (a >= 'A' && a <= 'Z') a = (char)(a - 'A' + 'a');
+      if (b >= 'A' && b <= 'Z') b = (char)(b - 'A' + 'a');
+      if (a != b) break;
+      i++;
+    }
+    if (i == nlen) return 1;
+  }
+  return 0;
+}
+
+static int32_t kgy_check_gtk_settings_dark(const char *path) {
+  FILE *fp = fopen(path, "r");
+  if (!fp) return -1;
+  char line[256];
+  int32_t found = -1;
+  while (fgets(line, sizeof(line), fp)) {
+    if (kgy_str_contains_ci(line, "gtk-application-prefer-dark-theme")) {
+      if (kgy_str_contains_ci(line, "=1") || kgy_str_contains_ci(line, "=true")) {
+        found = 1;
+      } else if (kgy_str_contains_ci(line, "=0") || kgy_str_contains_ci(line, "=false")) {
+        found = 0;
+      }
+    } else if (kgy_str_contains_ci(line, "gtk-theme-name") &&
+               kgy_str_contains_ci(line, "dark")) {
+      found = 1;
+    }
+  }
+  fclose(fp);
+  return found;
+}
+
+static int32_t kgy_system_prefers_dark_theme(void) {
+  const char *gtk_theme = getenv("GTK_THEME");
+  if (gtk_theme && (kgy_str_contains_ci(gtk_theme, ":dark") ||
+                    kgy_str_contains_ci(gtk_theme, "-dark"))) {
+    return 1;
+  }
+  const char *home = getenv("HOME");
+  if (home && *home) {
+    char path[512];
+    snprintf(path, sizeof(path), "%s/.config/gtk-4.0/settings.ini", home);
+    int32_t g4 = kgy_check_gtk_settings_dark(path);
+    if (g4 >= 0) return g4;
+    snprintf(path, sizeof(path), "%s/.config/gtk-3.0/settings.ini", home);
+    int32_t g3 = kgy_check_gtk_settings_dark(path);
+    if (g3 >= 0) return g3;
+    snprintf(path, sizeof(path), "%s/.config/kdeglobals", home);
+    FILE *fp = fopen(path, "r");
+    if (fp) {
+      char line[256];
+      int32_t dark = 0;
+      while (fgets(line, sizeof(line), fp)) {
+        if (kgy_str_contains_ci(line, "ColorScheme=") &&
+            kgy_str_contains_ci(line, "dark")) {
+          dark = 1;
+        }
+      }
+      fclose(fp);
+      if (dark) return 1;
+    }
+  }
+  return 0;
+}
+#else
+static int32_t kgy_system_prefers_dark_theme(void) {
+  return 0;
+}
+#endif
+
+#if defined(_WIN32)
 typedef BOOL(WINAPI *KgySetProcessDpiAwarenessContextFn)(HANDLE);
 typedef UINT(WINAPI *KgyGetDpiForWindowFn)(HWND);
 typedef BOOL(WINAPI *KgyAdjustWindowRectExForDpiFn)(LPRECT, DWORD, BOOL, DWORD, UINT);
@@ -236,6 +352,7 @@ static LRESULT CALLBACK kgy_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
       return 0;
     case WM_LBUTTONDOWN:
       if (win) {
+        SetCapture(hwnd);
         float sc = win->scale_factor > 0.0f ? win->scale_factor : 1.0f;
         float x = (float)(short)LOWORD(lp) / sc;
         float y = (float)(short)HIWORD(lp) / sc;
@@ -244,6 +361,9 @@ static LRESULT CALLBACK kgy_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
       return 0;
     case WM_LBUTTONUP:
       if (win) {
+        if (GetCapture() == hwnd) {
+          ReleaseCapture();
+        }
         float sc = win->scale_factor > 0.0f ? win->scale_factor : 1.0f;
         float x = (float)(short)LOWORD(lp) / sc;
         float y = (float)(short)HIWORD(lp) / sc;
@@ -329,6 +449,15 @@ static LRESULT CALLBACK kgy_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
     case WM_IME_ENDCOMPOSITION:
       if (win) {
         kgy_queue_push(win, KGY_EVT_IME_END, 0.0f, 0.0f, 0, 0, NULL, 0);
+      }
+      break;
+    case WM_SETTINGCHANGE:
+      if (win && lp != 0) {
+        const wchar_t *area = (const wchar_t *)lp;
+        if (wcscmp(area, L"ImmersiveColorSet") == 0) {
+          uint32_t dark = (uint32_t)(kgy_system_prefers_dark_theme() ? 1 : 0);
+          kgy_queue_push(win, KGY_EVT_THEME_CHANGED, 0.0f, 0.0f, dark, 0, NULL, 0);
+        }
       }
       break;
     default:
@@ -2361,4 +2490,35 @@ MOONBIT_FFI_EXPORT moonbit_bytes_t kaguya_clipboard_get_utf8(void) {
     memcpy((char *)out, g_kgy_clip_fallback, (size_t)g_kgy_clip_fallback_len);
   }
   return out;
+}
+
+MOONBIT_FFI_EXPORT int32_t kaguya_sys_prefers_dark_theme(void) {
+  return kgy_system_prefers_dark_theme();
+}
+
+MOONBIT_FFI_EXPORT void kaguya_win_set_dark_titlebar(
+  KgyNativeWindow *win,
+  int32_t dark
+) {
+#if defined(_WIN32)
+  if (!win || !win->hwnd) return;
+  HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
+  if (!dwm) return;
+  KgyDwmSetWindowAttributeFn p_set_attr =
+    (KgyDwmSetWindowAttributeFn)(void *)GetProcAddress(
+      dwm,
+      "DwmSetWindowAttribute"
+    );
+  if (p_set_attr) {
+    BOOL val = dark ? TRUE : FALSE;
+    if (FAILED(p_set_attr(win->hwnd, 20, &val, sizeof(val)))) {
+      /* Fallback for older Windows 10 1809/1903 builds */
+      p_set_attr(win->hwnd, 19, &val, sizeof(val));
+    }
+  }
+  FreeLibrary(dwm);
+#else
+  (void)win;
+  (void)dark;
+#endif
 }

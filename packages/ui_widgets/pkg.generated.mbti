@@ -9,9 +9,33 @@ import {
 }
 
 // Values
+pub fn accordion(@ui_reactive.Signal[Bool], title? : String, test_id? : String?, children? : () -> Array[@ui_dsl.Node]) -> @ui_dsl.Node
+
+pub fn badge(String, variant? : BadgeVariant, test_id? : String?) -> @ui_dsl.Node
+
 pub fn button(String, variant? : ButtonVariant, disabled? : Bool, test_id? : String?, on_click? : () -> Unit) -> @ui_dsl.Node
 
+pub fn card(padding? : @ui_protocol.Edge, gap? : Float, width? : @ui_protocol.Size, height? : @ui_protocol.Size, elevated? : Bool, test_id? : String?, children? : Array[@ui_dsl.Node]) -> @ui_dsl.Node
+
+pub fn checkbox(@ui_reactive.Signal[Bool], label? : String, disabled? : Bool, test_id? : String?, on_change? : (Bool) -> Unit) -> @ui_dsl.Node
+
+pub fn divider(vertical? : Bool, thickness? : Float, test_id? : String?) -> @ui_dsl.Node
+
+pub fn modal(@ui_reactive.Signal[Bool], title? : String, width? : Float, animation? : ModalAnimation, close_on_backdrop? : Bool, test_id? : String?, on_close? : () -> Unit, children? : () -> Array[@ui_dsl.Node]) -> @ui_dsl.Node
+
+pub fn progress_bar(() -> Float, max? : Float, width? : Float, height? : Float, label? : String, test_id? : String?) -> @ui_dsl.Node
+
+pub fn radio_group(@ui_reactive.Signal[String], Array[(String, String)], direction? : @ui_protocol.Direction, disabled? : Bool, test_id? : String?, on_change? : (String) -> Unit) -> @ui_dsl.Node
+
 pub fn scroll_view(width? : @ui_protocol.Size, height? : @ui_protocol.Size, test_id? : String?, children? : Array[@ui_dsl.Node]) -> @ui_dsl.Node
+
+pub fn select(@ui_reactive.Signal[String], Array[(String, String)], placeholder? : String, width? : Float, disabled? : Bool, test_id? : String?, on_change? : (String) -> Unit) -> @ui_dsl.Node
+
+pub fn slider(@ui_reactive.Signal[Float], min? : Float, max? : Float, step? : Float, width? : Float, label? : String, disabled? : Bool, test_id? : String?, on_change? : (Float) -> Unit) -> @ui_dsl.Node
+
+pub fn switch_toggle(@ui_reactive.Signal[Bool], label? : String, disabled? : Bool, test_id? : String?, on_change? : (Bool) -> Unit) -> @ui_dsl.Node
+
+pub fn tabs(@ui_reactive.Signal[String], Array[TabItem], test_id? : String?, on_change? : (String) -> Unit) -> @ui_dsl.Node
 
 pub fn text_area(@ui_reactive.Signal[String], placeholder? : String, disabled? : Bool, read_only? : Bool, width? : @ui_protocol.Size, height? : @ui_protocol.Size, font_size? : Float, test_id? : String?, on_submit? : (String) -> Unit) -> @ui_dsl.Node
 
@@ -23,12 +47,34 @@ pub fn virtual_list(() -> Int32, item_height~ : Float, viewport_height~ : Float,
 
 // Types and methods
 #derive(Eq, @debug.Debug)
+pub(all) enum BadgeVariant {
+  Neutral
+  Accent
+  Success
+  Warning
+  Danger
+}
+
+#derive(Eq, @debug.Debug)
 pub(all) enum ButtonVariant {
   Primary
   Secondary
   Ghost
   Danger
 }
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ModalAnimation {
+  FromCursor
+  FromCenter
+}
+
+pub(all) struct TabItem {
+  id : String
+  label : String
+  content : () -> @ui_dsl.Node
+}
+pub fn TabItem::new(id~ : String, label~ : String, () -> @ui_dsl.Node) -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) struct TextEditSnapshot {

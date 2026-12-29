@@ -15,6 +15,10 @@
 | **Phase 3** | `Implemented` *(Sprint 1–4 全部核心目标已闭环)* | 引擎 $O(\Delta)$ 硬化、组件生态、无障碍与开发者工具 | 持续迭代 | **全部已落地**：透明 `NodeKind::Group`、`NODE_FLAG_TIGHT` 重排边界、帧末 `retired` 延迟回收、原生 `inter_state`、`catch_up`/`settle()`/`spring_duration`、`0x0` 最小化保护、GPU Uber-Quad 单 Pass 解析 `erf` 高斯外阴影 + HiDPI 双边界像素对齐 + 统一预乘 Alpha + `ImageRGBA`（含 RGBA8 懒分配 GPU 图集）、HMR Epoch 围栏 + 孤儿槽位 GC + 完整 `TransientSnapshot` + 信号级 `use_signal` 初始值感知热重置、响应式诊断护栏、`virtual_list`、**完整 `text_input` / 多行 `text_area`（选区/剪贴板/撤销重做/光标渲染/IME 光标锚定）**、**内置 Kaguya Dev Inspector（节点拾取/四层盒模型/脏位热力图/Signal 依赖图与 DOT 导出/`F12` 快捷键）**、**无障碍（A11y）语义树、增量 AccessKit Diff、Live Region 播报、辅助动作派发、`Tab`/`Shift+Tab` 焦点遍历与 Windows UIA / Linux AT-SPI 桥接**；*(macOS 后端与可选 `.mui` SFC 保持按需远期)* | **3,000 行单点变更 `nodes_laid_out == 2 (<= 4)` + 100k 行虚拟列表 `< 80` 挂载节点 + 解析 `erf` 阴影 & `ImageRGBA` & HiDPI 零缝隙 + 信号初始值热重置 + 空闲恢复无跳变 & 最小化 `0x0` 零崩溃 + 文本编辑/Dev Inspector/A11y 树全目标回归通过（Native 64/64、JS 59/59、Wasm-GC 59/59）** |
 | **Phase 4A** | `Implemented` | **Agent-Native 自动化与 Dev IPC 闭环**（Rune 无头批处理 + MyGo 在线 IPC & 低 Token CLI） | 2–3 周 | 语义树补齐 `test_id`/`component_id`/`instance_path`/`inter_state` 投影与统一 `AutomationDispatcher`；无头批处理 CLI（`cmd/kaguya_headless`：`--tree` / `--snap` / `--strip` 关键帧长条图 / `--script` 虚拟时钟脚本）；独立可选 `packages/local_ipc` + `dev_host_v8` 跨平台 JSONL IPC（`.unmbt/kaguya/` 隔离命名空间：Linux/macOS UDS `0700/0600` + Windows Overlapped Named Pipe `unmbt-kaguya-*` + 多实例 `registry` 探活消歧）暴露 `tree`/`capture`/`stats`/`act`/`input`/`idle` + Kaguya 专属 `state`/`errors`/`hmr_wait`/`rewind`；面向 Agent 的 `kaguya_ctl` 短命令 CLI（`list`/`use`/`snapshot -i`、`@eN` 代际防 stale、`--settle` `+ / - / / / =` 增量 Diff、`skill`） | **无头 `--script` + `--strip` 确定性字节一致回归全绿 + `kaguya_ctl` / `DevAutomationServer` 端到端全绿（多实例消歧、中文 IME/点击/状态检视/HMR 报错自修复/60 帧 Rewind）+ Release 二进制 0 IPC/Dev 符号增量** |
 | **Phase 4B** | `Implemented` | **发布版 Agent-Native 应用框架**（跨线程唤醒 + 可选 `packages/ui_mcp` 双角色运行时） | 2–3 周 | `platform_window` 跨线程唤醒原语 `NativeWindow::wake()`（Win32 `CreateEventW`/`MsgWaitForMultipleObjects`/`PostMessageW` / Linux `eventfd`）、主循环外部任务钩子与高层 `run_window`；独立可选包 `packages/ui_mcp` + `packages/ui_mcp/native`（双端契约隔离 + 单二进制 `--mcp-stdio` 薄代理 ↔ 运行中 GUI 本体 IPC + 多账号/多实例动态路由与 `AMBIGUOUS_INSTANCE` 消歧）；两层能力模型（Tier 1 业务 Tools/Resources 直连 `Signal` 与 `Effect` 变更推送 + Tier 2 通用 UI Tools 默认 `Off` 显式 `ReadOnly`/`Full` 授权）；Dev V8 Guest 业务 Tool 桥接与可运行示例 `cmd/mcp_todo_window` | **未导入 `@ui_mcp` 时 Release 体积增量 == 0B + 导入后零 V8 符号 + 多账号并发多开与双 Agent 路由零串台且断开不杀 GUI + 空闲主线程按需唤醒 + C 线程纯队列主线程同步 drain + 根模块 `--target all` 全绿** |
+| **Phase 5** | `Implemented` | **桌面应用生产组件套件**（离流浮层 + $O(\Delta)$ 响应式主题 + 核心交互组件库） | 1–2 周 | `PositionMode::{Relative, Absolute, Fixed}`、`inset` 与全局 `z_index` 分层绘制/命中拦截（含 `overlay(...)` 原语与 9 个新桌面 `A11yRole`）；基于 `ui_reactive::Context` 的响应式 `ThemeTokens`（Light/Dark、`ThemePreference::{System, Light, Dark}`、OS 主题自动探测 + Win32 实时监听与深色标题栏同步、`provide_theme`/`use_theme`）；纯 MoonBit 双端核心组件库（`card`/`badge`/`divider`/`checkbox`/`switch_toggle` 120Hz 弹簧/`radio_group`/`slider`/`progress_bar`/`tabs`/`accordion`/`select` `z=200` 下拉/`modal` `z=500` 遮罩弹窗）与 `cmd/showcase_window` 交互窗口示例 | **Light→Dark 主题切换 `nodes_laid_out == 0` + `z_index` 浮层绘制与跨兄弟/模态遮罩命中拦截 100% 通过 + OS 主题自动跟随与手动覆盖闭环 + 全目标（Native/JS/Wasm-GC）测试全绿** |
+| **Phase 5.5** | `Implemented` | **全组件 120Hz 动效、主题色渐变与指针捕获拖拽** | 3–5 天 | `NodeArena` 指针捕获（`captured_slot` + Win32 `SetCapture`/`ReleaseCapture`）修复并完善滑块跨边界流畅拖拽；`AnimationTrackArena` 新增 `border_color`、`text_color`（0 重排/0 重塑）、`width`/`height` 120Hz 轨道；`ui_dsl::animate_enter` / `theme_transition` 与全套组件默认微动效（主题背景/卡片/边框/文本丝滑渐变、滑块与进度条弹簧跟随、下拉/弹窗/折叠面板/标签页 120Hz 进场动效） | **滑块跨轨垂直偏移 120px 持续拖拽通过 + 主题 120Hz 渐变期间每帧 `nodes_laid_out == 0` 且 `texts_shaped == 0` + `select`/`modal`/`accordion`/`tabs` 进场动画收敛 + 全目标测试全绿** |
+| **Phase 6A** | `Proposed` | **可选 `packages/ui_svg`：Iconify 矢量图标与 `line-md` 动态 SVG 动画** | 2–3 周 | 独立可选纯 MoonBit 包 `packages/ui_svg`（零外部 C 库、未引入 Release 0 字节增幅）：完整解析 Iconify SVG 子集（`<path d>` M/L/H/V/C/S/Q/T/A/Z、基础几何图元、`<g transform>`、`currentColor` 响应式跟随 `ThemeTokens`）；抗锯齿矢量填充与圆头/方头描边光栅化；静态图标按 `(svg_hash, size, color)` 缓存至 GPU RGBA8 图集（稳态 0 上传）；**支持 `line-md` 风格动态 SVG（SMIL `<animate>` / `<animateTransform>` / `<set>` 驱动弧长参数化 `stroke-dasharray`/`stroke-dashoffset` 描边生长、`opacity` 与 `transform`，在渲染线程 120Hz 时钟推进，0 JS 回调）** | **静态 Iconify 图标稳态 GPU 0 上传 + `line-md` 动态图标 60 帧步进期间 JS 回调 == 0 + `--strip` 关键帧长条图确定性一致 + 未引入 `@ui_svg` 时 Release 体积增量 == 0B** |
+| **Phase 6B** | `Proposed` | **可选 `packages/ui_lottie` 矢量动画与 `NodeKind::Custom` 自绘 `canvas`** | 2–3 周 | 独立可选包 `packages/ui_lottie`：复用 `ui_svg` 的 2D 贝塞尔矢量路径、Trim Path（描边裁剪）、层级变换与渲染线程 120Hz 时间轴内核解码播放 Lottie JSON 动画（支持播放/暂停/循环/速度/进度绑定）；开放 `NodeKind::Custom` 声明式矢量自绘 `canvas(...)` 原语（路径、填充、描边、圆弧、渐变），赋能业务自定义图表、波形与复杂控件 | **Lottie 常见矢量微动效（加载/勾选/空状态）120Hz 渲染线程 0 JS 回调 + `canvas(...)` Headless PNG 与 GPU 2D 一致 + 按需链接零体积污染** |
 
 ---
 
@@ -175,6 +179,56 @@
 - **按需链接与零 V8 门禁**：未 `import` `@ui_mcp` 的 Release 应用经 DCE 后体积增量为 `0` 字节；引入 `@ui_mcp` 的 Release 应用符号表中 `0` 个 `unmbt/v8` / `dev_host_v8` 符号；根模块 `moon check --deny-warn --target all` 全绿。
 - **单二进制双角色、多账号消歧与多 Agent 并发门禁**：启动两个同应用 GUI 实例（分别设置不同 `instance_id` / `display_name`）并验证：① 带 `--instance` 的代理精准路由不串台；② 未带 `--instance` 的代理不盲猜并正确返回 `AMBIGUOUS_INSTANCE` 与 `kaguya_list_instances` / `kaguya_select_instance` 动态切换；③ 双 Agent 并发连同一个活体 GUI 窗口不重复弹窗、任一代理断开或被杀掉不影响 GUI 进程存活，且 GUI 侧手动操作 `Signal` 能通过 `notifications/resources/updated` 实时推送至代理。
 - **默认安全与线程/内存门禁**：未显式调用 `enable_ui_tools(...)` 时，Tier 2 通用 UI Tools 在 `tools/list` 中完全不可见；空闲等待状态下主线程 CPU 占用趋近 `0%`；Linux ASan/LSan 下并发高频 MCP 请求与断开压测 **0 UAF、0 字节泄漏**。
+
+---
+
+## Phase 5：桌面应用生产组件套件（离流浮层、响应式 Theme 与核心交互组件库，ADR-009）
+
+### 交付切片
+1. **离流定位与全局 Z-Layer 叠放（`ui_protocol` + `engine_core` + `ui_dsl`）**：
+   - `PositionMode::{Relative, Absolute, Fixed}`、`inset(top/right/bottom/left)`、`z_index`、`KEY_SPACE`、`Transform2D::translate` 与 9 个桌面语义角色（`RadioButton`、`RadioGroup`、`Slider`、`ProgressBar`、`Tab`、`TabList`、`ComboBox`、`Menu`、`MenuItem`）；
+   - `layout.mbt` 离流隔离与视口固定锚定、`raster.mbt` 零开销常规路径 + 延迟 `z_index > 0` 稳定升序绘制、`hittest.mbt` 严格逆序高层拦截与溢出下拉菜单命中、`ui_dsl::overlay(...)` 原语。
+2. **$O(\Delta)$ 响应式主题系统（`packages/ui_dsl/theme.mbt`）**：
+   - `ThemeMode`、`ThemeTokens::light()` / `ThemeTokens::dark()`、`provide_theme` / `use_theme` / `use_theme_peek`、`bind_visual_style` / `bind_text_style` / `bind_layout_style` / `bind_transform`，以及 `show`/`for_each` 动态分支 Context 透传。
+3. **双端纯 MoonBit 核心桌面组件库（`packages/ui_widgets`）与 Showcase 示例**：
+   - `card`、`badge`、`divider`、`checkbox`、`switch_toggle`（120Hz 物理弹簧）、`radio_group`、`slider`、`progress_bar`、`tabs`、`accordion`、`select`（`Absolute` `z=200` 浮层）、`modal`（`Fixed` `z=500` 遮罩弹窗），以及 `button`/`text_input`/`text_area` 主题响应式升级；
+   - `packages/demo_apps/showcase.mbt` 与 `cmd/kaguya_headless --demo showcase`。
+
+### 硬性验收门禁
+- **主题零重排门禁**：Light ↔ Dark 切换期间 `HeadlessApp::stats().nodes_laid_out == 0` 且 `paint_nodes > 0`。
+- **浮层绘制与命中拦截门禁**：`z_index=200` 溢出下拉菜单与 `z_index=500` 模态遮罩在绘制顺序与点击命中上 100% 优先于底层兄弟节点，打开模态后底层按钮点击计数绝不增加。
+- **全目标与自动化闭环门禁**：全套组件在 Native / JS / Wasm-GC 全目标 0 警告通过，并经 `AutomationDispatcher` 完成 `Press`/`SetValue`/`Expand`/`Collapse` + 弹簧 `idle()` 端到端回归。
+
+---
+
+## Phase 5.5：全组件 120Hz 动效、主题色渐变与指针捕获拖拽
+
+### 交付切片
+1. **指针捕获与拖拽基础设施（`engine_core` + `platform_window`）**：
+   - `NodeArena::captured_slot` + `HeadlessApp::pointer_down/move/up` 指针捕获路由，配合 Win32 `SetCapture`/`ReleaseCapture`，确保拖拽滑块时鼠标移出控件纵向边界甚至移出窗口边界仍流畅跟手；
+   - 修复 `window.mbt` 中 `PointerDown` 误触发重复 `Click` 导致拖拽中断的问题。
+2. **渲染线程 120Hz 动效轨道补齐（`engine_core/animation.mbt` + `arena.mbt`）**：
+   - 新增 `ANIM_PROP_BORDER_R/G/B/A`（边框色渐变）、`ANIM_PROP_TEXT_R/G/B/A`（文本色纯绘制渐变，0 重排、0 文本重塑）与 `ANIM_PROP_WIDTH/HEIGHT`（显式 `Size::Px` 尺寸插值）；
+   - 在 `ui_dsl` 提供 `theme_transition()` 与 `animate_enter(...)`，为全套内置组件开启主题色平滑渐变、滑块拖拽即时跟随/点击弹簧过渡、进度条平滑伸缩，以及 `select`/`modal`/`accordion`/`tabs` 120Hz 进场动画。
+3. **OS 主题跟随与可运行桌面 Showcase（`platform_window` + `cmd/showcase_window`）**：
+   - `system_prefers_dark_theme()`（Windows 注册表 / Linux GTK & KDE 配置）+ Win32 `WM_SETTINGCHANGE("ImmersiveColorSet")` 实时事件 `WindowEvent::ThemeChanged` + Win32 DWM 深色标题栏 `set_dark_titlebar`；
+   - `ThemePreference::{System, Light, Dark}` + 完整桌面交互窗口 `cmd/showcase_window`。
+
+---
+
+## Phase 6：可选矢量图标/动画生态（SVG / Iconify / `line-md` / Lottie）与自绘 `canvas`
+
+### Phase 6A：可选 `packages/ui_svg`（Iconify 20w+ 图标 & `line-md` 动态 SVG）
+1. **纯 MoonBit SVG 矢量子集与抗锯齿光栅器**：
+   - 支持 Iconify 生态通用 SVG 语法（`viewBox`、`<path d>` 含三次/二次贝塞尔与椭圆弧、`<circle>`/`<rect>`/`<line>`/`<polyline>`/`<polygon>`/`<ellipse>`、`<g transform>`、`fill`/`stroke`/`stroke-width`/`stroke-linecap`/`stroke-linejoin`/`opacity`）；
+   - 原生支持 `currentColor` 自动绑定 `ui_dsl::use_theme()`，随浅/深色主题零重排变色；静态图标按 `(svg_hash, size, color)` 缓存至现有 GPU RGBA8 图集。
+2. **`line-md` 动态 SVG 渲染线程动画引擎**：
+   - 支持弧长参数化路径切片与 **`stroke-dasharray` / `stroke-dashoffset`** 描边绘制动画；
+   - 解析 SMIL `<animate>` / `<animateTransform>` / `<set>`（`begin`、`dur`、`values`/`from`/`to`、`fill="freeze"`、`repeatCount`、`calcMode`/`keySplines`），直接在引擎 120Hz 渲染线程虚拟时钟推进，保持 **动画期间 0 JS 回调** 与 Headless `--strip` 确定性回归。
+
+### Phase 6B：可选 `packages/ui_lottie` 与自定义矢量 `canvas`
+1. **可选 `packages/ui_lottie`**：复用 `ui_svg` 的 2D 矢量路径、Trim Path、贝塞尔关键帧与渲染线程时间轴内核，提供零外部 C 依赖的 Lottie JSON 动画播放控件（播放/暂停/循环/倍速/进度 Signal 绑定）。
+2. **自定义矢量自绘 `canvas(...)`**：开放 `NodeKind::Custom` 的声明式矢量绘制原语，支撑业务自定义图表、曲线、波形与复杂交互可视化组件；未使用 `@ui_svg` / `@ui_lottie` 时 Release 产物保持 **0 字节体积增量**。
 
 ---
 

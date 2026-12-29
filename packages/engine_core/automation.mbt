@@ -160,6 +160,15 @@ fn compact_role_name(role : @ui_protocol.A11yRole) -> String {
     Link => "link"
     Dialog => "dialog"
     Alert => "alert"
+    RadioButton => "radio"
+    RadioGroup => "radioGroup"
+    Slider => "slider"
+    ProgressBar => "progressBar"
+    Tab => "tab"
+    TabList => "tabList"
+    ComboBox => "comboBox"
+    Menu => "menu"
+    MenuItem => "menuItem"
   }
 }
 
@@ -174,6 +183,11 @@ fn is_interactive_node(n : A11yNode) -> Bool {
     | MultilineTextInput
     | CheckBox
     | Switch
+    | RadioButton
+    | Slider
+    | Tab
+    | ComboBox
+    | MenuItem
     | Link
     | ScrollView => true
     _ => false
@@ -209,6 +223,9 @@ fn format_compact_node_body(n : A11yNode) -> String {
   }
   if (n.state_bits & @ui_protocol.A11Y_STATE_CHECKED) != 0U {
     sb.write_string(" [checked]")
+  }
+  if (n.state_bits & @ui_protocol.A11Y_STATE_SELECTED) != 0U {
+    sb.write_string(" [selected]")
   }
   if n.disabled {
     sb.write_string(" [disabled]")

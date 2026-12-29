@@ -124,7 +124,15 @@ pub(all) enum WindowEvent {
   ImePreedit(preedit~ : String)
   ImeCommit(content~ : String)
   ImeEnd
+  ThemeChanged(dark~ : Bool)
 }
+
+///|
+extern "c" fn c_sys_prefers_dark_theme() -> Int32 = "kaguya_sys_prefers_dark_theme"
+
+///|
+#borrow(win)
+extern "c" fn c_win_set_dark_titlebar(win : RawWindow, dark : Int32) -> Unit = "kaguya_win_set_dark_titlebar"
 
 ///|
 extern "c" fn c_backend_name() -> Bytes = "kaguya_win_backend_name"
@@ -891,6 +899,20 @@ pub fn NativeWindow::inject_event(
     ImeCommit(content~) =>
       c_win_inject_event(self.raw, 11, 0.0, 0.0, 0U, 0, @utf8.encode(content))
     ImeEnd => c_win_inject_event(self.raw, 12, 0.0, 0.0, 0U, 0, empty)
+    ThemeChanged(dark~) =>
+      c_win_inject_event(
+        self.raw,
+        13,
+        0.0,
+        0.0,
+        if dark {
+          1U
+        } else {
+          0U
+        },
+        0,
+        empty,
+      )
   }
 }
 
@@ -933,8 +955,28 @@ pub fn NativeWindow::poll_event(self : NativeWindow) -> WindowEvent? {
     10 => Some(WindowEvent::ImePreedit(preedit=text))
     11 => Some(WindowEvent::ImeCommit(content=text))
     12 => Some(WindowEvent::ImeEnd)
+    13 => Some(WindowEvent::ThemeChanged(dark=code != 0U))
     _ => None
   }
+}
+
+///|
+/// Query the host operating system's current Dark/Light UI preference.
+/// - Windows: reads `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\AppsUseLightTheme`.
+/// - Linux: inspects `GTK_THEME`, `~/.config/gtk-4.0/settings.ini`, `gtk-3.0/settings.ini`, and `kdeglobals`.
+/// Returns `true` when the OS prefers dark mode, `false` for light mode.
+pub fn system_prefers_dark_theme() -> Bool {
+  c_sys_prefers_dark_theme() != 0
+}
+
+///|
+/// Synchronize the native OS window title bar appearance (e.g. Win32 DWM immersive dark mode)
+/// with the application's active dark/light theme.
+pub fn NativeWindow::set_dark_titlebar(
+  self : NativeWindow,
+  dark : Bool,
+) -> Unit {
+  c_win_set_dark_titlebar(self.raw, if dark { 1 } else { 0 })
 }
 
 ///|
@@ -977,12 +1019,20 @@ pub fn NativeWindow::run_loop(
   self : NativeWindow,
   app : @engine_core.HeadlessApp,
   bg~ : @ui_protocol.Color = @ui_protocol.Color::hex(0xF8FAFCU),
+  bg_provider~ : (() -> @ui_protocol.Color)? = None,
   idle_wait_ms~ : Int32 = 5000,
   on_external_tasks~ : () -> Bool = fn() { false },
+  on_theme_change~ : (Bool) -> Unit = fn(_) {  },
 ) -> Unit {
+  let resolve_bg = fn() -> @ui_protocol.Color {
+    match bg_provider {
+      Some(f) => f()
+      None => bg
+    }
+  }
   app.set_scale_factor(self.scale_factor())
   app.advance(ms=0.0)
-  let _ = self.render_and_present(app, bg~)
+  let _ = self.render_and_present(app, bg=resolve_bg())
   while self.is_open() {
     let wait_ms = if app.active_animation_count() > 0 {
       8
@@ -1016,12 +1066,25 @@ pub fn NativeWindow::run_loop(
             (modifiers.to_int() & @ui_protocol.KEY_MOD_ALT.to_int()) != 0 {
             let _ = app.inspect_pick(x, y)
           } else {
-            let _ = app.click(x, y)
+            let captured = app.pointer_down(x, y)
+            if !captured {
+              let _ = app.click(x, y)
+            }
+          }
+        }
+        Some(WindowEvent::PointerUp(x~, y~, ..)) => {
+          self.last_pointer_x = x
+          self.last_pointer_y = y
+          if app.pointer_up(x, y) {
+            had_event = true
           }
         }
         Some(WindowEvent::PointerMove(x~, y~, ..)) => {
           self.last_pointer_x = x
           self.last_pointer_y = y
+          if app.pointer_move(x, y) {
+            had_event = true
+          }
           if app.inspector_config().enabled {
             had_event = true
             let _ = app.inspect_hover(x, y)
@@ -1064,7 +1127,11 @@ pub fn NativeWindow::run_loop(
           had_event = true
           app.ime_cancel()
         }
-        Some(WindowEvent::PointerUp(..)) | Some(WindowEvent::KeyUp(..)) => ()
+        Some(WindowEvent::ThemeChanged(dark~)) => {
+          had_event = true
+          on_theme_change(dark)
+        }
+        Some(WindowEvent::KeyUp(..)) => ()
       }
     }
     if !keep_running {
@@ -1077,7 +1144,7 @@ pub fn NativeWindow::run_loop(
         self.set_ime_candidate_rect(comp.candidate_rect)
       }
       let _ = self.sync_a11y(app)
-      let _ = self.render_and_present(app, bg~)
+      let _ = self.render_and_present(app, bg=resolve_bg())
     }
   }
 }
@@ -1111,12 +1178,21 @@ pub fn NativeWindow::pump_frame(
           (modifiers.to_int() & @ui_protocol.KEY_MOD_ALT.to_int()) != 0 {
           let _ = app.inspect_pick(x, y)
         } else {
-          let _ = app.click(x, y)
+          let captured = app.pointer_down(x, y)
+          if !captured {
+            let _ = app.click(x, y)
+          }
         }
+      }
+      Some(WindowEvent::PointerUp(x~, y~, ..)) => {
+        self.last_pointer_x = x
+        self.last_pointer_y = y
+        let _ = app.pointer_up(x, y)
       }
       Some(WindowEvent::PointerMove(x~, y~, ..)) => {
         self.last_pointer_x = x
         self.last_pointer_y = y
+        let _ = app.pointer_move(x, y)
         if app.inspector_config().enabled {
           let _ = app.inspect_hover(x, y)
         }
@@ -1148,7 +1224,7 @@ pub fn NativeWindow::pump_frame(
         let _ = app.ime_commit(content)
       }
       Some(WindowEvent::ImeEnd) => app.ime_cancel()
-      Some(WindowEvent::PointerUp(..)) | Some(WindowEvent::KeyUp(..)) => ()
+      Some(WindowEvent::ThemeChanged(..)) | Some(WindowEvent::KeyUp(..)) => ()
     }
   }
   if !keep_running {
@@ -1174,6 +1250,7 @@ pub fn run_window(
   headless~ : Bool = false,
   renderer~ : RenderBackendPreference = RenderBackendPreference::Auto,
   bg~ : @ui_protocol.Color = @ui_protocol.Color::hex(0xF8FAFCU),
+  bg_provider~ : (() -> @ui_protocol.Color)? = None,
   idle_wait_ms~ : Int32 = 5000,
   on_ready~ : (NativeWindow, @engine_core.HeadlessApp) -> Unit = fn(_w, _a) {
     ()
@@ -1184,6 +1261,7 @@ pub fn run_window(
   ) {
     false
   },
+  on_theme_change~ : (Bool) -> Unit = fn(_) {  },
   on_close~ : () -> Unit = fn() { () },
 ) -> Unit {
   install_native_text_renderer()
@@ -1199,9 +1277,14 @@ pub fn run_window(
     config=WindowConfig::default(title~, width~, height~, headless~, renderer~),
   )
   on_ready(win, engine)
-  win.run_loop(engine, bg~, idle_wait_ms~, on_external_tasks=fn() {
-    on_external_tasks(win, engine)
-  })
+  win.run_loop(
+    engine,
+    bg~,
+    bg_provider~,
+    idle_wait_ms~,
+    on_external_tasks=fn() { on_external_tasks(win, engine) },
+    on_theme_change~,
+  )
   on_close()
   win.close()
   scope.dispose()

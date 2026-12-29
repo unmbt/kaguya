@@ -488,3 +488,30 @@ test "NativeWindow::wake unblocks wait_events immediately and run_window drains 
   assert_eq(external_ticks.val, 1)
   assert_eq(closed_flag.val, true)
 }
+
+///|
+test "OS system theme detection and live ThemeChanged event round-trip" {
+  // Query host OS theme preference safely without crashing on any OS.
+  let _ = @platform_window.system_prefers_dark_theme()
+  let win = @platform_window.NativeWindow::create(
+    config=@platform_window.WindowConfig::default(
+      title="Theme Test",
+      width=320,
+      height=200,
+      headless=true,
+    ),
+  )
+  win.set_dark_titlebar(true)
+  win.set_dark_titlebar(false)
+  win.inject_event(@platform_window.WindowEvent::ThemeChanged(dark=true))
+  assert_eq(
+    win.poll_event(),
+    Some(@platform_window.WindowEvent::ThemeChanged(dark=true)),
+  )
+  win.inject_event(@platform_window.WindowEvent::ThemeChanged(dark=false))
+  assert_eq(
+    win.poll_event(),
+    Some(@platform_window.WindowEvent::ThemeChanged(dark=false)),
+  )
+  win.close()
+}

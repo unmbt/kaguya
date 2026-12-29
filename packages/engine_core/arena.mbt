@@ -127,8 +127,11 @@ pub struct NodeArena {
   mut focused_slot : Int32
   mut hovered_slot : Int32
   mut pressed_slot : Int32
+  mut captured_slot : Int32
   mut live_count : Int32
   mut last_layout_count : Int32
+  mut last_viewport_w : Float
+  mut last_viewport_h : Float
 }
 
 ///|
@@ -181,8 +184,11 @@ pub fn NodeArena::new() -> NodeArena {
     focused_slot: -1,
     hovered_slot: -1,
     pressed_slot: -1,
+    captured_slot: -1,
     live_count: 0,
     last_layout_count: 0,
+    last_viewport_w: 800.0,
+    last_viewport_h: 600.0,
   }
 }
 
@@ -250,8 +256,11 @@ pub fn NodeArena::clone_snapshot(self : NodeArena) -> NodeArena {
     focused_slot: self.focused_slot,
     hovered_slot: self.hovered_slot,
     pressed_slot: self.pressed_slot,
+    captured_slot: self.captured_slot,
     live_count: self.live_count,
     last_layout_count: self.last_layout_count,
+    last_viewport_w: self.last_viewport_w,
+    last_viewport_h: self.last_viewport_h,
   }
 }
 
@@ -1192,6 +1201,9 @@ fn NodeArena::recycle_subtree(self : NodeArena, slot : Int32) -> Unit {
   if self.pressed_slot == slot {
     self.pressed_slot = -1
   }
+  if self.captured_slot == slot {
+    self.captured_slot = -1
+  }
   self.alive[slot] = false
   self.parent[slot] = -1
   self.first_child[slot] = -1
@@ -1249,6 +1261,9 @@ fn NodeArena::mark_subtree_retired(self : NodeArena, slot : Int32) -> Unit {
   }
   if self.pressed_slot == slot {
     self.pressed_slot = -1
+  }
+  if self.captured_slot == slot {
+    self.captured_slot = -1
   }
   self.alive[slot] = false
   self.node_flags[slot] = self.node_flags[slot] | NODE_FLAG_REMOVED
@@ -1557,6 +1572,30 @@ fn merge_layout(
       Some(_) => delta.grid_row_span
       None => dst.grid_row_span
     },
+    position: match delta.position {
+      Some(_) => delta.position
+      None => dst.position
+    },
+    top: match delta.top {
+      Some(_) => delta.top
+      None => dst.top
+    },
+    right: match delta.right {
+      Some(_) => delta.right
+      None => dst.right
+    },
+    bottom: match delta.bottom {
+      Some(_) => delta.bottom
+      None => dst.bottom
+    },
+    left: match delta.left {
+      Some(_) => delta.left
+      None => dst.left
+    },
+    z_index: match delta.z_index {
+      Some(_) => delta.z_index
+      None => dst.z_index
+    },
   }
 }
 
@@ -1611,10 +1650,51 @@ pub fn NodeArena::apply_command(
       self.replace_subtree(parent, old_root, new_root)
     SetLayoutStyle(id~, style~) =>
       if self.slot_of(id) is Some(slot) {
-        self.layout_style[slot] = merge_layout(self.layout_style[slot], style)
+        let cur = self.layout_style[slot]
+        let cfg = self.transition_cfg[slot]
+        let bits = self.transition_bits[slot]
+        let mut merged = merge_layout(cur, style)
+        let mut spawned = false
+        if cfg != @ui_protocol.Transition::Instant && bits != 0U {
+          let gen = self.generations[slot]
+          match (cur.width, style.width) {
+            (Some(@ui_protocol.Size::Px(ow)), Some(@ui_protocol.Size::Px(tw))) if (
+                bits & ANIM_BIT_WIDTH
+              ) !=
+              0U =>
+              if self.animations.upsert(slot, gen, ANIM_PROP_WIDTH, ow, tw, cfg) {
+                spawned = true
+                merged = { ..merged, width: Some(@ui_protocol.Size::Px(ow)), }
+              }
+            _ => ()
+          }
+          match (cur.height, style.height) {
+            (Some(@ui_protocol.Size::Px(oh)), Some(@ui_protocol.Size::Px(th))) if (
+                bits & ANIM_BIT_HEIGHT
+              ) !=
+              0U =>
+              if self.animations.upsert(
+                  slot,
+                  gen,
+                  ANIM_PROP_HEIGHT,
+                  oh,
+                  th,
+                  cfg,
+                ) {
+                spawned = true
+                merged = { ..merged, height: Some(@ui_protocol.Size::Px(oh)), }
+              }
+            _ => ()
+          }
+        }
+        self.layout_style[slot] = merged
         // Conservatively clear NODE_FLAG_TIGHT whenever layout style changes so parent relayout runs.
         self.node_flags[slot] = self.node_flags[slot] & NODE_FLAG_TIGHT.lnot()
-        self.mark_dirty(slot, DIRTY_LAYOUT | DIRTY_HIT_TEST)
+        let anim_flag = if spawned { DIRTY_ANIMATION } else { DIRTY_NONE }
+        self.mark_dirty(
+          slot,
+          DIRTY_LAYOUT | DIRTY_HIT_TEST | DIRTY_PAINT | anim_flag,
+        )
       }
     SetVisualStyle(id~, style~) =>
       if self.slot_of(id) is Some(slot) {
@@ -1718,6 +1798,51 @@ pub fn NodeArena::apply_command(
               next_opacity = Some(target_op)
             }
           }
+          let mut next_border_color = cur.border_color
+          if style.border_color is Some(target_bc) {
+            if (bits & ANIM_BIT_BORDER_COLOR) != 0U &&
+              cur.border_color is Some(old_bc) {
+              let a = self.animations.upsert(
+                slot,
+                gen,
+                ANIM_PROP_BORDER_R,
+                Float::from_int(old_bc.r.to_int()),
+                Float::from_int(target_bc.r.to_int()),
+                cfg,
+              )
+              let b = self.animations.upsert(
+                slot,
+                gen,
+                ANIM_PROP_BORDER_G,
+                Float::from_int(old_bc.g.to_int()),
+                Float::from_int(target_bc.g.to_int()),
+                cfg,
+              )
+              let c = self.animations.upsert(
+                slot,
+                gen,
+                ANIM_PROP_BORDER_B,
+                Float::from_int(old_bc.b.to_int()),
+                Float::from_int(target_bc.b.to_int()),
+                cfg,
+              )
+              let d = self.animations.upsert(
+                slot,
+                gen,
+                ANIM_PROP_BORDER_A,
+                Float::from_int(old_bc.a.to_int()),
+                Float::from_int(target_bc.a.to_int()),
+                cfg,
+              )
+              if a || b || c || d {
+                spawned = true
+              } else {
+                next_border_color = Some(target_bc)
+              }
+            } else {
+              next_border_color = Some(target_bc)
+            }
+          }
           self.visual_style[slot] = {
             bg_color: next_bg,
             radius: next_radius,
@@ -1726,10 +1851,7 @@ pub fn NodeArena::apply_command(
               Some(_) => style.border_width
               None => cur.border_width
             },
-            border_color: match style.border_color {
-              Some(_) => style.border_color
-              None => cur.border_color
-            },
+            border_color: next_border_color,
             shadow: match style.shadow {
               Some(_) => style.shadow
               None => cur.shadow
@@ -1854,8 +1976,63 @@ pub fn NodeArena::apply_command(
       }
     SetTextStyle(id~, style~) =>
       if self.slot_of(id) is Some(slot) {
-        self.text_style[slot] = style
-        self.mark_dirty(slot, DIRTY_TEXT | DIRTY_LAYOUT | DIRTY_PAINT)
+        let cur = self.text_style[slot]
+        let layout_changed = cur.font_size != style.font_size ||
+          cur.weight != style.weight ||
+          cur.align != style.align
+        let cfg = self.transition_cfg[slot]
+        let bits = self.transition_bits[slot]
+        if !layout_changed &&
+          cur.color != style.color &&
+          cfg != @ui_protocol.Transition::Instant &&
+          (bits & ANIM_BIT_TEXT_COLOR) != 0U {
+          let gen = self.generations[slot]
+          let a = self.animations.upsert(
+            slot,
+            gen,
+            ANIM_PROP_TEXT_R,
+            Float::from_int(cur.color.r.to_int()),
+            Float::from_int(style.color.r.to_int()),
+            cfg,
+          )
+          let b = self.animations.upsert(
+            slot,
+            gen,
+            ANIM_PROP_TEXT_G,
+            Float::from_int(cur.color.g.to_int()),
+            Float::from_int(style.color.g.to_int()),
+            cfg,
+          )
+          let c = self.animations.upsert(
+            slot,
+            gen,
+            ANIM_PROP_TEXT_B,
+            Float::from_int(cur.color.b.to_int()),
+            Float::from_int(style.color.b.to_int()),
+            cfg,
+          )
+          let d = self.animations.upsert(
+            slot,
+            gen,
+            ANIM_PROP_TEXT_A,
+            Float::from_int(cur.color.a.to_int()),
+            Float::from_int(style.color.a.to_int()),
+            cfg,
+          )
+          if a || b || c || d {
+            self.mark_dirty(slot, DIRTY_PAINT | DIRTY_ANIMATION)
+          } else {
+            self.text_style[slot] = style
+            self.mark_dirty(slot, DIRTY_PAINT)
+          }
+        } else {
+          self.text_style[slot] = style
+          if layout_changed {
+            self.mark_dirty(slot, DIRTY_TEXT | DIRTY_LAYOUT | DIRTY_PAINT)
+          } else {
+            self.mark_dirty(slot, DIRTY_PAINT)
+          }
+        }
       }
     SetImage(id~, image_id~, width~, height~, rgba~) =>
       if self.slot_of(id) is Some(slot) {

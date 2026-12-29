@@ -1,0 +1,14 @@
+supported_targets = "native"
+
+import {
+  "moonbitlang/core/env",
+  "unmbt/kaguya",
+  "unmbt/kaguya/packages/engine_core",
+  "unmbt/kaguya/packages/platform_window",
+  "unmbt/kaguya/packages/ui_dsl",
+  "unmbt/kaguya/packages/ui_protocol",
+  "unmbt/kaguya/packages/ui_reactive",
+  "unmbt/kaguya/packages/ui_widgets",
+}
+
+pkgtype(kind: "executable")

@@ -237,6 +237,18 @@ pub fn CommandWriter::write_command(
       if style.grid_column_span is Some(_) || style.grid_row_span is Some(_) {
         mask = mask | LAYOUT_MASK_GRID_SPAN
       }
+      if style.position is Some(_) {
+        mask = mask | LAYOUT_MASK_POSITION
+      }
+      if style.top is Some(_) ||
+        style.right is Some(_) ||
+        style.bottom is Some(_) ||
+        style.left is Some(_) {
+        mask = mask | LAYOUT_MASK_INSET
+      }
+      if style.z_index is Some(_) {
+        mask = mask | LAYOUT_MASK_Z_INDEX
+      }
       write_u32_le(self.buf, mask)
       if style.direction is Some(dir) {
         self.buf.write_byte(dir.to_byte())
@@ -315,6 +327,43 @@ pub fn CommandWriter::write_command(
         }
         write_u16_le(self.buf, cs)
         write_u16_le(self.buf, rs)
+      }
+      if style.position is Some(pos) {
+        self.buf.write_byte(pos.to_byte())
+      }
+      if style.top is Some(_) ||
+        style.right is Some(_) ||
+        style.bottom is Some(_) ||
+        style.left is Some(_) {
+        let mut inset_bits = 0
+        if style.top is Some(_) {
+          inset_bits = inset_bits | 1
+        }
+        if style.right is Some(_) {
+          inset_bits = inset_bits | 2
+        }
+        if style.bottom is Some(_) {
+          inset_bits = inset_bits | 4
+        }
+        if style.left is Some(_) {
+          inset_bits = inset_bits | 8
+        }
+        self.buf.write_byte(inset_bits.to_byte())
+        if style.top is Some(v) {
+          write_f32_le(self.buf, v)
+        }
+        if style.right is Some(v) {
+          write_f32_le(self.buf, v)
+        }
+        if style.bottom is Some(v) {
+          write_f32_le(self.buf, v)
+        }
+        if style.left is Some(v) {
+          write_f32_le(self.buf, v)
+        }
+      }
+      if style.z_index is Some(z) {
+        write_i32_le(self.buf, z)
       }
     }
     SetVisualStyle(id~, style~) => {
@@ -806,6 +855,42 @@ pub fn decode_batch(
         } else {
           (None, None)
         }
+        let position = if (mask & LAYOUT_MASK_POSITION) != 0U {
+          Some(PositionMode::from_byte(reader.read_u8()))
+        } else {
+          None
+        }
+        let (top, right, bottom, left) = if (mask & LAYOUT_MASK_INSET) != 0U {
+          let bits = reader.read_u8().to_int()
+          let t = if (bits & 1) != 0 {
+            Some(reader.read_f32_le())
+          } else {
+            None
+          }
+          let r = if (bits & 2) != 0 {
+            Some(reader.read_f32_le())
+          } else {
+            None
+          }
+          let b = if (bits & 4) != 0 {
+            Some(reader.read_f32_le())
+          } else {
+            None
+          }
+          let l = if (bits & 8) != 0 {
+            Some(reader.read_f32_le())
+          } else {
+            None
+          }
+          (t, r, b, l)
+        } else {
+          (None, None, None, None)
+        }
+        let z_index = if (mask & LAYOUT_MASK_Z_INDEX) != 0U {
+          Some(reader.read_i32_le())
+        } else {
+          None
+        }
         Command::SetLayoutStyle(id=target_id, style={
           direction,
           gap,
@@ -829,6 +914,12 @@ pub fn decode_batch(
           grid_rows,
           grid_column_span,
           grid_row_span,
+          position,
+          top,
+          right,
+          bottom,
+          left,
+          z_index,
         })
       }
       SetVisualStyle => {

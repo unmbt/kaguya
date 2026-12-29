@@ -13,13 +13,31 @@ import {
 // Values
 pub fn a11y_role_name(@ui_protocol.A11yRole) -> String
 
+pub fn accordion(@ui_reactive.Signal[Bool], title? : String, test_id? : String?, children? : () -> Array[@ui_dsl.Node]) -> @ui_dsl.Node
+
+pub fn animate_enter(@ui_dsl.Node, from_opacity? : Float?, from_tx? : Float, from_ty? : Float, transition? : @ui_protocol.Transition) -> Unit
+
+pub fn badge(String, variant? : @ui_widgets.BadgeVariant, test_id? : String?) -> @ui_dsl.Node
+
 pub fn batch(() -> Unit) -> Unit
+
+pub fn bind_layout_style(@ui_dsl.Node, () -> @ui_protocol.LayoutStyle) -> Unit
+
+pub fn bind_text_style(@ui_dsl.Node, () -> @ui_protocol.TextStyle) -> Unit
+
+pub fn bind_transform(@ui_dsl.Node, () -> @ui_protocol.Transform2D) -> Unit
+
+pub fn bind_visual_style(@ui_dsl.Node, () -> @ui_protocol.VisualStyle) -> Unit
 
 pub fn button(String, variant? : @ui_widgets.ButtonVariant, disabled? : Bool, test_id? : String?, on_click? : () -> Unit) -> @ui_dsl.Node
 
+pub fn card(padding? : @ui_protocol.Edge, gap? : Float, width? : @ui_protocol.Size, height? : @ui_protocol.Size, elevated? : Bool, test_id? : String?, children? : Array[@ui_dsl.Node]) -> @ui_dsl.Node
+
+pub fn checkbox(@ui_reactive.Signal[Bool], label? : String, disabled? : Bool, test_id? : String?, on_change? : (Bool) -> Unit) -> @ui_dsl.Node
+
 pub fn clear_reactive_graph() -> Unit
 
-pub fn column(gap? : Float, padding? : @ui_protocol.Edge, align? : @ui_protocol.Align, justify? : @ui_protocol.Justify, width? : @ui_protocol.Size, height? : @ui_protocol.Size, flex_grow? : Float?, flex_shrink? : Float?, flex_wrap? : @ui_protocol.FlexWrap?, cross_gap? : Float?, margin? : @ui_protocol.Edge?, align_self? : @ui_protocol.Align?, min_width? : @ui_protocol.Size?, max_width? : @ui_protocol.Size?, min_height? : @ui_protocol.Size?, max_height? : @ui_protocol.Size?, grid_column_span? : UInt16?, grid_row_span? : UInt16?, bg? : @ui_protocol.Color?, radius? : Float, opacity? : Float?, border_width? : Float?, border_color? : @ui_protocol.Color?, shadow? : @ui_protocol.BoxShadow?, animate? : @ui_protocol.Transition, test_id? : String?, children? : Array[@ui_dsl.Node]) -> @ui_dsl.Node
+pub fn column(gap? : Float, padding? : @ui_protocol.Edge, align? : @ui_protocol.Align, justify? : @ui_protocol.Justify, width? : @ui_protocol.Size, height? : @ui_protocol.Size, flex_grow? : Float?, flex_shrink? : Float?, flex_wrap? : @ui_protocol.FlexWrap?, cross_gap? : Float?, margin? : @ui_protocol.Edge?, align_self? : @ui_protocol.Align?, min_width? : @ui_protocol.Size?, max_width? : @ui_protocol.Size?, min_height? : @ui_protocol.Size?, max_height? : @ui_protocol.Size?, grid_column_span? : UInt16?, grid_row_span? : UInt16?, position? : @ui_protocol.PositionMode?, top? : Float?, right? : Float?, bottom? : Float?, left? : Float?, z_index? : Int32?, bg? : @ui_protocol.Color?, radius? : Float, opacity? : Float?, border_width? : Float?, border_color? : @ui_protocol.Color?, shadow? : @ui_protocol.BoxShadow?, animate? : @ui_protocol.Transition, test_id? : String?, children? : Array[@ui_dsl.Node]) -> @ui_dsl.Node
 
 pub fn component(String, () -> @ui_dsl.Node, instance_path? : String) -> @ui_dsl.Node
 
@@ -29,13 +47,15 @@ pub fn diff_a11y_trees(@engine_core.A11yTreeSnapshot?, @engine_core.A11yTreeSnap
 
 pub fn diff_framebuffer(@engine_core.Framebuffer, @engine_core.Framebuffer, tolerance? : Int32) -> @engine_core.PixelDiffResult
 
+pub fn divider(vertical? : Bool, thickness? : Float, test_id? : String?) -> @ui_dsl.Node
+
 pub fn encode_png(@engine_core.Framebuffer) -> Bytes
 
 pub fn[T, K : Eq + Hash] for_each(() -> Array[T], key~ : (T) -> K, (T) -> @ui_dsl.Node, direction? : @ui_protocol.Direction, gap? : Float, test_id? : String?) -> @ui_dsl.Node
 
 pub fn format_dirty_mask(UInt32) -> String
 
-pub fn grid(columns? : Array[@ui_protocol.GridTrack], rows? : Array[@ui_protocol.GridTrack]?, gap? : Float, row_gap? : Float?, padding? : @ui_protocol.Edge, align? : @ui_protocol.Align, justify? : @ui_protocol.Justify, width? : @ui_protocol.Size, height? : @ui_protocol.Size, margin? : @ui_protocol.Edge?, bg? : @ui_protocol.Color?, radius? : Float, opacity? : Float?, border_width? : Float?, border_color? : @ui_protocol.Color?, shadow? : @ui_protocol.BoxShadow?, animate? : @ui_protocol.Transition, test_id? : String?, children? : Array[@ui_dsl.Node]) -> @ui_dsl.Node
+pub fn grid(columns? : Array[@ui_protocol.GridTrack], rows? : Array[@ui_protocol.GridTrack]?, gap? : Float, row_gap? : Float?, padding? : @ui_protocol.Edge, align? : @ui_protocol.Align, justify? : @ui_protocol.Justify, width? : @ui_protocol.Size, height? : @ui_protocol.Size, margin? : @ui_protocol.Edge?, position? : @ui_protocol.PositionMode?, top? : Float?, right? : Float?, bottom? : Float?, left? : Float?, z_index? : Int32?, bg? : @ui_protocol.Color?, radius? : Float, opacity? : Float?, border_width? : Float?, border_color? : @ui_protocol.Color?, shadow? : @ui_protocol.BoxShadow?, animate? : @ui_protocol.Transition, test_id? : String?, children? : Array[@ui_dsl.Node]) -> @ui_dsl.Node
 
 pub fn group(children? : Array[@ui_dsl.Node]) -> @ui_dsl.Node
 
@@ -43,19 +63,31 @@ pub fn hot_swap_component(String, () -> @ui_dsl.Node) -> Int32
 
 pub fn image_rgba(Bytes, img_width~ : Int32, img_height~ : Int32, image_id? : UInt32, width? : @ui_protocol.Size, height? : @ui_protocol.Size, radius? : Float, opacity? : Float?, shadow? : @ui_protocol.BoxShadow?, test_id? : String?) -> @ui_dsl.Node
 
+pub fn modal(@ui_reactive.Signal[Bool], title? : String, width? : Float, animation? : @ui_widgets.ModalAnimation, close_on_backdrop? : Bool, test_id? : String?, on_close? : () -> Unit, children? : () -> Array[@ui_dsl.Node]) -> @ui_dsl.Node
+
 pub fn mount_headless_batched(@engine_core.HeadlessApp, () -> @ui_dsl.Node) -> (@ui_dsl.Node, @ui_reactive.ReactiveScope)
 
 pub fn mount_headless_direct(@engine_core.HeadlessApp, () -> @ui_dsl.Node) -> (@ui_dsl.Node, @ui_reactive.ReactiveScope)
 
 pub fn on_cleanup(() -> Unit) -> Unit
 
+pub fn overlay(position? : @ui_protocol.PositionMode, top? : Float?, right? : Float?, bottom? : Float?, left? : Float?, z_index? : Int32, gap? : Float, padding? : @ui_protocol.Edge, align? : @ui_protocol.Align, justify? : @ui_protocol.Justify, width? : @ui_protocol.Size, height? : @ui_protocol.Size, bg? : @ui_protocol.Color?, radius? : Float, opacity? : Float?, border_width? : Float?, border_color? : @ui_protocol.Color?, shadow? : @ui_protocol.BoxShadow?, animate? : @ui_protocol.Transition, test_id? : String?, children? : Array[@ui_dsl.Node]) -> @ui_dsl.Node
+
+pub fn progress_bar(() -> Float, max? : Float, width? : Float, height? : Float, label? : String, test_id? : String?) -> @ui_dsl.Node
+
 pub fn[T, R] provide(@ui_reactive.Context[T], T, () -> R) -> R
+
+pub fn provide_theme(@ui_reactive.Signal[@ui_dsl.ThemeTokens], () -> @ui_dsl.Node) -> @ui_dsl.Node
+
+pub fn radio_group(@ui_reactive.Signal[String], Array[(String, String)], direction? : @ui_protocol.Direction, disabled? : Bool, test_id? : String?, on_change? : (String) -> Unit) -> @ui_dsl.Node
 
 pub fn reset_dsl_mounts() -> Unit
 
-pub fn row(gap? : Float, padding? : @ui_protocol.Edge, align? : @ui_protocol.Align, justify? : @ui_protocol.Justify, width? : @ui_protocol.Size, height? : @ui_protocol.Size, flex_grow? : Float?, flex_shrink? : Float?, flex_wrap? : @ui_protocol.FlexWrap?, cross_gap? : Float?, margin? : @ui_protocol.Edge?, align_self? : @ui_protocol.Align?, min_width? : @ui_protocol.Size?, max_width? : @ui_protocol.Size?, min_height? : @ui_protocol.Size?, max_height? : @ui_protocol.Size?, grid_column_span? : UInt16?, grid_row_span? : UInt16?, bg? : @ui_protocol.Color?, radius? : Float, opacity? : Float?, border_width? : Float?, border_color? : @ui_protocol.Color?, shadow? : @ui_protocol.BoxShadow?, animate? : @ui_protocol.Transition, test_id? : String?, children? : Array[@ui_dsl.Node]) -> @ui_dsl.Node
+pub fn row(gap? : Float, padding? : @ui_protocol.Edge, align? : @ui_protocol.Align, justify? : @ui_protocol.Justify, width? : @ui_protocol.Size, height? : @ui_protocol.Size, flex_grow? : Float?, flex_shrink? : Float?, flex_wrap? : @ui_protocol.FlexWrap?, cross_gap? : Float?, margin? : @ui_protocol.Edge?, align_self? : @ui_protocol.Align?, min_width? : @ui_protocol.Size?, max_width? : @ui_protocol.Size?, min_height? : @ui_protocol.Size?, max_height? : @ui_protocol.Size?, grid_column_span? : UInt16?, grid_row_span? : UInt16?, position? : @ui_protocol.PositionMode?, top? : Float?, right? : Float?, bottom? : Float?, left? : Float?, z_index? : Int32?, bg? : @ui_protocol.Color?, radius? : Float, opacity? : Float?, border_width? : Float?, border_color? : @ui_protocol.Color?, shadow? : @ui_protocol.BoxShadow?, animate? : @ui_protocol.Transition, test_id? : String?, children? : Array[@ui_dsl.Node]) -> @ui_dsl.Node
 
 pub fn scroll_view(width? : @ui_protocol.Size, height? : @ui_protocol.Size, test_id? : String?, children? : Array[@ui_dsl.Node]) -> @ui_dsl.Node
+
+pub fn select(@ui_reactive.Signal[String], Array[(String, String)], placeholder? : String, width? : Float, disabled? : Bool, test_id? : String?, on_change? : (String) -> Unit) -> @ui_dsl.Node
 
 pub fn set_diagnostics_enabled(Bool) -> Unit
 
@@ -63,19 +95,27 @@ pub fn set_graph_tracking_enabled(Bool) -> Unit
 
 pub fn show(() -> Bool, fallback? : () -> @ui_dsl.Node, () -> @ui_dsl.Node) -> @ui_dsl.Node
 
+pub fn slider(@ui_reactive.Signal[Float], min? : Float, max? : Float, step? : Float, width? : Float, label? : String, disabled? : Bool, test_id? : String?, on_change? : (Float) -> Unit) -> @ui_dsl.Node
+
 pub fn snapshot_reactive_graph() -> @ui_reactive.ReactiveGraphSnapshot
 
 pub fn stitch_horizontal_strip(Array[@engine_core.Framebuffer], gap? : Int32, bg? : @ui_protocol.Color) -> @engine_core.Framebuffer
 
+pub fn switch_toggle(@ui_reactive.Signal[Bool], label? : String, disabled? : Bool, test_id? : String?, on_change? : (Bool) -> Unit) -> @ui_dsl.Node
+
+pub fn tabs(@ui_reactive.Signal[String], Array[@ui_widgets.TabItem], test_id? : String?, on_change? : (String) -> Unit) -> @ui_dsl.Node
+
 pub fn take_diagnostics() -> Array[@ui_reactive.ReactiveDiagnostic]
 
-pub fn text(String, size? : Float, weight? : @ui_protocol.FontWeight, color? : @ui_protocol.Color, align? : @ui_protocol.TextAlign, test_id? : String?) -> @ui_dsl.Node
+pub fn text(String, size? : Float, weight? : @ui_protocol.FontWeight, color? : @ui_protocol.Color, align? : @ui_protocol.TextAlign, animate? : @ui_protocol.Transition, test_id? : String?) -> @ui_dsl.Node
 
 pub fn text_area(@ui_reactive.Signal[String], placeholder? : String, disabled? : Bool, read_only? : Bool, width? : @ui_protocol.Size, height? : @ui_protocol.Size, font_size? : Float, test_id? : String?, on_submit? : (String) -> Unit) -> @ui_dsl.Node
 
-pub fn text_dyn(() -> String, size? : Float, weight? : @ui_protocol.FontWeight, color? : @ui_protocol.Color, align? : @ui_protocol.TextAlign, test_id? : String?) -> @ui_dsl.Node
+pub fn text_dyn(() -> String, size? : Float, weight? : @ui_protocol.FontWeight, color? : @ui_protocol.Color, align? : @ui_protocol.TextAlign, animate? : @ui_protocol.Transition, test_id? : String?) -> @ui_dsl.Node
 
 pub fn text_input(@ui_reactive.Signal[String], placeholder? : String, disabled? : Bool, read_only? : Bool, width? : @ui_protocol.Size, test_id? : String?, on_submit? : (String) -> Unit) -> @ui_dsl.Node
+
+pub fn theme_transition() -> @ui_protocol.Transition
 
 pub fn[T] untracked(() -> T) -> T
 
@@ -94,6 +134,12 @@ pub fn[T : @json.ToJson + @json.FromJson] use_signal_json(String, String, T, ini
 pub fn[T] use_signal_keyed(String, T) -> @ui_reactive.Signal[T]
 
 pub fn[T : @ui_reactive.StateCodec] use_signal_retained(String, T, init_hash? : UInt64) -> @ui_reactive.Signal[T]
+
+pub fn use_theme() -> @ui_dsl.ThemeTokens
+
+pub fn use_theme_peek() -> @ui_dsl.ThemeTokens
+
+pub fn use_theme_signal() -> @ui_reactive.Signal[@ui_dsl.ThemeTokens]?
 
 pub fn virtual_list(() -> Int32, item_height~ : Float, viewport_height~ : Float, width? : @ui_protocol.Size, overscan? : Int32, test_id? : String?, (Int32) -> @ui_dsl.Node) -> @ui_dsl.Node
 
@@ -133,6 +179,10 @@ pub using @engine_core {type AutomationInput}
 pub using @engine_core {type AutomationRefEntry}
 
 pub using @engine_core {type AutomationSession}
+
+pub using @engine_core {type AutomationTarget}
+
+pub using @ui_widgets {type BadgeVariant}
 
 pub using @engine_core {type BoxModelMetrics}
 
@@ -184,11 +234,15 @@ pub using @engine_core {type LaidOutText}
 
 pub using @ui_reactive {type Memo}
 
+pub using @ui_widgets {type ModalAnimation}
+
 pub using @ui_dsl {type Node}
 
 pub using @engine_core {type NodeArena}
 
 pub using @engine_core {type PixelDiffResult}
+
+pub using @ui_protocol {type PositionMode}
 
 pub using @ui_reactive {type ReactiveDiagnostic}
 
@@ -216,6 +270,8 @@ pub using @ui_reactive {type StateLookup}
 
 pub using @ui_reactive {type StateStoreHook}
 
+pub using @ui_widgets {type TabItem}
+
 pub using @engine_core {type TextCacheStats}
 
 pub using @ui_widgets {type TextEditSnapshot}
@@ -223,6 +279,12 @@ pub using @ui_widgets {type TextEditSnapshot}
 pub using @ui_widgets {type TextEditState}
 
 pub using @ui_widgets {type TextKeyAction}
+
+pub using @ui_dsl {type ThemeMode}
+
+pub using @ui_dsl {type ThemePreference}
+
+pub using @ui_dsl {type ThemeTokens}
 
 pub using @ui_protocol {type Transition}
 

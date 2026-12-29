@@ -34,18 +34,15 @@ pub fn HeadlessApp::new(
   scale_factor~ : Double = 1.0,
 ) -> HeadlessApp {
   let minimized = width <= 0 || height <= 0
+  let w = if width < 0 { 0 } else { width }
+  let h = if height < 0 { 0 } else { height }
+  if !minimized {
+    @ui_protocol.set_viewport_size(Float::from_int(w), Float::from_int(h))
+  }
   {
     arena: NodeArena::new(),
-    width: if width < 0 {
-      0
-    } else {
-      width
-    },
-    height: if height < 0 {
-      0
-    } else {
-      height
-    },
+    width: w,
+    height: h,
     minimized,
     scale_factor,
     virtual_time_ms: 0.0,
@@ -161,6 +158,10 @@ pub fn HeadlessApp::resize(
   }
   self.width = width
   self.height = height
+  @ui_protocol.set_viewport_size(
+    Float::from_int(width),
+    Float::from_int(height),
+  )
   if self.arena.root_slot != -1 && self.arena.alive[self.arena.root_slot] {
     self.arena.mark_dirty(
       self.arena.root_slot,
@@ -728,6 +729,26 @@ pub fn HeadlessApp::pointer_move(
       self.arena.set_inter_state_mask(next, INTER_HOVER, true)
     }
   }
+  let cap = self.arena.captured_slot
+  if cap >= 0 && cap < self.arena.alive.length() && self.arena.alive[cap] {
+    if self.arena.event_handlers[cap].get(
+        @ui_protocol.EventKind::PointerMove.to_byte(),
+      )
+      is Some(hid) {
+      let r = self.arena.slot_screen_rect(cap)
+      let evt = @ui_protocol.EventFrame::Pointer(
+        kind=@ui_protocol.EventKind::PointerMove,
+        x~,
+        y~,
+        local_x=x - r.x,
+        local_y=y - r.y,
+        button=b'\x00',
+        modifiers=b'\x00',
+      )
+      (self.event_dispatcher)(@ui_protocol.HandlerId::new(hid), evt)
+      return true
+    }
+  }
   match self.arena.hit_test(x, y, @ui_protocol.EventKind::PointerMove) {
     Some(hit) => {
       let evt = @ui_protocol.EventFrame::Pointer(
@@ -747,8 +768,9 @@ pub fn HeadlessApp::pointer_move(
 }
 
 ///|
-/// Press pointer at `(x, y)`, updating native engine `INTER_PRESSED` bits (paint-only).
-/// Only invokes `event_dispatcher` if a hit node explicitly subscribed to `EventKind::PointerDown`.
+/// Press pointer at `(x, y)`, updating native engine `INTER_PRESSED` bits (paint-only)
+/// and establishing pointer capture on the matching `PointerDown` handler so drag moves
+/// continue tracking even if the cursor leaves the control's bounding box.
 pub fn HeadlessApp::pointer_down(
   self : HeadlessApp,
   x : Float,
@@ -771,6 +793,8 @@ pub fn HeadlessApp::pointer_down(
   }
   match self.arena.hit_test(x, y, @ui_protocol.EventKind::PointerDown) {
     Some(hit) => {
+      self.arena.captured_slot = hit.slot
+      self.arena.set_focus(hit.node_id)
       let evt = @ui_protocol.EventFrame::Pointer(
         kind=@ui_protocol.EventKind::PointerDown,
         x~,
@@ -783,13 +807,16 @@ pub fn HeadlessApp::pointer_down(
       (self.event_dispatcher)(hit.handler_id, evt)
       true
     }
-    None => false
+    None => {
+      self.arena.captured_slot = -1
+      false
+    }
   }
 }
 
 ///|
-/// Release pointer at `(x, y)`, clearing native `INTER_PRESSED` bits (paint-only).
-/// Only invokes `event_dispatcher` if a hit node explicitly subscribed to `EventKind::PointerUp`.
+/// Release pointer at `(x, y)`, clearing native `INTER_PRESSED` bits and releasing
+/// any active pointer capture (routing `PointerUp` to the captured node first).
 pub fn HeadlessApp::pointer_up(
   self : HeadlessApp,
   x : Float,
@@ -803,6 +830,27 @@ pub fn HeadlessApp::pointer_up(
       false,
     )
     self.arena.pressed_slot = -1
+  }
+  let cap = self.arena.captured_slot
+  self.arena.captured_slot = -1
+  if cap >= 0 && cap < self.arena.alive.length() && self.arena.alive[cap] {
+    if self.arena.event_handlers[cap].get(
+        @ui_protocol.EventKind::PointerUp.to_byte(),
+      )
+      is Some(hid) {
+      let r = self.arena.slot_screen_rect(cap)
+      let evt = @ui_protocol.EventFrame::Pointer(
+        kind=@ui_protocol.EventKind::PointerUp,
+        x~,
+        y~,
+        local_x=x - r.x,
+        local_y=y - r.y,
+        button~,
+        modifiers=b'\x00',
+      )
+      (self.event_dispatcher)(@ui_protocol.HandlerId::new(hid), evt)
+      return true
+    }
   }
   match self.arena.hit_test(x, y, @ui_protocol.EventKind::PointerUp) {
     Some(hit) => {

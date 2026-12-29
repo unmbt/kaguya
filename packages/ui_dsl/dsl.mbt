@@ -114,37 +114,37 @@ fn next_component_ordinal(id : String) -> Int32 {
 ///|
 /// Default theme color tokens shared across declarative primitives and widgets.
 pub fn theme_text_primary() -> @ui_protocol.Color {
-  @ui_protocol.Color::hex(0x0F172AU)
+  use_theme_peek().text_primary
 }
 
 ///|
 /// Muted secondary text color token.
 pub fn theme_text_muted() -> @ui_protocol.Color {
-  @ui_protocol.Color::hex(0x64748BU)
+  use_theme_peek().text_muted
 }
 
 ///|
 /// Primary brand accent color token.
 pub fn theme_accent_primary() -> @ui_protocol.Color {
-  @ui_protocol.Color::hex(0x4F46E5U)
+  use_theme_peek().accent_primary
 }
 
 ///|
 /// Secondary surface background color token.
 pub fn theme_surface_secondary() -> @ui_protocol.Color {
-  @ui_protocol.Color::hex(0xE2E8F0U)
+  use_theme_peek().bg_surface_secondary
 }
 
 ///|
 /// Default border color token for inputs and cards.
 pub fn theme_border() -> @ui_protocol.Color {
-  @ui_protocol.Color::hex(0xCBD5E1U)
+  use_theme_peek().border
 }
 
 ///|
 /// Danger / destructive action color token.
 pub fn theme_danger() -> @ui_protocol.Color {
-  @ui_protocol.Color::hex(0xEF4444U)
+  use_theme_peek().danger
 }
 
 ///|
@@ -416,6 +416,12 @@ fn build_container(
   max_height : @ui_protocol.Size?,
   grid_column_span : UInt16?,
   grid_row_span : UInt16?,
+  position : @ui_protocol.PositionMode?,
+  top : Float?,
+  right : Float?,
+  bottom : Float?,
+  left : Float?,
+  z_index : Int32?,
   bg : @ui_protocol.Color?,
   radius : Float,
   opacity : Float?,
@@ -449,6 +455,12 @@ fn build_container(
     max_height,
     grid_column_span,
     grid_row_span,
+    position,
+    top,
+    right,
+    bottom,
+    left,
+    z_index,
   })
   if bg is Some(_) ||
     radius > 0.0 ||
@@ -502,6 +514,12 @@ pub fn column(
   max_height~ : @ui_protocol.Size? = None,
   grid_column_span~ : UInt16? = None,
   grid_row_span~ : UInt16? = None,
+  position~ : @ui_protocol.PositionMode? = None,
+  top~ : Float? = None,
+  right~ : Float? = None,
+  bottom~ : Float? = None,
+  left~ : Float? = None,
+  z_index~ : Int32? = None,
   bg~ : @ui_protocol.Color? = None,
   radius~ : Float = 0.0,
   opacity~ : Float? = None,
@@ -532,6 +550,12 @@ pub fn column(
     max_height,
     grid_column_span,
     grid_row_span,
+    position,
+    top,
+    right,
+    bottom,
+    left,
+    z_index,
     bg,
     radius,
     opacity,
@@ -565,6 +589,12 @@ pub fn row(
   max_height~ : @ui_protocol.Size? = None,
   grid_column_span~ : UInt16? = None,
   grid_row_span~ : UInt16? = None,
+  position~ : @ui_protocol.PositionMode? = None,
+  top~ : Float? = None,
+  right~ : Float? = None,
+  bottom~ : Float? = None,
+  left~ : Float? = None,
+  z_index~ : Int32? = None,
   bg~ : @ui_protocol.Color? = None,
   radius~ : Float = 0.0,
   opacity~ : Float? = None,
@@ -595,6 +625,12 @@ pub fn row(
     max_height,
     grid_column_span,
     grid_row_span,
+    position,
+    top,
+    right,
+    bottom,
+    left,
+    z_index,
     bg,
     radius,
     opacity,
@@ -604,6 +640,57 @@ pub fn row(
     animate,
     test_id,
     children,
+  )
+}
+
+///|
+/// Out-of-flow overlay container (`PositionMode::Absolute` relative to parent or `Fixed` relative to viewport)
+/// with explicit `z_index` stacking for modals, popovers, dropdown menus, tooltips, and toasts.
+pub fn overlay(
+  position~ : @ui_protocol.PositionMode = @ui_protocol.PositionMode::Absolute,
+  top~ : Float? = None,
+  right~ : Float? = None,
+  bottom~ : Float? = None,
+  left~ : Float? = None,
+  z_index~ : Int32 = 100,
+  gap~ : Float = 0.0,
+  padding~ : @ui_protocol.Edge = @ui_protocol.Edge::all(0.0),
+  align~ : @ui_protocol.Align = @ui_protocol.Align::Start,
+  justify~ : @ui_protocol.Justify = @ui_protocol.Justify::Start,
+  width~ : @ui_protocol.Size = @ui_protocol.Size::Auto,
+  height~ : @ui_protocol.Size = @ui_protocol.Size::Auto,
+  bg~ : @ui_protocol.Color? = None,
+  radius~ : Float = 0.0,
+  opacity~ : Float? = None,
+  border_width~ : Float? = None,
+  border_color~ : @ui_protocol.Color? = None,
+  shadow~ : @ui_protocol.BoxShadow? = None,
+  animate~ : @ui_protocol.Transition = @ui_protocol.Transition::Instant,
+  test_id~ : String? = None,
+  children~ : Array[Node] = [],
+) -> Node {
+  column(
+    gap~,
+    padding~,
+    align~,
+    justify~,
+    width~,
+    height~,
+    position=Some(position),
+    top~,
+    right~,
+    bottom~,
+    left~,
+    z_index=Some(z_index),
+    bg~,
+    radius~,
+    opacity~,
+    border_width~,
+    border_color~,
+    shadow~,
+    animate~,
+    test_id~,
+    children~,
   )
 }
 
@@ -620,6 +707,12 @@ pub fn grid(
   width~ : @ui_protocol.Size = @ui_protocol.Size::Auto,
   height~ : @ui_protocol.Size = @ui_protocol.Size::Auto,
   margin~ : @ui_protocol.Edge? = None,
+  position~ : @ui_protocol.PositionMode? = None,
+  top~ : Float? = None,
+  right~ : Float? = None,
+  bottom~ : Float? = None,
+  left~ : Float? = None,
+  z_index~ : Int32? = None,
   bg~ : @ui_protocol.Color? = None,
   radius~ : Float = 0.0,
   opacity~ : Float? = None,
@@ -645,6 +738,12 @@ pub fn grid(
     height: Some(height),
     grid_columns: Some(columns),
     grid_rows: rows,
+    position,
+    top,
+    right,
+    bottom,
+    left,
+    z_index,
   })
   if bg is Some(_) ||
     radius > 0.0 ||
@@ -686,6 +785,7 @@ pub fn scroll_container(
   radius~ : Float = 0.0,
   border_width~ : Float? = None,
   border_color~ : @ui_protocol.Color? = None,
+  animate~ : @ui_protocol.Transition = @ui_protocol.Transition::Instant,
   test_id~ : String? = None,
   children~ : Array[Node] = [],
 ) -> Node {
@@ -713,6 +813,9 @@ pub fn scroll_container(
       border_color,
     })
   }
+  if animate != @ui_protocol.Transition::Instant {
+    @ui_protocol.emit_set_transition(id, 0xFFFFU, animate)
+  }
   if test_id is Some(tid) {
     @ui_protocol.emit_set_test_id(id, tid)
   }
@@ -730,6 +833,7 @@ pub fn text(
   weight~ : @ui_protocol.FontWeight = @ui_protocol.FontWeight::Regular,
   color~ : @ui_protocol.Color = theme_text_primary(),
   align~ : @ui_protocol.TextAlign = @ui_protocol.TextAlign::Left,
+  animate~ : @ui_protocol.Transition = @ui_protocol.Transition::Instant,
   test_id~ : String? = None,
 ) -> Node {
   let id = @ui_protocol.alloc_node_id()
@@ -741,6 +845,9 @@ pub fn text(
     align,
   })
   @ui_protocol.emit_set_text(id, content)
+  if animate != @ui_protocol.Transition::Instant {
+    @ui_protocol.emit_set_transition(id, 0xFFFFU, animate)
+  }
   if test_id is Some(tid) {
     @ui_protocol.emit_set_test_id(id, tid)
   }
@@ -755,6 +862,7 @@ pub fn text_dyn(
   weight~ : @ui_protocol.FontWeight = @ui_protocol.FontWeight::Regular,
   color~ : @ui_protocol.Color = theme_text_primary(),
   align~ : @ui_protocol.TextAlign = @ui_protocol.TextAlign::Left,
+  animate~ : @ui_protocol.Transition = @ui_protocol.Transition::Instant,
   test_id~ : String? = None,
 ) -> Node {
   let id = @ui_protocol.alloc_node_id()
@@ -765,6 +873,9 @@ pub fn text_dyn(
     color,
     align,
   })
+  if animate != @ui_protocol.Transition::Instant {
+    @ui_protocol.emit_set_transition(id, 0xFFFFU, animate)
+  }
   if test_id is Some(tid) {
     @ui_protocol.emit_set_test_id(id, tid)
   }
@@ -843,6 +954,7 @@ pub fn show(
   let host_id = @ui_protocol.alloc_node_id()
   @ui_protocol.emit_create_node(host_id, @ui_protocol.NodeKind::Group)
   let base_path = @ui_reactive.current_instance_path()
+  let captured_theme = use_theme_signal()
   let active_branch : Ref[Bool?] = Ref(None)
   let current_node : Ref[Node?] = Ref(None)
   let current_scope : Ref[@ui_reactive.ReactiveScope?] = Ref(None)
@@ -861,8 +973,15 @@ pub fn show(
     } else {
       "\{base_path}/show#else"
     }
+    let render_branch = if cond { child } else { fallback }
     let (next_node, next_scope) = @ui_reactive.with_instance_path(branch_path, fn() {
-      @ui_reactive.with_scope(if cond { child } else { fallback })
+      @ui_reactive.with_scope(fn() {
+        match captured_theme {
+          Some(_) =>
+            @ui_reactive.provide(theme_ctx, captured_theme, render_branch)
+          None => render_branch()
+        }
+      })
     })
     match current_node.val {
       Some(old_node) => {
@@ -911,6 +1030,7 @@ pub fn[T, K : Eq + Hash] for_each(
     @ui_protocol.emit_set_test_id(host_id, tid)
   }
   let base_path = @ui_reactive.current_instance_path()
+  let captured_theme = use_theme_signal()
   let mounted : Map[K, (Node, @ui_reactive.ReactiveScope)] = Map([])
   let prev_order : Array[K] = []
   let _ = @ui_reactive.use_effect(fn() {
@@ -947,7 +1067,15 @@ pub fn[T, K : Eq + Hash] for_each(
         None => {
           let item_path = "\{base_path}/item#\{idx}"
           let (node, scope) = @ui_reactive.with_instance_path(item_path, fn() {
-            @ui_reactive.with_scope(fn() { render(item) })
+            @ui_reactive.with_scope(fn() {
+              match captured_theme {
+                Some(_) =>
+                  @ui_reactive.provide(theme_ctx, captured_theme, fn() {
+                    render(item)
+                  })
+                None => render(item)
+              }
+            })
           })
           mounted[k] = (node, scope)
           attach_child_to_parent(host_id, node.id, index=idx)

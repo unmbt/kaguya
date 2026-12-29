@@ -918,13 +918,71 @@ fn Framebuffer::draw_text(
 }
 
 ///|
+priv struct DeferredOverlay {
+  slot : Int32
+  z_index : Int32
+  order : Int32
+  ox : Float
+  oy : Float
+  opacity : Float
+  sx : Float
+  sy : Float
+  px : Float
+  py : Float
+}
+
+///|
+fn sort_deferred_overlays(items : Array[DeferredOverlay]) -> Unit {
+  let n = items.length()
+  for i in 1..<n {
+    let key = items[i]
+    let mut j = i - 1
+    while j >= 0 &&
+          (
+            items[j].z_index > key.z_index ||
+            (items[j].z_index == key.z_index && items[j].order > key.order)
+          ) {
+      items[j + 1] = items[j]
+      j = j - 1
+    }
+    items[j + 1] = key
+  }
+}
+
+///|
+fn apply_parent_scale_rect(
+  rect : Rect,
+  sx : Float,
+  sy : Float,
+  px : Float,
+  py : Float,
+) -> Rect {
+  if sx == (1.0 : Float) && sy == (1.0 : Float) {
+    rect
+  } else {
+    {
+      x: px + (rect.x - px) * sx,
+      y: py + (rect.y - py) * sy,
+      width: rect.width * sx,
+      height: rect.height * sy,
+    }
+  }
+}
+
+///|
 fn NodeArena::emit_display_slot(
   self : NodeArena,
   slot : Int32,
   ox : Float,
   oy : Float,
   parent_opacity : Float,
+  parent_sx : Float,
+  parent_sy : Float,
+  pivot_x : Float,
+  pivot_y : Float,
+  defer_z : Bool,
   ops : Array[DisplayOp],
+  overlays : Array[DeferredOverlay],
 ) -> Unit {
   if slot < 0 || !self.alive[slot] {
     return
@@ -932,18 +990,38 @@ fn NodeArena::emit_display_slot(
   if self.node_kind[slot] == @ui_protocol.NodeKind::Group {
     let mut child = self.first_child[slot]
     while child != -1 {
-      self.emit_display_slot(child, ox, oy, parent_opacity, ops)
+      self.emit_display_slot(
+        child, ox, oy, parent_opacity, parent_sx, parent_sy, pivot_x, pivot_y, defer_z,
+        ops, overlays,
+      )
       child = self.next_sibling[child]
     }
     return
   }
-  let rect = self.layout_rect[slot]
-  let tr = self.transform[slot]
-  let draw_rect : Rect = {
-    x: rect.x + ox + tr.tx,
-    y: rect.y + oy + tr.ty,
-    width: rect.width,
-    height: rect.height,
+  let lstyle = self.layout_style[slot]
+  let is_fixed = lstyle.position == Some(@ui_protocol.PositionMode::Fixed)
+  let base_ox = if is_fixed { (0.0 : Float) } else { ox }
+  let base_oy = if is_fixed { (0.0 : Float) } else { oy }
+  let cur_psx = if is_fixed { (1.0 : Float) } else { parent_sx }
+  let cur_psy = if is_fixed { (1.0 : Float) } else { parent_sy }
+  let cur_px = if is_fixed { (0.0 : Float) } else { pivot_x }
+  let cur_py = if is_fixed { (0.0 : Float) } else { pivot_y }
+  if defer_z {
+    if lstyle.z_index is Some(z) && z > 0 {
+      overlays.push({
+        slot,
+        z_index: z,
+        order: overlays.length(),
+        ox: base_ox,
+        oy: base_oy,
+        opacity: parent_opacity,
+        sx: cur_psx,
+        sy: cur_psy,
+        px: cur_px,
+        py: cur_py,
+      })
+      return
+    }
   }
   let visual = self.visual_style[slot]
   let local_opacity = match visual.opacity {
@@ -951,8 +1029,44 @@ fn NodeArena::emit_display_slot(
     None => (1.0 : Float)
   }
   let opacity = parent_opacity * local_opacity
+  if opacity <= (0.002 : Float) {
+    return
+  }
+  let rect = self.layout_rect[slot]
+  let tr = self.transform[slot]
+  let raw_rect : Rect = {
+    x: rect.x + base_ox + tr.tx,
+    y: rect.y + base_oy + tr.ty,
+    width: rect.width,
+    height: rect.height,
+  }
+  let parent_scaled = apply_parent_scale_rect(
+    raw_rect, cur_psx, cur_psy, cur_px, cur_py,
+  )
+  let local_sx = if tr.sx < (0.001 : Float) { (0.001 : Float) } else { tr.sx }
+  let local_sy = if tr.sy < (0.001 : Float) { (0.001 : Float) } else { tr.sy }
+  let has_local_scale = local_sx != (1.0 : Float) || local_sy != (1.0 : Float)
+  let self_cx = parent_scaled.x + parent_scaled.width * (0.5 : Float)
+  let self_cy = parent_scaled.y + parent_scaled.height * (0.5 : Float)
+  let draw_rect : Rect = if has_local_scale {
+    let sw = parent_scaled.width * local_sx
+    let sh = parent_scaled.height * local_sy
+    {
+      x: self_cx - sw * (0.5 : Float),
+      y: self_cy - sh * (0.5 : Float),
+      width: sw,
+      height: sh,
+    }
+  } else {
+    parent_scaled
+  }
+  let eff_sx = cur_psx * local_sx
+  let eff_sy = cur_psy * local_sy
+  let eff_scale_min = min_f32(eff_sx, eff_sy)
+  let next_px = if has_local_scale { self_cx } else { cur_px }
+  let next_py = if has_local_scale { self_cy } else { cur_py }
   let radius = match visual.radius {
-    Some(r) => r
+    Some(r) => r * eff_scale_min
     None => (0.0 : Float)
   }
   if visual.shadow is Some(sh) && sh.color.a > b'\x00' {
@@ -1110,12 +1224,20 @@ fn NodeArena::emit_display_slot(
         }
       }
     }
+    let scaled_style : @ui_protocol.TextStyle = if eff_scale_min ==
+      (1.0 : Float) {
+      self.text_style[slot]
+    } else {
+      let base_ts = self.text_style[slot]
+      let fs = max_f32((2.0 : Float), base_ts.font_size * eff_scale_min)
+      { ..base_ts, font_size: fs, }
+    }
     ops.push(
       DisplayOp::DrawText(
         x=draw_rect.x,
         y=draw_rect.y,
         content=self.text_content[slot],
-        style=self.text_style[slot],
+        style=scaled_style,
         opacity~,
       ),
     )
@@ -1140,11 +1262,14 @@ fn NodeArena::emit_display_slot(
   if is_scroll {
     ops.push(DisplayOp::PushClip(rect=draw_rect))
   }
-  let child_ox = ox + tr.tx - self.scroll_x[slot]
-  let child_oy = oy + tr.ty - self.scroll_y[slot]
+  let child_ox = base_ox + tr.tx - self.scroll_x[slot]
+  let child_oy = base_oy + tr.ty - self.scroll_y[slot]
   let mut child = self.first_child[slot]
   while child != -1 {
-    self.emit_display_slot(child, child_ox, child_oy, opacity, ops)
+    self.emit_display_slot(
+      child, child_ox, child_oy, opacity, eff_sx, eff_sy, next_px, next_py, true,
+      ops, overlays,
+    )
     child = self.next_sibling[child]
   }
   if is_scroll {
@@ -1164,8 +1289,41 @@ pub fn NodeArena::build_display_list(
   stats~ : FrameStats = FrameStats::empty(),
 ) -> Array[DisplayOp] {
   let ops : Array[DisplayOp] = []
+  let overlays : Array[DeferredOverlay] = []
   if self.root_slot != -1 {
-    self.emit_display_slot(self.root_slot, 0.0, 0.0, 1.0, ops)
+    self.emit_display_slot(
+      self.root_slot,
+      0.0,
+      0.0,
+      1.0,
+      1.0,
+      1.0,
+      0.0,
+      0.0,
+      true,
+      ops,
+      overlays,
+    )
+  }
+  while overlays.length() > 0 {
+    let batch = overlays.copy()
+    overlays.clear()
+    sort_deferred_overlays(batch)
+    for item in batch {
+      self.emit_display_slot(
+        item.slot,
+        item.ox,
+        item.oy,
+        item.opacity,
+        item.sx,
+        item.sy,
+        item.px,
+        item.py,
+        false,
+        ops,
+        overlays,
+      )
+    }
   }
   if inspector is Some(cfg) && cfg.enabled {
     self.emit_inspector_overlay(

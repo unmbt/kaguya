@@ -1,0 +1,295 @@
+///|
+/// High-level theme polarity (`Light` or `Dark`).
+#derive(Eq, Debug)
+pub(all) enum ThemeMode {
+  Light
+  Dark
+}
+
+///|
+/// User-selectable theme preference supporting automatic OS theme following (`System`)
+/// alongside explicit manual overrides (`Light` / `Dark`).
+#derive(Eq, Debug)
+pub(all) enum ThemePreference {
+  System
+  Light
+  Dark
+}
+
+///|
+/// Resolve concrete `ThemeTokens` from a user `ThemePreference` and the host OS dark-mode flag.
+pub fn ThemeTokens::resolve(
+  pref : ThemePreference,
+  system_dark~ : Bool,
+) -> ThemeTokens {
+  match pref {
+    System =>
+      if system_dark {
+        ThemeTokens::dark()
+      } else {
+        ThemeTokens::light()
+      }
+    Light => ThemeTokens::light()
+    Dark => ThemeTokens::dark()
+  }
+}
+
+///|
+/// Complete semantic design token palette driving reactive Light/Dark/Custom themes
+/// with O(delta) paint-only updates (zero subtree rebuilds, zero relayouts).
+#derive(Eq, Debug)
+pub(all) struct ThemeTokens {
+  mode : ThemeMode
+  bg_canvas : @ui_protocol.Color
+  bg_surface : @ui_protocol.Color
+  bg_surface_elevated : @ui_protocol.Color
+  bg_surface_secondary : @ui_protocol.Color
+  bg_backdrop : @ui_protocol.Color
+  border : @ui_protocol.Color
+  border_focus : @ui_protocol.Color
+  text_primary : @ui_protocol.Color
+  text_secondary : @ui_protocol.Color
+  text_muted : @ui_protocol.Color
+  text_on_accent : @ui_protocol.Color
+  accent_primary : @ui_protocol.Color
+  accent_hover : @ui_protocol.Color
+  success : @ui_protocol.Color
+  warning : @ui_protocol.Color
+  danger : @ui_protocol.Color
+  radius_sm : Float
+  radius_md : Float
+  radius_lg : Float
+}
+
+///|
+/// Built-in crisp Light theme token palette.
+pub fn ThemeTokens::light() -> ThemeTokens {
+  {
+    mode: Light,
+    bg_canvas: @ui_protocol.Color::hex(0xF8FAFCU),
+    bg_surface: @ui_protocol.Color::hex(0xFFFFFFU),
+    bg_surface_elevated: @ui_protocol.Color::hex(0xFFFFFFU),
+    bg_surface_secondary: @ui_protocol.Color::hex(0xE2E8F0U),
+    bg_backdrop: @ui_protocol.Color::rgba(15, 23, 42, 0.50),
+    border: @ui_protocol.Color::hex(0xCBD5E1U),
+    border_focus: @ui_protocol.Color::hex(0x4F46E5U),
+    text_primary: @ui_protocol.Color::hex(0x0F172AU),
+    text_secondary: @ui_protocol.Color::hex(0x334155U),
+    text_muted: @ui_protocol.Color::hex(0x64748BU),
+    text_on_accent: @ui_protocol.Color::hex(0xFFFFFFU),
+    accent_primary: @ui_protocol.Color::hex(0x4F46E5U),
+    accent_hover: @ui_protocol.Color::hex(0x4338CAU),
+    success: @ui_protocol.Color::hex(0x10B981U),
+    warning: @ui_protocol.Color::hex(0xF59E0BU),
+    danger: @ui_protocol.Color::hex(0xEF4444U),
+    radius_sm: 6.0,
+    radius_md: 8.0,
+    radius_lg: 12.0,
+  }
+}
+
+///|
+/// Built-in high-contrast Dark theme token palette.
+pub fn ThemeTokens::dark() -> ThemeTokens {
+  {
+    mode: Dark,
+    bg_canvas: @ui_protocol.Color::hex(0x0B1120U),
+    bg_surface: @ui_protocol.Color::hex(0x111827U),
+    bg_surface_elevated: @ui_protocol.Color::hex(0x1E293BU),
+    bg_surface_secondary: @ui_protocol.Color::hex(0x2B374BU),
+    bg_backdrop: @ui_protocol.Color::rgba(2, 6, 23, 0.72),
+    border: @ui_protocol.Color::hex(0x334155U),
+    border_focus: @ui_protocol.Color::hex(0x818CF8U),
+    text_primary: @ui_protocol.Color::hex(0xF8FAFCU),
+    text_secondary: @ui_protocol.Color::hex(0xCBD5E1U),
+    text_muted: @ui_protocol.Color::hex(0x94A3B8U),
+    text_on_accent: @ui_protocol.Color::hex(0xFFFFFFU),
+    accent_primary: @ui_protocol.Color::hex(0x6366F1U),
+    accent_hover: @ui_protocol.Color::hex(0x818CF8U),
+    success: @ui_protocol.Color::hex(0x34D399U),
+    warning: @ui_protocol.Color::hex(0xFBBF24U),
+    danger: @ui_protocol.Color::hex(0xF87171U),
+    radius_sm: 6.0,
+    radius_md: 8.0,
+    radius_lg: 12.0,
+  }
+}
+
+///|
+let theme_ctx : @ui_reactive.Context[@ui_reactive.Signal[ThemeTokens]?] = @ui_reactive.create_context(
+  None,
+)
+
+///|
+/// Provide a reactive `Signal[ThemeTokens]` to all descendants in `render`.
+/// Switching the signal updates bound widget colors in place via O(delta) paint-only mutations.
+pub fn provide_theme(
+  theme : @ui_reactive.Signal[ThemeTokens],
+  render : () -> Node,
+) -> Node {
+  @ui_reactive.provide(theme_ctx, Some(theme), render)
+}
+
+///|
+/// Access the active reactive theme signal if wrapped by `provide_theme`, or `None`.
+pub fn use_theme_signal() -> @ui_reactive.Signal[ThemeTokens]? {
+  @ui_reactive.use_context(theme_ctx)
+}
+
+///|
+/// Read the active `ThemeTokens` reactively (subscribes the enclosing `Effect` / `Memo`
+/// to theme changes when inside `provide_theme`).
+pub fn use_theme() -> ThemeTokens {
+  match @ui_reactive.use_context(theme_ctx) {
+    Some(sig) => sig.get()
+    None => ThemeTokens::light()
+  }
+}
+
+///|
+/// Read the active `ThemeTokens` without creating a reactive dependency (safe in static view bodies).
+pub fn use_theme_peek() -> ThemeTokens {
+  match @ui_reactive.use_context(theme_ctx) {
+    Some(sig) => sig.peek()
+    None => ThemeTokens::light()
+  }
+}
+
+///|
+/// Bind a fine-grained reactive paint-only `VisualStyle` computation onto an existing `Node`.
+/// Only re-emits `SetVisualStyle` when the computed style actually changes (0 relayouts).
+pub fn bind_visual_style(
+  node : Node,
+  compute : () -> @ui_protocol.VisualStyle,
+) -> Unit {
+  let theme_sig = use_theme_signal()
+  let last : Ref[@ui_protocol.VisualStyle?] = Ref(None)
+  let _ = @ui_reactive.use_effect(fn() {
+    let style = match theme_sig {
+      Some(_) => @ui_reactive.provide(theme_ctx, theme_sig, compute)
+      None => compute()
+    }
+    if last.val != Some(style) {
+      last.val = Some(style)
+      @ui_protocol.emit_set_visual(node.id, style)
+    }
+  })
+}
+
+///|
+/// Bind a fine-grained reactive `TextStyle` computation onto an existing text `Node`.
+/// Only re-emits `SetTextStyle` when the computed style actually changes.
+pub fn bind_text_style(
+  node : Node,
+  compute : () -> @ui_protocol.TextStyle,
+) -> Unit {
+  let theme_sig = use_theme_signal()
+  let last : Ref[@ui_protocol.TextStyle?] = Ref(None)
+  let _ = @ui_reactive.use_effect(fn() {
+    let style = match theme_sig {
+      Some(_) => @ui_reactive.provide(theme_ctx, theme_sig, compute)
+      None => compute()
+    }
+    if last.val != Some(style) {
+      last.val = Some(style)
+      @ui_protocol.emit_set_text_style(node.id, style)
+    }
+  })
+}
+
+///|
+/// Bind a fine-grained reactive `LayoutStyle` delta onto an existing `Node`.
+pub fn bind_layout_style(
+  node : Node,
+  compute : () -> @ui_protocol.LayoutStyle,
+) -> Unit {
+  let theme_sig = use_theme_signal()
+  let last : Ref[@ui_protocol.LayoutStyle?] = Ref(None)
+  let _ = @ui_reactive.use_effect(fn() {
+    let style = match theme_sig {
+      Some(_) => @ui_reactive.provide(theme_ctx, theme_sig, compute)
+      None => compute()
+    }
+    if last.val != Some(style) {
+      last.val = Some(style)
+      @ui_protocol.emit_set_layout(node.id, style)
+    }
+  })
+}
+
+///|
+/// Default smooth paint-only transition curve for Light/Dark theme cross-fades (120Hz render thread).
+pub fn theme_transition() -> @ui_protocol.Transition {
+  @ui_protocol.Transition::Tween(
+    duration_ms=220.0,
+    easing=@ui_protocol.Easing::EaseOut,
+  )
+}
+
+///|
+/// Schedule a zero-JS-callback render-thread enter animation on a freshly mounted `Node`
+/// from `(from_opacity, from_tx, from_ty)` to `(1.0, 0.0, 0.0)`.
+pub fn animate_enter(
+  node : Node,
+  from_opacity~ : Float? = Some((0.0 : Float)),
+  from_tx~ : Float = 0.0,
+  from_ty~ : Float = 0.0,
+  transition~ : @ui_protocol.Transition = @ui_protocol.Transition::spring_duration(
+    duration_s=0.20,
+    bounce=0.10,
+  ),
+) -> Unit {
+  let has_offset = from_tx != (0.0 : Float) || from_ty != (0.0 : Float)
+  // 1) Set starting visual/transform instantly before attaching transition curve.
+  @ui_protocol.emit_set_transition(
+    node.id,
+    0U,
+    @ui_protocol.Transition::Instant,
+  )
+  if from_opacity is Some(op) {
+    @ui_protocol.emit_set_visual(node.id, {
+      ..@ui_protocol.VisualStyle::empty(),
+      opacity: Some(op),
+    })
+  }
+  if has_offset {
+    @ui_protocol.emit_set_transform(
+      node.id,
+      @ui_protocol.Transform2D::translate(from_tx, from_ty),
+    )
+  }
+  // 2) Attach transition curve and immediately target settled rest state.
+  @ui_protocol.emit_set_transition(node.id, 0xFFFFU, transition)
+  if from_opacity is Some(_) {
+    @ui_protocol.emit_set_visual(node.id, {
+      ..@ui_protocol.VisualStyle::empty(),
+      opacity: Some((1.0 : Float)),
+    })
+  }
+  if has_offset {
+    @ui_protocol.emit_set_transform(
+      node.id,
+      @ui_protocol.Transform2D::identity(),
+    )
+  }
+}
+
+///|
+/// Bind a fine-grained reactive `Transform2D` onto an existing `Node` (ideal for 120Hz spring slides).
+pub fn bind_transform(
+  node : Node,
+  compute : () -> @ui_protocol.Transform2D,
+) -> Unit {
+  let theme_sig = use_theme_signal()
+  let last : Ref[@ui_protocol.Transform2D?] = Ref(None)
+  let _ = @ui_reactive.use_effect(fn() {
+    let tr = match theme_sig {
+      Some(_) => @ui_reactive.provide(theme_ctx, theme_sig, compute)
+      None => compute()
+    }
+    if last.val != Some(tr) {
+      last.val = Some(tr)
+      @ui_protocol.emit_set_transform(node.id, tr)
+    }
+  })
+}

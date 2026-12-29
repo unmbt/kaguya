@@ -52,6 +52,12 @@ test "command batch round-trip across all opcodes" {
       ]),
       grid_column_span: Some(2),
       grid_row_span: Some(1),
+      position: Some(@ui_protocol.PositionMode::Absolute),
+      top: Some(12.0),
+      right: None,
+      bottom: Some(24.0),
+      left: Some(8.0),
+      z_index: Some(250),
     }),
     @ui_protocol.Command::SetVisualStyle(id=@ui_protocol.NodeId::new(1U), style={
       bg_color: Some(@ui_protocol.Color::rgba(17, 25, 54, 0.9)),

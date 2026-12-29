@@ -81,6 +81,15 @@ pub fn a11y_role_name(role : @ui_protocol.A11yRole) -> String {
     Link => "Link"
     Dialog => "Dialog"
     Alert => "Alert"
+    RadioButton => "RadioButton"
+    RadioGroup => "RadioGroup"
+    Slider => "Slider"
+    ProgressBar => "ProgressBar"
+    Tab => "Tab"
+    TabList => "TabList"
+    ComboBox => "ComboBox"
+    Menu => "Menu"
+    MenuItem => "MenuItem"
   }
 }
 

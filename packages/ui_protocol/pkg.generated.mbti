@@ -81,6 +81,8 @@ pub const KEY_MOD_SHIFT : Byte = b'\x01'
 
 pub const KEY_RIGHT : UInt32 = 39
 
+pub const KEY_SPACE : UInt32 = 32
+
 pub const KEY_TAB : UInt32 = 9
 
 pub const KEY_UP : UInt32 = 38
@@ -119,6 +121,8 @@ pub const LAYOUT_MASK_GRID_SPAN : UInt32 = 1048576
 
 pub const LAYOUT_MASK_HEIGHT : UInt32 = 64
 
+pub const LAYOUT_MASK_INSET : UInt32 = 4194304
+
 pub const LAYOUT_MASK_JUSTIFY : UInt32 = 16
 
 pub const LAYOUT_MASK_MARGIN : UInt32 = 4096
@@ -133,7 +137,11 @@ pub const LAYOUT_MASK_MIN_WIDTH : UInt32 = 16384
 
 pub const LAYOUT_MASK_PADDING : UInt32 = 4
 
+pub const LAYOUT_MASK_POSITION : UInt32 = 2097152
+
 pub const LAYOUT_MASK_WIDTH : UInt32 = 32
+
+pub const LAYOUT_MASK_Z_INDEX : UInt32 = 8388608
 
 pub const PROTOCOL_MAGIC : UInt16 = 0x4B47
 
@@ -219,6 +227,8 @@ pub fn hash_rgba_image(Int32, Int32, Bytes) -> UInt32
 
 pub fn install_event_bridge() -> Unit
 
+pub fn last_pointer_pos() -> (Float, Float)?
+
 pub fn register_handler((EventFrame) -> Unit) -> HandlerId
 
 pub fn reset_bridge() -> Unit
@@ -231,7 +241,11 @@ pub fn set_clipboard_backend(() -> String, (String) -> Unit) -> Unit
 
 pub fn set_direct_sink((Command) -> Unit) -> Unit
 
+pub fn set_viewport_size(Float, Float) -> Unit
+
 pub fn unregister_handler(HandlerId) -> Unit
+
+pub fn viewport_size() -> (Float, Float)
 
 // Errors
 #derive(Eq, @debug.Debug)
@@ -290,6 +304,15 @@ pub(all) enum A11yRole {
   Link
   Dialog
   Alert
+  RadioButton
+  RadioGroup
+  Slider
+  ProgressBar
+  Tab
+  TabList
+  ComboBox
+  Menu
+  MenuItem
 }
 pub fn A11yRole::from_byte(Byte) -> Self raise ProtocolError
 pub fn A11yRole::to_byte(Self) -> Byte
@@ -501,6 +524,12 @@ pub(all) struct LayoutStyle {
   grid_rows : Array[GridTrack]?
   grid_column_span : UInt16?
   grid_row_span : UInt16?
+  position : PositionMode?
+  top : Float?
+  right : Float?
+  bottom : Float?
+  left : Float?
+  z_index : Int32?
 }
 pub fn LayoutStyle::empty() -> Self
 
@@ -548,6 +577,15 @@ pub fn Opcode::from_byte(Byte) -> Self raise ProtocolError
 pub fn Opcode::to_byte(Self) -> Byte
 
 #derive(Eq, @debug.Debug)
+pub(all) enum PositionMode {
+  Relative
+  Absolute
+  Fixed
+}
+pub fn PositionMode::from_byte(Byte) -> Self raise ProtocolError
+pub fn PositionMode::to_byte(Self) -> Byte
+
+#derive(Eq, @debug.Debug)
 pub(all) enum Size {
   Auto
   Fill
@@ -581,6 +619,9 @@ pub(all) struct Transform2D {
   rotation : Float
 }
 pub fn Transform2D::identity() -> Self
+pub fn Transform2D::scale(Float, Float) -> Self
+pub fn Transform2D::translate(Float, Float) -> Self
+pub fn Transform2D::translate_scale(Float, Float, Float, Float) -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) enum Transition {

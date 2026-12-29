@@ -11,6 +11,8 @@ import {
 // Values
 pub fn counter_app(title? : String, accent? : @ui_protocol.Color, on_mount? : () -> Unit) -> @ui_dsl.Node
 
+pub fn showcase_app() -> @ui_dsl.Node
+
 pub fn todo_app() -> @ui_dsl.Node
 
 // Errors

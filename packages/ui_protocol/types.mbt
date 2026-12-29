@@ -87,6 +87,15 @@ pub const LAYOUT_MASK_GRID_ROWS : UInt32 = 1U << 19
 pub const LAYOUT_MASK_GRID_SPAN : UInt32 = 1U << 20
 
 ///|
+pub const LAYOUT_MASK_POSITION : UInt32 = 1U << 21
+
+///|
+pub const LAYOUT_MASK_INSET : UInt32 = 1U << 22
+
+///|
+pub const LAYOUT_MASK_Z_INDEX : UInt32 = 1U << 23
+
+///|
 /// Visual style bitmask flags (paint-only, never triggers layout).
 pub const VISUAL_MASK_BG_COLOR : UInt32 = 1U << 0
 
@@ -251,6 +260,9 @@ pub const KEY_ENTER : UInt32 = 13U
 
 ///|
 pub const KEY_ESCAPE : UInt32 = 27U
+
+///|
+pub const KEY_SPACE : UInt32 = 32U
 
 ///|
 pub const KEY_END : UInt32 = 35U
@@ -520,6 +532,38 @@ pub fn FlexWrap::from_byte(tag : Byte) -> FlexWrap raise ProtocolError {
     b'\x00' => NoWrap
     b'\x01' => Wrap
     _ => raise ProtocolError::InvalidEnumTag(kind="FlexWrap", tag=tag.to_int())
+  }
+}
+
+///|
+/// Layout positioning mode (`Relative` in-flow, `Absolute` relative to parent box,
+/// or `Fixed` relative to root viewport).
+#derive(Eq, Debug)
+pub(all) enum PositionMode {
+  Relative
+  Absolute
+  Fixed
+}
+
+///|
+/// Encode positioning mode to wire byte.
+pub fn PositionMode::to_byte(self : PositionMode) -> Byte {
+  match self {
+    Relative => b'\x00'
+    Absolute => b'\x01'
+    Fixed => b'\x02'
+  }
+}
+
+///|
+/// Decode positioning mode from wire byte.
+pub fn PositionMode::from_byte(tag : Byte) -> PositionMode raise ProtocolError {
+  match tag {
+    b'\x00' => Relative
+    b'\x01' => Absolute
+    b'\x02' => Fixed
+    _ =>
+      raise ProtocolError::InvalidEnumTag(kind="PositionMode", tag=tag.to_int())
   }
 }
 
@@ -803,6 +847,12 @@ pub(all) struct LayoutStyle {
   grid_rows : Array[GridTrack]?
   grid_column_span : UInt16?
   grid_row_span : UInt16?
+  position : PositionMode?
+  top : Float?
+  right : Float?
+  bottom : Float?
+  left : Float?
+  z_index : Int32?
 }
 
 ///|
@@ -831,6 +881,12 @@ pub fn LayoutStyle::empty() -> LayoutStyle {
     grid_rows: None,
     grid_column_span: None,
     grid_row_span: None,
+    position: None,
+    top: None,
+    right: None,
+    bottom: None,
+    left: None,
+    z_index: None,
   }
 }
 
@@ -921,6 +977,29 @@ pub fn Transform2D::identity() -> Transform2D {
 }
 
 ///|
+/// Pure 2D translation transform `(tx, ty)`.
+pub fn Transform2D::translate(tx : Float, ty : Float) -> Transform2D {
+  { tx, ty, sx: 1.0, sy: 1.0, rotation: 0.0, }
+}
+
+///|
+/// Pure 2D scale transform `(sx, sy)` anchored around the node center.
+pub fn Transform2D::scale(sx : Float, sy : Float) -> Transform2D {
+  { tx: 0.0, ty: 0.0, sx, sy, rotation: 0.0, }
+}
+
+///|
+/// Combined 2D translation and center-anchored scale transform `(tx, ty, sx, sy)`.
+pub fn Transform2D::translate_scale(
+  tx : Float,
+  ty : Float,
+  sx : Float,
+  sy : Float,
+) -> Transform2D {
+  { tx, ty, sx, sy, rotation: 0.0, }
+}
+
+///|
 /// Typography styling payload.
 #derive(Eq, Debug)
 pub(all) struct TextStyle {
@@ -962,6 +1041,15 @@ pub(all) enum A11yRole {
   Link
   Dialog
   Alert
+  RadioButton
+  RadioGroup
+  Slider
+  ProgressBar
+  Tab
+  TabList
+  ComboBox
+  Menu
+  MenuItem
 }
 
 ///|
@@ -985,6 +1073,15 @@ pub fn A11yRole::to_byte(self : A11yRole) -> Byte {
     Link => b'\x0E'
     Dialog => b'\x0F'
     Alert => b'\x10'
+    RadioButton => b'\x11'
+    RadioGroup => b'\x12'
+    Slider => b'\x13'
+    ProgressBar => b'\x14'
+    Tab => b'\x15'
+    TabList => b'\x16'
+    ComboBox => b'\x17'
+    Menu => b'\x18'
+    MenuItem => b'\x19'
   }
 }
 
@@ -1009,6 +1106,15 @@ pub fn A11yRole::from_byte(tag : Byte) -> A11yRole raise ProtocolError {
     b'\x0E' => Link
     b'\x0F' => Dialog
     b'\x10' => Alert
+    b'\x11' => RadioButton
+    b'\x12' => RadioGroup
+    b'\x13' => Slider
+    b'\x14' => ProgressBar
+    b'\x15' => Tab
+    b'\x16' => TabList
+    b'\x17' => ComboBox
+    b'\x18' => Menu
+    b'\x19' => MenuItem
     _ => raise ProtocolError::InvalidEnumTag(kind="A11yRole", tag=tag.to_int())
   }
 }

@@ -356,8 +356,17 @@ fn resolve_grid_tracks(
 }
 
 ///|
-/// Collect flow children of `slot`, transparently flattening `NodeKind::Group` nodes
-/// (analogous to CSS `display: contents`) so control-flow anchors never create layout boxes.
+fn is_out_of_flow_position(style : @ui_protocol.LayoutStyle) -> Bool {
+  match style.position {
+    Some(@ui_protocol.PositionMode::Absolute)
+    | Some(@ui_protocol.PositionMode::Fixed) => true
+    _ => false
+  }
+}
+
+///|
+/// Collect in-flow children of `slot`, transparently flattening `NodeKind::Group` nodes
+/// (analogous to CSS `display: contents`) and skipping `Absolute`/`Fixed` overlays.
 fn NodeArena::collect_flow_children(
   self : NodeArena,
   slot : Int32,
@@ -368,11 +377,92 @@ fn NodeArena::collect_flow_children(
     if self.alive[cur] {
       if self.node_kind[cur] == @ui_protocol.NodeKind::Group {
         self.collect_flow_children(cur, out)
-      } else {
+      } else if !is_out_of_flow_position(self.layout_style[cur]) {
         out.push(cur)
       }
     }
     cur = self.next_sibling[cur]
+  }
+}
+
+///|
+/// Collect out-of-flow (`Absolute` / `Fixed`) children of `slot`, flattening `Group` wrappers.
+fn NodeArena::collect_overlay_children(
+  self : NodeArena,
+  slot : Int32,
+  out : Array[Int32],
+) -> Unit {
+  let mut cur = self.first_child[slot]
+  while cur != -1 {
+    if self.alive[cur] {
+      if self.node_kind[cur] == @ui_protocol.NodeKind::Group {
+        self.collect_overlay_children(cur, out)
+      } else if is_out_of_flow_position(self.layout_style[cur]) {
+        out.push(cur)
+      }
+    }
+    cur = self.next_sibling[cur]
+  }
+}
+
+///|
+/// Resolve and lay out out-of-flow (`Absolute` relative to parent box, `Fixed` relative to viewport) children.
+fn NodeArena::layout_overlay_children(
+  self : NodeArena,
+  slot : Int32,
+  parent_x : Float,
+  parent_y : Float,
+  parent_w : Float,
+  parent_h : Float,
+) -> Unit {
+  let overlays : Array[Int32] = []
+  self.collect_overlay_children(slot, overlays)
+  if overlays.length() == 0 {
+    return
+  }
+  for cslot in overlays {
+    let cs = self.layout_style[cslot]
+    let (ref_x, ref_y, ref_w, ref_h) = match cs.position {
+      Some(@ui_protocol.PositionMode::Fixed) =>
+        (
+          (0.0 : Float),
+          (0.0 : Float),
+          self.last_viewport_w,
+          self.last_viewport_h,
+        )
+      _ => (parent_x, parent_y, parent_w, parent_h)
+    }
+    let cm = resolve_margin(cs)
+    let avail_w = max_f32((0.0 : Float), ref_w - cm.left - cm.right)
+    let avail_h = max_f32((0.0 : Float), ref_h - cm.top - cm.bottom)
+    let (mw, mh) = self.measure_slot(cslot, avail_w, avail_h)
+    let raw_w = match (cs.width, cs.left, cs.right) {
+      (Some(@ui_protocol.Size::Px(px)), _, _) => px
+      (Some(@ui_protocol.Size::Fill), _, _) => avail_w
+      (_, Some(l), Some(r)) =>
+        max_f32((0.0 : Float), ref_w - l - r - cm.left - cm.right)
+      _ => mw
+    }
+    let raw_h = match (cs.height, cs.top, cs.bottom) {
+      (Some(@ui_protocol.Size::Px(px)), _, _) => px
+      (Some(@ui_protocol.Size::Fill), _, _) => avail_h
+      (_, Some(t), Some(b)) =>
+        max_f32((0.0 : Float), ref_h - t - b - cm.top - cm.bottom)
+      _ => mh
+    }
+    let final_w = clamp_min_max(raw_w, cs.min_width, cs.max_width, avail_w)
+    let final_h = clamp_min_max(raw_h, cs.min_height, cs.max_height, avail_h)
+    let cx = match (cs.left, cs.right) {
+      (Some(l), _) => ref_x + l + cm.left
+      (None, Some(r)) => ref_x + ref_w - r - cm.right - final_w
+      (None, None) => ref_x + cm.left
+    }
+    let cy = match (cs.top, cs.bottom) {
+      (Some(t), _) => ref_y + t + cm.top
+      (None, Some(b)) => ref_y + ref_h - b - cm.bottom - final_h
+      (None, None) => ref_y + cm.top
+    }
+    self.layout_slot(cslot, cx, cy, final_w, final_h)
   }
 }
 
@@ -1145,6 +1235,7 @@ fn NodeArena::layout_slot(
 
   if resolve_display(style) == @ui_protocol.DisplayMode::Grid {
     self.layout_grid_children(slot, content_x, content_y, content_w, content_h)
+    self.layout_overlay_children(slot, x, y, width, height)
     return
   }
 
@@ -1167,6 +1258,7 @@ fn NodeArena::layout_slot(
 
   let n = children.length()
   if n == 0 {
+    self.layout_overlay_children(slot, x, y, width, height)
     return
   }
 
@@ -1184,6 +1276,7 @@ fn NodeArena::layout_slot(
       dir, gap, align, justify, content_x, content_y, container_main, container_cross,
       children, child_w, child_h, 0, n,
     )
+    self.layout_overlay_children(slot, x, y, width, height)
     return
   }
 
@@ -1233,6 +1326,7 @@ fn NodeArena::layout_slot(
     )
     cross_cursor = cross_cursor + lcross + cross_gap
   }
+  self.layout_overlay_children(slot, x, y, width, height)
 }
 
 ///|
@@ -1242,6 +1336,8 @@ pub fn NodeArena::compute_layout(
   viewport_width : Float,
   viewport_height : Float,
 ) -> Unit {
+  self.last_viewport_w = viewport_width
+  self.last_viewport_h = viewport_height
   self.last_layout_count = 0
   for q in self.tight_dirty {
     if q >= 0 && q < self.node_flags.length() {

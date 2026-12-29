@@ -15,6 +15,11 @@ priv struct BridgeState {
   mut clipboard_text : String
   mut clipboard_get_hook : (() -> String)?
   mut clipboard_set_hook : ((String) -> Unit)?
+  mut last_pointer_x : Float
+  mut last_pointer_y : Float
+  mut has_last_pointer : Bool
+  mut viewport_w : Float
+  mut viewport_h : Float
 }
 
 ///|
@@ -29,6 +34,11 @@ let bridge_state : BridgeState = transport_shared_bridge_state({
   clipboard_text: "",
   clipboard_get_hook: None,
   clipboard_set_hook: None,
+  last_pointer_x: 0.0,
+  last_pointer_y: 0.0,
+  has_last_pointer: false,
+  viewport_w: 800.0,
+  viewport_h: 600.0,
 })
 
 ///|
@@ -40,6 +50,34 @@ pub fn reset_bridge() -> Unit {
   bridge_state.writer.reset()
   bridge_state.handlers.clear()
   bridge_state.clipboard_text = ""
+  bridge_state.has_last_pointer = false
+}
+
+///|
+/// Return the most recent pointer event position `(x, y)` in logical viewport coordinates, if any.
+pub fn last_pointer_pos() -> (Float, Float)? {
+  if bridge_state.has_last_pointer {
+    Some((bridge_state.last_pointer_x, bridge_state.last_pointer_y))
+  } else {
+    None
+  }
+}
+
+///|
+/// Record the active logical viewport dimensions `(width, height)` for overlay origin animations.
+pub fn set_viewport_size(width : Float, height : Float) -> Unit {
+  if width > (0.0 : Float) {
+    bridge_state.viewport_w = width
+  }
+  if height > (0.0 : Float) {
+    bridge_state.viewport_h = height
+  }
+}
+
+///|
+/// Read the active logical viewport dimensions `(width, height)`.
+pub fn viewport_size() -> (Float, Float) {
+  (bridge_state.viewport_w, bridge_state.viewport_h)
 }
 
 ///|
@@ -141,6 +179,14 @@ pub fn unregister_handler(handler_id : HandlerId) -> Unit {
 ///|
 /// Dispatch a decoded event frame to a registered handler.
 pub fn dispatch_event(handler_id : HandlerId, event : EventFrame) -> Bool {
+  match event {
+    EventFrame::Pointer(x~, y~, ..) => {
+      bridge_state.last_pointer_x = x
+      bridge_state.last_pointer_y = y
+      bridge_state.has_last_pointer = true
+    }
+    _ => ()
+  }
   match bridge_state.handlers.get(handler_id.value) {
     Some(cb) => {
       cb(event)

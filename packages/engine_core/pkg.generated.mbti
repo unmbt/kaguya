@@ -11,6 +11,10 @@ pub const ANIM_BIT_ALL : UInt32 = 0xFFFF
 
 pub const ANIM_BIT_BG_COLOR : UInt32 = 128
 
+pub const ANIM_BIT_BORDER_COLOR : UInt32 = 256
+
+pub const ANIM_BIT_HEIGHT : UInt32 = 2048
+
 pub const ANIM_BIT_OPACITY : UInt32 = 32
 
 pub const ANIM_BIT_RADIUS : UInt32 = 64
@@ -21,9 +25,13 @@ pub const ANIM_BIT_SX : UInt32 = 4
 
 pub const ANIM_BIT_SY : UInt32 = 8
 
+pub const ANIM_BIT_TEXT_COLOR : UInt32 = 512
+
 pub const ANIM_BIT_TX : UInt32 = 1
 
 pub const ANIM_BIT_TY : UInt32 = 2
+
+pub const ANIM_BIT_WIDTH : UInt32 = 1024
 
 pub const ANIM_PROP_BG_A : Byte = b'\x0A'
 
@@ -32,6 +40,16 @@ pub const ANIM_PROP_BG_B : Byte = b'\x09'
 pub const ANIM_PROP_BG_G : Byte = b'\x08'
 
 pub const ANIM_PROP_BG_R : Byte = b'\x07'
+
+pub const ANIM_PROP_BORDER_A : Byte = b'\x0E'
+
+pub const ANIM_PROP_BORDER_B : Byte = b'\x0D'
+
+pub const ANIM_PROP_BORDER_G : Byte = b'\x0C'
+
+pub const ANIM_PROP_BORDER_R : Byte = b'\x0B'
+
+pub const ANIM_PROP_HEIGHT : Byte = b'\x14'
 
 pub const ANIM_PROP_OPACITY : Byte = b'\x05'
 
@@ -43,9 +61,19 @@ pub const ANIM_PROP_SX : Byte = b'\x02'
 
 pub const ANIM_PROP_SY : Byte = b'\x03'
 
+pub const ANIM_PROP_TEXT_A : Byte = b'\x12'
+
+pub const ANIM_PROP_TEXT_B : Byte = b'\x11'
+
+pub const ANIM_PROP_TEXT_G : Byte = b'\x10'
+
+pub const ANIM_PROP_TEXT_R : Byte = b'\x0F'
+
 pub const ANIM_PROP_TX : Byte = b'\x00'
 
 pub const ANIM_PROP_TY : Byte = b'\x01'
+
+pub const ANIM_PROP_WIDTH : Byte = b'\x13'
 
 pub const DIRTY_ALL : UInt32 = 255
 
@@ -625,8 +653,11 @@ pub struct NodeArena {
   mut focused_slot : Int32
   mut hovered_slot : Int32
   mut pressed_slot : Int32
+  mut captured_slot : Int32
   mut live_count : Int32
   mut last_layout_count : Int32
+  mut last_viewport_w : Float
+  mut last_viewport_h : Float
 }
 pub fn NodeArena::active_animation_count(Self) -> Int32
 pub fn NodeArena::animation_track_capacity(Self) -> Int32

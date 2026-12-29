@@ -1,0 +1,218 @@
+///|
+test "PositionMode::Absolute and Fixed lay out without affecting parent flow size" {
+  let arena = @engine_core.NodeArena::new()
+  let root = @ui_protocol.NodeId::new(1U)
+  let flow_child = @ui_protocol.NodeId::new(2U)
+  let abs_child = @ui_protocol.NodeId::new(3U)
+  let fixed_child = @ui_protocol.NodeId::new(4U)
+
+  arena.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=root,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=root, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      direction: Some(@ui_protocol.Direction::Column),
+      padding: Some(@ui_protocol.Edge::all(10.0)),
+    }),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=flow_child,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=flow_child, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Px(120.0)),
+      height: Some(@ui_protocol.Size::Px(40.0)),
+    }),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=abs_child,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=abs_child, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      position: Some(@ui_protocol.PositionMode::Absolute),
+      left: Some(8.0),
+      right: Some(12.0),
+      top: Some(50.0),
+      height: Some(@ui_protocol.Size::Px(90.0)),
+      z_index: Some(200),
+    }),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=fixed_child,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=fixed_child, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      position: Some(@ui_protocol.PositionMode::Fixed),
+      top: Some(0.0),
+      right: Some(0.0),
+      bottom: Some(0.0),
+      left: Some(0.0),
+      z_index: Some(500),
+    }),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=flow_child, index=-1),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=abs_child, index=-1),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=fixed_child, index=-1),
+  )
+  arena.apply_command(@ui_protocol.Command::SetTestId(id=root, test_id="root"))
+  arena.apply_command(
+    @ui_protocol.Command::SetTestId(id=abs_child, test_id="abs"),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::SetTestId(id=fixed_child, test_id="fixed"),
+  )
+
+  arena.compute_layout(640.0, 480.0)
+  // Root intrinsic size must reflect only flow_child (120 + 20, 40 + 20), ignoring overlays.
+  let root_r = arena.layout_rect[arena.slot_by_test_id("root").unwrap()]
+  assert_eq(root_r.width, (140.0 : Float))
+  assert_eq(root_r.height, (60.0 : Float))
+
+  // Absolute child stretches between left=8 and right=12 of root (140 - 20 = 120) at y=50.
+  let abs_r = arena.layout_rect[arena.slot_by_test_id("abs").unwrap()]
+  assert_eq(abs_r.x, (8.0 : Float))
+  assert_eq(abs_r.y, (50.0 : Float))
+  assert_eq(abs_r.width, (120.0 : Float))
+  assert_eq(abs_r.height, (90.0 : Float))
+
+  // Fixed child spans the full 640x480 viewport regardless of parent's small 140x60 rect.
+  let fixed_r = arena.layout_rect[arena.slot_by_test_id("fixed").unwrap()]
+  assert_eq(fixed_r.x, (0.0 : Float))
+  assert_eq(fixed_r.y, (0.0 : Float))
+  assert_eq(fixed_r.width, (640.0 : Float))
+  assert_eq(fixed_r.height, (480.0 : Float))
+}
+
+///|
+test "z_index controls paint order and intercepts hit-testing above overflowing siblings" {
+  let arena = @engine_core.NodeArena::new()
+  let root = @ui_protocol.NodeId::new(1U)
+  let top_box = @ui_protocol.NodeId::new(2U)
+  let dropdown = @ui_protocol.NodeId::new(3U)
+  let bottom_btn = @ui_protocol.NodeId::new(4U)
+
+  for id in [root, top_box, dropdown, bottom_btn] {
+    arena.apply_command(
+      @ui_protocol.Command::CreateNode(
+        id~,
+        kind=@ui_protocol.NodeKind::Box,
+        flags=b'\x00',
+        component_slot_id=0U,
+      ),
+    )
+  }
+  arena.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=root, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      direction: Some(@ui_protocol.Direction::Column),
+      width: Some(@ui_protocol.Size::Px(300.0)),
+      height: Some(@ui_protocol.Size::Px(200.0)),
+    }),
+  )
+  // top_box occupies y=0..40; its absolute dropdown overflows to y=40..120 with z=200.
+  arena.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=top_box, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Px(200.0)),
+      height: Some(@ui_protocol.Size::Px(40.0)),
+    }),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=dropdown, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      position: Some(@ui_protocol.PositionMode::Absolute),
+      top: Some(40.0),
+      left: Some(0.0),
+      width: Some(@ui_protocol.Size::Px(200.0)),
+      height: Some(@ui_protocol.Size::Px(80.0)),
+      z_index: Some(200),
+    }),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::SetVisualStyle(id=dropdown, style={
+      ..@ui_protocol.VisualStyle::empty(),
+      bg_color: Some(@ui_protocol.Color::hex(0x00FF00U)),
+    }),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::BindEvent(
+      id=dropdown,
+      kind=@ui_protocol.EventKind::Click,
+      handler_id=@ui_protocol.HandlerId::new(200U),
+    ),
+  )
+  // bottom_btn is a later sibling in tree order occupying y=40..120 at z=0.
+  arena.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=bottom_btn, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Px(200.0)),
+      height: Some(@ui_protocol.Size::Px(80.0)),
+    }),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::SetVisualStyle(id=bottom_btn, style={
+      ..@ui_protocol.VisualStyle::empty(),
+      bg_color: Some(@ui_protocol.Color::hex(0xFF0000U)),
+    }),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::BindEvent(
+      id=bottom_btn,
+      kind=@ui_protocol.EventKind::Click,
+      handler_id=@ui_protocol.HandlerId::new(10U),
+    ),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::InsertChild(parent=top_box, child=dropdown, index=-1),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=top_box, index=-1),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=bottom_btn, index=-1),
+  )
+
+  arena.compute_layout(300.0, 200.0)
+
+  // Hit-testing at (50, 70) must hit dropdown (z=200), NOT later sibling bottom_btn (z=0).
+  let hit = arena.hit_test(50.0, 70.0, @ui_protocol.EventKind::Click)
+  assert_true(hit is Some(_))
+  assert_eq(hit.unwrap().handler_id, @ui_protocol.HandlerId::new(200U))
+
+  // Paint order must place dropdown (green) AFTER bottom_btn (red) so pixel (50, 70) is green.
+  let ops = arena.build_display_list(300.0, 200.0)
+  let fb = @engine_core.rasterize_display_list(300, 200, ops)
+  let px = fb.pixel_at(50, 70)
+  assert_eq(px.r, b'\x00')
+  assert_eq(px.g, b'\xFF')
+  assert_eq(px.b, b'\x00')
+}
