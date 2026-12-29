@@ -81,6 +81,9 @@ pub(all) struct RendererInfo {
 pub(all) struct A11yBridgeInfo {
   backend_name : String
   active_clients : Bool
+  accesskit_c_available : Bool
+  provider_ready : Bool
+  provider_queries : Int32
   synced_nodes : Int32
   update_count : Int32
   announcement_count : Int32
@@ -373,6 +376,16 @@ extern "c" fn c_clipboard_set_utf8(utf8 : Bytes) -> Bool = "kaguya_clipboard_set
 extern "c" fn c_clipboard_get_utf8() -> Bytes = "kaguya_clipboard_get_utf8"
 
 ///|
+#borrow(win, packed_nodes)
+extern "c" fn c_win_a11y_sync_nodes(
+  win : RawWindow,
+  packed_nodes : Bytes,
+  node_count : Int32,
+  root_node_id : UInt32,
+  focus_node_id : UInt32,
+) -> Int32 = "kaguya_win_a11y_sync_nodes"
+
+///|
 #borrow(win, json_utf8)
 extern "c" fn c_win_a11y_push_update(
   win : RawWindow,
@@ -397,6 +410,30 @@ extern "c" fn c_win_a11y_backend_name(win : RawWindow) -> Bytes = "kaguya_win_a1
 ///|
 #borrow(win)
 extern "c" fn c_win_a11y_active_clients(win : RawWindow) -> Bool = "kaguya_win_a11y_active_clients"
+
+///|
+#borrow(win)
+extern "c" fn c_win_a11y_accesskit_available(win : RawWindow) -> Bool = "kaguya_win_a11y_accesskit_available"
+
+///|
+#borrow(win)
+extern "c" fn c_win_a11y_provider_ready(win : RawWindow) -> Bool = "kaguya_win_a11y_provider_ready"
+
+///|
+#borrow(win)
+extern "c" fn c_win_a11y_provider_queries(win : RawWindow) -> Int32 = "kaguya_win_a11y_provider_queries"
+
+///|
+#borrow(win)
+extern "c" fn c_win_a11y_focused_summary(win : RawWindow) -> Bytes = "kaguya_win_a11y_focused_summary"
+
+///|
+#borrow(win)
+extern "c" fn c_win_a11y_hit_test(
+  win : RawWindow,
+  x : Float,
+  y : Float,
+) -> UInt32 = "kaguya_win_a11y_hit_test"
 
 ///|
 #borrow(win)
@@ -852,20 +889,87 @@ pub fn NativeWindow::set_ime_candidate_rect(
 }
 
 ///|
+fn push_u32_le(buf : Array[Byte], v : UInt32) -> Unit {
+  buf.push((v & 0xFFU).to_byte())
+  buf.push(((v >> 8) & 0xFFU).to_byte())
+  buf.push(((v >> 16) & 0xFFU).to_byte())
+  buf.push(((v >> 24) & 0xFFU).to_byte())
+}
+
+///|
+fn push_u16_le(buf : Array[Byte], v : Int32) -> Unit {
+  let clamped = if v < 0 { 0 } else if v > 65535 { 65535 } else { v }
+  buf.push((clamped & 0xFF).to_byte())
+  buf.push(((clamped >> 8) & 0xFF).to_byte())
+}
+
+///|
+fn pack_a11y_nodes_binary(tree : @engine_core.A11yTreeSnapshot) -> Bytes {
+  let parent_map : Map[UInt32, UInt32] = Map([])
+  for n in tree.nodes {
+    for cid in n.children {
+      parent_map[cid.value] = n.id.value
+    }
+  }
+  let buf : Array[Byte] = Array(capacity=tree.nodes.length() * 64)
+  for n in tree.nodes {
+    let pid = parent_map.get(n.id.value).unwrap_or(0U)
+    let role_bytes = @utf8.encode(@engine_core.a11y_role_name(n.role))
+    let label_bytes = @utf8.encode(n.label)
+    let is_secret = (n.state_bits & @ui_protocol.A11Y_STATE_SECRET) != 0U
+    let safe_value = if is_secret && n.value.length() > 0 {
+      "[redacted]"
+    } else {
+      n.value
+    }
+    let value_bytes = @utf8.encode(safe_value)
+    push_u32_le(buf, n.id.value)
+    push_u32_le(buf, pid)
+    push_u32_le(buf, n.bounds.x.reinterpret_as_uint())
+    push_u32_le(buf, n.bounds.y.reinterpret_as_uint())
+    push_u32_le(buf, n.bounds.width.reinterpret_as_uint())
+    push_u32_le(buf, n.bounds.height.reinterpret_as_uint())
+    push_u32_le(buf, n.state_bits)
+    push_u16_le(buf, role_bytes.length())
+    push_u16_le(buf, label_bytes.length())
+    push_u16_le(buf, value_bytes.length())
+    for i in 0..<role_bytes.length() {
+      buf.push(role_bytes[i])
+    }
+    for i in 0..<label_bytes.length() {
+      buf.push(label_bytes[i])
+    }
+    for i in 0..<value_bytes.length() {
+      buf.push(value_bytes[i])
+    }
+  }
+  Bytes::from_array(buf)
+}
+
+///|
 /// Push an incremental accessibility semantic tree delta from `app` to the OS native
-/// accessibility bridge (Windows UIA / Linux AT-SPI / Headless mirror) and trigger any
-/// pending live-region screen reader announcements.
+/// accessibility provider bridge (Windows UIA COM / optional `accesskit_c` / Linux AT-SPI /
+/// macOS NSAccessibility / Headless mirror) and trigger any pending live-region announcements.
 pub fn NativeWindow::sync_a11y(
   self : NativeWindow,
   app : @engine_core.HeadlessApp,
 ) -> @engine_core.A11yTreeUpdate {
   let update = app.a11y_flush_update()
   if !update.is_empty() {
+    let tree = app.a11y_tree()
     let focus_id = match update.focus_id {
       Some(fid) => fid.value
       None => 0U
     }
-    let total_nodes = app.a11y_tree().nodes.length()
+    let packed = pack_a11y_nodes_binary(tree)
+    let _ = c_win_a11y_sync_nodes(
+      self.raw,
+      packed,
+      tree.nodes.length(),
+      tree.root_id.value,
+      focus_id,
+    )
+    let total_nodes = tree.nodes.length()
     let json_bytes = @utf8.encode(update.to_accesskit_json())
     let _ = c_win_a11y_push_update(
       self.raw,
@@ -883,17 +987,45 @@ pub fn NativeWindow::sync_a11y(
 }
 
 ///|
-/// Query runtime diagnostics for the window's native accessibility bridge.
+/// Query runtime diagnostics for the window's native accessibility provider bridge.
 pub fn NativeWindow::a11y_info(self : NativeWindow) -> A11yBridgeInfo {
   {
     backend_name: @utf8.decode_lossy(c_win_a11y_backend_name(self.raw)[:]),
     active_clients: c_win_a11y_active_clients(self.raw),
+    accesskit_c_available: c_win_a11y_accesskit_available(self.raw),
+    provider_ready: c_win_a11y_provider_ready(self.raw),
+    provider_queries: c_win_a11y_provider_queries(self.raw),
     synced_nodes: c_win_a11y_synced_nodes(self.raw),
     update_count: c_win_a11y_update_count(self.raw),
     announcement_count: c_win_a11y_announcement_count(self.raw),
     last_announcement: @utf8.decode_lossy(
       c_win_a11y_last_announcement(self.raw)[:],
     ),
+  }
+}
+
+///|
+/// Query the native C accessibility provider mirror for the currently focused node's
+/// formatted screen-reader summary (`#<id> [<role>] "<label>" value="<value>"`).
+pub fn NativeWindow::a11y_focused_provider_summary(
+  self : NativeWindow,
+) -> String {
+  @utf8.decode_lossy(c_win_a11y_focused_summary(self.raw)[:])
+}
+
+///|
+/// Hit-test the native C accessibility provider mirror at logical point `(x, y)`
+/// and return the matching `NodeId` (or `None`).
+pub fn NativeWindow::a11y_hit_test_provider(
+  self : NativeWindow,
+  x : Float,
+  y : Float,
+) -> @ui_protocol.NodeId? {
+  let id = c_win_a11y_hit_test(self.raw, x, y)
+  if id == 0U {
+    None
+  } else {
+    Some(@ui_protocol.NodeId::new(id))
   }
 }
 
@@ -1084,6 +1216,80 @@ pub fn NativeWindow::wake_count(self : NativeWindow) -> Int32 {
 }
 
 ///|
+/// Handle Dev Inspector live style tweak shortcuts (`Alt+[`/`]`: radius, `Alt+-`/`=`: padding,
+/// `Alt+,`/`.`: gap, `Alt+C`: copy MoonBit `Style::of([...])` snippet to clipboard).
+fn handle_inspector_tweak_key(
+  app : @engine_core.HeadlessApp,
+  key_code : UInt32,
+  modifiers : Byte,
+) -> Bool {
+  let cfg = app.inspector_config()
+  if !cfg.enabled {
+    return false
+  }
+  if (modifiers.to_int() & @ui_protocol.KEY_MOD_ALT.to_int()) == 0 {
+    return false
+  }
+  let sid = match cfg.selected_node {
+    Some(id) => id
+    None => return false
+  }
+  let lstyle = app
+    .arena()
+    .layout_style_of(sid)
+    .unwrap_or(@ui_protocol.LayoutStyle::empty())
+  let vstyle = app
+    .arena()
+    .visual_style_of(sid)
+    .unwrap_or(@ui_protocol.VisualStyle::empty())
+  // Key codes: '[' = 91/0xDB, ']' = 93/0xDD, '-' = 45/0xBD, '=' = 61/0xBB, ',' = 44/0xBC, '.' = 46/0xBE, 'C' = 67
+  if key_code == 93U || key_code == 0xDDU {
+    let cur = vstyle.radius.unwrap_or(0.0)
+    let _ = app.inspector_tweak_style(id=sid, radius=cur + (2.0 : Float))
+    true
+  } else if key_code == 91U || key_code == 0xDBU {
+    let cur = vstyle.radius.unwrap_or(0.0)
+    let _ = app.inspector_tweak_style(id=sid, radius=cur - (2.0 : Float))
+    true
+  } else if key_code == 61U || key_code == 0xBBU {
+    let p = lstyle.padding.unwrap_or(@ui_protocol.Edge::all(0.0))
+    let _ = app.inspector_tweak_style(
+      id=sid,
+      padding=@ui_protocol.Edge::all(p.top + (2.0 : Float)),
+    )
+    true
+  } else if key_code == 45U || key_code == 0xBDU {
+    let p = lstyle.padding.unwrap_or(@ui_protocol.Edge::all(0.0))
+    let next = if p.top > (2.0 : Float) {
+      p.top - (2.0 : Float)
+    } else {
+      (0.0 : Float)
+    }
+    let _ = app.inspector_tweak_style(
+      id=sid,
+      padding=@ui_protocol.Edge::all(next),
+    )
+    true
+  } else if key_code == 46U || key_code == 0xBEU {
+    let cur = lstyle.gap.unwrap_or(0.0)
+    let _ = app.inspector_tweak_style(id=sid, gap=cur + (2.0 : Float))
+    true
+  } else if key_code == 44U || key_code == 0xBCU {
+    let cur = lstyle.gap.unwrap_or(0.0)
+    let _ = app.inspector_tweak_style(id=sid, gap=cur - (2.0 : Float))
+    true
+  } else if key_code == @ui_protocol.KEY_C {
+    if app.inspector_export_style(id=sid) is Some(snippet) {
+      clipboard_set_native(snippet)
+      println("[kaguya inspector] copied Style::of snippet:\n\{snippet}")
+    }
+    true
+  } else {
+    false
+  }
+}
+
+///|
 /// Run an event-driven interactive desktop loop until the user closes the window.
 /// Wakes immediately on OS input or cross-thread `wake()` signals (0% idle CPU),
 /// executes optional `on_external_tasks` synchronously on the main thread,
@@ -1171,6 +1377,8 @@ pub fn NativeWindow::run_loop(
           had_event = true
           if key_code == @ui_protocol.KEY_F12 {
             let _ = app.toggle_inspector()
+          } else if handle_inspector_tweak_key(app, key_code, modifiers) {
+            ()
           } else {
             let handled = app.press_key(key_code, modifiers~)
             if !handled && key_code == @ui_protocol.KEY_TAB {
@@ -1276,6 +1484,8 @@ pub fn NativeWindow::pump_frame(
       Some(WindowEvent::KeyDown(key_code~, modifiers~)) =>
         if key_code == @ui_protocol.KEY_F12 {
           let _ = app.toggle_inspector()
+        } else if handle_inspector_tweak_key(app, key_code, modifiers) {
+          ()
         } else {
           let handled = app.press_key(key_code, modifiers~)
           if !handled && key_code == @ui_protocol.KEY_TAB {
@@ -1324,7 +1534,7 @@ pub fn run_window(
   renderer~ : RenderBackendPreference = RenderBackendPreference::Auto,
   bg~ : @ui_protocol.Color = @ui_protocol.Color::hex(0xF8FAFCU),
   bg_provider~ : (() -> @ui_protocol.Color)? = None,
-  idle_wait_ms~ : Int32 = 5000,
+  idle_wait_ms~ : Int32 = -1,
   on_ready~ : (NativeWindow, @engine_core.HeadlessApp) -> Unit = fn(_w, _a) {
     ()
   },

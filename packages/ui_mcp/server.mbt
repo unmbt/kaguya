@@ -22,7 +22,19 @@ priv struct ToolDef {
   name : String
   description : String
   schema : Schema
+  destructive : Bool
+  impact : String
   handler : (ToolArgs) -> ToolResult raise ToolError
+}
+
+///|
+/// Pending one-time confirmation challenge for a `destructive=true` Tier 1 business tool.
+#derive(Eq, Debug)
+pub(all) struct PendingToolConfirmation {
+  token : String
+  tool_name : String
+  impact : String
+  mut approved : Bool
 }
 
 ///|
@@ -49,6 +61,8 @@ pub struct Server {
   priv resources : Array[ResourceDef]
   priv resource_index : Map[String, Int32]
   priv subscribed_uris : Map[String, Bool]
+  priv pending_confirmations : Map[String, PendingToolConfirmation]
+  mut next_confirm_seq : Int32
   priv session : @engine_core.AutomationSession
   mut on_metadata_change : (String, String) -> Unit
   mut on_notification : (String) -> Unit
@@ -73,6 +87,8 @@ pub fn Server::new(
     resources: [],
     resource_index: Map([]),
     subscribed_uris: Map([]),
+    pending_confirmations: Map([]),
+    next_confirm_seq: 1,
     session: @engine_core.AutomationSession::new(instance_key=name),
     on_metadata_change: fn(_id, _disp) { () },
     on_notification: fn(_line) { () },
@@ -155,19 +171,56 @@ pub fn Server::enable_ui_tools(
 
 ///|
 /// Register a Tier 1 business semantic Tool executed synchronously on the GUI main thread.
+/// Pass `destructive=true` to enforce two-phase confirmation (`CONFIRM_REQUIRED` + one-time `confirm_token`).
 pub fn Server::tool(
   self : Server,
   name : String,
   description~ : String = "",
   schema~ : Schema = obj([]),
+  destructive~ : Bool = false,
+  impact~ : String = "",
   handler : (ToolArgs) -> ToolResult raise ToolError,
 ) -> Unit {
-  let def : ToolDef = { name, description, schema, handler, }
+  let def : ToolDef = {
+    name,
+    description,
+    schema,
+    destructive,
+    impact: if impact.length() > 0 {
+      impact
+    } else {
+      "Irreversible business action '\{name}'"
+    },
+    handler,
+  }
   match self.tool_index.get(name) {
     Some(idx) => self.tools[idx] = def
     None => {
       self.tool_index[name] = self.tools.length()
       self.tools.push(def)
+    }
+  }
+}
+
+///|
+/// Return `true` if a Tier 1 tool named `name` is currently registered.
+pub fn Server::has_tool(self : Server, name : String) -> Bool {
+  self.tool_index.contains(name)
+}
+
+///|
+/// Unregister a previously registered Tier 1 tool and broadcast `notifications/tools/list_changed`.
+pub fn Server::unregister_tool(self : Server, name : String) -> Bool {
+  match self.tool_index.get(name) {
+    None => false
+    Some(idx) => {
+      let _ = self.tools.remove(idx)
+      self.tool_index.clear()
+      for i in 0..<self.tools.length() {
+        self.tool_index[self.tools[i].name] = i
+      }
+      self.notify_tools_list_changed()
+      true
     }
   }
 }
@@ -195,6 +248,150 @@ pub fn Server::resource(
     None => {
       self.resource_index[uri] = self.resources.length()
       self.resources.push(def)
+    }
+  }
+}
+
+///|
+/// Unregister a previously registered MCP Resource and broadcast `notifications/resources/list_changed`.
+pub fn Server::unregister_resource(self : Server, uri : String) -> Bool {
+  match self.resource_index.get(uri) {
+    None => false
+    Some(idx) => {
+      let _ = self.resources.remove(idx)
+      self.resource_index.clear()
+      for i in 0..<self.resources.length() {
+        self.resource_index[self.resources[i].uri] = i
+      }
+      self.subscribed_uris.remove(uri)
+      self.notify_resources_list_changed()
+      true
+    }
+  }
+}
+
+///|
+/// Broadcast a JSON-RPC 2.0 `notifications/tools/list_changed` notification.
+pub fn Server::notify_tools_list_changed(self : Server) -> Unit {
+  let msg : Map[String, Json] = Map([])
+  msg["jsonrpc"] = Json::string("2.0")
+  msg["method"] = Json::string("notifications/tools/list_changed")
+  (self.on_notification)(Json::object(msg).stringify())
+}
+
+///|
+/// Broadcast a JSON-RPC 2.0 `notifications/resources/list_changed` notification.
+pub fn Server::notify_resources_list_changed(self : Server) -> Unit {
+  let msg : Map[String, Json] = Map([])
+  msg["jsonrpc"] = Json::string("2.0")
+  msg["method"] = Json::string("notifications/resources/list_changed")
+  (self.on_notification)(Json::object(msg).stringify())
+}
+
+///|
+/// Mark a pending two-phase destructive confirmation token as approved (HITL UI confirmation).
+pub fn Server::approve_confirmation(self : Server, token : String) -> Bool {
+  match self.pending_confirmations.get(token) {
+    Some(p) => {
+      p.approved = true
+      true
+    }
+    None => self.session.approve_confirmation(token)
+  }
+}
+
+///|
+/// Inspect a pending Tier 1 tool confirmation entry by token.
+pub fn Server::pending_confirmation(
+  self : Server,
+  token : String,
+) -> PendingToolConfirmation? {
+  self.pending_confirmations.get(token)
+}
+
+///|
+let mcp_server_ctx : @ui_reactive.Context[Server?] = @ui_reactive.create_context(
+  None,
+)
+
+///|
+/// Provide `server` in the reactive context tree so descendant components can call
+/// `use_mcp_tool` / `use_mcp_resource` without prop-drilling.
+pub fn[R] provide_mcp_server(server : Server, f : () -> R) -> R {
+  @ui_reactive.provide(mcp_server_ctx, Some(server), f)
+}
+
+///|
+/// Retrieve the active `@ui_mcp.Server` from the enclosing reactive context, if any.
+pub fn use_mcp_server() -> Server? {
+  @ui_reactive.use_context(mcp_server_ctx)
+}
+
+///|
+/// Register a component-scoped Tier 1 MCP tool bound to the current `ReactiveScope`:
+/// automatically broadcasts `notifications/tools/list_changed` on mount and unregisters
+/// the tool cleanly via `@ui_reactive.on_cleanup` when the route, drawer, or modal unmounts.
+/// Uses `scope_prefix` (or numeric suffix on collision) to disambiguate multi-window/multi-component mounts.
+pub fn use_mcp_tool(
+  name : String,
+  server? : Server,
+  scope_prefix~ : String = "",
+  description~ : String = "",
+  schema~ : Schema = obj([]),
+  destructive~ : Bool = false,
+  impact~ : String = "",
+  handler : (ToolArgs) -> ToolResult raise ToolError,
+) -> String {
+  let target_srv = match server {
+    Some(s) => Some(s)
+    None => use_mcp_server()
+  }
+  let base_name = if scope_prefix.length() > 0 {
+    "\{scope_prefix}_\{name}"
+  } else {
+    name
+  }
+  match target_srv {
+    None => base_name
+    Some(srv) => {
+      let mut eff_name = base_name
+      if srv.has_tool(eff_name) {
+        let mut suffix = 2
+        while srv.has_tool("\{base_name}_\{suffix}") {
+          suffix = suffix + 1
+        }
+        eff_name = "\{base_name}_\{suffix}"
+      }
+      srv.tool(eff_name, description~, schema~, destructive~, impact~, handler)
+      srv.notify_tools_list_changed()
+      @ui_reactive.on_cleanup(fn() { let _ = srv.unregister_tool(eff_name) })
+      eff_name
+    }
+  }
+}
+
+///|
+/// Register a component-scoped MCP Resource bound to the current `ReactiveScope`:
+/// broadcasts `notifications/resources/list_changed` on mount and auto-unregisters on unmount.
+pub fn use_mcp_resource(
+  uri : String,
+  server? : Server,
+  name~ : String = "",
+  description~ : String = "",
+  mime_type~ : String = "application/json",
+  reader : () -> String,
+) -> String {
+  let target_srv = match server {
+    Some(s) => Some(s)
+    None => use_mcp_server()
+  }
+  match target_srv {
+    None => uri
+    Some(srv) => {
+      srv.resource(uri, name~, description~, mime_type~, reader)
+      srv.notify_resources_list_changed()
+      @ui_reactive.on_cleanup(fn() { let _ = srv.unregister_resource(uri) })
+      uri
     }
   }
 }
@@ -264,11 +461,18 @@ fn tool_entry_json(
   name : String,
   description : String,
   schema : Schema,
+  destructive~ : Bool = false,
 ) -> Json {
   let m : Map[String, Json] = Map([])
   m["name"] = Json::string(name)
   m["description"] = Json::string(description)
   m["inputSchema"] = schema.to_json()
+  if destructive {
+    let ann : Map[String, Json] = Map([])
+    ann["destructiveHint"] = Json::boolean(true)
+    ann["requiresConfirmation"] = Json::boolean(true)
+    m["annotations"] = Json::object(ann)
+  }
   Json::object(m)
 }
 
@@ -289,7 +493,14 @@ fn tool_call_payload(res : ToolResult) -> Json {
 fn Server::list_tools_json(self : Server) -> Array[Json] {
   let out : Array[Json] = []
   for t in self.tools {
-    out.push(tool_entry_json(t.name, t.description, t.schema))
+    out.push(
+      tool_entry_json(
+        t.name,
+        t.description,
+        t.schema,
+        destructive=t.destructive,
+      ),
+    )
   }
   match self.ui_tool_mode {
     UiToolMode::Off => ()
@@ -333,7 +544,7 @@ fn Server::list_tools_json(self : Server) -> Array[Json] {
       out.push(
         tool_entry_json(
           "ui_act",
-          "Execute semantic UI action (press, focus, set_value, insert_text, scroll_into_view, expand, collapse)",
+          "Execute semantic UI action (press, focus, set_value, insert_text, scroll_into_view, scroll_to_index, scroll_page, query_list, expand, collapse)",
           obj([
             (
               "target",
@@ -341,9 +552,26 @@ fn Server::list_tools_json(self : Server) -> Array[Json] {
             ),
             ("action", str(required=true, description="Semantic action name")),
             ("value", str(description="Value for set_value/insert_text")),
+            ("index", int(description="Row index for scroll_to_index")),
+            (
+              "direction",
+              str(description="down (default) or up for scroll_page"),
+            ),
+            (
+              "query",
+              str(description="Search query for virtual_list query_list"),
+            ),
+            (
+              "confirm_token",
+              str(
+                description="One-time confirmation token for destructive controls",
+              ),
+            ),
             (
               "settle",
-              bool(description="Wait for idle and return semantic diff"),
+              bool(
+                description="Wait for idle and return semantic diff, live announcements, and pending_tasks",
+              ),
             ),
           ]),
         ),
@@ -476,26 +704,91 @@ fn Server::dispatch_ui_tool(
           @engine_core.AutomationAct::ScrollIntoView
         "scroll_up" => @engine_core.AutomationAct::ScrollUp
         "scroll_down" => @engine_core.AutomationAct::ScrollDown
+        "scroll_to_index" | "scrollToIndex" =>
+          @engine_core.AutomationAct::ScrollToIndex(
+            index=args.opt_int("index").unwrap_or(0),
+          )
+        "scroll_page" | "scrollPage" => {
+          let dir = args.opt_string("direction").unwrap_or("down")
+          @engine_core.AutomationAct::ScrollPage(down=dir != "up")
+        }
+        "query_list" | "queryList" =>
+          @engine_core.AutomationAct::QueryList(
+            query=args.opt_string("query").unwrap_or(""),
+          )
         "expand" => @engine_core.AutomationAct::Expand
         "collapse" => @engine_core.AutomationAct::Collapse
         _ => return Some(error_result("unknown ui_act action '\{action_str}'"))
       }
-      let res = dispatcher.act(
-        parse_mcp_target(target_str),
-        action,
-        session=Some(self.session),
-      )
-      if !res.ok {
-        return Some(error_result("\{res.code}: \{res.message}"))
-      }
+      let confirm_token = args.opt_string("confirm_token")
       if args.opt_bool("settle").unwrap_or(true) {
-        let _ = dispatcher.idle()
-        let diff = self.session.diff_with_current(
-          dispatcher.tree(),
+        let (res, receipt_opt) = dispatcher.act_and_settle(
+          parse_mcp_target(target_str),
+          action,
+          session=self.session,
+          confirm_token~,
           interactive_only=true,
         )
-        Some(text(diff))
+        if !res.ok {
+          if res.confirm_token is Some(tok) {
+            let err_obj : Map[String, Json] = Map([])
+            err_obj["code"] = Json::string(res.code)
+            err_obj["message"] = Json::string(res.message)
+            err_obj["confirm_token"] = Json::string(tok)
+            return Some({
+              content_text: Json::object(err_obj).stringify(),
+              is_error: true,
+            })
+          }
+          return Some(error_result("\{res.code}: \{res.message}"))
+        }
+        match receipt_opt {
+          Some(receipt) => {
+            let live_arr : Array[Json] = []
+            for pair in receipt.live_announcements {
+              let (msg, assertive) = pair
+              let lo : Map[String, Json] = Map([])
+              lo["message"] = Json::string(msg)
+              lo["assertive"] = Json::boolean(assertive)
+              live_arr.push(Json::object(lo))
+            }
+            let out : Map[String, Json] = Map([])
+            out["settled"] = Json::boolean(receipt.settled)
+            out["frames"] = Json::number(receipt.frames.to_double())
+            out["diff"] = Json::string(receipt.diff)
+            out["live_announcements"] = Json::array(live_arr)
+            out["pending_tasks"] = Json::number(
+              receipt.pending_tasks.to_double(),
+            )
+            if res.matched_indices.length() > 0 {
+              out["matched_indices"] = Json::array(
+                res.matched_indices.map(fn(i) { Json::number(i.to_double()) }),
+              )
+            }
+            Some(json_result(Json::object(out)))
+          }
+          None => Some(text("OK"))
+        }
       } else {
+        let res = dispatcher.act(
+          parse_mcp_target(target_str),
+          action,
+          session=Some(self.session),
+          confirm_token~,
+        )
+        if !res.ok {
+          if res.confirm_token is Some(tok) {
+            let err_obj : Map[String, Json] = Map([])
+            err_obj["code"] = Json::string(res.code)
+            err_obj["message"] = Json::string(res.message)
+            err_obj["confirm_token"] = Json::string(tok)
+            return Some({
+              content_text: Json::object(err_obj).stringify(),
+              is_error: true,
+            })
+          }
+          return Some(error_result("\{res.code}: \{res.message}"))
+        }
         engine.advance()
         Some(text("OK"))
       }
@@ -593,9 +886,12 @@ pub fn Server::handle_jsonrpc_line(
     "ping" => Some(jsonrpc_ok(req_id, Json::empty_object()))
     "initialize" => {
       let caps : Map[String, Json] = Map([])
-      caps["tools"] = Json::empty_object()
+      let tool_caps : Map[String, Json] = Map([])
+      tool_caps["listChanged"] = Json::boolean(true)
+      caps["tools"] = Json::object(tool_caps)
       let res_caps : Map[String, Json] = Map([])
       res_caps["subscribe"] = Json::boolean(true)
+      res_caps["listChanged"] = Json::boolean(true)
       caps["resources"] = Json::object(res_caps)
       let info : Map[String, Json] = Map([])
       info["name"] = Json::string(self.name)
@@ -627,6 +923,44 @@ pub fn Server::handle_jsonrpc_line(
       match self.tool_index.get(tool_name) {
         Some(idx) => {
           let def = self.tools[idx]
+          if def.destructive {
+            let presented = tool_args.opt_string("confirm_token").unwrap_or("")
+            let mut confirmed = false
+            if presented.length() > 0 &&
+              self.pending_confirmations.get(presented) is Some(entry) &&
+              entry.tool_name == def.name {
+              self.pending_confirmations.remove(presented)
+              confirmed = true
+            }
+            if !confirmed {
+              let seq = self.next_confirm_seq
+              self.next_confirm_seq = seq + 1
+              let tok = "kgy-mcp-confirm-\{def.name}-\{seq}"
+              self.pending_confirmations[tok] = {
+                token: tok,
+                tool_name: def.name,
+                impact: def.impact,
+                approved: false,
+              }
+              let payload : Map[String, Json] = Map([])
+              payload["code"] = Json::string("CONFIRM_REQUIRED")
+              payload["tool"] = Json::string(def.name)
+              payload["impact"] = Json::string(def.impact)
+              payload["confirm_token"] = Json::string(tok)
+              payload["message"] = Json::string(
+                "Destructive tool '\{def.name}' requires two-phase confirmation; re-invoke with arguments.confirm_token='\{tok}' after approval",
+              )
+              return Some(
+                jsonrpc_ok(
+                  req_id,
+                  tool_call_payload({
+                    content_text: Json::object(payload).stringify(),
+                    is_error: true,
+                  }),
+                ),
+              )
+            }
+          }
           let res = (def.handler)(tool_args) catch {
             ToolError::InvalidArgument(message~) => error_result(message)
             ToolError::ExecutionFailed(message~) => error_result(message)

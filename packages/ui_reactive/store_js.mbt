@@ -100,3 +100,35 @@ fn target_default_diagnostics_enabled() -> Bool {
 fn target_report_diagnostic(msg : String) -> Unit {
   js_report_diagnostic(msg)
 }
+
+///|
+extern "js" fn js_default_trace_enabled() -> Bool =
+  #|() => globalThis.__kaguya_trace_enabled === true
+
+///|
+extern "js" fn js_report_signal_trace(
+  label : String,
+  instance_path : String,
+  source_loc : String,
+  effects_ran : Int32,
+) -> Unit =
+  #|(label, path, loc, effectsRan) => {
+  #|  if (typeof globalThis.__host_signal_trace === "function") {
+  #|    globalThis.__host_signal_trace(label, path, loc, effectsRan | 0);
+  #|  }
+  #|}
+
+///|
+fn target_default_trace_enabled() -> Bool {
+  js_default_trace_enabled()
+}
+
+///|
+fn target_report_signal_trace(
+  label : String,
+  instance_path : String,
+  source_loc : String,
+  effects_ran : Int32,
+) -> Unit {
+  js_report_signal_trace(label, instance_path, source_loc, effects_ran)
+}

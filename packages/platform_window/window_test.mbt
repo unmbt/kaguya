@@ -476,7 +476,7 @@ test "NativeWindow::wake unblocks wait_events immediately and run_window drains 
     app=fn() {
       let label = @ui_reactive.use_signal("initial")
       @ui_dsl.column(children=[
-        @ui_dsl.text_dyn(fn() { label.get() }, test_id=Some("rw-label")),
+        @ui_dsl.text_dyn(fn() { label.get() }, test_id="rw-label"),
       ])
     },
     on_ready=fn(w, _eng) { w.wake() },
@@ -770,4 +770,120 @@ test "macos Cocoa NSWindow and CAMetalLayer live window smoke when enabled" {
   }
   win.close()
   @platform_window.clear_native_text_renderer()
+}
+
+///|
+test "Phase 8 native A11y provider bridge mirrors semantic tree, focused node summary, redaction, and hit-testing" {
+  let app = @engine_core.HeadlessApp::new(width=480, height=320)
+  let root = @ui_protocol.NodeId::new(1U)
+  let btn = @ui_protocol.NodeId::new(2U)
+  let secret_in = @ui_protocol.NodeId::new(3U)
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=root,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=root, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      direction: Some(@ui_protocol.Direction::Column),
+      padding: Some(@ui_protocol.Edge::all(12.0)),
+      gap: Some(10.0),
+      width: Some(@ui_protocol.Size::Fill),
+      height: Some(@ui_protocol.Size::Fill),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=btn,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=btn, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Px(140.0)),
+      height: Some(@ui_protocol.Size::Px(36.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetSemantics(id=btn, props={
+      role: Some(@ui_protocol.A11yRole::Button),
+      label: Some("Submit Order"),
+      value: Some(""),
+      description: None,
+      state_bits: Some(@ui_protocol.A11Y_STATE_FOCUSABLE),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=secret_in,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=secret_in, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Px(200.0)),
+      height: Some(@ui_protocol.Size::Px(32.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetSemantics(id=secret_in, props={
+      role: Some(@ui_protocol.A11yRole::TextInput),
+      label: Some("API Token"),
+      value: Some("super-secret-token"),
+      description: None,
+      state_bits: Some(
+        @ui_protocol.A11Y_STATE_FOCUSABLE | @ui_protocol.A11Y_STATE_SECRET,
+      ),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=btn, index=-1),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=secret_in, index=-1),
+  )
+  app.advance()
+
+  let win = @platform_window.NativeWindow::create(
+    config=@platform_window.WindowConfig::default(
+      title="A11y Provider Test",
+      width=480,
+      height=320,
+      headless=true,
+    ),
+  )
+  // Focus button and sync to native provider mirror.
+  assert_eq(app.focus_next(), Some(btn))
+  let _ = win.sync_a11y(app)
+  let info = win.a11y_info()
+  assert_true(info.provider_ready)
+  assert_true(info.synced_nodes >= 3)
+  let focused_btn = win.a11y_focused_provider_summary()
+  assert_true(focused_btn.contains("[Button]"))
+  assert_true(focused_btn.contains("\"Submit Order\""))
+
+  // Hit-testing native C provider bounds locates the button.
+  assert_eq(win.a11y_hit_test_provider(30.0, 24.0), Some(btn))
+
+  // Tab focus to secret input: native provider must expose `[redacted]` and NEVER plaintext!
+  assert_eq(app.focus_next(), Some(secret_in))
+  let _ = win.sync_a11y(app)
+  let focused_secret = win.a11y_focused_provider_summary()
+  assert_true(focused_secret.contains("[TextInput]"))
+  assert_true(focused_secret.contains("\"API Token\""))
+  assert_true(focused_secret.contains("[redacted]"))
+  assert_true(!focused_secret.contains("super-secret-token"))
+  assert_true(win.a11y_info().provider_queries >= 3)
+
+  win.close()
 }

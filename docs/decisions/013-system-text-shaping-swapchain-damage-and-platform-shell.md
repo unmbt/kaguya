@@ -1,6 +1,6 @@
 # ADR-013：现代系统文本塑形、交换链脏矩形局部重绘、macOS 后端与可选外壳边界
 
-- **状态**：`Proposed`
+- **状态**：`Implemented`
 - **关联需求**：`REQ-KGY-ENGINE-07`、`REQ-KGY-ENGINE-08`、`REQ-KGY-PLAT-01`、`REQ-KGY-SHELL-01`
 - **日期**：2026-12-29
 

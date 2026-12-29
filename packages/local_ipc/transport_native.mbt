@@ -17,6 +17,9 @@ extern "c" fn c_is_pid_alive(pid : Int32) -> Int32 = "kaguya_ipc_is_pid_alive"
 extern "c" fn c_now_ms() -> Int64 = "kaguya_ipc_now_ms"
 
 ///|
+extern "c" fn c_random_bytes(count : Int32) -> Bytes = "kaguya_ipc_random_bytes"
+
+///|
 extern "c" fn c_getcwd() -> Bytes = "kaguya_ipc_getcwd"
 
 ///|
@@ -140,6 +143,29 @@ pub fn is_pid_alive(pid : Int32) -> Bool {
 /// Return the current wall-clock Unix epoch timestamp in milliseconds.
 pub fn now_epoch_ms() -> Int64 {
   c_now_ms()
+}
+
+///|
+/// Generate a cryptographically secure random hex session token using the OS CSPRNG
+/// (`BCryptGenRandom` on Windows, `arc4random_buf` on macOS, `/dev/urandom` on Linux).
+pub fn generate_session_token(num_bytes~ : Int32 = 32) -> String {
+  let n = if num_bytes < 16 {
+    16
+  } else if num_bytes > 64 {
+    64
+  } else {
+    num_bytes
+  }
+  encode_hex_lower(c_random_bytes(n))
+}
+
+///|
+/// Generate an independent pair of 256-bit CSPRNG tiered session tokens (`readonly_token`, `control_token`).
+pub fn generate_session_tokens() -> IpcSessionTokens {
+  {
+    readonly_token: generate_session_token(num_bytes=32),
+    control_token: generate_session_token(num_bytes=32),
+  }
 }
 
 ///|

@@ -23,11 +23,11 @@ pub fn node_from_id(id : @ui_protocol.NodeId) -> Node {
 /// to any declarative `Node` and return it for fluent composition.
 pub fn with_semantics(
   node : Node,
-  role~ : @ui_protocol.A11yRole? = None,
-  label~ : String? = None,
-  value~ : String? = None,
-  description~ : String? = None,
-  state_bits~ : UInt32? = None,
+  role? : @ui_protocol.A11yRole,
+  label? : String,
+  value? : String,
+  description? : String,
+  state_bits? : UInt32,
 ) -> Node {
   @ui_protocol.emit_set_semantics(node.id, {
     role,
@@ -408,14 +408,23 @@ fn attach_child_to_parent(
 }
 
 ///|
+fn[T] opt_override(override_val : T?, base_val : T?) -> T? {
+  match override_val {
+    Some(_) => override_val
+    None => base_val
+  }
+}
+
+///|
 fn build_container(
   direction : @ui_protocol.Direction,
-  gap : Float,
-  padding : @ui_protocol.Edge,
-  align : @ui_protocol.Align,
-  justify : @ui_protocol.Justify,
-  width : @ui_protocol.Size,
-  height : @ui_protocol.Size,
+  style : Style?,
+  gap : Float?,
+  padding : @ui_protocol.Edge?,
+  align : @ui_protocol.Align?,
+  justify : @ui_protocol.Justify?,
+  width : @ui_protocol.Size?,
+  height : @ui_protocol.Size?,
   flex_grow : Float?,
   flex_shrink : Float?,
   flex_wrap : @ui_protocol.FlexWrap?,
@@ -435,66 +444,97 @@ fn build_container(
   left : Float?,
   z_index : Int32?,
   bg : @ui_protocol.Color?,
-  radius : Float,
+  radius : Float?,
   opacity : Float?,
   border_width : Float?,
   border_color : @ui_protocol.Color?,
   shadow : @ui_protocol.BoxShadow?,
-  animate : @ui_protocol.Transition,
+  animate : @ui_protocol.Transition?,
   test_id : String?,
   children : Array[Node],
 ) -> Node {
   let id = @ui_protocol.alloc_node_id()
+  let s_layout = match style {
+    Some(s) => s.static_layout()
+    None => @ui_protocol.LayoutStyle::empty()
+  }
+  let s_visual = match style {
+    Some(s) => s.static_visual()
+    None => @ui_protocol.VisualStyle::empty()
+  }
+  let s_tr = match style {
+    Some(s) => s.static_transition()
+    None => None
+  }
+  let eff_gap = opt_override(gap, s_layout.gap).unwrap_or(0.0)
+  let eff_padding = opt_override(padding, s_layout.padding).unwrap_or(
+    @ui_protocol.Edge::all(0.0),
+  )
+  let eff_align = opt_override(align, s_layout.align).unwrap_or(
+    @ui_protocol.Align::Start,
+  )
+  let eff_justify = opt_override(justify, s_layout.justify).unwrap_or(
+    @ui_protocol.Justify::Start,
+  )
+  let eff_width = opt_override(width, s_layout.width).unwrap_or(
+    @ui_protocol.Size::Auto,
+  )
+  let eff_height = opt_override(height, s_layout.height).unwrap_or(
+    @ui_protocol.Size::Auto,
+  )
+  let eff_visual : @ui_protocol.VisualStyle = {
+    bg_color: opt_override(bg, s_visual.bg_color),
+    radius: opt_override(radius, s_visual.radius),
+    opacity: opt_override(opacity, s_visual.opacity),
+    border_width: opt_override(border_width, s_visual.border_width),
+    border_color: opt_override(border_color, s_visual.border_color),
+    shadow: opt_override(shadow, s_visual.shadow),
+  }
+  let eff_animate = opt_override(animate, s_tr).unwrap_or(
+    @ui_protocol.Transition::Instant,
+  )
   @ui_protocol.emit_create_node(id, @ui_protocol.NodeKind::Box)
   @ui_protocol.emit_set_layout(id, {
     ..@ui_protocol.LayoutStyle::empty(),
     direction: Some(direction),
-    gap: Some(gap),
-    padding: Some(padding),
-    align: Some(align),
-    justify: Some(justify),
-    width: Some(width),
-    height: Some(height),
-    flex_grow,
-    flex_shrink,
-    flex_wrap,
-    cross_gap,
-    margin,
-    align_self,
-    min_width,
-    max_width,
-    min_height,
-    max_height,
-    grid_column_span,
-    grid_row_span,
-    position,
-    top,
-    right,
-    bottom,
-    left,
-    z_index,
+    gap: Some(eff_gap),
+    padding: Some(eff_padding),
+    align: Some(eff_align),
+    justify: Some(eff_justify),
+    width: Some(eff_width),
+    height: Some(eff_height),
+    flex_grow: opt_override(flex_grow, s_layout.flex_grow),
+    flex_shrink: opt_override(flex_shrink, s_layout.flex_shrink),
+    flex_wrap: opt_override(flex_wrap, s_layout.flex_wrap),
+    cross_gap: opt_override(cross_gap, s_layout.cross_gap),
+    margin: opt_override(margin, s_layout.margin),
+    align_self: opt_override(align_self, s_layout.align_self),
+    min_width: opt_override(min_width, s_layout.min_width),
+    max_width: opt_override(max_width, s_layout.max_width),
+    min_height: opt_override(min_height, s_layout.min_height),
+    max_height: opt_override(max_height, s_layout.max_height),
+    grid_column_span: opt_override(grid_column_span, s_layout.grid_column_span),
+    grid_row_span: opt_override(grid_row_span, s_layout.grid_row_span),
+    position: opt_override(position, s_layout.position),
+    top: opt_override(top, s_layout.top),
+    right: opt_override(right, s_layout.right),
+    bottom: opt_override(bottom, s_layout.bottom),
+    left: opt_override(left, s_layout.left),
+    z_index: opt_override(z_index, s_layout.z_index),
   })
-  if bg is Some(_) ||
-    radius > 0.0 ||
-    opacity is Some(_) ||
-    border_width is Some(_) ||
-    border_color is Some(_) ||
-    shadow is Some(_) {
-    @ui_protocol.emit_set_visual(id, {
-      bg_color: bg,
-      radius: if radius > 0.0 {
-        Some(radius)
-      } else {
-        None
-      },
-      opacity,
-      border_width,
-      border_color,
-      shadow,
-    })
+  let has_dyn_visual = match style {
+    Some(s) => s.has_dynamic_visual()
+    None => false
   }
-  if animate != @ui_protocol.Transition::Instant {
-    @ui_protocol.emit_set_transition(id, 0xFFFFU, animate)
+  if !has_dyn_visual && has_any_visual(eff_visual) {
+    @ui_protocol.emit_set_visual(id, eff_visual)
+  }
+  let node : Node = { id, }
+  if style is Some(s) {
+    apply_style_dynamics(node, s, eff_visual)
+  }
+  if eff_animate != @ui_protocol.Transition::Instant {
+    @ui_protocol.emit_set_transition(id, 0xFFFFU, eff_animate)
   }
   if test_id is Some(tid) {
     @ui_protocol.emit_set_test_id(id, tid)
@@ -502,48 +542,50 @@ fn build_container(
   for child in children {
     attach_child_to_parent(id, child.id)
   }
-  { id, }
+  node
 }
 
 ///|
 /// Vertical flex container primitive.
 pub fn column(
-  gap~ : Float = 0.0,
-  padding~ : @ui_protocol.Edge = @ui_protocol.Edge::all(0.0),
-  align~ : @ui_protocol.Align = @ui_protocol.Align::Start,
-  justify~ : @ui_protocol.Justify = @ui_protocol.Justify::Start,
-  width~ : @ui_protocol.Size = @ui_protocol.Size::Auto,
-  height~ : @ui_protocol.Size = @ui_protocol.Size::Auto,
-  flex_grow~ : Float? = None,
-  flex_shrink~ : Float? = None,
-  flex_wrap~ : @ui_protocol.FlexWrap? = None,
-  cross_gap~ : Float? = None,
-  margin~ : @ui_protocol.Edge? = None,
-  align_self~ : @ui_protocol.Align? = None,
-  min_width~ : @ui_protocol.Size? = None,
-  max_width~ : @ui_protocol.Size? = None,
-  min_height~ : @ui_protocol.Size? = None,
-  max_height~ : @ui_protocol.Size? = None,
-  grid_column_span~ : UInt16? = None,
-  grid_row_span~ : UInt16? = None,
-  position~ : @ui_protocol.PositionMode? = None,
-  top~ : Float? = None,
-  right~ : Float? = None,
-  bottom~ : Float? = None,
-  left~ : Float? = None,
-  z_index~ : Int32? = None,
-  bg~ : @ui_protocol.Color? = None,
-  radius~ : Float = 0.0,
-  opacity~ : Float? = None,
-  border_width~ : Float? = None,
-  border_color~ : @ui_protocol.Color? = None,
-  shadow~ : @ui_protocol.BoxShadow? = None,
-  animate~ : @ui_protocol.Transition = @ui_protocol.Transition::Instant,
-  test_id~ : String? = None,
+  style? : Style,
+  gap? : Float,
+  padding? : @ui_protocol.Edge,
+  align? : @ui_protocol.Align,
+  justify? : @ui_protocol.Justify,
+  width? : @ui_protocol.Size,
+  height? : @ui_protocol.Size,
+  flex_grow? : Float,
+  flex_shrink? : Float,
+  flex_wrap? : @ui_protocol.FlexWrap,
+  cross_gap? : Float,
+  margin? : @ui_protocol.Edge,
+  align_self? : @ui_protocol.Align,
+  min_width? : @ui_protocol.Size,
+  max_width? : @ui_protocol.Size,
+  min_height? : @ui_protocol.Size,
+  max_height? : @ui_protocol.Size,
+  grid_column_span? : UInt16,
+  grid_row_span? : UInt16,
+  position? : @ui_protocol.PositionMode,
+  top? : Float,
+  right? : Float,
+  bottom? : Float,
+  left? : Float,
+  z_index? : Int32,
+  bg? : @ui_protocol.Color,
+  radius? : Float,
+  opacity? : Float,
+  border_width? : Float,
+  border_color? : @ui_protocol.Color,
+  shadow? : @ui_protocol.BoxShadow,
+  animate? : @ui_protocol.Transition,
+  test_id? : String,
   children~ : Array[Node] = [],
 ) -> Node {
   build_container(
     @ui_protocol.Direction::Column,
+    style,
     gap,
     padding,
     align,
@@ -583,42 +625,44 @@ pub fn column(
 ///|
 /// Horizontal flex container primitive.
 pub fn row(
-  gap~ : Float = 0.0,
-  padding~ : @ui_protocol.Edge = @ui_protocol.Edge::all(0.0),
-  align~ : @ui_protocol.Align = @ui_protocol.Align::Start,
-  justify~ : @ui_protocol.Justify = @ui_protocol.Justify::Start,
-  width~ : @ui_protocol.Size = @ui_protocol.Size::Auto,
-  height~ : @ui_protocol.Size = @ui_protocol.Size::Auto,
-  flex_grow~ : Float? = None,
-  flex_shrink~ : Float? = None,
-  flex_wrap~ : @ui_protocol.FlexWrap? = None,
-  cross_gap~ : Float? = None,
-  margin~ : @ui_protocol.Edge? = None,
-  align_self~ : @ui_protocol.Align? = None,
-  min_width~ : @ui_protocol.Size? = None,
-  max_width~ : @ui_protocol.Size? = None,
-  min_height~ : @ui_protocol.Size? = None,
-  max_height~ : @ui_protocol.Size? = None,
-  grid_column_span~ : UInt16? = None,
-  grid_row_span~ : UInt16? = None,
-  position~ : @ui_protocol.PositionMode? = None,
-  top~ : Float? = None,
-  right~ : Float? = None,
-  bottom~ : Float? = None,
-  left~ : Float? = None,
-  z_index~ : Int32? = None,
-  bg~ : @ui_protocol.Color? = None,
-  radius~ : Float = 0.0,
-  opacity~ : Float? = None,
-  border_width~ : Float? = None,
-  border_color~ : @ui_protocol.Color? = None,
-  shadow~ : @ui_protocol.BoxShadow? = None,
-  animate~ : @ui_protocol.Transition = @ui_protocol.Transition::Instant,
-  test_id~ : String? = None,
+  style? : Style,
+  gap? : Float,
+  padding? : @ui_protocol.Edge,
+  align? : @ui_protocol.Align,
+  justify? : @ui_protocol.Justify,
+  width? : @ui_protocol.Size,
+  height? : @ui_protocol.Size,
+  flex_grow? : Float,
+  flex_shrink? : Float,
+  flex_wrap? : @ui_protocol.FlexWrap,
+  cross_gap? : Float,
+  margin? : @ui_protocol.Edge,
+  align_self? : @ui_protocol.Align,
+  min_width? : @ui_protocol.Size,
+  max_width? : @ui_protocol.Size,
+  min_height? : @ui_protocol.Size,
+  max_height? : @ui_protocol.Size,
+  grid_column_span? : UInt16,
+  grid_row_span? : UInt16,
+  position? : @ui_protocol.PositionMode,
+  top? : Float,
+  right? : Float,
+  bottom? : Float,
+  left? : Float,
+  z_index? : Int32,
+  bg? : @ui_protocol.Color,
+  radius? : Float,
+  opacity? : Float,
+  border_width? : Float,
+  border_color? : @ui_protocol.Color,
+  shadow? : @ui_protocol.BoxShadow,
+  animate? : @ui_protocol.Transition,
+  test_id? : String,
   children~ : Array[Node] = [],
 ) -> Node {
   build_container(
     @ui_protocol.Direction::Row,
+    style,
     gap,
     padding,
     align,
@@ -659,49 +703,51 @@ pub fn row(
 /// Out-of-flow overlay container (`PositionMode::Absolute` relative to parent or `Fixed` relative to viewport)
 /// with explicit `z_index` stacking for modals, popovers, dropdown menus, tooltips, and toasts.
 pub fn overlay(
+  style? : Style,
   position~ : @ui_protocol.PositionMode = @ui_protocol.PositionMode::Absolute,
-  top~ : Float? = None,
-  right~ : Float? = None,
-  bottom~ : Float? = None,
-  left~ : Float? = None,
+  top? : Float,
+  right? : Float,
+  bottom? : Float,
+  left? : Float,
   z_index~ : Int32 = 100,
-  gap~ : Float = 0.0,
-  padding~ : @ui_protocol.Edge = @ui_protocol.Edge::all(0.0),
-  align~ : @ui_protocol.Align = @ui_protocol.Align::Start,
-  justify~ : @ui_protocol.Justify = @ui_protocol.Justify::Start,
-  width~ : @ui_protocol.Size = @ui_protocol.Size::Auto,
-  height~ : @ui_protocol.Size = @ui_protocol.Size::Auto,
-  bg~ : @ui_protocol.Color? = None,
-  radius~ : Float = 0.0,
-  opacity~ : Float? = None,
-  border_width~ : Float? = None,
-  border_color~ : @ui_protocol.Color? = None,
-  shadow~ : @ui_protocol.BoxShadow? = None,
-  animate~ : @ui_protocol.Transition = @ui_protocol.Transition::Instant,
-  test_id~ : String? = None,
+  gap? : Float,
+  padding? : @ui_protocol.Edge,
+  align? : @ui_protocol.Align,
+  justify? : @ui_protocol.Justify,
+  width? : @ui_protocol.Size,
+  height? : @ui_protocol.Size,
+  bg? : @ui_protocol.Color,
+  radius? : Float,
+  opacity? : Float,
+  border_width? : Float,
+  border_color? : @ui_protocol.Color,
+  shadow? : @ui_protocol.BoxShadow,
+  animate? : @ui_protocol.Transition,
+  test_id? : String,
   children~ : Array[Node] = [],
 ) -> Node {
   column(
-    gap~,
-    padding~,
-    align~,
-    justify~,
-    width~,
-    height~,
-    position=Some(position),
-    top~,
-    right~,
-    bottom~,
-    left~,
-    z_index=Some(z_index),
-    bg~,
-    radius~,
-    opacity~,
-    border_width~,
-    border_color~,
-    shadow~,
-    animate~,
-    test_id~,
+    style?,
+    gap?,
+    padding?,
+    align?,
+    justify?,
+    width?,
+    height?,
+    position~,
+    top?,
+    right?,
+    bottom?,
+    left?,
+    z_index~,
+    bg?,
+    radius?,
+    opacity?,
+    border_width?,
+    border_color?,
+    shadow?,
+    animate?,
+    test_id?,
     children~,
   )
 }
@@ -709,75 +755,105 @@ pub fn overlay(
 ///|
 /// 2D CSS Grid container primitive supporting `Px`, `Auto`, and `Fr` tracks plus multi-cell spans.
 pub fn grid(
+  style? : Style,
   columns~ : Array[@ui_protocol.GridTrack] = [@ui_protocol.GridTrack::Fr(1.0)],
-  rows~ : Array[@ui_protocol.GridTrack]? = None,
-  gap~ : Float = 0.0,
-  row_gap~ : Float? = None,
-  padding~ : @ui_protocol.Edge = @ui_protocol.Edge::all(0.0),
-  align~ : @ui_protocol.Align = @ui_protocol.Align::Stretch,
-  justify~ : @ui_protocol.Justify = @ui_protocol.Justify::Start,
-  width~ : @ui_protocol.Size = @ui_protocol.Size::Auto,
-  height~ : @ui_protocol.Size = @ui_protocol.Size::Auto,
-  margin~ : @ui_protocol.Edge? = None,
-  position~ : @ui_protocol.PositionMode? = None,
-  top~ : Float? = None,
-  right~ : Float? = None,
-  bottom~ : Float? = None,
-  left~ : Float? = None,
-  z_index~ : Int32? = None,
-  bg~ : @ui_protocol.Color? = None,
-  radius~ : Float = 0.0,
-  opacity~ : Float? = None,
-  border_width~ : Float? = None,
-  border_color~ : @ui_protocol.Color? = None,
-  shadow~ : @ui_protocol.BoxShadow? = None,
-  animate~ : @ui_protocol.Transition = @ui_protocol.Transition::Instant,
-  test_id~ : String? = None,
+  rows? : Array[@ui_protocol.GridTrack],
+  gap? : Float,
+  row_gap? : Float,
+  padding? : @ui_protocol.Edge,
+  align? : @ui_protocol.Align,
+  justify? : @ui_protocol.Justify,
+  width? : @ui_protocol.Size,
+  height? : @ui_protocol.Size,
+  margin? : @ui_protocol.Edge,
+  position? : @ui_protocol.PositionMode,
+  top? : Float,
+  right? : Float,
+  bottom? : Float,
+  left? : Float,
+  z_index? : Int32,
+  bg? : @ui_protocol.Color,
+  radius? : Float,
+  opacity? : Float,
+  border_width? : Float,
+  border_color? : @ui_protocol.Color,
+  shadow? : @ui_protocol.BoxShadow,
+  animate? : @ui_protocol.Transition,
+  test_id? : String,
   children~ : Array[Node] = [],
 ) -> Node {
   let id = @ui_protocol.alloc_node_id()
+  let s_layout = match style {
+    Some(s) => s.static_layout()
+    None => @ui_protocol.LayoutStyle::empty()
+  }
+  let s_visual = match style {
+    Some(s) => s.static_visual()
+    None => @ui_protocol.VisualStyle::empty()
+  }
+  let s_tr = match style {
+    Some(s) => s.static_transition()
+    None => None
+  }
+  let eff_visual : @ui_protocol.VisualStyle = {
+    bg_color: opt_override(bg, s_visual.bg_color),
+    radius: opt_override(radius, s_visual.radius),
+    opacity: opt_override(opacity, s_visual.opacity),
+    border_width: opt_override(border_width, s_visual.border_width),
+    border_color: opt_override(border_color, s_visual.border_color),
+    shadow: opt_override(shadow, s_visual.shadow),
+  }
+  let eff_animate = opt_override(animate, s_tr).unwrap_or(
+    @ui_protocol.Transition::Instant,
+  )
   @ui_protocol.emit_create_node(id, @ui_protocol.NodeKind::Box)
   @ui_protocol.emit_set_layout(id, {
     ..@ui_protocol.LayoutStyle::empty(),
     display: Some(@ui_protocol.DisplayMode::Grid),
-    gap: Some(gap),
-    cross_gap: row_gap,
-    padding: Some(padding),
-    margin,
-    align: Some(align),
-    justify: Some(justify),
-    width: Some(width),
-    height: Some(height),
+    gap: Some(opt_override(gap, s_layout.gap).unwrap_or(0.0)),
+    cross_gap: opt_override(row_gap, s_layout.cross_gap),
+    padding: Some(
+      opt_override(padding, s_layout.padding).unwrap_or(
+        @ui_protocol.Edge::all(0.0),
+      ),
+    ),
+    margin: opt_override(margin, s_layout.margin),
+    align: Some(
+      opt_override(align, s_layout.align).unwrap_or(@ui_protocol.Align::Stretch),
+    ),
+    justify: Some(
+      opt_override(justify, s_layout.justify).unwrap_or(
+        @ui_protocol.Justify::Start,
+      ),
+    ),
+    width: Some(
+      opt_override(width, s_layout.width).unwrap_or(@ui_protocol.Size::Auto),
+    ),
+    height: Some(
+      opt_override(height, s_layout.height).unwrap_or(@ui_protocol.Size::Auto),
+    ),
     grid_columns: Some(columns),
     grid_rows: rows,
-    position,
-    top,
-    right,
-    bottom,
-    left,
-    z_index,
+    position: opt_override(position, s_layout.position),
+    top: opt_override(top, s_layout.top),
+    right: opt_override(right, s_layout.right),
+    bottom: opt_override(bottom, s_layout.bottom),
+    left: opt_override(left, s_layout.left),
+    z_index: opt_override(z_index, s_layout.z_index),
   })
-  if bg is Some(_) ||
-    radius > 0.0 ||
-    opacity is Some(_) ||
-    border_width is Some(_) ||
-    border_color is Some(_) ||
-    shadow is Some(_) {
-    @ui_protocol.emit_set_visual(id, {
-      bg_color: bg,
-      radius: if radius > 0.0 {
-        Some(radius)
-      } else {
-        None
-      },
-      opacity,
-      border_width,
-      border_color,
-      shadow,
-    })
+  let has_dyn_visual = match style {
+    Some(s) => s.has_dynamic_visual()
+    None => false
   }
-  if animate != @ui_protocol.Transition::Instant {
-    @ui_protocol.emit_set_transition(id, 0xFFFFU, animate)
+  if !has_dyn_visual && has_any_visual(eff_visual) {
+    @ui_protocol.emit_set_visual(id, eff_visual)
+  }
+  let node : Node = { id, }
+  if style is Some(s) {
+    apply_style_dynamics(node, s, eff_visual)
+  }
+  if eff_animate != @ui_protocol.Transition::Instant {
+    @ui_protocol.emit_set_transition(id, 0xFFFFU, eff_animate)
   }
   if test_id is Some(tid) {
     @ui_protocol.emit_set_test_id(id, tid)
@@ -785,48 +861,74 @@ pub fn grid(
   for child in children {
     attach_child_to_parent(id, child.id)
   }
-  { id, }
+  node
 }
 
 ///|
 /// Scrollable viewport container primitive.
 pub fn scroll_container(
-  width~ : @ui_protocol.Size = @ui_protocol.Size::Fill,
-  height~ : @ui_protocol.Size = @ui_protocol.Size::Fill,
-  bg~ : @ui_protocol.Color? = None,
-  radius~ : Float = 0.0,
-  border_width~ : Float? = None,
-  border_color~ : @ui_protocol.Color? = None,
-  animate~ : @ui_protocol.Transition = @ui_protocol.Transition::Instant,
-  test_id~ : String? = None,
+  style? : Style,
+  width? : @ui_protocol.Size,
+  height? : @ui_protocol.Size,
+  bg? : @ui_protocol.Color,
+  radius? : Float,
+  border_width? : Float,
+  border_color? : @ui_protocol.Color,
+  animate? : @ui_protocol.Transition,
+  test_id? : String,
   children~ : Array[Node] = [],
 ) -> Node {
   let id = @ui_protocol.alloc_node_id()
+  let s_layout = match style {
+    Some(s) => s.static_layout()
+    None => @ui_protocol.LayoutStyle::empty()
+  }
+  let s_visual = match style {
+    Some(s) => s.static_visual()
+    None => @ui_protocol.VisualStyle::empty()
+  }
+  let s_tr = match style {
+    Some(s) => s.static_transition()
+    None => None
+  }
+  let eff_visual : @ui_protocol.VisualStyle = {
+    bg_color: opt_override(bg, s_visual.bg_color),
+    radius: opt_override(radius, s_visual.radius),
+    opacity: s_visual.opacity,
+    border_width: opt_override(border_width, s_visual.border_width),
+    border_color: opt_override(border_color, s_visual.border_color),
+    shadow: s_visual.shadow,
+  }
+  let eff_animate = opt_override(animate, s_tr).unwrap_or(
+    @ui_protocol.Transition::Instant,
+  )
   @ui_protocol.emit_create_node(id, @ui_protocol.NodeKind::Scroll)
   @ui_protocol.emit_set_layout(id, {
     ..@ui_protocol.LayoutStyle::empty(),
     direction: Some(@ui_protocol.Direction::Column),
-    width: Some(width),
-    height: Some(height),
+    width: Some(
+      opt_override(width, s_layout.width).unwrap_or(@ui_protocol.Size::Fill),
+    ),
+    height: Some(
+      opt_override(height, s_layout.height).unwrap_or(@ui_protocol.Size::Fill),
+    ),
+    padding: s_layout.padding,
+    margin: s_layout.margin,
+    gap: s_layout.gap,
   })
-  if bg is Some(_) ||
-    radius > 0.0 ||
-    border_width is Some(_) ||
-    border_color is Some(_) {
-    @ui_protocol.emit_set_visual(id, {
-      ..@ui_protocol.VisualStyle::empty(),
-      bg_color: bg,
-      radius: if radius > 0.0 {
-        Some(radius)
-      } else {
-        None
-      },
-      border_width,
-      border_color,
-    })
+  let has_dyn_visual = match style {
+    Some(s) => s.has_dynamic_visual()
+    None => false
   }
-  if animate != @ui_protocol.Transition::Instant {
-    @ui_protocol.emit_set_transition(id, 0xFFFFU, animate)
+  if !has_dyn_visual && has_any_visual(eff_visual) {
+    @ui_protocol.emit_set_visual(id, eff_visual)
+  }
+  let node : Node = { id, }
+  if style is Some(s) {
+    apply_style_dynamics(node, s, eff_visual)
+  }
+  if eff_animate != @ui_protocol.Transition::Instant {
+    @ui_protocol.emit_set_transition(id, 0xFFFFU, eff_animate)
   }
   if test_id is Some(tid) {
     @ui_protocol.emit_set_test_id(id, tid)
@@ -834,7 +936,7 @@ pub fn scroll_container(
   for child in children {
     attach_child_to_parent(id, child.id)
   }
-  { id, }
+  node
 }
 
 ///|
@@ -846,7 +948,7 @@ pub fn text(
   color~ : @ui_protocol.Color = theme_text_primary(),
   align~ : @ui_protocol.TextAlign = @ui_protocol.TextAlign::Left,
   animate~ : @ui_protocol.Transition = @ui_protocol.Transition::Instant,
-  test_id~ : String? = None,
+  test_id? : String,
 ) -> Node {
   let id = @ui_protocol.alloc_node_id()
   @ui_protocol.emit_create_node(id, @ui_protocol.NodeKind::Text)
@@ -875,7 +977,7 @@ pub fn text_dyn(
   color~ : @ui_protocol.Color = theme_text_primary(),
   align~ : @ui_protocol.TextAlign = @ui_protocol.TextAlign::Left,
   animate~ : @ui_protocol.Transition = @ui_protocol.Transition::Instant,
-  test_id~ : String? = None,
+  test_id? : String,
 ) -> Node {
   let id = @ui_protocol.alloc_node_id()
   @ui_protocol.emit_create_node(id, @ui_protocol.NodeKind::Text)
@@ -908,9 +1010,9 @@ pub fn image_rgba(
   width~ : @ui_protocol.Size = @ui_protocol.Size::Auto,
   height~ : @ui_protocol.Size = @ui_protocol.Size::Auto,
   radius~ : Float = 0.0,
-  opacity~ : Float? = None,
-  shadow~ : @ui_protocol.BoxShadow? = None,
-  test_id~ : String? = None,
+  opacity? : Float,
+  shadow? : @ui_protocol.BoxShadow,
+  test_id? : String,
 ) -> Node {
   let id = @ui_protocol.alloc_node_id()
   @ui_protocol.emit_create_node(id, @ui_protocol.NodeKind::Image)
@@ -1122,8 +1224,8 @@ pub fn[T, K : Eq + Hash] for_each(
   render : (T) -> Node,
   direction~ : @ui_protocol.Direction = @ui_protocol.Direction::Column,
   gap~ : Float = 0.0,
-  test_id~ : String? = None,
-  key_id~ : ((K) -> String)? = None,
+  test_id? : String,
+  key_id? : (K) -> String,
 ) -> Node {
   let host_id = @ui_protocol.alloc_node_id()
   @ui_protocol.emit_create_node(host_id, @ui_protocol.NodeKind::Box)
@@ -1256,8 +1358,8 @@ pub fn[T : Eq, K : Eq + Hash] for_each_reactive(
   render : (K, @ui_reactive.Memo[T]) -> Node,
   direction~ : @ui_protocol.Direction = @ui_protocol.Direction::Column,
   gap~ : Float = 0.0,
-  test_id~ : String? = None,
-  key_id~ : ((K) -> String)? = None,
+  test_id? : String,
+  key_id? : (K) -> String,
 ) -> Node {
   let host_id = @ui_protocol.alloc_node_id()
   @ui_protocol.emit_create_node(host_id, @ui_protocol.NodeKind::Box)

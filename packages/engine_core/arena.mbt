@@ -35,6 +35,7 @@ pub(all) struct FrameStats {
   mut nodes_laid_out : Int32
   mut texts_shaped : Int32
   mut texts_wrapped : Int32
+  mut glyphs_rasterized : Int32
   mut active_animations : Int32
   mut idle_skipped : Bool
 }
@@ -51,6 +52,7 @@ pub fn FrameStats::empty() -> FrameStats {
     nodes_laid_out: 0,
     texts_shaped: 0,
     texts_wrapped: 0,
+    glyphs_rasterized: 0,
     active_animations: 0,
     idle_skipped: false,
   }
@@ -130,6 +132,7 @@ pub struct NodeArena {
   mut hovered_slot : Int32
   mut pressed_slot : Int32
   mut captured_slot : Int32
+  mut confirmation_highlight_slot : Int32
   mut live_count : Int32
   mut last_layout_count : Int32
   mut last_viewport_w : Float
@@ -188,6 +191,7 @@ pub fn NodeArena::new() -> NodeArena {
     hovered_slot: -1,
     pressed_slot: -1,
     captured_slot: -1,
+    confirmation_highlight_slot: -1,
     live_count: 0,
     last_layout_count: 0,
     last_viewport_w: 800.0,
@@ -263,6 +267,7 @@ pub fn NodeArena::clone_snapshot(self : NodeArena) -> NodeArena {
     hovered_slot: self.hovered_slot,
     pressed_slot: self.pressed_slot,
     captured_slot: self.captured_slot,
+    confirmation_highlight_slot: self.confirmation_highlight_slot,
     live_count: self.live_count,
     last_layout_count: self.last_layout_count,
     last_viewport_w: self.last_viewport_w,
@@ -433,6 +438,7 @@ pub fn NodeArena::restore_from(self : NodeArena, snap : NodeArena) -> Unit {
   self.focused_slot = snap.focused_slot
   self.hovered_slot = snap.hovered_slot
   self.pressed_slot = snap.pressed_slot
+  self.confirmation_highlight_slot = snap.confirmation_highlight_slot
   self.live_count = snap.live_count
   self.last_layout_count = snap.last_layout_count
 }

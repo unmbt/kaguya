@@ -1,0 +1,22 @@
+// Generated file, DON'T EDIT IT
+package "unmbt/kaguya/packages/ui_webview/native"
+
+import {
+  "unmbt/kaguya/packages/ui_protocol",
+  "unmbt/kaguya/packages/ui_webview",
+}
+
+// Values
+
+// Errors
+
+// Types and methods
+pub(all) struct NativeWebViewBackend {
+  label : String
+}
+pub fn NativeWebViewBackend::new() -> Self
+pub impl @ui_webview.WebViewBackend for NativeWebViewBackend
+
+// Type aliases
+
+// Traits

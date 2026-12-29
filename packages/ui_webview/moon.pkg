@@ -1,0 +1,11 @@
+import {
+  "unmbt/kaguya/packages/ui_dsl",
+  "unmbt/kaguya/packages/ui_protocol",
+  "unmbt/kaguya/packages/ui_reactive",
+}
+
+import {
+  "unmbt/kaguya/packages/engine_core",
+} for "test"
+
+pkgtype(kind: "library")

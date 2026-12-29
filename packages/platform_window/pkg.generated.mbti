@@ -52,6 +52,9 @@ pub fn write_png_file(String, Bytes) -> Bool
 pub(all) struct A11yBridgeInfo {
   backend_name : String
   active_clients : Bool
+  accesskit_c_available : Bool
+  provider_ready : Bool
+  provider_queries : Int32
   synced_nodes : Int32
   update_count : Int32
   announcement_count : Int32
@@ -75,6 +78,8 @@ pub struct NativeWindow {
   mut last_pointer_y : Float
 }
 pub fn NativeWindow::a11y_announce(Self, String, assertive? : Bool) -> Unit
+pub fn NativeWindow::a11y_focused_provider_summary(Self) -> String
+pub fn NativeWindow::a11y_hit_test_provider(Self, Float, Float) -> @ui_protocol.NodeId?
 pub fn NativeWindow::a11y_info(Self) -> A11yBridgeInfo
 pub fn NativeWindow::a11y_last_json(Self) -> String
 pub fn NativeWindow::bgra_capacity(Self) -> Int32

@@ -17,7 +17,11 @@ pub const A11Y_MASK_STATE : UInt32 = 16
 
 pub const A11Y_MASK_VALUE : UInt32 = 4
 
+pub const A11Y_STATE_CAN_SCROLL_Y : UInt32 = 4096
+
 pub const A11Y_STATE_CHECKED : UInt32 = 4
+
+pub const A11Y_STATE_DESTRUCTIVE : UInt32 = 2048
 
 pub const A11Y_STATE_DISABLED : UInt32 = 2
 
@@ -183,6 +187,12 @@ pub fn dispatch_event(HandlerId, EventFrame) -> Bool
 
 pub fn dispatch_event_bytes(UInt32, Bytes) -> Int32
 
+pub fn dispatch_list_query(NodeId, String) -> Array[Int32]?
+
+pub fn dispatch_list_scroll_page(NodeId, Bool) -> Bool
+
+pub fn dispatch_list_scroll_to_index(NodeId, Int32) -> Bool
+
 pub fn emit_begin_tx(UInt32) -> Unit
 
 pub fn emit_bind_event(NodeId, EventKind, HandlerId) -> Unit
@@ -235,6 +245,8 @@ pub fn last_pointer_pos() -> (Float, Float)?
 
 pub fn register_handler((EventFrame) -> Unit) -> HandlerId
 
+pub fn register_list_controller(NodeId, SemanticListController) -> Unit
+
 pub fn reset_bridge() -> Unit
 
 pub fn set_auto_flush_threshold(Int32) -> Unit
@@ -248,6 +260,8 @@ pub fn set_direct_sink((Command) -> Unit) -> Unit
 pub fn set_viewport_size(Float, Float) -> Unit
 
 pub fn unregister_handler(HandlerId) -> Unit
+
+pub fn unregister_list_controller(NodeId) -> Unit
 
 pub fn viewport_size() -> (Float, Float)
 
@@ -275,6 +289,8 @@ pub(all) enum A11yAction {
   ScrollIntoView
   ScrollUp
   ScrollDown
+  ScrollToIndex(index~ : Int32)
+  ScrollPage(down~ : Bool)
   Expand
   Collapse
 }
@@ -588,6 +604,12 @@ pub(all) enum PositionMode {
 }
 pub fn PositionMode::from_byte(Byte) -> Self raise ProtocolError
 pub fn PositionMode::to_byte(Self) -> Byte
+
+pub(all) struct SemanticListController {
+  scroll_to_index : (Int32) -> Bool
+  scroll_page : (Bool) -> Bool
+  query : (String) -> Array[Int32]
+}
 
 #derive(Eq, @debug.Debug)
 pub(all) enum Size {

@@ -1,6 +1,6 @@
 # ADR-012：单调持久化 `@eN` 语义引用、作用域动态 MCP 与 Agent 安全护栏
 
-- **状态**：`Proposed`
+- **状态**：`Implemented`
 - **关联需求**：`REQ-KGY-AGENT-05`、`REQ-KGY-MCP-04`、`REQ-KGY-MCP-05`
 - **日期**：2026-12-29
 

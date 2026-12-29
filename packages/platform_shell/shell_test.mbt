@@ -1,0 +1,183 @@
+///|
+test "MockShellBackend exercises menus, trays, file dialogs, notifications, and global hotkeys deterministically" {
+  let mock = @platform_shell.MockShellBackend::new()
+  mock.install()
+  let caps = @platform_shell.shell_capabilities()
+  assert_eq(caps.backend_name, "mock-headless-shell")
+  assert_true(
+    caps.menus &&
+    caps.tray &&
+    caps.file_dialogs &&
+    caps.notifications &&
+    caps.global_hotkeys,
+  )
+
+  // Menus & context menu
+  let file_menu = @platform_shell.MenuItem::submenu("file", "File", [
+    @platform_shell.MenuItem::action(
+      "file.open",
+      "Open...",
+      accelerator="Ctrl+O",
+    ),
+    @platform_shell.MenuItem::separator(),
+    @platform_shell.MenuItem::check("file.autosave", "Auto Save", checked=true),
+  ])
+  assert_true(@platform_shell.set_app_menu([file_menu]))
+  assert_eq(mock.app_menu.length(), 1)
+  assert_true(file_menu.to_json().stringify().contains("\"file.open\""))
+
+  mock.set_next_context_choice(Some("copy"))
+  assert_eq(
+    @platform_shell.show_context_menu([
+      @platform_shell.MenuItem::action("copy", "Copy"),
+    ]),
+    Some("copy"),
+  )
+
+  // Tray lifecycle
+  let tray = @platform_shell.TrayConfig::new(
+    "main-tray",
+    title="Kaguya",
+    tooltip="Running",
+  )
+  assert_true(@platform_shell.upsert_tray(tray))
+  assert_true(mock.trays.contains("main-tray"))
+  assert_true(@platform_shell.remove_tray("main-tray"))
+  assert_true(!mock.trays.contains("main-tray"))
+
+  // File dialogs
+  mock.queue_dialog_result(
+    @platform_shell.FileDialogResult::Selected(["/tmp/demo.mbt"]),
+  )
+  assert_eq(
+    @platform_shell.open_file_dialog(
+      options=@platform_shell.FileDialogOptions::default(
+        title="Pick MoonBit File",
+        filters=[@platform_shell.FileFilter::new("MoonBit", ["mbt"])],
+      ),
+    ),
+    @platform_shell.FileDialogResult::Selected(["/tmp/demo.mbt"]),
+  )
+  assert_eq(
+    @platform_shell.save_file_dialog(),
+    @platform_shell.FileDialogResult::Cancelled,
+  )
+
+  // Notifications & global hotkeys
+  assert_eq(
+    @platform_shell.send_notification(
+      @platform_shell.Notification::new(
+        "Build Ready", "v0.2.0 compiled cleanly",
+      ),
+    ),
+    @platform_shell.NotificationResult::Delivered,
+  )
+  assert_eq(mock.notifications.length(), 1)
+
+  let hk = @platform_shell.HotkeySpec::new(
+    "toggle-palette",
+    modifiers=@platform_shell.HOTKEY_MOD_CTRL | @platform_shell.HOTKEY_MOD_SHIFT,
+    key_code=80U,
+  )
+  assert_true(@platform_shell.register_global_hotkey(hk))
+  mock.push_event(
+    @platform_shell.ShellEvent::HotkeyPressed(id="toggle-palette"),
+  )
+  assert_eq(
+    @platform_shell.poll_shell_event(),
+    Some(@platform_shell.ShellEvent::HotkeyPressed(id="toggle-palette")),
+  )
+  assert_true(@platform_shell.unregister_global_hotkey("toggle-palette"))
+  @platform_shell.clear_shell_backend()
+}
+
+///|
+test "pure MoonBit SHA-256 matches FIPS 180-4 vectors and SignedUpdater enforces signature, HTTPS, SemVer, and integrity" {
+  // FIPS 180-4 known-answer vectors
+  assert_eq(
+    @platform_shell.sha256_hex(Bytes::make(0, b'\x00')),
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  )
+  assert_eq(
+    @platform_shell.sha256_hex(b"abc"),
+    "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+  )
+
+  assert_eq(@platform_shell.compare_semver("1.2.0", "1.10.0"), Some(-1))
+  assert_eq(@platform_shell.compare_semver("v2.0.0", "2.0.0"), Some(0))
+
+  let artifact = b"KAGUYA-SIGNED-BINARY-V0.2.0"
+  let digest = @platform_shell.sha256_hex(artifact)
+  let secret_key = "kaguya-release-key-2026"
+  let sign_fn = fn(payload : Bytes) -> String {
+    let tagged = Bytes::from_array(
+      payload.to_array() + b":".to_array() + @utf8.encode(secret_key).to_array(),
+    )
+    @platform_shell.sha256_hex(tagged)
+  }
+  let manifest : @platform_shell.UpdateManifest = {
+    version: "0.2.0",
+    channel: "stable",
+    url: "https://releases.kaguya.dev/kaguya-0.2.0.bin",
+    sha256_hex: digest,
+    signature_hex: "",
+    key_id: "prod-2026",
+    notes: "Phase 8 release",
+    mandatory: false,
+  }
+  let signed_manifest : @platform_shell.UpdateManifest = {
+    ..manifest,
+    signature_hex: sign_fn(manifest.signing_payload()),
+  }
+  let updater = @platform_shell.SignedUpdater::new(
+    current_version="0.1.0",
+    channel="stable",
+    verify_signature=fn(payload, sig, key_id) {
+      key_id == "prod-2026" && sig == sign_fn(payload)
+    },
+  )
+
+  // 1. Valid signed manifest + matching artifact -> Verified
+  let ok_res = updater.verify_manifest_and_artifact(
+    ToJson::to_json(signed_manifest).stringify(),
+    artifact,
+  )
+  assert_eq(
+    ok_res,
+    @platform_shell.UpdateVerifyResult::Verified(manifest=signed_manifest),
+  )
+
+  // 2. Tampered artifact bytes -> Rejected (SHA-256 mismatch)
+  let bad_hash = updater.verify_manifest_and_artifact(
+    ToJson::to_json(signed_manifest).stringify(),
+    b"TAMPERED-BINARY",
+  )
+  assert_true(bad_hash is @platform_shell.UpdateVerifyResult::Rejected(..))
+
+  // 3. Invalid signature -> Rejected
+  let bad_sig_manifest : @platform_shell.UpdateManifest = {
+    ..signed_manifest,
+    signature_hex: "0000deadbeef",
+  }
+  let bad_sig = updater.verify_manifest_and_artifact(
+    ToJson::to_json(bad_sig_manifest).stringify(),
+    artifact,
+  )
+  assert_true(bad_sig is @platform_shell.UpdateVerifyResult::Rejected(..))
+
+  // 4. Downgrade / same version -> UpToDate
+  let up_to_date = @platform_shell.SignedUpdater::new(current_version="0.2.0", verify_signature=fn(
+    _,
+    _,
+    _,
+  ) {
+    true
+  }).verify_manifest_and_artifact(
+    ToJson::to_json(signed_manifest).stringify(),
+    artifact,
+  )
+  assert_eq(
+    up_to_date,
+    @platform_shell.UpdateVerifyResult::UpToDate(current="0.2.0"),
+  )
+}

@@ -1,6 +1,6 @@
 # Kaguya 架构审计勘误、体验优化与 AI-Native 演进规划（Phase 7–9）
 
-> 文档状态：`Proposed`（基于 `unmbt/kaguya` commit `0ce3afd`，Phase 0–6B 基线，并经源码逐项核验勘误）
+> 文档状态：`Implemented`（Phase 7A / 7B / 7C / 8 / 9 全部交付项已落地并通过全目标与 V8 15.9 回归验收）
 >
 > 关联文档：[分阶段路线图与验收门禁](roadmap-and-acceptance.md) · [需求规格矩阵](requirements.md) · [ADR 索引](../decisions/README.md) · [SDD 规约](../sdd.md)
 

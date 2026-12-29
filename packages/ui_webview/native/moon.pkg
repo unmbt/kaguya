@@ -1,0 +1,16 @@
+import {
+  "moonbitlang/core/encoding/utf8",
+  "unmbt/kaguya/packages/ui_webview",
+}
+
+import {
+  "unmbt/kaguya/packages/ui_protocol",
+} for "test"
+
+pkgtype(kind: "library")
+
+supported_targets = "native"
+
+options(
+  "native-stub": [ "webview_stub.c" ],
+)

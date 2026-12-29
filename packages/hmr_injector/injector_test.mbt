@@ -231,3 +231,25 @@ test "injector emits normalized init_hash for initial-value-aware use_signal hot
   assert_true(h1_count != h2_count)
   assert_eq(h1_title, h2_title)
 }
+
+///|
+test "inject_hmr_source instruments local signal .set/.update with exact 1:1 source line loc" {
+  let src =
+    #|/// @component
+    #|pub fn traced_counter() -> @ui_dsl.Node {
+    #|  let count = @ui_reactive.use_signal(0)
+    #|  let other = Map([])
+    #|  let bump = fn() {
+    #|    count.update(fn(n) { n + 1 })
+    #|    count.set(42)
+    #|    other.set("k", 1)
+    #|  }
+    #|  @ui_widgets.button("Inc", on_click=bump)
+    #|}
+  let res = @hmr_injector.inject_hmr_source("app.mbt", src)
+  assert_eq(res.preserved_line_count, res.original_line_count)
+  assert_true(res.code.contains("count.update(loc=\"app.mbt:6\", "))
+  assert_true(res.code.contains("count.set(loc=\"app.mbt:7\", 42)"))
+  // Non-signal `other.set(...)` must NOT be touched!
+  assert_true(res.code.contains("other.set(\"k\", 1)"))
+}

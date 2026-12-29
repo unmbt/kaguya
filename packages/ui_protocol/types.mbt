@@ -170,6 +170,15 @@ pub const A11Y_STATE_INVALID : UInt32 = 1U << 9
 pub const A11Y_STATE_SECRET : UInt32 = 1U << 10
 
 ///|
+/// Marks high-risk destructive controls (e.g. Delete Account, Wipe Data) requiring
+/// two-phase confirmation (`CONFIRM_REQUIRED` + one-time `confirm_token`) during agent automation.
+pub const A11Y_STATE_DESTRUCTIVE : UInt32 = 1U << 11
+
+///|
+/// Marks vertically scrollable containers and virtual lists with offscreen content.
+pub const A11Y_STATE_CAN_SCROLL_Y : UInt32 = 1U << 12
+
+///|
 /// Unique node identifier across Host and Guest.
 #derive(Eq, Hash, Debug)
 pub(all) struct NodeId {
@@ -1154,6 +1163,8 @@ pub(all) enum A11yAction {
   ScrollIntoView
   ScrollUp
   ScrollDown
+  ScrollToIndex(index~ : Int32)
+  ScrollPage(down~ : Bool)
   Expand
   Collapse
 }

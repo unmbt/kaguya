@@ -1,0 +1,84 @@
+// Generated file, DON'T EDIT IT
+package "unmbt/kaguya/packages/ui_webview"
+
+import {
+  "moonbitlang/core/debug",
+  "unmbt/kaguya/packages/ui_dsl",
+  "unmbt/kaguya/packages/ui_protocol",
+}
+
+// Values
+pub fn clear_default_webview_backend() -> Unit
+
+pub fn set_default_webview_backend(&WebViewBackend) -> Unit
+
+pub fn webview(url? : String, html? : String, width? : @ui_protocol.Size, height? : @ui_protocol.Size, allow_devtools? : Bool, transparent? : Bool, user_agent? : String, test_id? : String, handle? : WebViewHandle, backend? : &WebViewBackend, on_message? : (String) -> Unit) -> @ui_dsl.Node
+
+// Errors
+
+// Types and methods
+pub struct MockWebViewBackend {
+  mut loaded : Bool
+  mut next_id : Int32
+  mounted_configs : Map[Int32, WebViewConfig]
+  navigated_urls : Array[String]
+  html_updates : Array[String]
+  eval_scripts : Array[String]
+  posted_messages : Array[String]
+  unmounted_ids : Array[Int32]
+}
+pub fn MockWebViewBackend::mounted_count(Self) -> Int32
+pub fn MockWebViewBackend::new() -> Self
+pub impl WebViewBackend for MockWebViewBackend
+
+#derive(Eq, @debug.Debug)
+pub(all) struct WebViewConfig {
+  url : String
+  html : String
+  allow_devtools : Bool
+  transparent : Bool
+  user_agent : String
+}
+pub fn WebViewConfig::new(url? : String, html? : String, allow_devtools? : Bool, transparent? : Bool, user_agent? : String) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum WebViewEngineKind {
+  Mock
+  WebView2
+  WebKitGtk
+  WKWebView
+  Unavailable
+}
+
+pub struct WebViewHandle {
+  mut backend : &WebViewBackend?
+  mut handle_id : Int32
+  mut mounted : Bool
+  mut current_url : String
+  mut current_html : String
+  mut message_listener : (String) -> Unit
+}
+pub fn WebViewHandle::current_url(Self) -> String
+pub fn WebViewHandle::dispatch_inbound_message(Self, String) -> Unit
+pub fn WebViewHandle::engine_kind(Self) -> WebViewEngineKind
+pub fn WebViewHandle::eval_js(Self, String) -> String
+pub fn WebViewHandle::is_mounted(Self) -> Bool
+pub fn WebViewHandle::navigate(Self, String) -> Bool
+pub fn WebViewHandle::new() -> Self
+pub fn WebViewHandle::post_message(Self, String) -> Bool
+pub fn WebViewHandle::set_html(Self, String) -> Bool
+
+// Type aliases
+
+// Traits
+pub(open) trait WebViewBackend {
+  fn engine_kind(Self) -> WebViewEngineKind
+  fn is_runtime_loaded(Self) -> Bool
+  fn ensure_loaded(Self) -> Bool
+  fn mount(Self, @ui_protocol.NodeId, WebViewConfig) -> Int32
+  fn navigate(Self, Int32, String) -> Bool
+  fn set_html(Self, Int32, String) -> Bool
+  fn eval_js(Self, Int32, String) -> String
+  fn post_message(Self, Int32, String) -> Bool
+  fn unmount(Self, Int32) -> Unit
+}

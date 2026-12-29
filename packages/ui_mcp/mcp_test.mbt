@@ -129,3 +129,113 @@ test "ui_mcp Server enforces Tier 2 default Off, executes Signal-bound Tier 1 to
   assert_true(snap_resp.contains("@e1 [button]"))
   assert_true(snap_resp.contains("key=mcp-btn"))
 }
+
+///|
+test "Scoped use_mcp_tool / use_mcp_resource auto-unregister on ReactiveScope cleanup and emit list_changed" {
+  let mcp = @ui_mcp.Server::new(name="kaguya-scoped", version="0.1.0")
+  let events : Array[String] = []
+  mcp.set_notification_hook(fn(line) { events.push(line) })
+
+  // Mount a simulated modal/route inside a child ReactiveScope
+  let ((name1, name2), modal_scope) = @ui_reactive.with_scope(fn() {
+    @ui_mcp.provide_mcp_server(mcp, fn() {
+      let n1 = @ui_mcp.use_mcp_tool(
+        "confirm_checkout",
+        description="Complete checkout inside modal",
+        fn(_args) { @ui_mcp.text("checked out") },
+      )
+      // Second mount with colliding name is auto-disambiguated!
+      let n2 = @ui_mcp.use_mcp_tool(
+        "confirm_checkout",
+        description="Duplicate window checkout",
+        fn(_args) { @ui_mcp.text("checked out 2") },
+      )
+      let _ = @ui_mcp.use_mcp_resource("modal://cart", fn() { "{\"items\":2}" })
+      (n1, n2)
+    })
+  })
+  assert_eq(name1, "confirm_checkout")
+  assert_eq(name2, "confirm_checkout_2")
+
+  // Tools and resource are visible while modal is mounted, and list_changed fired!
+  assert_true(mcp.has_tool("confirm_checkout"))
+  assert_true(mcp.has_tool("confirm_checkout_2"))
+  assert_true(
+    events.any(fn(e) { e.contains("notifications/tools/list_changed") }),
+  )
+  assert_true(
+    events.any(fn(e) { e.contains("notifications/resources/list_changed") }),
+  )
+
+  let list_open = mcp
+    .handle_jsonrpc_line(
+      "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}",
+    )
+    .unwrap_or("")
+  assert_true(list_open.contains("\"confirm_checkout\""))
+  assert_true(list_open.contains("\"confirm_checkout_2\""))
+
+  // Closing the modal disposes its ReactiveScope -> 100% auto-unregistered!
+  events.clear()
+  modal_scope.dispose()
+  assert_eq(mcp.has_tool("confirm_checkout"), false)
+  assert_eq(mcp.has_tool("confirm_checkout_2"), false)
+  assert_true(
+    events.any(fn(e) { e.contains("notifications/tools/list_changed") }),
+  )
+  assert_true(
+    events.any(fn(e) { e.contains("notifications/resources/list_changed") }),
+  )
+
+  let list_closed = mcp
+    .handle_jsonrpc_line(
+      "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}",
+    )
+    .unwrap_or("")
+  assert_eq(list_closed.contains("\"confirm_checkout\""), false)
+}
+
+///|
+test "Tier 1 destructive business tool enforces two-phase confirmation and one-time confirm_token" {
+  let mcp = @ui_mcp.Server::new(name="kaguya-guard", version="0.1.0")
+  let deleted : Ref[Int32] = Ref(0)
+  mcp.tool(
+    "delete_workspace",
+    description="Permanently delete workspace",
+    destructive=true,
+    impact="Deletes all workspace files permanently",
+    fn(_args) {
+      deleted.val = deleted.val + 1
+      @ui_mcp.text("deleted")
+    },
+  )
+
+  // Calling without confirm_token MUST be blocked and return CONFIRM_REQUIRED + token!
+  let resp1 = mcp
+    .handle_jsonrpc_line(
+      "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"delete_workspace\",\"arguments\":{}}}",
+    )
+    .unwrap_or("")
+  assert_eq(deleted.val, 0)
+  assert_true(resp1.contains("CONFIRM_REQUIRED"))
+  assert_true(resp1.contains("kgy-mcp-confirm-delete_workspace-1"))
+
+  // Re-invoking with valid one-time confirm_token executes cleanly!
+  assert_true(mcp.approve_confirmation("kgy-mcp-confirm-delete_workspace-1"))
+  let resp2 = mcp
+    .handle_jsonrpc_line(
+      "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"delete_workspace\",\"arguments\":{\"confirm_token\":\"kgy-mcp-confirm-delete_workspace-1\"}}}",
+    )
+    .unwrap_or("")
+  assert_eq(deleted.val, 1)
+  assert_true(resp2.contains("deleted"))
+
+  // Replaying consumed token MUST be blocked again!
+  let resp3 = mcp
+    .handle_jsonrpc_line(
+      "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"delete_workspace\",\"arguments\":{\"confirm_token\":\"kgy-mcp-confirm-delete_workspace-1\"}}}",
+    )
+    .unwrap_or("")
+  assert_eq(deleted.val, 1)
+  assert_true(resp3.contains("CONFIRM_REQUIRED"))
+}

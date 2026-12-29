@@ -9,7 +9,7 @@ import {
 }
 
 // Values
-pub fn canvas(width~ : Float, height~ : Float, (VectorCanvas, Double) -> Bool, animate? : Bool, radius? : Float, label? : String?, test_id? : String?) -> @ui_dsl.Node
+pub fn canvas(width~ : Float, height~ : Float, (VectorCanvas, Double) -> Bool, animate? : Bool, radius? : Float, label? : String, test_id? : String) -> @ui_dsl.Node
 
 pub fn clear_static_svg_cache() -> Unit
 
@@ -47,9 +47,9 @@ pub fn static_svg_cache_size() -> Int32
 
 pub fn subpath_length(Subpath) -> Double
 
-pub fn svg_animated(String, size? : Float, width? : Float?, height? : Float?, color? : @ui_protocol.Color?, follow_theme? : Bool, playing? : @ui_reactive.Signal[Bool]?, replay_trigger? : @ui_reactive.Signal[Int32]?, speed? : Double, loop_override? : Bool?, label? : String?, test_id? : String?) -> @ui_dsl.Node
+pub fn svg_animated(String, size? : Float, width? : Float, height? : Float, color? : @ui_protocol.Color, follow_theme? : Bool, playing? : @ui_reactive.Signal[Bool], replay_trigger? : @ui_reactive.Signal[Int32], speed? : Double, loop_override? : Bool, label? : String, test_id? : String) -> @ui_dsl.Node
 
-pub fn svg_icon(String, size? : Float, width? : Float?, height? : Float?, color? : @ui_protocol.Color?, follow_theme? : Bool, label? : String?, test_id? : String?) -> @ui_dsl.Node
+pub fn svg_icon(String, size? : Float, width? : Float, height? : Float, color? : @ui_protocol.Color, follow_theme? : Bool, label? : String, test_id? : String) -> @ui_dsl.Node
 
 pub fn trim_vector_path(VectorPath, Double, Double, offset_frac? : Double) -> VectorPath
 

@@ -1667,6 +1667,34 @@ pub fn NodeArena::build_display_list(
       )
     }
   }
+  // Two-phase destructive action confirmation highlight ring (ADR-012)
+  let cslot = self.confirmation_highlight_slot
+  if cslot >= 0 && cslot < self.alive.length() && self.alive[cslot] {
+    let r = self.slot_screen_rect(cslot)
+    let padded : Rect = {
+      x: r.x - (3.0 : Float),
+      y: r.y - (3.0 : Float),
+      width: r.width + (6.0 : Float),
+      height: r.height + (6.0 : Float),
+    }
+    ops.push(
+      DisplayOp::FillRoundedRect(
+        rect=padded,
+        radius=6.0,
+        color=@ui_protocol.Color::rgba(239, 68, 68, 0.16),
+        opacity=1.0,
+      ),
+    )
+    ops.push(
+      DisplayOp::StrokeRoundedRect(
+        rect=padded,
+        radius=6.0,
+        width=2.5,
+        color=@ui_protocol.Color::hex(0xEF4444U),
+        opacity=1.0,
+      ),
+    )
+  }
   ops
 }
 

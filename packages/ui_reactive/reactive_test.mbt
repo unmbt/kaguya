@@ -622,3 +622,68 @@ test "Selector[K] wakes O(1) subscribers (only old and new keys) across 100 item
   assert_eq(@ui_reactive.effect_run_count(), 3)
   scope.dispose()
 }
+
+///|
+#derive(Eq, Debug, ToJson, @json.FromJson)
+priv struct DerivedProfile {
+  name : String
+  level : Int32
+}
+
+///|
+test "use_state persists #derive(ToJson, FromJson) structs and causal trace records source location and effect count" {
+  let backing : Map[String, (String, Bytes)] = Map([])
+  @ui_reactive.set_state_store_hook({
+    get: fn(path, key, expected_tag) {
+      let full = "\{path}::\{key}"
+      match backing.get(full) {
+        Some((tag, data)) =>
+          if tag == expected_tag {
+            @ui_reactive.StateLookup::Hit(data)
+          } else {
+            @ui_reactive.StateLookup::TypeMismatch
+          }
+        None => @ui_reactive.StateLookup::Miss
+      }
+    },
+    set: fn(path, key, tag, data) { backing["\{path}::\{key}"] = (tag, data) },
+    remove: fn(path, key) { backing.remove("\{path}::\{key}") },
+  })
+  let _ = @ui_reactive.take_trace_events()
+  @ui_reactive.set_trace_enabled(true)
+
+  let (_, scope) = @ui_reactive.with_instance_path("root/profile#0", fn() {
+    @ui_reactive.with_scope(fn() {
+      let profile = @ui_reactive.use_state("profile", {
+        name: "Kaguya",
+        level: 1,
+      })
+      let _ = @ui_reactive.use_effect(fn() { ignore(profile.get().level) })
+      let _ = @ui_reactive.use_effect(fn() { ignore(profile.get().name) })
+      profile.set({ name: "Kaguya", level: 7, }, loc="app.mbt:48")
+    })
+  })
+  let events = @ui_reactive.take_trace_events()
+  assert_eq(events.length(), 1)
+  assert_eq(events[0].label, "profile")
+  assert_eq(events[0].instance_path, "root/profile#0")
+  assert_eq(events[0].source_loc, "app.mbt:48")
+  assert_eq(events[0].effects_ran, 2)
+  scope.dispose()
+
+  // Simulate HMR remount: #derive(ToJson, FromJson) state restores cleanly via use_state!
+  let restored : Ref[DerivedProfile] = Ref({ name: "", level: 0, })
+  let (_, scope2) = @ui_reactive.with_instance_path("root/profile#0", fn() {
+    @ui_reactive.with_scope(fn() {
+      let profile = @ui_reactive.use_state("profile", {
+        name: "Kaguya",
+        level: 1,
+      })
+      restored.val = profile.peek()
+    })
+  })
+  assert_eq(restored.val, { name: "Kaguya", level: 7, })
+  scope2.dispose()
+  @ui_reactive.set_trace_enabled(false)
+  @ui_reactive.clear_state_store_hook()
+}

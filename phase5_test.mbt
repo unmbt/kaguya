@@ -319,7 +319,7 @@ test "Phase 5.5 ModalAnimation::FromCenter zooms from center and reverses smooth
         open,
         title="Center Modal",
         animation=@kaguya.ModalAnimation::FromCenter,
-        test_id=Some("center-modal"),
+        test_id="center-modal",
       ),
     ])
   })

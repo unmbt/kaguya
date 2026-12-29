@@ -1,0 +1,234 @@
+----
+import {
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/process",
+  "moonbitlang/core/env",
+}
+----
+
+///|
+fn join_path(a : String, b : String) -> String {
+  if a.has_suffix("/") || a.has_suffix("\\") {
+    a + b
+  } else {
+    a + "/" + b
+  }
+}
+
+///|
+fn split_lines(s : String) -> Array[String] {
+  let out : Array[String] = []
+  let sb = StringBuilder()
+  for ch in s {
+    if ch == '\n' {
+      out.push(sb.to_string())
+      sb.reset()
+    } else if ch != '\r' {
+      sb.write_char(ch)
+    }
+  }
+  out.push(sb.to_string())
+  out
+}
+
+///|
+/// Extract compilable ```mbt code blocks (and ```mbt nocheck blocks opted-in with `// @kaguya-doc-check`)
+/// from a Markdown file.
+fn extract_mbt_blocks(md : String) -> Array[String] {
+  let lines = split_lines(md)
+  let blocks : Array[String] = []
+  let mut in_block = false
+  let mut is_nocheck = false
+  let buf = StringBuilder()
+  for line in lines {
+    let trimmed = line.trim(char_set=" \t").to_owned()
+    if !in_block {
+      if trimmed == "```mbt" || trimmed == "```mbt check" {
+        in_block = true
+        is_nocheck = false
+        buf.reset()
+      } else if trimmed == "```mbt nocheck" {
+        in_block = true
+        is_nocheck = true
+        buf.reset()
+      }
+    } else if trimmed == "```" {
+      let body = buf.to_string()
+      if !is_nocheck || body.contains("@kaguya-doc-check") {
+        blocks.push(body)
+      }
+      in_block = false
+      is_nocheck = false
+    } else {
+      buf.write_string(line)
+      buf.write_char('\n')
+    }
+  }
+  blocks
+}
+
+///|
+async fn collect_markdown_files(
+  root : String,
+  rel : String,
+  out : Array[String],
+) -> Unit {
+  let full = if rel.length() == 0 { root } else { join_path(root, rel) }
+  if !@fs.exists(full) {
+    return
+  }
+  let entries = @fs.readdir(full)
+  for name in entries {
+    let child_rel = if rel.length() == 0 { name } else { join_path(rel, name) }
+    let child_full = join_path(root, child_rel)
+    if @fs.kind(child_full) is @fs.FileKind::Directory {
+      collect_markdown_files(root, child_rel, out)
+    } else if name.has_suffix(".md") {
+      out.push(child_full)
+    }
+  }
+}
+
+///|
+/// CI Documentation & Skill Sync Gate (`check_docs_sync`):
+/// 1. Verifies `skills/kaguya/SKILL.md` stays in sync with `kaguya_ctl skill` (`packages/dev_host_v8/cmd/kaguya_ctl/main.mbt`).
+/// 2. Extracts every compilable ```mbt block from `README.md`, `AGENTS.md`, `skills/kaguya/SKILL.md`,
+///    and `docs/**/*.md` and compiles them via `moon check --deny-warn` against the live repository APIs!
+fn main {
+  let cwd = @env.current_dir().unwrap_or(".")
+  let md_files : Array[String] = []
+  for top in ["README.md", "AGENTS.md", "skills/kaguya/SKILL.md"] {
+    let p = join_path(cwd, top)
+    if @fs.exists(p) {
+      md_files.push(p)
+    }
+  }
+  collect_markdown_files(join_path(cwd, "docs"), "", md_files)
+
+  // 1. Check SKILL.md <-> kaguya_ctl skill synchronization
+  let skill_path = join_path(cwd, "skills/kaguya/SKILL.md")
+  let ctl_path = join_path(cwd, "packages/dev_host_v8/cmd/kaguya_ctl/main.mbt")
+  if !@fs.exists(skill_path) {
+    println("[check_docs_sync] ERROR: missing skills/kaguya/SKILL.md")
+    abort("missing SKILL.md")
+  }
+  let skill_md = @fs.read_text(skill_path)
+  let ctl_src = @fs.read_text(ctl_path)
+  for anchor in [
+    "Kaguya Agent Skill (`kaguya_ctl` & Dev MCP v0.2)",
+    "kaguya_ctl diagnostics",
+    "kaguya_ctl audit",
+    "kaguya_ctl trace --limit 10",
+    "kaguya_ctl strip anim.png --deltas 0,32,64,128",
+    "kaguya_ctl export-wbtest",
+    "kaguya_ctl mcp-stdio",
+    "CONFIRM_REQUIRED",
+  ] {
+    if !skill_md.contains(anchor) {
+      println("[check_docs_sync] ERROR: skills/kaguya/SKILL.md missing '\{anchor}'")
+      abort("SKILL.md out of sync")
+    }
+    if !ctl_src.contains(anchor) {
+      println(
+        "[check_docs_sync] ERROR: kaguya_ctl/main.mbt skill doc missing '\{anchor}'",
+      )
+      abort("kaguya_ctl skill out of sync")
+    }
+  }
+  println("[check_docs_sync] SKILL.md <-> kaguya_ctl skill sync: OK")
+
+  // 2. Extract and type-check all compilable ```mbt code blocks
+  let all_blocks : Array[(String, String)] = []
+  for f in md_files {
+    let txt = @fs.read_text(f)
+    let blocks = extract_mbt_blocks(txt)
+    for b in blocks {
+      all_blocks.push((f, b))
+    }
+  }
+  println(
+    "[check_docs_sync] Found \{all_blocks.length()} compilable ```mbt block(s) across \{md_files.length()} markdown files.",
+  )
+  if all_blocks.length() == 0 {
+    println("[check_docs_sync] ERROR: expected at least 1 compilable ```mbt block")
+    abort("no compilable doc blocks")
+  }
+
+  let check_dir = join_path(cwd, "_build/docs_sync_check")
+  @fs.mkdir(check_dir, recursive=true, allow_existing=true)
+  let pkg_dir = join_path(check_dir, "src")
+  @fs.mkdir(pkg_dir, recursive=true, allow_existing=true)
+
+  // Clean up any legacy JSON manifests if present
+  let old_mod = join_path(check_dir, "moon.mod.json")
+  if @fs.exists(old_mod) {
+    @fs.remove(old_mod)
+  }
+  let old_pkg = join_path(pkg_dir, "moon.pkg.json")
+  if @fs.exists(old_pkg) {
+    @fs.remove(old_pkg)
+  }
+
+  let mod_src =
+    #|name = "unmbt/kaguya-docs-sync-check"
+    #|
+    #|version = "0.1.0"
+    #|
+    #|preferred_target = "native"
+    #|
+    #|import {
+    #|  "unmbt/kaguya@0.1.0",
+    #|}
+    #|
+  @fs.write_text(join_path(check_dir, "moon.mod"), mod_src)
+
+  let work_src =
+    #|members = [
+    #|  ".",
+    #|  "../..",
+    #|]
+    #|
+  @fs.write_text(join_path(check_dir, "moon.work"), work_src)
+
+  let pkg_src =
+    #|import {
+    #|  "unmbt/kaguya/packages/ui_reactive",
+    #|  "unmbt/kaguya/packages/ui_protocol",
+    #|  "unmbt/kaguya/packages/ui_dsl",
+    #|  "unmbt/kaguya/packages/ui_widgets",
+    #|  "unmbt/kaguya/packages/ui_mcp",
+    #|}
+    #|
+    #|pkgtype(kind: "library")
+    #|
+  @fs.write_text(join_path(pkg_dir, "moon.pkg"), pkg_src)
+
+  let combined = StringBuilder(capacity=4096)
+  for i in 0..<all_blocks.length() {
+    let (file, code) = all_blocks[i]
+    combined.write_string("// Extracted from \{file} (block #\{i + 1})\n")
+    combined.write_string(code)
+    combined.write_char('\n')
+  }
+  combined.write_string(
+    "///|\npub fn _keep_doc_blocks_referenced(mcp : @ui_mcp.Server) -> Array[@ui_dsl.Node] {\n  [readme_doc_counter(), agents_doc_counter_card(), skill_doc_safe_panel(mcp)]\n}\n",
+  )
+  @fs.write_text(join_path(pkg_dir, "docs_blocks.mbt"), combined.to_string())
+
+  let res = @process.run(
+    "moon",
+    ["check", "--deny-warn"],
+    cwd=check_dir,
+    stdout=Inherit,
+    stderr=Inherit,
+  )
+  if res.exit_code != 0 {
+    println(
+      "[check_docs_sync] ERROR: moon check failed with exit code \{res.exit_code}",
+    )
+    abort("docs sync check failed")
+  }
+  println(
+    "[check_docs_sync] Compiled \{all_blocks.length()} doc block(s) with 0 warnings / 0 errors!",
+  )
+}

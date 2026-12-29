@@ -13,7 +13,7 @@
 </p>
 
 <p>
-  <a href="./docs/README.md"><img src="https://img.shields.io/badge/Status-Phase%200--6%20Implemented-10B981?style=flat-square" alt="Status: Phase 0-6 Implemented" /></a>
+  <a href="./docs/README.md"><img src="https://img.shields.io/badge/Status-Phase%200--9%20Implemented-10B981?style=flat-square" alt="Status: Phase 0-9 Implemented" /></a>
   <a href="https://www.moonbitlang.com/"><img src="https://img.shields.io/badge/Language-MoonBit%20Native%20%2B%20JS-7C3AED?style=flat-square" alt="MoonBit Native + JS" /></a>
   <a href="https://github.com/unmbt/mbt-v8"><img src="https://img.shields.io/badge/Dev%20HMR-mbt--v8%20(V8Buffer)-0EA5E9?style=flat-square" alt="Dev HMR: mbt-v8" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-10B981?style=flat-square" alt="License: MIT" /></a>
@@ -60,30 +60,38 @@ Because MoonBit compiles the **exact same codebase** to both **Native** and **Ja
 
 ## ✨ A Taste of Pure MoonBit UI
 
-No custom template compiler. No broken LSP. No Rust `Rc<RefCell<>>` or `clone!` ceremony.
-MoonBit's named arguments, optional defaults, ADTs, and effortless closures make **100% valid `.mbt`** read like a purpose-built UI DSL:
+No custom template compiler. No broken LSP. No `Some(...)` boilerplate or Rust `Rc<RefCell<>>` ceremony.
+MoonBit's native optional parameters, composable `Style::of([...])` bundles, `#derive(ToJson, @json.FromJson)` state persistence, and effortless closures make **100% valid `.mbt`** read like a purpose-built UI DSL (this exact block is type-checked by CI via `scripts/check_docs_sync.mbtx`):
 
 ```mbt nocheck
+// @kaguya-doc-check
+
 ///|
 /// @component
-pub fn counter(title~ : String = "Counter") -> Node {
-  let count = use_signal(0)
-  let doubled = use_memo(fn() { count.get() * 2 })
+fn readme_doc_counter(title~ : String = "Counter") -> @ui_dsl.Node {
+  let count = @ui_reactive.use_state("count", 0)
+  let doubled = @ui_reactive.use_memo(fn() { count.get() * 2 })
+  let card = @ui_dsl.Style::of([
+    @ui_dsl.gap(12.0),
+    @ui_dsl.pad(16.0),
+    @ui_dsl.radius(12.0),
+    @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface }),
+  ])
 
-  column(gap=12.0, padding=Edge::all(16.0), align=Center, children=[
-    text(title, size=14.0, color=Theme::text_muted()),
+  @ui_dsl.column(style=card, test_id="readme-counter", children=[
+    @ui_dsl.text(title, size=14.0, color=@ui_dsl.theme_text_muted()),
     // Fine-grained binding: only this text node updates when `count` changes —
-    // `counter()` never re-runs!
-    text_dyn(
+    // `readme_doc_counter()` never re-runs!
+    @ui_dsl.text_dyn(
       fn() { "\{count.get()} (x2 = \{doubled.get()})" },
-      size=32.0,
-      weight=Bold,
+      size=28.0,
+      weight=@ui_protocol.FontWeight::Bold,
     ),
-    row(gap=8.0, children=[
-      button(label="-1", variant=Secondary, on_click=fn() {
+    @ui_dsl.row(gap=8.0, children=[
+      @ui_widgets.button("-1", variant=@ui_widgets.ButtonVariant::Secondary, on_click=fn() {
         count.update(fn(n) { n - 1 })
       }),
-      button(label="+1", variant=Primary, on_click=fn() {
+      @ui_widgets.button("+1", variant=@ui_widgets.ButtonVariant::Primary, on_click=fn() {
         count.update(fn(n) { n + 1 })
       }),
     ]),
@@ -91,7 +99,7 @@ pub fn counter(title~ : String = "Counter") -> Node {
 }
 ```
 
-> **How Dev HMR stays boilerplate-free**: In **Release**, `moonc` compiles this file directly with zero preprocessors. In **Dev**, Kaguya's lightweight **line-preserving HMR injector** wraps `/// @component` and rewrites `use_signal(...)` → `use_signal_keyed("count#0", ...)` on a temporary build copy — preserving 1:1 stack line numbers and 100% official MoonBit LSP support.
+> **How Dev HMR stays boilerplate-free**: In **Release**, `moonc` compiles this file directly with zero preprocessors. In **Dev**, Kaguya's lightweight **line-preserving HMR injector** wraps `/// @component`, injects 1:1 `file:line` causal trace locations (`--trace`), and rewrites `use_signal(...)` / `use_state(...)` on a temporary build copy — preserving exact stack line numbers and 100% official MoonBit LSP support. Prebuilt `kaguya-dev-host` binaries are also supported via `.github/workflows/release_dev_host.yml` so JS HMR launches without a local C/MSVC toolchain.
 
 ---
 
@@ -172,28 +180,32 @@ moon test --target native -v && moon test --target js -v
 cd packages/dev_host_v8 && moon check --deny-warn --target native . && moon test --target native -v .
 ```
 
-### 2. Agent-Native Automation & Optional `ui_mcp` (Phase 4 Implemented)
+### 2. AI-Native Build & Operate Dual Loop (Phase 4 & Phase 9 Implemented)
 
-Bypassing brittle OS accessibility APIs (AX / UIA / AT-SPI) and heavy browser protocols, **Phase 4** ([ADR-008](./docs/decisions/008-agent-native-automation-and-optional-ui-mcp.md)) ships two first-class workflows on top of Kaguya's `SetSemantics` / `A11yTreeSnapshot` / `HostStateStore` foundation:
+Bypassing brittle OS accessibility APIs (AX / UIA / AT-SPI) and heavy browser protocols, **Phase 4 & Phase 9** ([ADR-008](./docs/decisions/008-agent-native-automation-and-optional-ui-mcp.md), [ADR-012](./docs/decisions/012-monotonic-semantic-refs-scoped-mcp-and-agent-security.md)) ship a complete **Build Loop + Operate Loop** on top of Kaguya's `SetSemantics` / `A11yTreeSnapshot` / `HostStateStore` foundation:
 
-- **Dev / Vibe Debugging (`Phase 4A` — Rune + MyGo synthesis)**:
-  - **Headless batch self-check (`cmd/kaguya_headless`)**: `--tree`, `--snap <out.png>`, `--strip <out.png>` (horizontal keyframe filmstrip for spring animations), and deterministic virtual-clock `--script <steps.json>`.
-  - **Live Dev IPC + low-token `kaguya_ctl` CLI (`packages/dev_host_v8/cmd/kaguya_ctl`)**: Connect to a running `kaguya_dev` window over local user-only JSONL IPC under `.unmbt/kaguya/` (UDS `0700/0600` on Linux/macOS, Named Pipe on Windows — **0 bytes linked into Release**):
+- **Build Loop (Dev IPC, Dev MCP Server & `kaguya_ctl` CLI)**:
+  - **Headless batch self-check (`cmd/kaguya_headless`) & Mock Desktop Stubs**: `--tree`, `--snap <out.png>`, `--strip <out.png>` (horizontal animation filmstrip), `--script <steps.json>`, plus `HeadlessApp::desktop_mocks()` (clipboard, preset file dialogs, notifications, external URLs, multi-window focus).
+  - **Unified Dev MCP Server & `kaguya_ctl`** (`packages/dev_host_v8`): Connect any MCP client via `kaguya_ctl mcp-stdio` or invoke short CLI commands over CSPRNG-authenticated local JSONL IPC (`.unmbt/kaguya/` — **0 bytes linked into Release**). Uses **monotonic `@eN` refs** (tombstoned on unmount -> `STALE_REF`), 2-space hierarchy indentation, `[redacted]` secret fields, and Post-Settle receipts (`diff`, `live_announcements`, `pending_tasks`):
 
 ```bash
-kaguya_ctl list                                  # Discover running kaguya_dev instances
-kaguya_ctl snapshot -i                           # Compact interactive tree: @e1 [TextInput] "" key=todo-input
-kaguya_ctl fill @e1 "Buy milk" --ime --settle    # Type via IME/TextInput, wait idle, print +/-/= diff only
-kaguya_ctl press @e2 --settle                    # Click button (stale @eN rejected via generation NodeId)
-kaguya_ctl state --component TodoApp             # Inspect live HostStateStore signals & reactive graph
-kaguya_ctl errors                                # Read exact HMR compiler diagnostics / ErrorOverlay
-kaguya_ctl screenshot /tmp/check.png             # Escalate to PNG only for final visual verification
+kaguya_ctl list                                       # Discover running kaguya_dev instances
+kaguya_ctl snapshot -i                                # Monotonic @eN tree with hierarchy & list window metadata
+kaguya_ctl fill @e1 "Buy milk" --ime --settle         # IME input + idle settle + +/-/= diff & Live Region receipt
+kaguya_ctl press @e2 --settle                         # Click button (destructive=true returns CONFIRM_REQUIRED + token)
+kaguya_ctl diagnostics                                # Compiler, HMR, ErrorOverlay & ReactiveDiagnostic (UntrackedRead)
+kaguya_ctl audit                                      # Auto-detect text clipping, 0px collapse, occlusion & WCAG contrast
+kaguya_ctl trace --limit 10                           # Causal frame log (file.mbt:line -> effects -> layout/glyphs)
+kaguya_ctl strip anim.png --deltas 0,32,64,128        # Deterministic virtual-clock animation keyframe strip
+kaguya_ctl export-wbtest --name flow                  # Export session as compilable *_wbtest.mbt regression test
+kaguya_ctl mcp-stdio                                  # Expose unified Dev MCP Server to Claude/Cursor/Antigravity
 ```
 
-- **Agent-Native Release Apps (`Phase 4B` — Optional `packages/ui_mcp` + `packages/ui_mcp/native`, runnable example in [`cmd/mcp_todo_window`](./cmd/mcp_todo_window/main.mbt))**:
-  - **Single-binary dual role**: The same Native Release binary runs either as the desktop GUI or as a thin `mcp_todo_window --mcp-stdio` proxy (no window, no GPU, zero `stdout` pollution; also supports `--mcp-stdio --headless`) talking over local IPC to the live GUI instance — multiple agents share one window without spawning duplicates or killing the app on disconnect, and multi-account instances disambiguate via `--instance` or `kaguya_list_instances`/`kaguya_select_instance`.
-  - **Two-tier capability model**: **Tier 1** business Tools & Resources bind directly to `Signal[T]` (and push `notifications/resources/updated` via `Effect`); **Tier 2** generic UI automation tools (`ui_snapshot` / `ui_act` / `ui_screenshot`) stay **Off by default** in Release unless explicitly opted in (`ReadOnly` / `Full`).
-  - **Pay-for-what-you-use**: Apps that don't import `@ui_mcp` pay **0 bytes** in Release; apps that do still ship with **zero V8 dependency**.
+- **Operate Loop (Release Optional `packages/ui_mcp` + `packages/ui_mcp/native`, runnable example in [`cmd/mcp_todo_window`](./cmd/mcp_todo_window/main.mbt))**:
+  - **Single-binary dual role & CSPRNG tiered tokens**: The same Native Release binary runs either as the desktop GUI or as a thin `mcp_todo_window --mcp-stdio` proxy (zero window, zero GPU, zero `stdout` pollution), authenticated with OS CSPRNG `readonly_token` / `control_token` stored in `0600`/DACL registry files.
+  - **ReactiveScope-bound dynamic tools & two-phase safety**: `use_mcp_tool` / `use_mcp_resource` automatically register when a route/modal mounts and unregister on `on_cleanup` (broadcasting `notifications/tools/list_changed`); high-risk Tier 1 tools and Tier 2 `button(..., destructive=true)` enforce two-phase `CONFIRM_REQUIRED` + one-time `confirm_token` with UI highlight.
+  - **Offscreen virtual list reachability**: `virtual_list` exposes `window=start..end total=N can_scroll_y=true` and handles `scroll_to_index`, `scroll_page`, and `on_agent_query`.
+  - **Docs-sync CI & Skill**: [AGENTS.md](./AGENTS.md) and [skills/kaguya/SKILL.md](./skills/kaguya/SKILL.md) (synced with `kaguya_ctl skill`) are continuously verified by `moonx scripts/check_docs_sync.mbtx` in CI.
 
 ```mbt nocheck
 // Full runnable example: cmd/mcp_todo_window/main.mbt
@@ -230,6 +242,8 @@ Kaguya enforces a strict 5-layer unidirectional dependency graph so dual-target 
 | **L5** | `packages/dev_host_v8` & `packages/hmr_injector` | `native` (Dev only) | Line-preserving HMR injector, `ShadowHmrProject`, `mbt-v8` `V8Buffer` runtime, `HostStateStore` + decoded snapshots, subtree hot-swap, Error Overlay, silent Context recycling, `DevAutomationServer` JSONL IPC, `RewindBuffer` & `kaguya_ctl` CLI |
 | **Opt** | `packages/local_ipc`, `packages/ui_mcp` & `packages/ui_mcp/native` | `native` + `js` (contract) / `native` (IPC) | Optional Agent-Native MCP runtime & `.unmbt/kaguya/` local IPC: single-binary `--mcp-stdio` thin proxy, multi-instance disambiguation (`AMBIGUOUS_INSTANCE`), Tier 1 Signal-bound business Tools/Resources (`Effect` push) & opt-in Tier 2 UI Tools (**0B DCE cost when unused, 0 V8**) |
 | **Opt** | `packages/ui_svg` & `packages/ui_lottie` | `native` + `js` + `wasm` | Optional pure-MoonBit 2D vector ecosystem (zero C deps, **0B when unused**): Iconify static SVGs (`currentColor` theme-reactive, 0 steady-state GPU uploads), `line-md` SMIL stroke-dashoffset/transform 120Hz render-thread animations, Lottie JSON player (Trim Path + cubic Bezier keyframes + scrubbing), and declarative custom `canvas(...)` |
+| **Opt** | `packages/platform_shell` & `packages/platform_shell/native` | `native` + `js` + `wasm` (contract) / `native` (OS) | Optional desktop shell suite (**0B when unused**, zero extra linker flags): native menus, system tray, file dialogs, OS notifications, global hotkeys, pure-MoonBit SHA-256 `SignedUpdater`, and `MockShellBackend` for CI |
+| **Opt** | `packages/ui_webview` & `packages/ui_webview/native` | `native` + `js` + `wasm` (contract) / `native` (lazy probe) | Optional lazy-loaded hybrid WebView (**0B when unused**, zero cold-start cost): dynamically loads WebView2 / WKWebView / WebKitGTK only when the first `webview(...)` mounts, plus `MockWebViewBackend` for headless CI |
 
 ---
 
@@ -247,6 +261,9 @@ Kaguya follows a pragmatic, gated delivery plan (**SDD**) — closing the hardes
 | **Phase 4B** | **Release `ui_mcp` Runtime & Wake Primitives** | `NativeWindow::wake()` (0% idle CPU + GC-safe C byte queue) & `run_window`, optional `packages/ui_mcp` + `packages/ui_mcp/native` single-binary `--mcp-stdio` proxy ↔ live GUI IPC, multi-account disambiguation (`AMBIGUOUS_INSTANCE` + `kaguya_list_instances`/`kaguya_select_instance`), Tier 1 Signal Tools/Resources + `Effect` push, opt-in Tier 2 UI Tools (default `Off`), Dev V8 Guest Tool bridge | 🟢 `Done` |
 | **Phase 5 & 5.5** | **Overlays, OS-Synced Theme, Widgets & 120Hz Motion** | `PositionMode::{Relative, Absolute, Fixed}` + global `z_index` stacking, OS dark/light detection & live `ThemePreference::System` sync (+ Win32 dark titlebar), 120Hz paint-only theme cross-fades (`nodes_laid_out == 0`, `texts_shaped == 0`), pointer-captured slider dragging, full dual-target desktop widget kit with 120Hz enter/spring transitions, and `cmd/showcase_window` | 🟢 `Done` |
 | **Phase 6A & 6B** | **Optional `ui_svg` (Iconify / `line-md`), `ui_lottie` & `canvas`** | Optional pure-MoonBit SVG vector engine (Iconify 200k+ icons, `currentColor` 0-relayout theming, `line-md` SMIL `stroke-dashoffset` 120Hz render-thread animations with in-place GPU atlas reuse), shared-core `packages/ui_lottie` JSON player (Trim Path, Bezier keyframes, scrubbing), and declarative custom vector `canvas(...)` over `NodeKind::Custom` (0B when unused) | 🟢 `Done` |
+| **Phase 7A / 7B / 7C** | **Hardening, Modern Text/Damage, 1M List & macOS Metal** | Stable-key `for_each` LIS + full Context snapshot, chunked `V8Buffer` tx + 256 KiB events, monotonic `@eN` + `[redacted]`, CPU/GPU shelf LRU, DirectWrite/HarfBuzz/CoreText + Color Emoji, Swapchain Damage `Ages`, Analytic Spring, 1M-row `Double` `virtual_list`, native Cocoa/`CAMetalLayer` macOS backend & zero-wake idle loop | 🟢 `Done (Win + Linux + macOS)` |
+| **Phase 8** | **Zero-Noise DX, `--trace`, `--preview` & Desktop Shell** | Native `param? : T` (0 `Some(...)` style noise), composable `Style::of([...])` / `.merge` (0 extra `Effect`s), `#derive(ToJson, @json.FromJson)` + `use_state`, `--trace` file:line causal commit log, Dev Inspector live tweak/export (`Alt+C`), `--preview <pkg>:<fn>`, optional `packages/platform_shell` & Windows UIA / `accesskit_c` A11y provider bridge | 🟢 `Done` |
+| **Phase 9** | **AI-Native Build/Operate Loops, Security & `ui_webview`** | Kaguya `AGENTS.md` + `skills/kaguya/SKILL.md` + `check_docs_sync.mbtx` CI gate, unified Dev MCP Server (`dev_get_diagnostics` / `dev_audit_layout` / `dev_trace_reactivity` / `dev_capture_strip` / `dev_export_wbtest` via `kaguya_ctl mcp-stdio`), `HeadlessDesktopMocks`, `ReactiveScope`-bound `use_mcp_tool` + `list_changed`, `virtual_list` offscreen `on_agent_query`, Post-Settle Live Region receipt, two-phase `destructive=true` `confirm_token`, CSPRNG tiered IPC tokens & optional lazy `packages/ui_webview` | 🟢 `Done` |
 
 ---
 
@@ -265,8 +282,8 @@ All design specifications, wire contracts, invariants, and Architecture Decision
 | [**`docs/spec/requirements.md`**](./docs/spec/requirements.md) | Explicit Non-Goals & full `REQ-KGY-*` acceptance traceability matrix |
 | [**`docs/spec/protocol-and-bridge-contract.md`**](./docs/spec/protocol-and-bridge-contract.md) | Binary Command Buffer wire format, Opcode table, Event frames & Bridge contract |
 | [**`docs/spec/moonbit-api-contract.md`**](./docs/spec/moonbit-api-contract.md) | Public MoonBit API contracts for `ui_reactive`, `ui_dsl`, `ui_widgets` & `HeadlessApp` |
-| [**`docs/spec/roadmap-and-acceptance.md`**](./docs/spec/roadmap-and-acceptance.md) | Phase 0 ~ Phase 6 delivery slices, Agent/MCP gates, SVG/Lottie/Canvas & ASan / Headless gates |
-| [**`docs/decisions/README.md`**](./docs/decisions/README.md) | Architecture Decision Records (**ADR-001 ~ ADR-010**) |
+| [**`docs/spec/roadmap-and-acceptance.md`**](./docs/spec/roadmap-and-acceptance.md) | Phase 0 ~ Phase 9 delivery slices, Agent/MCP gates, SVG/Lottie/Canvas, macOS Metal & ASan / Headless gates |
+| [**`docs/decisions/README.md`**](./docs/decisions/README.md) | Architecture Decision Records (**ADR-001 ~ ADR-013**) |
 
 ---
 

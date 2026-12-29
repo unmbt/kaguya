@@ -228,9 +228,10 @@ pub fn theme_transition() -> @ui_protocol.Transition {
 ///|
 /// Schedule a zero-JS-callback render-thread enter animation on a freshly mounted `Node`
 /// from `(from_opacity, from_tx, from_ty)` to `(1.0, 0.0, 0.0)`.
+/// Pass `from_opacity=-1.0` to keep opacity unchanged.
 pub fn animate_enter(
   node : Node,
-  from_opacity~ : Float? = Some((0.0 : Float)),
+  from_opacity~ : Float = 0.0,
   from_tx~ : Float = 0.0,
   from_ty~ : Float = 0.0,
   transition~ : @ui_protocol.Transition = @ui_protocol.Transition::spring_duration(
@@ -238,6 +239,7 @@ pub fn animate_enter(
     bounce=0.10,
   ),
 ) -> Unit {
+  let has_opacity = from_opacity >= (0.0 : Float)
   let has_offset = from_tx != (0.0 : Float) || from_ty != (0.0 : Float)
   // 1) Set starting visual/transform instantly before attaching transition curve.
   @ui_protocol.emit_set_transition(
@@ -245,10 +247,10 @@ pub fn animate_enter(
     0U,
     @ui_protocol.Transition::Instant,
   )
-  if from_opacity is Some(op) {
+  if has_opacity {
     @ui_protocol.emit_set_visual(node.id, {
       ..@ui_protocol.VisualStyle::empty(),
-      opacity: Some(op),
+      opacity: Some(from_opacity),
     })
   }
   if has_offset {
@@ -259,7 +261,7 @@ pub fn animate_enter(
   }
   // 2) Attach transition curve and immediately target settled rest state.
   @ui_protocol.emit_set_transition(node.id, 0xFFFFU, transition)
-  if from_opacity is Some(_) {
+  if has_opacity {
     @ui_protocol.emit_set_visual(node.id, {
       ..@ui_protocol.VisualStyle::empty(),
       opacity: Some((1.0 : Float)),

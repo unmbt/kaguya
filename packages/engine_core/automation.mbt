@@ -21,6 +21,9 @@ pub(all) enum AutomationAct {
   ScrollIntoView
   ScrollUp
   ScrollDown
+  ScrollToIndex(index~ : Int32)
+  ScrollPage(down~ : Bool)
+  QueryList(query~ : String)
   Expand
   Collapse
 }
@@ -51,6 +54,47 @@ pub(all) struct AutomationActionResult {
   code : String
   message : String
   target_id : @ui_protocol.NodeId?
+  confirm_token : String?
+  matched_indices : Array[Int32]
+}
+
+///|
+/// Post-Settle receipt returned by `act_and_settle` / `ui_act(..., settle=true)` (ADR-012):
+/// bundles the compact semantic diff, Live Region announcements emitted during settle,
+/// and pending async task count so agents never fall back to blind `sleep` polling.
+#derive(Eq, Debug)
+pub(all) struct AutomationSettleReceipt {
+  settled : Bool
+  frames : Int32
+  elapsed_ms : Double
+  diff : String
+  live_announcements : Array[(String, Bool)]
+  pending_tasks : Int32
+}
+
+///|
+/// Short-lived one-time confirmation challenge for destructive UI controls (`destructive=true`).
+#derive(Eq, Debug)
+pub(all) struct PendingConfirmation {
+  token : String
+  node_id : @ui_protocol.NodeId
+  generation : UInt32
+  label : String
+  impact : String
+  expires_at_ms : Double
+  mut approved : Bool
+}
+
+///|
+/// Single exploratory step recorded by `AutomationSession` for `dev_export_wbtest`.
+#derive(Eq, Debug)
+pub(all) struct RecordedAutomationStep {
+  op : String
+  target : String
+  action : String
+  value : String
+  x : Double
+  y : Double
 }
 
 ///|
@@ -96,9 +140,12 @@ pub(all) struct CompactSnapshotLine {
 pub struct AutomationSession {
   mut instance_key : String
   mut next_ref_seq : Int32
+  mut next_confirm_seq : Int32
   refs : Map[String, AutomationRefEntry]
   node_to_ref : Map[(UInt32, UInt32), String]
   tombstones : Map[String, Bool]
+  pending_confirmations : Map[String, PendingConfirmation]
+  recorded_steps : Array[RecordedAutomationStep]
   mut last_lines : Array[CompactSnapshotLine]
 }
 
@@ -108,9 +155,12 @@ pub fn AutomationSession::new(instance_key~ : String = "") -> AutomationSession 
   {
     instance_key,
     next_ref_seq: 1,
+    next_confirm_seq: 1,
     refs: Map([]),
     node_to_ref: Map([]),
     tombstones: Map([]),
+    pending_confirmations: Map([]),
+    recorded_steps: [],
     last_lines: [],
   }
 }
@@ -133,11 +183,159 @@ pub fn AutomationSession::bind_instance(
   }
   self.instance_key = instance_key
   self.next_ref_seq = 1
+  self.next_confirm_seq = 1
   self.refs.clear()
   self.node_to_ref.clear()
   self.tombstones.clear()
+  self.pending_confirmations.clear()
+  self.recorded_steps.clear()
   self.last_lines = []
   true
+}
+
+///|
+/// Mark a pending two-phase destructive confirmation token as approved (Human-in-the-Loop).
+pub fn AutomationSession::approve_confirmation(
+  self : AutomationSession,
+  token : String,
+) -> Bool {
+  match self.pending_confirmations.get(token) {
+    Some(p) => {
+      p.approved = true
+      true
+    }
+    None => false
+  }
+}
+
+///|
+/// Inspect a pending two-phase destructive confirmation entry by token.
+pub fn AutomationSession::pending_confirmation(
+  self : AutomationSession,
+  token : String,
+) -> PendingConfirmation? {
+  self.pending_confirmations.get(token)
+}
+
+///|
+/// Return the list of recorded exploratory automation steps in this session.
+pub fn AutomationSession::recorded_steps(
+  self : AutomationSession,
+) -> Array[RecordedAutomationStep] {
+  self.recorded_steps.copy()
+}
+
+///|
+/// Clear recorded exploratory automation steps.
+pub fn AutomationSession::clear_recorded_steps(
+  self : AutomationSession,
+) -> Unit {
+  self.recorded_steps.clear()
+}
+
+///|
+/// Record a single automation step for later export via `export_wbtest`.
+pub fn AutomationSession::record_step(
+  self : AutomationSession,
+  step : RecordedAutomationStep,
+) -> Unit {
+  if self.recorded_steps.length() >= 256 {
+    let _ = self.recorded_steps.remove(0)
+  }
+  self.recorded_steps.push(step)
+}
+
+///|
+/// Export recorded exploratory session steps and final semantic snapshot assertions
+/// as a standard MoonBit `*_wbtest.mbt` virtual-clock regression test (`dev_export_wbtest`).
+pub fn AutomationSession::export_wbtest(
+  self : AutomationSession,
+  tree : A11yTreeSnapshot,
+  test_name~ : String = "recorded_automation_flow",
+  mount_expr~ : String = "mount_app()",
+  width~ : Int32 = 800,
+  height~ : Int32 = 600,
+) -> String {
+  let sb = StringBuilder(capacity=1024)
+  sb.write_string("///|\n")
+  sb.write_string("test \"\{a11y_json_escape(test_name)}\" {\n")
+  sb.write_string(
+    "  let app = @engine_core.HeadlessApp::new(width=\{width}, height=\{height})\n",
+  )
+  sb.write_string("  @ui_protocol.reset_bridge()\n")
+  sb.write_string(
+    "  @ui_protocol.set_direct_sink(fn(cmd) { app.apply_command(cmd) })\n",
+  )
+  sb.write_string(
+    "  let (_, scope) = @ui_reactive.with_scope(fn() { \{mount_expr} })\n",
+  )
+  sb.write_string("  app.advance()\n")
+  sb.write_string(
+    "  let dispatcher = @engine_core.AutomationDispatcher::new(app)\n",
+  )
+  sb.write_string("  let session = @engine_core.AutomationSession::new()\n")
+  sb.write_string("  let _ = session.snapshot(dispatcher.tree())\n")
+  for step in self.recorded_steps {
+    if step.op == "act" {
+      let target_expr = if step.target.has_prefix("@e") {
+        "@engine_core.AutomationTarget::Ref(\"\{a11y_json_escape(step.target)}\")"
+      } else {
+        "@engine_core.AutomationTarget::TestId(\"\{a11y_json_escape(step.target)}\")"
+      }
+      let act_expr = match step.action {
+        "press" => "@engine_core.AutomationAct::Press"
+        "focus" => "@engine_core.AutomationAct::Focus"
+        "blur" => "@engine_core.AutomationAct::Blur"
+        "set_value" =>
+          "@engine_core.AutomationAct::SetValue(value=\"\{a11y_json_escape(step.value)}\")"
+        "insert_text" =>
+          "@engine_core.AutomationAct::InsertText(text=\"\{a11y_json_escape(step.value)}\")"
+        "expand" => "@engine_core.AutomationAct::Expand"
+        "collapse" => "@engine_core.AutomationAct::Collapse"
+        "scroll_up" => "@engine_core.AutomationAct::ScrollUp"
+        "scroll_down" => "@engine_core.AutomationAct::ScrollDown"
+        _ => "@engine_core.AutomationAct::Press"
+      }
+      sb.write_string(
+        "  let _ = dispatcher.act(\{target_expr}, \{act_expr}, session=Some(session))\n",
+      )
+      sb.write_string("  let _ = dispatcher.idle()\n")
+    } else if step.op == "input" {
+      match step.action {
+        "click" =>
+          sb.write_string(
+            "  let _ = dispatcher.input(@engine_core.AutomationInput::Click(x=\{step.x}, y=\{step.y}))\n",
+          )
+        "type_text" =>
+          sb.write_string(
+            "  let _ = dispatcher.input(@engine_core.AutomationInput::TypeText(content=\"\{a11y_json_escape(step.value)}\"))\n",
+          )
+        "ime_commit" =>
+          sb.write_string(
+            "  let _ = dispatcher.input(@engine_core.AutomationInput::ImeCommit(content=\"\{a11y_json_escape(step.value)}\"))\n",
+          )
+        _ => ()
+      }
+      sb.write_string("  app.advance()\n")
+    }
+  }
+  sb.write_string("  let final_tree = dispatcher.tree()\n")
+  let mut asserted = 0
+  for n in tree.nodes {
+    if n.test_id.length() > 0 && asserted < 8 {
+      sb.write_string(
+        "  assert_true(final_tree.find_by_test_id(\"\{a11y_json_escape(n.test_id)}\") is Some(_))\n",
+      )
+      asserted = asserted + 1
+    }
+  }
+  if asserted == 0 {
+    sb.write_string("  assert_true(final_tree.nodes.length() > 0)\n")
+  }
+  sb.write_string("  scope.dispose()\n")
+  sb.write_string("  @ui_protocol.clear_direct_sink()\n")
+  sb.write_string("}\n")
+  sb.to_string()
 }
 
 ///|
@@ -204,6 +402,7 @@ fn is_interactive_node(n : A11yNode) -> Bool {
     | ComboBox
     | MenuItem
     | Link
+    | List
     | ScrollView => true
     _ => false
   }
@@ -213,6 +412,9 @@ fn is_interactive_node(n : A11yNode) -> Bool {
 fn format_compact_node_body(n : A11yNode) -> String {
   let sb = StringBuilder(capacity=96)
   let is_secret = (n.state_bits & @ui_protocol.A11Y_STATE_SECRET) != 0U
+  let is_destructive = (n.state_bits & @ui_protocol.A11Y_STATE_DESTRUCTIVE) !=
+    0U
+  let can_scroll_y = (n.state_bits & @ui_protocol.A11Y_STATE_CAN_SCROLL_Y) != 0U
   sb.write_string("[\{compact_role_name(n.role)}]")
   if n.label.length() > 0 {
     sb.write_string(" \"\{a11y_json_escape(n.label)}\"")
@@ -224,11 +426,19 @@ fn format_compact_node_body(n : A11yNode) -> String {
     n.role == @ui_protocol.A11yRole::MultilineTextInput {
     sb.write_string(" value=\"\{a11y_json_escape(n.value)}\"")
   }
+  if n.description.has_prefix("window=") {
+    sb.write_string(" \{n.description}")
+  } else if can_scroll_y {
+    sb.write_string(" can_scroll_y=true")
+  }
   if n.test_id.length() > 0 {
     sb.write_string(" key=\{n.test_id}")
   }
   if is_secret {
     sb.write_string(" [secret]")
+  }
+  if is_destructive {
+    sb.write_string(" [destructive]")
   }
   if n.focused {
     sb.write_string(" [focused]")
@@ -766,18 +976,165 @@ fn AutomationDispatcher::resolve_target(
 }
 
 ///|
+fn format_target_for_record(target : AutomationTarget) -> String {
+  match target {
+    AutomationTarget::Ref(r) => r
+    AutomationTarget::TestId(t) => t
+    AutomationTarget::Label(l) => l
+    AutomationTarget::NodeId(id) => "#\{id.value}"
+  }
+}
+
+///|
+fn format_action_for_record(action : AutomationAct) -> (String, String) {
+  match action {
+    AutomationAct::Press => ("press", "")
+    AutomationAct::Focus => ("focus", "")
+    AutomationAct::Blur => ("blur", "")
+    AutomationAct::SetValue(value~) => ("set_value", value)
+    AutomationAct::InsertText(text~) => ("insert_text", text)
+    AutomationAct::SelectText(..) => ("select_text", "")
+    AutomationAct::ScrollIntoView => ("scroll_into_view", "")
+    AutomationAct::ScrollUp => ("scroll_up", "")
+    AutomationAct::ScrollDown => ("scroll_down", "")
+    AutomationAct::ScrollToIndex(index~) => ("scroll_to_index", "\{index}")
+    AutomationAct::ScrollPage(down~) =>
+      ("scroll_page", if down { "down" } else { "up" })
+    AutomationAct::QueryList(query~) => ("query_list", query)
+    AutomationAct::Expand => ("expand", "")
+    AutomationAct::Collapse => ("collapse", "")
+  }
+}
+
+///|
 /// Execute a high-level semantic action (`act`) on a resolved target node.
+/// Enforces two-phase confirmation (`CONFIRM_REQUIRED` + one-time `confirm_token`) on
+/// nodes marked `A11Y_STATE_DESTRUCTIVE` (`destructive=true`).
 pub fn AutomationDispatcher::act(
   self : AutomationDispatcher,
   target : AutomationTarget,
   action : AutomationAct,
   session~ : AutomationSession? = None,
+  confirm_token~ : String? = None,
 ) -> AutomationActionResult {
   let id = match self.resolve_target(target, session) {
     Ok(v) => v
     Err((code, message)) =>
-      return { ok: false, code, message, target_id: None, }
+      return {
+        ok: false,
+        code,
+        message,
+        target_id: None,
+        confirm_token: None,
+        matched_indices: [],
+      }
   }
+  let slot = match self.app.arena().slot_of(id) {
+    Some(s) => s
+    None =>
+      return {
+        ok: false,
+        code: "NOT_FOUND",
+        message: "node #\{id.value} not found",
+        target_id: None,
+        confirm_token: None,
+        matched_indices: [],
+      }
+  }
+
+  // Two-phase destructive confirmation guard (ADR-012)
+  let state_bits = self.app.arena().slot_a11y_state_bits(slot)
+  let is_destructive = (state_bits & @ui_protocol.A11Y_STATE_DESTRUCTIVE) != 0U
+  if is_destructive && action is AutomationAct::Press {
+    let gen = self.app.arena().generations[slot]
+    let now_ms = self.app.virtual_time_ms()
+    let label = match self.app.arena().a11y_props.get(slot) {
+      Some(p) => p.label.unwrap_or("node #\{id.value}")
+      None => "node #\{id.value}"
+    }
+    let mut confirmed = false
+    if confirm_token is Some(tok) && tok.length() > 0 {
+      if session is Some(sess) {
+        if sess.pending_confirmations.get(tok) is Some(entry) {
+          if entry.node_id == id &&
+            entry.generation == gen &&
+            now_ms <= entry.expires_at_ms {
+            sess.pending_confirmations.remove(tok)
+            self.app.arena().confirmation_highlight_slot = -1
+            self.app.arena().mark_dirty(slot, DIRTY_PAINT)
+            confirmed = true
+          }
+        }
+      }
+    }
+    if !confirmed {
+      self.app.arena().confirmation_highlight_slot = slot
+      self.app.arena().mark_dirty(slot, DIRTY_PAINT)
+      let tok = match session {
+        Some(sess) => {
+          let seq = sess.next_confirm_seq
+          sess.next_confirm_seq = seq + 1
+          let generated = "kgy-confirm-\{id.value}-\{gen}-\{seq}"
+          sess.pending_confirmations[generated] = {
+            token: generated,
+            node_id: id,
+            generation: gen,
+            label,
+            impact: "Irreversible press on destructive control '\{label}'",
+            expires_at_ms: now_ms + 30000.0,
+            approved: false,
+          }
+          generated
+        }
+        None => "kgy-confirm-\{id.value}-\{gen}"
+      }
+      return {
+        ok: false,
+        code: "CONFIRM_REQUIRED",
+        message: "Destructive action on '\{label}' requires two-phase confirmation; re-invoke with confirm_token='\{tok}' after user approval",
+        target_id: Some(id),
+        confirm_token: Some(tok),
+        matched_indices: [],
+      }
+    }
+  }
+
+  // Offscreen data-layer query + reveal_and_focus for virtual_list
+  if action is AutomationAct::QueryList(query~) {
+    match @ui_protocol.dispatch_list_query(id, query) {
+      Some(matches) => {
+        if matches.length() > 0 {
+          let _ = self.app.dispatch_a11y_action(
+            id,
+            @ui_protocol.A11yAction::ScrollToIndex(index=matches[0]),
+          )
+          self.app.arena().set_focus(id)
+        }
+        return {
+          ok: true,
+          code: "OK",
+          message: if matches.length() > 0 {
+            "matched \{matches.length()} indices; revealed index \{matches[0]}"
+          } else {
+            "no items matched query '\{query}'"
+          },
+          target_id: Some(id),
+          confirm_token: None,
+          matched_indices: matches,
+        }
+      }
+      None =>
+        return {
+          ok: false,
+          code: "ACTION_REJECTED",
+          message: "node #\{id.value} has no registered virtual_list on_agent_query handler",
+          target_id: Some(id),
+          confirm_token: None,
+          matched_indices: [],
+        }
+    }
+  }
+
   let a11y_action = match action {
     AutomationAct::Press => @ui_protocol.A11yAction::Click
     AutomationAct::Focus => @ui_protocol.A11yAction::Focus
@@ -790,20 +1147,78 @@ pub fn AutomationDispatcher::act(
     AutomationAct::ScrollIntoView => @ui_protocol.A11yAction::ScrollIntoView
     AutomationAct::ScrollUp => @ui_protocol.A11yAction::ScrollUp
     AutomationAct::ScrollDown => @ui_protocol.A11yAction::ScrollDown
+    AutomationAct::ScrollToIndex(index~) =>
+      @ui_protocol.A11yAction::ScrollToIndex(index~)
+    AutomationAct::ScrollPage(down~) =>
+      @ui_protocol.A11yAction::ScrollPage(down~)
+    AutomationAct::QueryList(..) => @ui_protocol.A11yAction::Focus
     AutomationAct::Expand => @ui_protocol.A11yAction::Expand
     AutomationAct::Collapse => @ui_protocol.A11yAction::Collapse
   }
   let dispatched = self.app.dispatch_a11y_action(id, a11y_action)
   if dispatched {
-    { ok: true, code: "OK", message: "action dispatched", target_id: Some(id), }
+    if session is Some(sess) {
+      let (aname, aval) = format_action_for_record(action)
+      sess.record_step({
+        op: "act",
+        target: format_target_for_record(target),
+        action: aname,
+        value: aval,
+        x: 0.0,
+        y: 0.0,
+      })
+    }
+    {
+      ok: true,
+      code: "OK",
+      message: "action dispatched",
+      target_id: Some(id),
+      confirm_token: None,
+      matched_indices: [],
+    }
   } else {
     {
       ok: false,
       code: "ACTION_REJECTED",
       message: "action rejected for node #\{id.value} (disabled, read-only, or unsupported)",
       target_id: Some(id),
+      confirm_token: None,
+      matched_indices: [],
     }
   }
+}
+
+///|
+/// Execute a semantic action and deterministically settle the engine, returning both the action result
+/// and a Post-Settle receipt containing the semantic diff, Live Region announcements, and `pending_tasks`.
+pub fn AutomationDispatcher::act_and_settle(
+  self : AutomationDispatcher,
+  target : AutomationTarget,
+  action : AutomationAct,
+  session~ : AutomationSession,
+  confirm_token~ : String? = None,
+  interactive_only~ : Bool = true,
+  max_frames~ : Int32 = 240,
+  step_ms~ : Double = 8.333,
+) -> (AutomationActionResult, AutomationSettleReceipt?) {
+  // Baseline live-region snapshot before executing action
+  let _ = self.app.a11y_flush_update()
+  let res = self.act(target, action, session=Some(session), confirm_token~)
+  if !res.ok {
+    return (res, None)
+  }
+  let idle = self.idle(max_frames~, step_ms~)
+  let update = self.app.a11y_flush_update()
+  let diff = session.diff_with_current(self.tree(), interactive_only~)
+  let receipt : AutomationSettleReceipt = {
+    settled: idle.settled,
+    frames: idle.frames,
+    elapsed_ms: idle.elapsed_ms,
+    diff,
+    live_announcements: update.live_announcements,
+    pending_tasks: self.app.pending_tasks(),
+  }
+  (res, Some(receipt))
 }
 
 ///|
@@ -815,15 +1230,36 @@ pub fn AutomationDispatcher::input(
   match evt {
     AutomationInput::PointerMove(x~, y~) => {
       let _ = self.app.pointer_move(x, y)
-      { ok: true, code: "OK", message: "pointer_move", target_id: None, }
+      {
+        ok: true,
+        code: "OK",
+        message: "pointer_move",
+        target_id: None,
+        confirm_token: None,
+        matched_indices: [],
+      }
     }
     AutomationInput::PointerDown(x~, y~, button~) => {
       let _ = self.app.pointer_down(x, y, button~)
-      { ok: true, code: "OK", message: "pointer_down", target_id: None, }
+      {
+        ok: true,
+        code: "OK",
+        message: "pointer_down",
+        target_id: None,
+        confirm_token: None,
+        matched_indices: [],
+      }
     }
     AutomationInput::PointerUp(x~, y~, button~) => {
       let _ = self.app.pointer_up(x, y, button~)
-      { ok: true, code: "OK", message: "pointer_up", target_id: None, }
+      {
+        ok: true,
+        code: "OK",
+        message: "pointer_up",
+        target_id: None,
+        confirm_token: None,
+        matched_indices: [],
+      }
     }
     AutomationInput::Click(x~, y~) => {
       let hit = self.app.click(x, y)
@@ -836,6 +1272,8 @@ pub fn AutomationDispatcher::input(
           "click missed interactive handler"
         },
         target_id: self.app.arena().focused_node_id(),
+        confirm_token: None,
+        matched_indices: [],
       }
     }
     AutomationInput::Scroll(x~, y~, dx~, dy~) => {
@@ -853,6 +1291,8 @@ pub fn AutomationDispatcher::input(
           "no scroll container at point"
         },
         target_id: None,
+        confirm_token: None,
+        matched_indices: [],
       }
     }
     AutomationInput::KeyDown(key_code~, modifiers~, repeat~) => {
@@ -870,6 +1310,8 @@ pub fn AutomationDispatcher::input(
           "no focused key handler"
         },
         target_id: self.app.arena().focused_node_id(),
+        confirm_token: None,
+        matched_indices: [],
       }
     }
     AutomationInput::TypeText(content~) => {
@@ -887,6 +1329,8 @@ pub fn AutomationDispatcher::input(
           "no focused text handler"
         },
         target_id: self.app.arena().focused_node_id(),
+        confirm_token: None,
+        matched_indices: [],
       }
     }
     AutomationInput::ImePreedit(preedit~, cursor_start~, cursor_end~) => {
@@ -898,6 +1342,8 @@ pub fn AutomationDispatcher::input(
             code: "OK",
             message: "ime_preedit updated",
             target_id: Some(c.node_id),
+            confirm_token: None,
+            matched_indices: [],
           }
         None =>
           {
@@ -905,6 +1351,8 @@ pub fn AutomationDispatcher::input(
             code: "NO_FOCUS",
             message: "no focused node for ime_preedit",
             target_id: None,
+            confirm_token: None,
+            matched_indices: [],
           }
       }
     }
@@ -923,19 +1371,42 @@ pub fn AutomationDispatcher::input(
           "no focused ime/text handler"
         },
         target_id: self.app.arena().focused_node_id(),
+        confirm_token: None,
+        matched_indices: [],
       }
     }
     AutomationInput::ImeCancel => {
       self.app.ime_cancel()
-      { ok: true, code: "OK", message: "ime_cancel", target_id: None, }
+      {
+        ok: true,
+        code: "OK",
+        message: "ime_cancel",
+        target_id: None,
+        confirm_token: None,
+        matched_indices: [],
+      }
     }
     AutomationInput::FocusNext => {
       let tid = self.app.focus_next()
-      { ok: tid is Some(_), code: "OK", message: "focus_next", target_id: tid, }
+      {
+        ok: tid is Some(_),
+        code: "OK",
+        message: "focus_next",
+        target_id: tid,
+        confirm_token: None,
+        matched_indices: [],
+      }
     }
     AutomationInput::FocusPrev => {
       let tid = self.app.focus_prev()
-      { ok: tid is Some(_), code: "OK", message: "focus_prev", target_id: tid, }
+      {
+        ok: tid is Some(_),
+        code: "OK",
+        message: "focus_prev",
+        target_id: tid,
+        confirm_token: None,
+        matched_indices: [],
+      }
     }
   }
 }
@@ -1124,6 +1595,22 @@ fn parse_action_from_obj(o : Map[String, Json]) -> AutomationAct? {
     "scroll_into_view" | "scrollIntoView" => Some(AutomationAct::ScrollIntoView)
     "scroll_up" | "scrollUp" => Some(AutomationAct::ScrollUp)
     "scroll_down" | "scrollDown" => Some(AutomationAct::ScrollDown)
+    "scroll_to_index" | "scrollToIndex" =>
+      Some(
+        AutomationAct::ScrollToIndex(
+          index=json_get_double(o, "index").unwrap_or(0.0).to_int(),
+        ),
+      )
+    "scroll_page" | "scrollPage" => {
+      let dir = json_get_string(o, "direction").unwrap_or("down")
+      Some(AutomationAct::ScrollPage(down=dir != "up"))
+    }
+    "query_list" | "queryList" =>
+      Some(
+        AutomationAct::QueryList(
+          query=json_get_string(o, "query").unwrap_or(""),
+        ),
+      )
     "expand" => Some(AutomationAct::Expand)
     "collapse" => Some(AutomationAct::Collapse)
     _ => None

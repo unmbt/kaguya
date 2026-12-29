@@ -9,7 +9,7 @@ fn sample_counter_view(
     @kaguya.column(
       gap=12.0,
       padding=@kaguya.Edge::all(16.0),
-      bg=Some(@kaguya.Color::hex(0xFFFFFFU)),
+      bg=@kaguya.Color::hex(0xFFFFFFU),
       radius=10.0,
       children=[
         @kaguya.text("Counter"),
@@ -23,7 +23,7 @@ fn sample_counter_view(
           @kaguya.button(
             "+1",
             variant=@kaguya.ButtonVariant::Primary,
-            test_id=Some("inc-btn"),
+            test_id="inc-btn",
             on_click=fn() { count.update(fn(n) { n + 1 }) },
           ),
         ]),
@@ -113,14 +113,12 @@ test "hot_swap_component replaces only changed child while sibling keeps NodeId 
         @kaguya.scroll_view(
           width=@kaguya.Size::Px(200.0),
           height=@kaguya.Size::Px(100.0),
-          test_id=Some("sibling-a"),
+          test_id="sibling-a",
           children=[@kaguya.text("Sibling A")],
         )
       }),
       @kaguya.component("app::panel_b", fn() {
-        @kaguya.column(test_id=Some("child-b"), children=[
-          @kaguya.text("Version 1"),
-        ])
+        @kaguya.column(test_id="child-b", children=[@kaguya.text("Version 1")])
       }),
     ])
   })
@@ -129,7 +127,7 @@ test "hot_swap_component replaces only changed child while sibling keeps NodeId 
   app.arena().set_scroll_offset(sibling_a_id, 0.0, 42.0)
 
   let swapped = @kaguya.hot_swap_component("app::panel_b", fn() {
-    @kaguya.column(test_id=Some("child-b"), children=[@kaguya.text("Version 2")])
+    @kaguya.column(test_id="child-b", children=[@kaguya.text("Version 2")])
   })
   app.advance()
 
@@ -158,7 +156,7 @@ test "virtual_list handles 100000 rows in O(viewport) mounted nodes and updates 
       item_height=32.0,
       viewport_height=320.0,
       overscan=2,
-      test_id=Some("big-list"),
+      test_id="big-list",
       fn(idx) { @kaguya.text("Item #\{idx}") },
     )
   })
@@ -200,15 +198,13 @@ test "end-to-end text_input and multiline text_area support selection, clipboard
 
   let (_, scope) = @kaguya.mount_headless_batched(app, fn() {
     @kaguya.column(padding=@kaguya.Edge::all(12.0), gap=12.0, children=[
-      @kaguya.text_input(single_val, test_id=Some("single-in"), on_submit=fn(
-        s,
-      ) {
+      @kaguya.text_input(single_val, test_id="single-in", on_submit=fn(s) {
         submitted_single.val = s
       }),
       @kaguya.text_area(
         multi_val,
         height=@kaguya.Size::Px(120.0),
-        test_id=Some("multi-in"),
+        test_id="multi-in",
         on_submit=fn(s) { submitted_multi.val = s },
       ),
     ])
@@ -268,13 +264,10 @@ test "end-to-end Kaguya Dev Inspector integrates reactive dependency graph and v
     @kaguya.column(
       padding=@kaguya.Edge::all(16.0),
       gap=8.0,
-      test_id=Some("insp-root"),
+      test_id="insp-root",
       children=[
-        @kaguya.text_dyn(
-          fn() { "Val: \{doubled.get()}" },
-          test_id=Some("insp-label"),
-        ),
-        @kaguya.button("+1", test_id=Some("insp-btn"), on_click=fn() {
+        @kaguya.text_dyn(fn() { "Val: \{doubled.get()}" }, test_id="insp-label"),
+        @kaguya.button("+1", test_id="insp-btn", on_click=fn() {
           count.update(fn(v) { v + 1 })
         }),
       ],
@@ -320,23 +313,19 @@ test "end-to-end A11y semantics across widgets, assistive actions, and Tab focus
     @kaguya.column(padding=@kaguya.Edge::all(12.0), gap=8.0, children=[
       @kaguya.with_semantics(
         @kaguya.text("Settings", size=18.0),
-        role=Some(@kaguya.A11yRole::Heading),
+        role=@kaguya.A11yRole::Heading,
       ),
-      @kaguya.text_input(
-        name,
-        placeholder="Your name",
-        test_id=Some("a11y-name"),
-      ),
+      @kaguya.text_input(name, placeholder="Your name", test_id="a11y-name"),
       @kaguya.text_area(
         notes,
         placeholder="Notes",
         height=@kaguya.Size::Px(80.0),
-        test_id=Some("a11y-notes"),
+        test_id="a11y-notes",
       ),
-      @kaguya.button("Save", test_id=Some("a11y-save"), on_click=fn() {
+      @kaguya.button("Save", test_id="a11y-save", on_click=fn() {
         clicks.update(fn(v) { v + 1 })
       }),
-      @kaguya.button("Disabled", disabled=true, test_id=Some("a11y-disabled")),
+      @kaguya.button("Disabled", disabled=true, test_id="a11y-disabled"),
     ])
   })
 
@@ -402,4 +391,166 @@ test "end-to-end A11y semantics across widgets, assistive actions, and Tab focus
 
   scope.dispose()
   @ui_protocol.clear_batch_sink()
+}
+
+///|
+test "Phase 8 Dev Inspector live style tweak, Style::of MoonBit export, and causal frame trace" {
+  let app = @kaguya.HeadlessApp::new(width=480, height=320)
+  let count = @kaguya.use_signal_keyed("todos#1", 0)
+  @kaguya.set_trace_enabled(true)
+  let _ = @kaguya.take_trace_events()
+  let (_, scope) = @kaguya.mount_headless_direct(app, fn() {
+    let base = @kaguya.Style::of([
+      @kaguya.gap(8.0),
+      @kaguya.pad_xy(12.0, 8.0),
+      @kaguya.bg(@kaguya.Color::hex(0xFFFFFFU)),
+      @kaguya.radius(8.0),
+      @kaguya.border(1.0, @kaguya.Color::hex(0xCBD5E1U)),
+    ])
+    @kaguya.column(style=base, test_id="tweak-card", children=[
+      @kaguya.text_dyn(fn() { "Items: \{count.get()}" }, test_id="tweak-text"),
+    ])
+  })
+
+  // 1. Trigger a traced signal mutation and record causal frame trace.
+  count.set(3, loc="app.mbt:48")
+  app.advance()
+  let muts = @kaguya.take_trace_events().map(fn(ev) -> @kaguya.CausalMutation {
+    {
+      label: ev.label,
+      instance_path: ev.instance_path,
+      source_loc: ev.source_loc,
+      effects_ran: ev.effects_ran,
+    }
+  })
+  let trace = app.record_causal_trace(muts, frame_ms=1.18)
+  let line = @kaguya.format_causal_frame_trace(trace)
+  assert_true(line.contains("1.18ms"))
+  assert_true(line.contains("signal 'todos#1' mutated at app.mbt:48"))
+  assert_true(line.contains("1 effects ran"))
+  assert_true(line.contains("nodes laid out"))
+  assert_true(line.contains("glyphs rasterized"))
+
+  // 2. Live-tweak selected node style via Dev Inspector and export copy-pasteable Style::of snippet.
+  let card_id = app.arena().node_id_by_test_id("tweak-card").unwrap()
+  app.set_inspector_enabled(true)
+  assert_true(
+    app.inspector_tweak_style(
+      id=card_id,
+      gap=16.0,
+      padding=@kaguya.Edge::all(20.0),
+      radius=14.0,
+    ),
+  )
+  app.advance()
+  let exported = app.inspector_export_style(id=card_id).unwrap()
+  assert_true(exported.contains("@ui_dsl.Style::of(["))
+  assert_true(exported.contains("@ui_dsl.gap(16.0)"))
+  assert_true(exported.contains("@ui_dsl.pad(20.0)"))
+  assert_true(exported.contains("@ui_dsl.radius(14.0)"))
+  assert_true(
+    exported.contains("@ui_dsl.bg(@ui_protocol.Color::hex(0xFFFFFFU))"),
+  )
+  assert_true(
+    exported.contains("@ui_dsl.border(1.0, @ui_protocol.Color::hex(0xCBD5E1U))"),
+  )
+
+  scope.dispose()
+  @kaguya.set_trace_enabled(false)
+  @ui_protocol.clear_direct_sink()
+}
+
+///|
+test "Phase 9 virtual_list offscreen semantic reachability (window metadata, scroll_to_index, scroll_page, on_agent_query) and destructive button guard" {
+  let app = @kaguya.HeadlessApp::new(width=480, height=320)
+  @ui_protocol.reset_bridge()
+  @ui_dsl.reset_dsl_mounts()
+  @ui_protocol.set_direct_sink(fn(cmd) { app.apply_command(cmd) })
+
+  let wiped : Ref[Int32] = Ref(0)
+  let (_, scope) = @ui_reactive.with_scope(fn() {
+    @ui_dsl.column(gap=8.0, padding=@kaguya.Edge::all(8.0), children=[
+      @ui_widgets.virtual_list(
+        fn() { 100000 },
+        item_height=24.0,
+        viewport_height=120.0,
+        overscan=2,
+        label="Orders",
+        test_id="orders-list",
+        on_agent_query=fn(q) { if q == "order-42000" { [42000] } else { [] } },
+        fn(idx) { @ui_dsl.text("Order #\{idx}", size=12.0) },
+      ),
+      @ui_widgets.button(
+        "Delete All Orders",
+        variant=@ui_widgets.ButtonVariant::Danger,
+        destructive=true,
+        test_id="delete-orders",
+        on_click=fn() { wiped.val = wiped.val + 1 },
+      ),
+    ])
+  })
+  app.advance()
+
+  let dispatcher = @kaguya.AutomationDispatcher::new(app)
+  let sess = @kaguya.AutomationSession::new()
+  let snap1 = sess.snapshot(dispatcher.tree(), interactive_only=true)
+  assert_true(snap1.contains("[list] \"Orders\""))
+  assert_true(snap1.contains("total=100000"))
+  assert_true(snap1.contains("can_scroll_y=true"))
+  assert_true(snap1.contains("key=orders-list"))
+  assert_true(snap1.contains("[destructive]"))
+
+  // 1. One-step offscreen query_list jumps directly to index 42000!
+  let qres = dispatcher.act(
+    @kaguya.AutomationTarget::TestId("orders-list"),
+    @kaguya.AutomationAct::QueryList(query="order-42000"),
+    session=Some(sess),
+  )
+  assert_eq(qres.ok, true)
+  assert_eq(qres.matched_indices, [42000])
+  app.advance()
+  let snap2 = sess.snapshot(dispatcher.tree(), interactive_only=true)
+  assert_true(snap2.contains("window=41998.."))
+  assert_true(app.dump_tree().contains("Order #42000"))
+
+  // 2. scroll_to_index & scroll_page work directly on virtual_list!
+  let sres = dispatcher.act(
+    @kaguya.AutomationTarget::TestId("orders-list"),
+    @kaguya.AutomationAct::ScrollToIndex(index=500),
+    session=Some(sess),
+  )
+  assert_eq(sres.ok, true)
+  app.advance()
+  assert_true(app.dump_tree().contains("Order #500"))
+
+  let pres = dispatcher.act(
+    @kaguya.AutomationTarget::TestId("orders-list"),
+    @kaguya.AutomationAct::ScrollPage(down=true),
+    session=Some(sess),
+  )
+  assert_eq(pres.ok, true)
+  app.advance()
+  assert_true(app.dump_tree().contains("Order #504"))
+
+  // 3. Destructive button requires two-phase confirm_token before executing!
+  let d1 = dispatcher.act(
+    @kaguya.AutomationTarget::TestId("delete-orders"),
+    @kaguya.AutomationAct::Press,
+    session=Some(sess),
+  )
+  assert_eq(d1.ok, false)
+  assert_eq(d1.code, "CONFIRM_REQUIRED")
+  assert_eq(wiped.val, 0)
+  let tok = d1.confirm_token.unwrap()
+  let d2 = dispatcher.act(
+    @kaguya.AutomationTarget::TestId("delete-orders"),
+    @kaguya.AutomationAct::Press,
+    session=Some(sess),
+    confirm_token=Some(tok),
+  )
+  assert_eq(d2.ok, true)
+  assert_eq(wiped.val, 1)
+
+  scope.dispose()
+  @ui_protocol.clear_direct_sink()
 }

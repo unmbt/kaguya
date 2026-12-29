@@ -15,6 +15,8 @@ pub fn compute_namespace_root(PlatformKind, local_appdata? : String, xdg_runtime
 
 pub fn compute_socket_dir(PlatformKind, String, tmpdir? : String) -> String
 
+pub fn constant_time_eq(String, String) -> Bool
+
 pub fn current_cwd() -> String
 
 pub fn current_pid() -> Int32
@@ -23,9 +25,15 @@ pub fn current_platform() -> PlatformKind
 
 pub fn current_username() -> String
 
+pub fn encode_hex_lower(Bytes) -> String
+
 pub fn env_var(String) -> String
 
 pub fn fnv1a_hex8(String) -> String
+
+pub fn generate_session_token(num_bytes? : Int32) -> String
+
+pub fn generate_session_tokens() -> IpcSessionTokens
 
 pub fn is_pid_alive(Int32) -> Bool
 
@@ -53,6 +61,8 @@ pub fn sessions_dir() -> String
 
 pub fn unregister_instance(String, Int32) -> Unit
 
+pub fn validate_session_token(String, IpcSessionTokens, required? : IpcTokenScope) -> Bool
+
 pub fn write_session_file(String, String) -> Bool
 
 // Errors
@@ -68,10 +78,13 @@ pub(all) struct InstanceRecord {
   mode : String
   endpoint : String
   started_at_ms : Int64
+  readonly_token : String
+  control_token : String
 }
 pub fn InstanceRecord::from_json_string(String) -> Self?
 pub fn InstanceRecord::to_json(Self) -> @json.Json
 pub fn InstanceRecord::to_json_string(Self) -> String
+pub fn InstanceRecord::tokens(Self) -> IpcSessionTokens
 
 #derive(Eq, @debug.Debug)
 pub(all) enum InstanceResolution {
@@ -117,6 +130,19 @@ pub fn IpcServer::respond(Self, Int32, String) -> Bool
 pub fn IpcServer::set_wake_handle(Self, Int64) -> Unit
 pub fn IpcServer::start(String, wake_os_handle? : Int64) -> Self
 pub fn IpcServer::stop(Self) -> Unit
+
+#derive(Eq, @debug.Debug)
+pub(all) struct IpcSessionTokens {
+  readonly_token : String
+  control_token : String
+}
+pub fn IpcSessionTokens::empty() -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum IpcTokenScope {
+  ReadOnly
+  Control
+}
 
 #derive(Eq, @debug.Debug)
 pub(all) enum PlatformKind {

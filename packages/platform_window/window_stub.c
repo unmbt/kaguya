@@ -456,6 +456,14 @@ static LRESULT CALLBACK kgy_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
         kgy_queue_push(win, KGY_EVT_IME_END, 0.0f, 0.0f, 0, 0, NULL, 0);
       }
       break;
+    case WM_GETOBJECT:
+      if (win) {
+        LRESULT uia_res = 0;
+        if (kgy_a11y_win32_handle_getobject(win, wp, lp, &uia_res)) {
+          return uia_res;
+        }
+      }
+      break;
     case WM_SETTINGCHANGE:
       if (win && lp != 0) {
         const wchar_t *area = (const wchar_t *)lp;

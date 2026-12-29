@@ -3,6 +3,14 @@
 pub const DEFAULT_AUTO_FLUSH_BYTES : Int32 = 3 * 1024 * 1024
 
 ///|
+/// Agent-accessible offscreen controller attached to virtualized lists and scrollable views.
+pub(all) struct SemanticListController {
+  scroll_to_index : (Int32) -> Bool
+  scroll_page : (Bool) -> Bool
+  query : (String) -> Array[Int32]
+}
+
+///|
 /// Active bridge runtime state managing node allocation and command batching.
 priv struct BridgeState {
   mut next_node_id : UInt32
@@ -13,6 +21,7 @@ priv struct BridgeState {
   mut direct_sink : ((Command) -> Unit)?
   mut batch_sink : ((Bytes) -> Int32)?
   handlers : Map[UInt32, (EventFrame) -> Unit]
+  list_controllers : Map[UInt32, SemanticListController]
   mut clipboard_text : String
   mut clipboard_get_hook : (() -> String)?
   mut clipboard_set_hook : ((String) -> Unit)?
@@ -33,6 +42,7 @@ let bridge_state : BridgeState = transport_shared_bridge_state({
   direct_sink: None,
   batch_sink: None,
   handlers: {},
+  list_controllers: {},
   clipboard_text: "",
   clipboard_get_hook: None,
   clipboard_set_hook: None,
@@ -52,8 +62,51 @@ pub fn reset_bridge() -> Unit {
   bridge_state.tx_depth = 0
   bridge_state.writer.reset()
   bridge_state.handlers.clear()
+  bridge_state.list_controllers.clear()
   bridge_state.clipboard_text = ""
   bridge_state.has_last_pointer = false
+}
+
+///|
+/// Register an offscreen semantic list controller for `node_id` (used by `virtual_list`).
+pub fn register_list_controller(
+  node_id : NodeId,
+  controller : SemanticListController,
+) -> Unit {
+  bridge_state.list_controllers[node_id.value] = controller
+}
+
+///|
+/// Unregister a previously registered semantic list controller for `node_id`.
+pub fn unregister_list_controller(node_id : NodeId) -> Unit {
+  bridge_state.list_controllers.remove(node_id.value)
+}
+
+///|
+/// Invoke `scroll_to_index` on a registered semantic list controller, returning true if handled.
+pub fn dispatch_list_scroll_to_index(node_id : NodeId, index : Int32) -> Bool {
+  match bridge_state.list_controllers.get(node_id.value) {
+    Some(ctrl) => (ctrl.scroll_to_index)(index)
+    None => false
+  }
+}
+
+///|
+/// Invoke `scroll_page` on a registered semantic list controller, returning true if handled.
+pub fn dispatch_list_scroll_page(node_id : NodeId, down : Bool) -> Bool {
+  match bridge_state.list_controllers.get(node_id.value) {
+    Some(ctrl) => (ctrl.scroll_page)(down)
+    None => false
+  }
+}
+
+///|
+/// Invoke data-layer `on_agent_query` on a registered semantic list controller.
+pub fn dispatch_list_query(node_id : NodeId, query : String) -> Array[Int32]? {
+  match bridge_state.list_controllers.get(node_id.value) {
+    Some(ctrl) => Some((ctrl.query)(query))
+    None => None
+  }
 }
 
 ///|

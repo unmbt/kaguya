@@ -143,7 +143,7 @@ test "for_each uses stable key HMR paths, LIS minimal reorder, and forwards cust
       let _ = @ui_dsl.for_each(
         fn() { items.get() },
         key=fn(k) { k },
-        key_id=Some(fn(k) { k }),
+        key_id=fn(k) { k },
         fn(k) {
           observed_ctx.push("row:\{k}:" + @ui_reactive.use_context(user_ctx))
           let c = @ui_reactive.use_signal_retained("clicks", 0)
@@ -193,7 +193,7 @@ test "for_each uses stable key HMR paths, LIS minimal reorder, and forwards cust
     let _ = @ui_dsl.for_each(
       fn() { items.get() },
       key=fn(k) { k },
-      key_id=Some(fn(k) { k }),
+      key_id=fn(k) { k },
       fn(k) {
         let c = @ui_reactive.use_signal_retained("clicks", 0)
         restored_vals[k] = c.peek()
@@ -242,5 +242,95 @@ test "for_each_reactive updates item Memo in-place without remounting rows" {
   assert_eq(labels.get(2), Some("BETA-UPDATED"))
 
   scope.dispose()
+  @ui_protocol.clear_direct_sink()
+}
+
+///|
+test "Style::of merges with zero-value overrides, folds static props with 0 Effects, and binds dynamic bg_dyn" {
+  @ui_protocol.reset_bridge()
+  @ui_dsl.reset_dsl_mounts()
+  let cmds : Array[@ui_protocol.Command] = []
+  @ui_protocol.set_direct_sink(fn(c) { cmds.push(c) })
+
+  let base = @ui_dsl.Style::of([
+    @ui_dsl.gap(12.0),
+    @ui_dsl.pad(16.0),
+    @ui_dsl.bg(@ui_protocol.Color::hex(0xFFFFFFU)),
+    @ui_dsl.radius(10.0),
+    @ui_dsl.border(1.0, @ui_protocol.Color::hex(0xCBD5E1U)),
+  ])
+  let overridden = base.merge([
+    @ui_dsl.pad(0.0),
+    @ui_dsl.radius(0.0),
+    @ui_dsl.gap(4.0),
+  ])
+  assert_eq(overridden.has_dynamic(), false)
+
+  // Static Style::of must allocate ZERO reactive Effects!
+  let effects_before = @ui_reactive.effect_run_count()
+  let (_, static_scope) = @ui_reactive.with_scope(fn() {
+    @ui_dsl.column(style=overridden, test_id="styled-static", children=[])
+  })
+  assert_eq(@ui_reactive.effect_run_count(), effects_before)
+
+  let mut saw_layout = false
+  let mut saw_visual = false
+  for c in cmds {
+    match c {
+      @ui_protocol.Command::SetLayoutStyle(style~, ..) => {
+        saw_layout = true
+        assert_eq(style.gap, Some((4.0 : Float)))
+        assert_eq(style.padding, Some(@ui_protocol.Edge::all(0.0)))
+      }
+      @ui_protocol.Command::SetVisualStyle(style~, ..) => {
+        saw_visual = true
+        assert_eq(style.radius, Some((0.0 : Float)))
+        assert_eq(style.bg_color, Some(@ui_protocol.Color::hex(0xFFFFFFU)))
+        assert_eq(style.border_width, Some((1.0 : Float)))
+      }
+      _ => ()
+    }
+  }
+  assert_true(saw_layout)
+  assert_true(saw_visual)
+  static_scope.dispose()
+
+  // Dynamic Style::of with bg_dyn creates a single reactive visual binding and updates on signal change.
+  cmds.clear()
+  let theme = @ui_reactive.use_signal(@ui_dsl.ThemeTokens::light())
+  let dyn_style = @ui_dsl.Style::of([
+    @ui_dsl.pad_xy(12.0, 8.0),
+    @ui_dsl.radius(8.0),
+    @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface }),
+    @ui_dsl.border_color_dyn(fn() { @ui_dsl.use_theme().border }),
+  ])
+  assert_eq(dyn_style.has_dynamic(), true)
+  let effects_pre_dyn = @ui_reactive.effect_run_count()
+  let (_, dyn_scope) = @ui_reactive.with_scope(fn() {
+    @ui_dsl.provide_theme(theme, fn() {
+      @ui_dsl.row(style=dyn_style, test_id="styled-dyn", children=[])
+    })
+  })
+  // Both bg_dyn and border_color_dyn fold into ONE visual Effect!
+  assert_eq(@ui_reactive.effect_run_count(), effects_pre_dyn + 1)
+
+  cmds.clear()
+  theme.set(@ui_dsl.ThemeTokens::dark())
+  assert_eq(@ui_reactive.effect_run_count(), effects_pre_dyn + 2)
+  let mut saw_dark_visual = false
+  for c in cmds {
+    match c {
+      @ui_protocol.Command::SetVisualStyle(style~, ..) => {
+        saw_dark_visual = true
+        assert_eq(style.bg_color, Some(@ui_dsl.ThemeTokens::dark().bg_surface))
+        assert_eq(style.border_color, Some(@ui_dsl.ThemeTokens::dark().border))
+        assert_eq(style.radius, Some((8.0 : Float)))
+      }
+      _ => ()
+    }
+  }
+  assert_true(saw_dark_visual)
+
+  dyn_scope.dispose()
   @ui_protocol.clear_direct_sink()
 }

@@ -13,7 +13,7 @@
 </p>
 
 <p>
-  <a href="./docs/README.md"><img src="https://img.shields.io/badge/状态-Phase%200--6%20已闭环-10B981?style=flat-square" alt="状态: Phase 0-6 已闭环" /></a>
+  <a href="./docs/README.md"><img src="https://img.shields.io/badge/状态-Phase%200--9%20已闭环-10B981?style=flat-square" alt="状态: Phase 0-9 已闭环" /></a>
   <a href="https://www.moonbitlang.com/"><img src="https://img.shields.io/badge/语言-MoonBit%20Native%20%2B%20JS-7C3AED?style=flat-square" alt="MoonBit Native + JS" /></a>
   <a href="https://github.com/unmbt/mbt-v8"><img src="https://img.shields.io/badge/Dev%20热重载-mbt--v8%20(V8Buffer)-0EA5E9?style=flat-square" alt="Dev 热重载: mbt-v8" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/协议-MIT-10B981?style=flat-square" alt="协议: MIT" /></a>
@@ -60,44 +60,42 @@ MoonBit 天生具备 **Native / JS 双后端** 与目标文件条件编译，加
 
 ## ✨ 纯 MoonBit 声明式代码体验
 
-无需自定义模板方言，不破坏官方 LSP，也没有 Rust 的 `Rc<RefCell<>>` / `clone!` 闭包地狱。借助 MoonBit 原生的**命名参数 + 可选默认值 + ADT 枚举 + 尾随数组**，100% 合法 `.mbt` 写出来就已经足够优雅：
+无需自定义模板方言，不破坏官方 LSP，也没有 `Some(...)` 样式包装噪音或 Rust 的 `Rc<RefCell<>>` 闭包地狱。借助 MoonBit 原生可选参数 `param? : T`、可组合样式包 `Style::of([...])` 与 `#derive(ToJson, @json.FromJson)` 状态保留，100% 合法 `.mbt` 写出来就已经足够优雅：
 
-```moonbit
+```mbt nocheck
+///|
 /// @component
-pub fn counter(title~ : String = "Counter") -> Node {
-  let count = use_signal(0)
-  let doubled = use_memo(fn() { count.get() * 2 })
+fn readme_zh_counter(title~ : String = "Counter") -> @ui_dsl.Node {
+  let count = @ui_reactive.use_state("count", 0)
+  let doubled = @ui_reactive.use_memo(fn() { count.get() * 2 })
+  let card = @ui_dsl.Style::of([
+    @ui_dsl.gap(12.0),
+    @ui_dsl.pad(16.0),
+    @ui_dsl.radius(12.0),
+    @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface }),
+  ])
 
-  column(
-    gap=12.0,
-    padding=Edge::all(16.0),
-    align=Center,
-    children=[
-      text(title, size=14.0, color=Theme::text_muted()),
-      // 细粒度绑定：count 变化只更新这一个文本节点，绝不重跑 counter()
-      text_dyn(
-        fn() { "\{count.get()} (x2 = \{doubled.get()})" },
-        size=32.0,
-        weight=Bold,
-      ),
-      row(gap=8.0, children=[
-        button(
-          label="-1",
-          variant=Secondary,
-          on_click=fn() { count.update(fn(n) { n - 1 }) },
-        ),
-        button(
-          label="+1",
-          variant=Primary,
-          on_click=fn() { count.update(fn(n) { n + 1 }) },
-        ),
-      ]),
-    ],
-  )
+  @ui_dsl.column(style=card, test_id="readme-counter", children=[
+    @ui_dsl.text(title, size=14.0, color=@ui_dsl.theme_text_muted()),
+    // 细粒度绑定：count 变化只更新这一个文本节点，绝不重跑组件函数
+    @ui_dsl.text_dyn(
+      fn() { "\{count.get()} (x2 = \{doubled.get()})" },
+      size=28.0,
+      weight=@ui_protocol.FontWeight::Bold,
+    ),
+    @ui_dsl.row(gap=8.0, children=[
+      @ui_widgets.button("-1", variant=@ui_widgets.ButtonVariant::Secondary, on_click=fn() {
+        count.update(fn(n) { n - 1 })
+      }),
+      @ui_widgets.button("+1", variant=@ui_widgets.ButtonVariant::Primary, on_click=fn() {
+        count.update(fn(n) { n + 1 })
+      }),
+    ]),
+  ])
 }
 ```
 
-> **零样板 HMR 的秘密**：在 **Release 模式** 下，`moonc` 直接原样编译上述源码，**不经过任何预处理器**；仅在 **Dev 模式** 下，内置的纯 MoonBit **保留行号 HMR 注入器** 会在临时构建副本中为 `/// @component` 自动包裹 `hmr_boundary` 并将 `use_signal(...)` 改写为 `use_signal_keyed("count#0", ...)`——报错行号 1:1 精确对齐，官方 LSP 100% 满血工作。
+> **零样板 HMR 与免编译秒启**：在 **Release 模式**下，`moonc` 直接原样编译上述源码，**不经过任何预处理器**；在 **Dev 模式**下，内置的纯 MoonBit **保留行号 HMR 注入器**会自动包裹 `/// @component`、注入 1:1 源码行号用于 `--trace` 因果追踪，并自动保留 `use_signal`/`use_state` 状态；同时通过 `.github/workflows/release_dev_host.yml` 分发三平台预编译 `kaguya-dev-host`，无需本机 MSVC / C 工具链即可秒启热重载。
 
 ---
 
@@ -178,28 +176,32 @@ moon test --target native -v && moon test --target js -v
 cd packages/dev_host_v8 && moon check --deny-warn --target native . && moon test --target native -v .
 ```
 
-### 2. Agent-Native 自动化与可选 `ui_mcp`（Phase 4 已落地）
+### 2. AI-Native 开发与操控双闭环（Phase 4 & Phase 9 已全面闭环）
 
-为了绕开碎片化且权限受限的 OS 辅助功能 API（macOS AX / Windows UIA / Linux AT-SPI）以及重型 Web 协议，**Phase 4**（[ADR-008](./docs/decisions/008-agent-native-automation-and-optional-ui-mcp.md)）直接在 `SetSemantics` / `A11yTreeSnapshot` / `HostStateStore` 底座上落地了两条一等公民工作流：
+为了绕开碎片化且权限受限的 OS 辅助功能 API（macOS AX / Windows UIA / Linux AT-SPI）以及重型 Web 协议，**Phase 4 & Phase 9**（[ADR-008](./docs/decisions/008-agent-native-automation-and-optional-ui-mcp.md)、[ADR-012](./docs/decisions/012-monotonic-semantic-refs-scoped-mcp-and-agent-security.md)）直接在 `SetSemantics` / `A11yTreeSnapshot` / `HostStateStore` 底座上落地了完整的 **Build Loop + Operate Loop**：
 
-- **开发/Vibe 调试闭环（`Phase 4A` — 融合 Rune + MyGo 范式）**：
-  - **无头确定性批处理（`cmd/kaguya_headless`）**：基于 `HeadlessApp` 提供 `--tree`、`--snap <out.png>`、`--strip <out.png>`（把交互/弹簧动画多个虚拟时间点横向拼成关键帧长条图，让多模态 Agent 一次看懂过渡）与 `--script <steps.json>`。
-  - **运行中进程本机 IPC + 低 Token `kaguya_ctl` CLI（`packages/dev_host_v8/cmd/kaguya_ctl`）**：`kaguya_dev` 挂载仅当前用户可访问的 JSONL IPC（统一收纳于 `.unmbt/kaguya/` 命名空间：Linux/macOS 用 UDS `0700/0600`，Windows 用 Named Pipe `PIPE_REJECT_REMOTE_CLIENTS`，**绝不链接进 Release 产物**），把 90% 的日常交互压缩为极省上下文的语义树与 `+ / - / / / =` 增量 Diff，仅在最终验收时才截取 PNG：
+- **Build Loop（Dev IPC、统一 Dev MCP Server 与 `kaguya_ctl` CLI）**：
+  - **无头批处理（`cmd/kaguya_headless`）与假桌面桩**：支持 `--tree` / `--snap` / `--strip` / `--script`，并在 `HeadlessApp::desktop_mocks()` 内置可编程 Mock 剪贴板、文件对话框队列、通知/外链捕获与多窗口焦点切换。
+  - **统一 Dev MCP Server 与低 Token `kaguya_ctl`**（`packages/dev_host_v8`）：运行 `kaguya_ctl mcp-stdio` 即可将统一 Dev MCP Server 接入 Claude / Cursor / Antigravity；所有本机 IPC（`.unmbt/kaguya/`，**Release 零链接**）强制校验 CSPRNG 分级会话令牌，具备 **单调持久化 `@eN` + 墓碑 `STALE_REF`**、2 空格树层级缩进、`secret=true` `[redacted]` 脱敏与 Post-Settle 回执（`diff` + Live Region 播报 + `pending_tasks`）：
 
 ```bash
-kaguya_ctl list                                  # 发现运行中的 kaguya_dev 实例 (PID / instance_id / cwd)
-kaguya_ctl snapshot -i                           # 紧凑交互树: @e1 [TextInput] "" key=todo-input
-kaguya_ctl fill @e1 "测试中文" --ime --settle    # 自动走 IME/TextInput，等 idle 后只返回 + / - / = Diff
-kaguya_ctl press @e2 --settle                    # 点击按钮（@eN 绑定代际 NodeId，失效即报 stale）
-kaguya_ctl state --component TodoApp             # 直接检视 HostStateStore 实时 Signal 值与依赖图
-kaguya_ctl errors                                # 精准获取 HMR 编译诊断或 ErrorOverlay 报错自修复
-kaguya_ctl screenshot /tmp/check.png             # 仅在需要视觉验收/排错时截图给多模态模型
+kaguya_ctl list                                       # 发现运行中的 kaguya_dev 实例
+kaguya_ctl snapshot -i                                # 单调 @eN 层级树（含虚拟列表 window/total 元数据）
+kaguya_ctl fill @e1 "测试中文" --ime --settle         # IME 输入 + idle 收敛 + 增量 Diff & Live Region 回执
+kaguya_ctl press @e2 --settle                         # 点击按钮（destructive=true 触发两阶段 confirm_token）
+kaguya_ctl diagnostics                                # 编译错误、HMR 状态、ErrorOverlay 与 UntrackedRead 告警
+kaguya_ctl audit                                      # 自动检出文本裁剪、0px 坍缩、浮层遮挡与 WCAG 对比度问题
+kaguya_ctl trace --limit 10                           # 源码行号级重绘因果链 (file.mbt:line -> effects -> layout)
+kaguya_ctl strip anim.png --deltas 0,32,64,128        # 虚拟时钟动画关键帧长条图 PNG
+kaguya_ctl export-wbtest --name flow                  # 导出探索会话为可编译 *_wbtest.mbt 回归测试
+kaguya_ctl mcp-stdio                                  # 通过 stdio 暴露统一 Dev MCP Server
 ```
 
-- **发布版 Agent-Native 应用框架（`Phase 4B` — 独立可选 `packages/ui_mcp` + `packages/ui_mcp/native`，完整可运行示例见 [`cmd/mcp_todo_window`](./cmd/mcp_todo_window/main.mbt)）**：
-  - **单二进制双角色**：同一个发布版 Native 可执行文件既可作为正常桌面 GUI 启动，也能以 `mcp_todo_window --mcp-stdio` 薄代理模式启动（零窗口、零 GPU、零 `stdout` 污染），通过本机 IPC 连接桌面上正在运行的 GUI 实例（也支持 `--mcp-stdio --headless` 无头模式）——多个 Agent 共享同一活体窗口，不重复弹窗、代理断开不杀 GUI，多账号多开通过 `--instance` 或 `kaguya_list_instances`/`kaguya_select_instance` 确定性消歧，且借助跨线程 `NativeWindow::wake()` 保持主线程空闲 0% CPU 与 MoonBit GC 单线程安全。
-  - **两层能力模型**：**Tier 1** 业务 Tools & Resources 在主线程直连 `Signal[T]`（自动 $O(\Delta)$ 局部刷新并可由 `Effect` 推送 `notifications/resources/updated` 实现人机双向同步）；**Tier 2** 通用 UI 操控 Tools（`ui_snapshot` / `ui_act` / `ui_screenshot`）在发布版**默认关闭**，需显式开启 `ReadOnly` 或 `Full`。
-  - **按需链接零污染**：不引入 `@ui_mcp` 的普通发布应用 DCE 体积增量为 **0 字节**；引入后依然保持 **零 V8 依赖**。
+- **Operate Loop（发布版可选 `packages/ui_mcp` + `packages/ui_mcp/native`，可运行示例 [`cmd/mcp_todo_window`](./cmd/mcp_todo_window/main.mbt)）**：
+  - **单二进制双角色与 CSPRNG 分级令牌**：同一 Release 二进制可作为桌面 GUI 或 `--mcp-stdio` 薄代理运行，受控于 `0600`/DACL 注册表中的 `readonly_token` / `control_token` 握手鉴权。
+  - **按组件 `ReactiveScope` 动态注册与高危护栏**：`use_mcp_tool` / `use_mcp_resource` 随页面/弹窗挂载自动暴露、随 `on_cleanup` 自动注销并广播 `notifications/tools/list_changed`；高危 Tier 1 工具与 `button(..., destructive=true)` 强制两阶段 `CONFIRM_REQUIRED` + 一次性 `confirm_token`（含 UI 高亮）。
+  - **虚拟列表屏外可达性**：`virtual_list` 输出 `window=start..end total=N can_scroll_y=true`，支持 `scroll_to_index`、`scroll_page` 与 `on_agent_query`。
+  - **文档与 Skill CI 门禁**：[AGENTS.md](./AGENTS.md) 与 [skills/kaguya/SKILL.md](./skills/kaguya/SKILL.md)（与 `kaguya_ctl skill` 同源）由 CI `moonx scripts/check_docs_sync.mbtx` 持续校验防漂移。
 
 ```moonbit
 // 完整可运行示例：cmd/mcp_todo_window/main.mbt
@@ -235,6 +237,8 @@ mcp.enable_ui_tools(mode=@ui_mcp.UiToolMode::ReadOnly)
 | **L5** | `packages/dev_host_v8` & `packages/hmr_injector` | 仅 `native`（仅 Dev） | 保留行号 HMR 注入器、`ShadowHmrProject`、`mbt-v8` `V8Buffer` 桥接、`HostStateStore` + 状态解码快照、子树热替换、Error Overlay、静默 Context 轮转、`DevAutomationServer` JSONL IPC、`RewindBuffer` 与 `kaguya_ctl` CLI |
 | **可选** | `packages/local_ipc`、`packages/ui_mcp` & `packages/ui_mcp/native` | `native` + `js`（契约）/ 仅 `native`（IPC） | 发布版 Agent-Native MCP 运行时与 `.unmbt/kaguya/` 本机 IPC：单二进制 `--mcp-stdio` 薄代理、多账号消歧（`AMBIGUOUS_INSTANCE`）、Tier 1 直连 `Signal` 业务 Tool/Resource（`Effect` 推送）与默认关闭的 Tier 2 UI 操控（**未引入 0 字节增幅、零 V8 依赖**） |
 | **可选** | `packages/ui_svg` & `packages/ui_lottie` | `native` + `js` + `wasm` | 纯 MoonBit 零 C 依赖矢量生态（**未引入 0 字节增幅**）：Iconify 静态图标（`currentColor` 主题零重排、稳态 0 GPU 上传）、`line-md` SMIL 动态描边/旋转 120Hz 渲染线程动画、Lottie JSON 播放器（Trim Path + 贝塞尔关键帧 + 进度拖拽）与声明式自绘矢量 `canvas(...)` |
+| **可选** | `packages/platform_shell` & `packages/platform_shell/native` | `native` + `js` + `wasm`（契约）/ 仅 `native` | 独立可选桌面外壳套件（**未引入 0B 增幅**、零额外链接库）：原生菜单、系统托盘、文件对话框、系统通知、全局快捷键、纯 MoonBit SHA-256 签名更新器与 CI 用 `MockShellBackend` |
+| **可选** | `packages/ui_webview` & `packages/ui_webview/native` | `native` + `js` + `wasm`（契约）/ 仅 `native` | 独立可选按需懒加载混合 WebView（**未引入 0B 增幅**、零冷启动税）：首次挂载 `webview(...)` 才动态探测加载 WebView2 / WKWebView / WebKitGTK，配套无头 CI `MockWebViewBackend` |
 
 ---
 
@@ -252,6 +256,9 @@ Kaguya 遵循强门禁 **SDD** 节奏，先攻克最具差异化的双模式 HMR
 | **Phase 4B** | **发布版 `ui_mcp` 运行时与跨线程唤醒** | `NativeWindow::wake()`（空闲 0% CPU + GC 安全纯 C 字节队列）与 `run_window`、独立可选 `packages/ui_mcp` + `packages/ui_mcp/native` 单二进制 `--mcp-stdio` 薄代理 ↔ 活体 GUI IPC、多账号消歧（`AMBIGUOUS_INSTANCE` + `kaguya_list_instances`/`kaguya_select_instance`）、Tier 1 直连 `Signal` 业务 Tool/Resource + `Effect` 推送、默认关闭的 Tier 2 通用 UI Tools、Dev V8 Guest 业务 Tool 桥接 | 🟢 `Done` |
 | **Phase 5 & 5.5** | **浮层分层、OS 跟随主题、核心组件与全 120Hz 动效** | `PositionMode::{Relative, Absolute, Fixed}` + 全局 `z_index` 分层绘制/命中拦截、OS 主题自动探测与实时跟随（`ThemePreference::System` + Win32 深色标题栏）、$O(\Delta)$ 主题色 120Hz 平滑渐变（`nodes_laid_out == 0` / `texts_shaped == 0`）、指针捕获滑块流畅拖拽、全套双端桌面组件（含下拉/弹窗/折叠面板/标签页 120Hz 进场动效）与 `cmd/showcase_window` | 🟢 `Done` |
 | **Phase 6A & 6B** | **可选 `ui_svg`（Iconify / `line-md`）、`ui_lottie` 与 `canvas`** | 独立可选纯 MoonBit SVG 矢量引擎（Iconify 20w+ 图标 + `currentColor` 零重排变色 + `line-md` SMIL `stroke-dashoffset` 120Hz 渲染线程动画与原地 GPU 图集覆盖）、复用同源矢量内核的 `packages/ui_lottie` JSON 播放器（Trim Path / 贝塞尔关键帧 / 进度拖拽）与 `NodeKind::Custom` 声明式矢量 `canvas(...)`（按需链接 0 体积污染） | 🟢 `Done` |
+| **Phase 7A / 7B / 7C** | **引擎硬化、现代文本/局部重绘、百万行列表与 macOS Metal** | `for_each` 稳定键 LIS + 全量 Context 快照、`V8Buffer` 分段事务 + 256 KiB 事件、单调 `@eN` + `[redacted]`、CPU/GPU 分架 LRU、DirectWrite/HarfBuzz/CoreText + 彩色 Emoji、GPU 交换链脏矩形 `Ages`、解析解弹簧、百万行 `Double` 虚拟列表、macOS 原生 Cocoa/`CAMetalLayer` 后端与静止零唤醒休眠 | 🟢 `Done (Win + Linux + macOS)` |
+| **Phase 8** | **零噪音 DX、`--trace`、`--preview` 与可选桌面外壳** | 原生 `param? : T`（`Some(...)` 清零）、可组合 `Style::of([...])` / `.merge`（0 额外 `Effect`）、`#derive(ToJson, @json.FromJson)` + `use_state`、`--trace` 源码行号级因果追踪、Dev Inspector 实时微调导出（`Alt+C`）、`--preview <pkg>:<fn>`、可选 `packages/platform_shell` 与 Windows UIA / `accesskit_c` 原生 A11y 提供者桥 | 🟢 `Done` |
+| **Phase 9** | **AI-Native 双闭环正式版、安全护栏与 `ui_webview`** | Kaguya 专属 `AGENTS.md` + `skills/kaguya/SKILL.md` + CI `check_docs_sync.mbtx` 代码块编译门禁、统一 Dev MCP Server（`dev_get_diagnostics` / `dev_audit_layout` / `dev_trace_reactivity` / `dev_capture_strip` / `dev_export_wbtest`，`kaguya_ctl mcp-stdio`）、`HeadlessDesktopMocks`、`ReactiveScope` 作用域 `use_mcp_tool` + `list_changed`、`virtual_list` 屏外 `on_agent_query`、Post-Settle Live Region 回执、两阶段 `destructive=true` `confirm_token`、CSPRNG 分级 IPC 令牌与可选懒加载 `packages/ui_webview` | 🟢 `Done` |
 
 ---
 
@@ -270,8 +277,8 @@ Kaguya 遵循强门禁 **SDD** 节奏，先攻克最具差异化的双模式 HMR
 | [**`docs/spec/requirements.md`**](./docs/spec/requirements.md) | 显式 Non-Goals 与全量 `REQ-KGY-*` 需求规格及验收追踪矩阵 |
 | [**`docs/spec/protocol-and-bridge-contract.md`**](./docs/spec/protocol-and-bridge-contract.md) | 二进制 Command Buffer 线协议、Opcode 清单、反向事件帧与双端 Bridge 契约 |
 | [**`docs/spec/moonbit-api-contract.md`**](./docs/spec/moonbit-api-contract.md) | `ui_reactive`、`ui_dsl`、`ui_widgets` 与 `HeadlessApp` 公开 MoonBit API 契约 |
-| [**`docs/spec/roadmap-and-acceptance.md`**](./docs/spec/roadmap-and-acceptance.md) | Phase 0 ~ Phase 6 交付切片、Agent/MCP 门禁、SVG/Lottie/Canvas 与 ASan / Headless 验收门禁 |
-| [**`docs/decisions/README.md`**](./docs/decisions/README.md) | 架构决策记录（**ADR-001 ~ ADR-010**） |
+| [**`docs/spec/roadmap-and-acceptance.md`**](./docs/spec/roadmap-and-acceptance.md) | Phase 0 ~ Phase 9 交付切片、Agent/MCP 门禁、macOS Metal、SVG/Lottie/Canvas 与 ASan / Headless 验收门禁 |
+| [**`docs/decisions/README.md`**](./docs/decisions/README.md) | 架构决策记录（**ADR-001 ~ ADR-013**） |
 
 ---
 

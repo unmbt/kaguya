@@ -32,7 +32,7 @@ test "line-md confirm-circle SMIL stroke-dashoffset animates monotonically to fr
       let node = @ui_svg.svg_icon(
         @ui_svg.icon_line_md_confirm_circle(),
         size=48.0,
-        test_id=Some("confirm-icon"),
+        test_id="confirm-icon",
       )
       @ui_dsl.column(
         width=@ui_protocol.Size::Fill,
@@ -98,12 +98,12 @@ test "static Iconify icon has 0 steady-state GPU uploads and 0 relayouts on curr
         @ui_svg.svg_icon(
           @ui_svg.icon_iconify_sparkles(),
           size=32.0,
-          test_id=Some("sparkles"),
+          test_id="sparkles",
         ),
         @ui_svg.svg_icon(
           @ui_svg.icon_iconify_palette(),
           size=32.0,
-          test_id=Some("palette"),
+          test_id="palette",
         ),
       ])
     })
@@ -143,7 +143,7 @@ test "animated SVG spinner reuses GPU RGBA8 atlas slot in-place with zero atlas 
       @ui_svg.svg_animated(
         @ui_svg.icon_line_md_loading_loop(),
         size=36.0,
-        test_id=Some("spin"),
+        test_id="spin",
       ),
     ])
   })
@@ -174,7 +174,7 @@ test "custom vector canvas supports gradients, paths, and reactive redraws" {
         width=140.0,
         height=60.0,
         radius=8.0,
-        test_id=Some("wave-canvas"),
+        test_id="wave-canvas",
         fn(c, _t) {
           let lv = level.get()
           let grad = @ui_svg.VectorPaint::LinearGradient(

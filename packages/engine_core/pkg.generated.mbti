@@ -3,6 +3,7 @@ package "unmbt/kaguya/packages/engine_core"
 
 import {
   "moonbitlang/core/debug",
+  "moonbitlang/core/json",
   "unmbt/kaguya/packages/ui_protocol",
 }
 
@@ -149,11 +150,15 @@ pub fn encode_png(Framebuffer) -> Bytes
 
 pub fn erf_approx(Float) -> Float
 
+pub fn format_causal_frame_trace(CausalFrameTrace) -> String
+
 pub fn format_dirty_mask(UInt32) -> String
 
 pub fn glyph_cache_rotations() -> Int32
 
 pub fn glyph_cache_size() -> Int32
+
+pub fn glyph_rasterize_count() -> Int32
 
 pub fn lookup_or_rasterize_glyph(String, Float, @ui_protocol.FontWeight) -> RasterizedGlyph?
 
@@ -182,6 +187,10 @@ pub fn stitch_horizontal_strip(Array[Framebuffer], gap? : Int32, bg? : @ui_proto
 pub fn unregister_custom_animator(@ui_protocol.NodeId) -> Unit
 
 pub fn wake_custom_animator(@ui_protocol.NodeId) -> Unit
+
+pub fn wcag_contrast_ratio(@ui_protocol.Color, @ui_protocol.Color) -> Double
+
+pub fn wcag_relative_luminance(@ui_protocol.Color) -> Double
 
 // Errors
 #derive(Eq, @debug.Debug)
@@ -274,6 +283,9 @@ pub(all) enum AutomationAct {
   ScrollIntoView
   ScrollUp
   ScrollDown
+  ScrollToIndex(index~ : Int32)
+  ScrollPage(down~ : Bool)
+  QueryList(query~ : String)
   Expand
   Collapse
 }
@@ -284,12 +296,15 @@ pub(all) struct AutomationActionResult {
   code : String
   message : String
   target_id : @ui_protocol.NodeId?
+  confirm_token : String?
+  matched_indices : Array[Int32]
 }
 
 pub struct AutomationDispatcher {
   app : HeadlessApp
 }
-pub fn AutomationDispatcher::act(Self, AutomationTarget, AutomationAct, session? : AutomationSession?) -> AutomationActionResult
+pub fn AutomationDispatcher::act(Self, AutomationTarget, AutomationAct, session? : AutomationSession?, confirm_token? : String?) -> AutomationActionResult
+pub fn AutomationDispatcher::act_and_settle(Self, AutomationTarget, AutomationAct, session~ : AutomationSession, confirm_token? : String?, interactive_only? : Bool, max_frames? : Int32, step_ms? : Double) -> (AutomationActionResult, AutomationSettleReceipt?)
 pub fn AutomationDispatcher::app(Self) -> HeadlessApp
 pub fn AutomationDispatcher::capture_framebuffer(Self, bg? : @ui_protocol.Color) -> Framebuffer
 pub fn AutomationDispatcher::capture_png_bytes(Self, bg? : @ui_protocol.Color) -> Bytes
@@ -338,21 +353,40 @@ pub(all) struct AutomationRefEntry {
 pub struct AutomationSession {
   mut instance_key : String
   mut next_ref_seq : Int32
+  mut next_confirm_seq : Int32
   refs : Map[String, AutomationRefEntry]
   node_to_ref : Map[(UInt32, UInt32), String]
   tombstones : Map[String, Bool]
+  pending_confirmations : Map[String, PendingConfirmation]
+  recorded_steps : Array[RecordedAutomationStep]
   mut last_lines : Array[CompactSnapshotLine]
 }
+pub fn AutomationSession::approve_confirmation(Self, String) -> Bool
 pub fn AutomationSession::bind_instance(Self, String) -> Bool
+pub fn AutomationSession::clear_recorded_steps(Self) -> Unit
 pub fn AutomationSession::diff_with_current(Self, A11yTreeSnapshot, interactive_only? : Bool) -> String
+pub fn AutomationSession::export_wbtest(Self, A11yTreeSnapshot, test_name? : String, mount_expr? : String, width? : Int32, height? : Int32) -> String
 pub fn AutomationSession::from_json_string(String) -> Self?
 pub fn AutomationSession::get_ref(Self, String) -> AutomationRefEntry?
 pub fn AutomationSession::instance_key(Self) -> String
 pub fn AutomationSession::new(instance_key? : String) -> Self
+pub fn AutomationSession::pending_confirmation(Self, String) -> PendingConfirmation?
+pub fn AutomationSession::record_step(Self, RecordedAutomationStep) -> Unit
+pub fn AutomationSession::recorded_steps(Self) -> Array[RecordedAutomationStep]
 pub fn AutomationSession::ref_count(Self) -> Int32
 pub fn AutomationSession::resolve_ref(Self, NodeArena, String) -> Result[@ui_protocol.NodeId, String]
 pub fn AutomationSession::snapshot(Self, A11yTreeSnapshot, interactive_only? : Bool) -> String
 pub fn AutomationSession::to_json_string(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) struct AutomationSettleReceipt {
+  settled : Bool
+  frames : Int32
+  elapsed_ms : Double
+  diff : String
+  live_announcements : Array[(String, Bool)]
+  pending_tasks : Int32
+}
 
 #derive(Eq, @debug.Debug)
 pub(all) enum AutomationTarget {
@@ -371,6 +405,26 @@ pub(all) struct BoxModelMetrics {
   padding : @ui_protocol.Edge
   margin : @ui_protocol.Edge
   border_width : Float
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct CausalFrameTrace {
+  frame_index : Int32
+  frame_ms : Double
+  mutations : Array[CausalMutation]
+  effects_ran : Int32
+  nodes_laid_out : Int32
+  glyphs_rasterized : Int32
+  paint_nodes : Int32
+}
+pub fn CausalFrameTrace::to_json(Self) -> @json.Json
+
+#derive(Eq, @debug.Debug)
+pub(all) struct CausalMutation {
+  label : String
+  instance_path : String
+  source_loc : String
+  effects_ran : Int32
 }
 
 #derive(Eq, @debug.Debug)
@@ -438,6 +492,7 @@ pub(all) struct FrameStats {
   mut nodes_laid_out : Int32
   mut texts_shaped : Int32
   mut texts_wrapped : Int32
+  mut glyphs_rasterized : Int32
   mut active_animations : Int32
   mut idle_skipped : Bool
 }
@@ -522,9 +577,13 @@ pub struct HeadlessApp {
   mut applied_commands : Int32
   mut last_shape_misses : Int32
   mut last_wrap_misses : Int32
+  mut last_glyph_rasterizes : Int32
   mut error_overlay : ErrorOverlay?
   mut inspector : InspectorConfig
   mut last_a11y_tree : A11yTreeSnapshot?
+  mut pending_tasks : Int32
+  desktop_mocks : HeadlessDesktopMocks
+  causal_traces : Array[CausalFrameTrace]
   mut event_dispatcher : (@ui_protocol.HandlerId, @ui_protocol.EventFrame) -> Unit
 }
 pub fn HeadlessApp::a11y_flush_update(Self) -> A11yTreeUpdate
@@ -535,15 +594,21 @@ pub fn HeadlessApp::advance_to(Self, Double) -> Unit
 pub fn HeadlessApp::apply_binary_batch(Self, Bytes) -> Int32 raise @ui_protocol.ProtocolError
 pub fn HeadlessApp::apply_command(Self, @ui_protocol.Command) -> Unit
 pub fn HeadlessApp::arena(Self) -> NodeArena
+pub fn HeadlessApp::audit_layout(Self, default_bg? : @ui_protocol.Color) -> Array[LayoutAuditIssue]
+pub fn HeadlessApp::begin_async_task(Self) -> Unit
 pub fn HeadlessApp::build_display_list(Self) -> Array[DisplayOp]
 pub fn HeadlessApp::capture_offscreen_framebuffer(Self, bg? : @ui_protocol.Color) -> Framebuffer
 pub fn HeadlessApp::capture_offscreen_png_bytes(Self, bg? : @ui_protocol.Color) -> Bytes
 pub fn HeadlessApp::catch_up_clock(Self, Double) -> Unit
+pub fn HeadlessApp::causal_traces(Self) -> Array[CausalFrameTrace]
 pub fn HeadlessApp::click(Self, Float, Float) -> Bool
 pub fn HeadlessApp::click_by_id(Self, String) -> Unit raise HeadlessError
+pub fn HeadlessApp::confirmation_highlight_node(Self) -> @ui_protocol.NodeId?
+pub fn HeadlessApp::desktop_mocks(Self) -> HeadlessDesktopMocks
 pub fn HeadlessApp::dirty_heatmap_entries(Self) -> Array[DirtyHeatmapEntry]
 pub fn HeadlessApp::dispatch_a11y_action(Self, @ui_protocol.NodeId, @ui_protocol.A11yAction) -> Bool
 pub fn HeadlessApp::dump_tree(Self) -> String
+pub fn HeadlessApp::end_async_task(Self) -> Unit
 pub fn HeadlessApp::error_overlay(Self) -> ErrorOverlay?
 pub fn HeadlessApp::focus_next(Self) -> @ui_protocol.NodeId?
 pub fn HeadlessApp::focus_prev(Self) -> @ui_protocol.NodeId?
@@ -556,15 +621,20 @@ pub fn HeadlessApp::inspect_hover(Self, Float, Float) -> InspectedNodeInfo?
 pub fn HeadlessApp::inspect_node(Self, @ui_protocol.NodeId) -> InspectedNodeInfo?
 pub fn HeadlessApp::inspect_pick(Self, Float, Float) -> InspectedNodeInfo?
 pub fn HeadlessApp::inspector_config(Self) -> InspectorConfig
+pub fn HeadlessApp::inspector_export_style(Self, id? : @ui_protocol.NodeId) -> String?
+pub fn HeadlessApp::inspector_tweak_style(Self, id? : @ui_protocol.NodeId, gap? : Float, padding? : @ui_protocol.Edge, radius? : Float, bg_color? : @ui_protocol.Color, border_width? : Float, border_color? : @ui_protocol.Color, opacity? : Float) -> Bool
 pub fn HeadlessApp::is_idle(Self) -> Bool
 pub fn HeadlessApp::is_minimized(Self) -> Bool
+pub fn HeadlessApp::last_causal_trace(Self) -> CausalFrameTrace?
 pub fn HeadlessApp::live_node_count(Self) -> Int32
 pub fn HeadlessApp::new(width? : Int32, height? : Int32, scale_factor? : Double) -> Self
+pub fn HeadlessApp::pending_tasks(Self) -> Int32
 pub fn HeadlessApp::pointer_down(Self, Float, Float, button? : Byte) -> Bool
 pub fn HeadlessApp::pointer_move(Self, Float, Float) -> Bool
 pub fn HeadlessApp::pointer_up(Self, Float, Float, button? : Byte) -> Bool
 pub fn HeadlessApp::press_key(Self, UInt32, modifiers? : Byte, repeat? : Bool) -> Bool
 pub fn HeadlessApp::query_rect(Self, String) -> Rect?
+pub fn HeadlessApp::record_causal_trace(Self, Array[CausalMutation], frame_ms? : Double) -> CausalFrameTrace
 pub fn HeadlessApp::render_framebuffer(Self, bg? : @ui_protocol.Color) -> Framebuffer
 pub fn HeadlessApp::render_png_bytes(Self, bg? : @ui_protocol.Color) -> Bytes
 pub fn HeadlessApp::resize(Self, Int32, Int32) -> Unit
@@ -584,6 +654,33 @@ pub fn HeadlessApp::type_text(Self, String) -> Bool
 pub fn HeadlessApp::viewport_height(Self) -> Int32
 pub fn HeadlessApp::viewport_width(Self) -> Int32
 pub fn HeadlessApp::virtual_time_ms(Self) -> Double
+
+pub struct HeadlessDesktopMocks {
+  mut clipboard_text : String
+  open_file_queue : Array[Array[String]]
+  save_file_queue : Array[String?]
+  notifications : Array[MockDesktopNotification]
+  opened_urls : Array[String]
+  windows : Array[MockDesktopWindow]
+  mut focused_window_id : String
+}
+pub fn HeadlessDesktopMocks::focus_window(Self, String) -> Bool
+pub fn HeadlessDesktopMocks::focused_window_id(Self) -> String
+pub fn HeadlessDesktopMocks::get_clipboard(Self) -> String
+pub fn HeadlessDesktopMocks::install_clipboard_bridge(Self) -> Unit
+pub fn HeadlessDesktopMocks::new() -> Self
+pub fn HeadlessDesktopMocks::notifications(Self) -> Array[MockDesktopNotification]
+pub fn HeadlessDesktopMocks::open_external_url(Self, String) -> Unit
+pub fn HeadlessDesktopMocks::open_file_dialog(Self) -> Array[String]
+pub fn HeadlessDesktopMocks::opened_urls(Self) -> Array[String]
+pub fn HeadlessDesktopMocks::queue_open_file_result(Self, Array[String]) -> Unit
+pub fn HeadlessDesktopMocks::queue_save_file_result(Self, String?) -> Unit
+pub fn HeadlessDesktopMocks::register_window(Self, String, String, focused? : Bool) -> Unit
+pub fn HeadlessDesktopMocks::reset(Self) -> Unit
+pub fn HeadlessDesktopMocks::save_file_dialog(Self) -> String?
+pub fn HeadlessDesktopMocks::send_notification(Self, String, String, tag? : String) -> Unit
+pub fn HeadlessDesktopMocks::set_clipboard(Self, String) -> Unit
+pub fn HeadlessDesktopMocks::windows(Self) -> Array[MockDesktopWindow]
 
 #derive(Eq, @debug.Debug)
 pub(all) struct HitResult {
@@ -653,6 +750,43 @@ pub(all) struct LaidOutText {
 pub fn LaidOutText::caret_rect(Self, Int32) -> Rect
 pub fn LaidOutText::hit_test_index(Self, Float, Float) -> Int32
 
+#derive(Eq, @debug.Debug)
+pub(all) struct LayoutAuditIssue {
+  kind : LayoutAuditIssueKind
+  severity : String
+  node_id : @ui_protocol.NodeId
+  test_id : String
+  component_id : String
+  instance_path : String
+  message : String
+  bounds : Rect
+  contrast_ratio : Double?
+}
+pub fn LayoutAuditIssue::to_json(Self) -> @json.Json
+
+#derive(Eq, @debug.Debug)
+pub(all) enum LayoutAuditIssueKind {
+  TextClipped
+  ZeroSizeCollapse
+  OverlayOcclusion
+  LowContrast
+}
+pub fn LayoutAuditIssueKind::name(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) struct MockDesktopNotification {
+  title : String
+  body : String
+  tag : String
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct MockDesktopWindow {
+  id : String
+  title : String
+  mut focused : Bool
+}
+
 pub struct NodeArena {
   id_to_slot : Map[UInt32, Int32]
   test_id_to_slot : Map[String, Int32]
@@ -702,6 +836,7 @@ pub struct NodeArena {
   mut hovered_slot : Int32
   mut pressed_slot : Int32
   mut captured_slot : Int32
+  mut confirmation_highlight_slot : Int32
   mut live_count : Int32
   mut last_layout_count : Int32
   mut last_viewport_w : Float
@@ -711,6 +846,7 @@ pub fn NodeArena::active_animation_count(Self) -> Int32
 pub fn NodeArena::animation_track_capacity(Self) -> Int32
 pub fn NodeArena::animation_velocity_of(Self, @ui_protocol.NodeId, Byte) -> Float?
 pub fn NodeArena::apply_command(Self, @ui_protocol.Command) -> Unit
+pub fn NodeArena::audit_layout(Self, default_bg? : @ui_protocol.Color) -> Array[LayoutAuditIssue]
 pub fn NodeArena::box_model_of(Self, @ui_protocol.NodeId) -> BoxModelMetrics?
 pub fn NodeArena::build_a11y_tree(Self) -> A11yTreeSnapshot
 pub fn NodeArena::build_display_list(Self, Float, Float, overlay? : ErrorOverlay?, inspector? : InspectorConfig?, stats? : FrameStats) -> Array[DisplayOp]
@@ -726,6 +862,7 @@ pub fn NodeArena::decay_dirty_heatmap(Self) -> Unit
 pub fn NodeArena::deferred_retirement_count(Self) -> Int32
 pub fn NodeArena::dirty_heatmap_entries(Self) -> Array[DirtyHeatmapEntry]
 pub fn NodeArena::dump_tree(Self) -> String
+pub fn NodeArena::export_node_style_mbt(Self, @ui_protocol.NodeId) -> String?
 pub fn NodeArena::flush_dirty_tree(Self, mask? : UInt32) -> FrameStats
 pub fn NodeArena::flush_retired(Self) -> Int32
 pub fn NodeArena::focusable_node_ids(Self) -> Array[@ui_protocol.NodeId]
@@ -740,6 +877,7 @@ pub fn NodeArena::inspect_pick(Self, Float, Float) -> InspectedNodeInfo?
 pub fn NodeArena::inter_state_of(Self, @ui_protocol.NodeId) -> Byte
 pub fn NodeArena::is_tight_boundary(Self, @ui_protocol.NodeId) -> Bool
 pub fn NodeArena::layout_rect_of(Self, @ui_protocol.NodeId) -> Rect?
+pub fn NodeArena::layout_style_of(Self, @ui_protocol.NodeId) -> @ui_protocol.LayoutStyle?
 pub fn NodeArena::live_node_count(Self) -> Int32
 pub fn NodeArena::mark_dirty(Self, Int32, UInt32) -> Unit
 pub fn NodeArena::new() -> Self
@@ -768,7 +906,19 @@ pub fn NodeArena::step_animations(Self, Double) -> Int32
 pub fn NodeArena::text_cache_stats(Self) -> TextCacheStats
 pub fn NodeArena::text_selection_of(Self, @ui_protocol.NodeId) -> (Int32, Int32, Int32)?
 pub fn NodeArena::transform_of(Self, @ui_protocol.NodeId) -> @ui_protocol.Transform2D?
+pub fn NodeArena::tweak_node_style(Self, @ui_protocol.NodeId, gap? : Float, padding? : @ui_protocol.Edge, radius? : Float, bg_color? : @ui_protocol.Color, border_width? : Float, border_color? : @ui_protocol.Color, opacity? : Float) -> Bool
 pub fn NodeArena::visual_style_of(Self, @ui_protocol.NodeId) -> @ui_protocol.VisualStyle?
+
+#derive(Eq, @debug.Debug)
+pub(all) struct PendingConfirmation {
+  token : String
+  node_id : @ui_protocol.NodeId
+  generation : UInt32
+  label : String
+  impact : String
+  expires_at_ms : Double
+  mut approved : Bool
+}
 
 #derive(Eq, @debug.Debug)
 pub(all) struct PixelDiffResult {
@@ -788,6 +938,16 @@ pub(all) struct RasterizedGlyph {
   alpha : Bytes
 }
 pub fn RasterizedGlyph::is_color(Self) -> Bool
+
+#derive(Eq, @debug.Debug)
+pub(all) struct RecordedAutomationStep {
+  op : String
+  target : String
+  action : String
+  value : String
+  x : Double
+  y : Double
+}
 
 #derive(Eq, @debug.Debug)
 pub(all) struct Rect {

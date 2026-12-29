@@ -1,53 +1,59 @@
-# Project Agents.md Guide
+# Kaguya (`unmbt/kaguya`) Project & Architecture Guide
 
-This is a [MoonBit](https://docs.moonbitlang.com) project.
+This repository is **Kaguya**, a MoonBit declarative cross-platform GUI framework featuring **Dev `mbt-v8` component-level HMR + Release pure Native AOT static linking**.
 
-You can browse and install extra skills here:
-<https://github.com/moonbitlang/skills>
+## Six Non-Negotiable Architecture Invariants (`docs/sdd.md`)
 
-## Project Structure
+1. **Release Zero Bloat**: Never import `packages/dev_host_v8`, `unmbt/v8`, `packages/hmr_injector`, or `packages/local_ipc` into root Release targets (`cmd/main`, `ui_*`, `engine_core`). Optional packages (`ui_mcp`, `ui_svg`, `ui_lottie`, `platform_shell`, `ui_webview`) must produce `0B` Release binary delta when unused.
+2. **Single-Source Binary Protocol**: All Host/Guest commands live in `packages/ui_protocol`. Never duplicate wire encodings in JS or C.
+3. **Single Flush Per Frame**: Guest batches commands in `V8Buffer` and flushes once per frame (or segmented transaction chunks via `__host_flush_chunk` + `__host_commit`); never call FFI per node property.
+4. **100% Valid `.mbt` First-Class**: Never introduce proprietary template syntax or require preprocessors for Release builds. Keep `/// @component` markers in standard MoonBit doc comments.
+5. **Render-Thread 120Hz Animations**: Drive animations via `engine_core` tracks (`Transition::spring_duration`, `theme_transition`, `animate_enter`); never animate by mutating `Signal` on timers.
+6. **Headless-First Verification**: Verify layout, reactivity, animations, and automation deterministically via `HeadlessApp` + `AutomationDispatcher` before visual PNG checks.
 
-- MoonBit packages are organized per directory; each directory contains a
-  `moon.pkg` file listing its dependencies. Each package has its files and
-  blackbox test files (ending in `_test.mbt`) and whitebox test files (ending in
-  `_wbtest.mbt`).
+## Reactive & UI DSL Rules
 
-- In the toplevel directory, there is a `moon.mod` file listing module
-  metadata.
+- **Run-once Components**: Component functions execute ONCE on mount. **Never** read `sig.get()` bare at the top level of a component function (Dev/Headless `ReactiveDiagnostic::UntrackedRead` will warn). Always wrap dynamic reads in:
+  - `text_dyn(fn() { ... })`
+  - `show(fn() { ... }, ...)` / `for_each(fn() { ... }, key=..., ...)`
+  - `Style::of([bg_dyn(fn() { ... })])` / `bind_visual_style(...)`
+  - Use `sig.peek()` or `@ui_reactive.untracked(fn() { ... })` only for intentional one-time reads.
+- **Native Optional Params & `Style::of`**: Pass `bg=color`, `border_width=1.0`, `test_id="id"`, `style=Style::of([...])` directly — never wrap optional params in `Some(...)`.
+- **`for_each` Stable Keys**: Always pass a stable business key (`key=fn(item) { item.id }`, never array index) so HMR state slots and LIS reordering remain stable.
+- **Dual-Target Pure Packages**: Packages without `supported_targets = "native"` (`ui_reactive`, `ui_protocol`, `ui_dsl`, `ui_widgets`, `engine_core`, `ui_svg`, `ui_lottie`, `ui_mcp`, `platform_shell`, `ui_webview`) must stay 100% pure MoonBit with zero C FFI and pass `moon check --deny-warn --target all`.
+- **Single-Threaded MoonBit GC**: Native C worker threads (`local_ipc`, `platform_window`, `ui_mcp/native`) may only push raw bytes into C queues and signal `kaguya_win_wake`; never touch MoonBit heap objects off the main thread.
 
-## Coding convention
+## Verified Idiomatic Component Snippet
 
-- MoonBit code is organized in block style, each block is separated by `///|`,
-  the order of each block is irrelevant. In some refactorings, you can process
-  block by block independently.
+```mbt
+///|
+fn agents_doc_counter_card() -> @ui_dsl.Node {
+  let count = @ui_reactive.use_state("count", 0)
+  let card_style = @ui_dsl.Style::of([
+    @ui_dsl.gap(8.0),
+    @ui_dsl.pad(12.0),
+    @ui_dsl.radius(8.0),
+    @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface }),
+  ])
+  @ui_dsl.column(style=card_style, test_id="doc-counter", children=[
+    @ui_dsl.text_dyn(fn() { "Count: \{count.get()}" }, size=16.0),
+    @ui_widgets.button("Increment", test_id="doc-inc", on_click=fn() {
+      count.update(fn(v) { v + 1 })
+    }),
+  ])
+}
+```
 
-- Try to keep deprecated blocks in file called `deprecated.mbt` in each
-  directory.
+## Coding Conventions & Tooling
 
-## Tooling
-
-- `moon fmt` is used to format your code properly.
-
-- `moon ide` provides project navigation helpers like `peek-def`, `outline`, and
-  `find-references`. See $moonbit-agent-guide for details.
-
-- `moon info` is used to update the generated interface of the package, each
-  package has a generated interface file `.mbti`, it is a brief formal
-  description of the package. If nothing in `.mbti` changes, this means your
-  change does not bring the visible changes to the external package users, it is
-  typically a safe refactoring.
-
-- In the last step, run `moon info && moon fmt` to update the interface and
-  format the code. Check the diffs of `.mbti` file to see if the changes are
-  expected.
-
-- Run `moon test` to check tests pass. MoonBit supports snapshot testing; when
-  changes affect outputs, run `moon test --update` to refresh snapshots.
-
-- Prefer `assert_eq` or `assert_true(pattern is Pattern(...))` for results that
-  are stable or very unlikely to change. For snapshot tests that record
-  structured debugging output, derive `Debug` and use `debug_inspect`, rather
-  than deriving `Show` for debugging. For solid, well-defined results (e.g.
-  scientific computations), prefer assertion tests. You can use
-  `moon coverage analyze > uncovered.log` to see which parts of your code are
-  not covered by tests.
+- Organize MoonBit code in block style separated by `///|`. Keep deprecated blocks in `deprecated.mbt`.
+- Use `.mbtx` scripts (`moonx scripts/...`) for repository automation rather than ad-hoc shell/Python scripts.
+- Use `moon ide` (`peek-def`, `outline`, `find-references`) for codebase navigation.
+- Prefer `assert_eq` or `assert_true(val is Pattern(...))` for deterministic assertions; use `#derive(Debug)` + `debug_inspect` for snapshot tests (never `#derive(Show)` solely for debugging).
+- Before finishing any change, run:
+  1. `moon info && moon fmt` (and review `.mbti` diffs)
+  2. `moon check --deny-warn --target all`
+  3. `moon test --target all`
+  4. `moonx scripts/check_docs_sync.mbtx` (when modifying public APIs, `AGENTS.md`, `SKILL.md`, or docs)
+  5. For `packages/dev_host_v8` changes: `cd packages/dev_host_v8 && moon info && moon fmt && moon check --deny-warn --target native`
+- See `skills/kaguya/SKILL.md` (synced with `kaguya_ctl skill`) for the Agent Build/Operate loop CLI and Dev MCP reference.

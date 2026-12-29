@@ -865,13 +865,22 @@ pub fn inject_hmr_source(
     let body_hex = format_u64_hex_literal(body_hash)
     let sig_hex = format_u64_hex_literal(sig_hash)
 
-    // Instrument `use_signal(...)` inside the component body with stable `"<var>#<occ>"` slot keys.
+    // Instrument `use_signal(...)` inside the component body with stable `"<var>#<occ>"` slot keys,
+    // and inject 1:1 line-preserving `loc="module:line"` into local signal `.set(...)`/`.update(...)` calls.
     let slot_counts : Map[String, Int32] = Map([])
     let slot_keys : Array[String] = []
+    let local_signal_vars : Map[String, Bool] = Map([])
     let mut scan = open_brace + 1
     while scan < close_brace {
       let t = tokens[scan]
-      if t.kind == Ident && t.text == "use_signal" {
+      if t.kind == Ident &&
+        (
+          t.text == "use_signal" ||
+          t.text == "use_state" ||
+          t.text == "use_signal_retained" ||
+          t.text == "use_signal_json" ||
+          t.text == "use_signal_keyed"
+        ) {
         let next_t = next_code_idx(tokens, scan + 1)
         if next_t < close_brace && tokens[next_t].text == "(" {
           // Determine whether preceded by `@pkg.` qualifier so binding detection checks before `@pkg`.
@@ -888,36 +897,85 @@ pub fn inject_hmr_source(
             }
           }
           let var_name = detect_binding_name(tokens, call_start, open_brace)
-          let occ = match slot_counts.get(var_name) {
-            Some(c) => c
-            None => 0
+          if var_name != "_anon" {
+            local_signal_vars[var_name] = true
           }
-          slot_counts[var_name] = occ + 1
-          let slot_key = "\{var_name}#\{occ}"
-          slot_keys.push(slot_key)
-          let call_rparen = find_matching_delim(tokens, next_t, "(", ")")
-          let init_hash_arg = if call_rparen != -1 && call_rparen <= close_brace {
-            let init_hash = hash_normalized_tokens(
-              tokens,
-              next_t + 1,
-              call_rparen,
+          if t.text == "use_signal" {
+            let occ = match slot_counts.get(var_name) {
+              Some(c) => c
+              None => 0
+            }
+            slot_counts[var_name] = occ + 1
+            let slot_key = "\{var_name}#\{occ}"
+            slot_keys.push(slot_key)
+            let call_rparen = find_matching_delim(tokens, next_t, "(", ")")
+            let init_hash_arg = if call_rparen != -1 &&
+              call_rparen <= close_brace {
+              let init_hash = hash_normalized_tokens(
+                tokens,
+                next_t + 1,
+                call_rparen,
+              )
+              "init_hash=\{format_u64_hex_literal(init_hash)}, "
+            } else {
+              ""
+            }
+            let span_orig = chars_to_string(chars, t.start, tokens[next_t].end)
+            let repl = pad_exact_newlines(
+              "use_signal_retained(\"\{slot_key}\", \{init_hash_arg}",
+              count_newlines_str(span_orig),
             )
-            "init_hash=\{format_u64_hex_literal(init_hash)}, "
-          } else {
-            ""
+            patches.push({
+              start: t.start,
+              end: tokens[next_t].end,
+              replacement: repl,
+            })
           }
-          let span_orig = chars_to_string(chars, t.start, tokens[next_t].end)
-          let repl = pad_exact_newlines(
-            "use_signal_retained(\"\{slot_key}\", \{init_hash_arg}",
-            count_newlines_str(span_orig),
-          )
-          patches.push({
-            start: t.start,
-            end: tokens[next_t].end,
-            replacement: repl,
-          })
           scan = next_t + 1
           continue
+        }
+      } else if t.kind == Ident &&
+        (t.text == "set" || t.text == "update" || t.text == "set_unchecked") {
+        let prev_dot = prev_code_idx(tokens, scan - 1)
+        let next_lp = next_code_idx(tokens, scan + 1)
+        if prev_dot > open_brace &&
+          tokens[prev_dot].text == "." &&
+          next_lp < close_brace &&
+          tokens[next_lp].text == "(" {
+          let recv_tok = prev_code_idx(tokens, prev_dot - 1)
+          if recv_tok > open_brace &&
+            tokens[recv_tok].kind == Ident &&
+            local_signal_vars.contains(tokens[recv_tok].text) {
+            let call_rp = find_matching_delim(tokens, next_lp, "(", ")")
+            let mut has_loc = false
+            if call_rp != -1 && call_rp <= close_brace {
+              for k in (next_lp + 1)..<call_rp {
+                if tokens[k].kind == Ident && tokens[k].text == "loc" {
+                  has_loc = true
+                  break
+                }
+              }
+            }
+            if !has_loc {
+              let span_orig = chars_to_string(
+                chars,
+                t.start,
+                tokens[next_lp].end,
+              )
+              let loc_str = "\{module_path}:\{t.line}"
+              let repl = pad_exact_newlines(
+                "\{t.text}(loc=\"\{loc_str}\", ",
+                count_newlines_str(span_orig),
+              )
+              patches.push({
+                start: t.start,
+                end: tokens[next_lp].end,
+                replacement: repl,
+              })
+            }
+            scan = next_lp + 1
+            continue
+          }
         }
       }
       scan = scan + 1

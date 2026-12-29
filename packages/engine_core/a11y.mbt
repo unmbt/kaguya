@@ -165,6 +165,12 @@ fn write_a11y_node_json(sb : StringBuilder, n : A11yNode) -> Unit {
   if (n.state_bits & @ui_protocol.A11Y_STATE_INVALID) != 0U {
     sb.write_string(",\"invalid\":true")
   }
+  if (n.state_bits & @ui_protocol.A11Y_STATE_DESTRUCTIVE) != 0U {
+    sb.write_string(",\"destructive\":true")
+  }
+  if (n.state_bits & @ui_protocol.A11Y_STATE_CAN_SCROLL_Y) != 0U {
+    sb.write_string(",\"canScrollY\":true")
+  }
   if (n.state_bits & @ui_protocol.A11Y_STATE_CHECKED) != 0U {
     sb.write_string(",\"toggled\":\"true\"")
   }
@@ -546,6 +552,10 @@ fn NodeArena::emit_a11y_slot(
   if self.node_kind[slot] == @ui_protocol.NodeKind::Scroll {
     actions.push("scroll_up")
     actions.push("scroll_down")
+    actions.push("scroll_page")
+    if role == @ui_protocol.A11yRole::List {
+      actions.push("scroll_to_index")
+    }
   }
   if !disabled && expanded {
     actions.push("collapse")

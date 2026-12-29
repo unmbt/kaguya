@@ -124,16 +124,16 @@ fn desktop_todo_app() -> @kaguya.Node {
     width=@kaguya.Size::Fill,
     height=@kaguya.Size::Fill,
     padding=@kaguya.Edge::all(20.0),
-    bg=Some(@kaguya.Color::hex(0xEEF2F6U)),
+    bg=@kaguya.Color::hex(0xEEF2F6U),
     children=[
       @kaguya.column(
         gap=16.0,
         padding=@kaguya.Edge::all(22.0),
         width=@kaguya.Size::Fill,
-        bg=Some(@kaguya.Color::hex(0xFFFFFFU)),
+        bg=@kaguya.Color::hex(0xFFFFFFU),
         radius=14.0,
-        border_width=Some(1.0),
-        border_color=Some(@kaguya.Color::hex(0xCBD5E1U)),
+        border_width=1.0,
+        border_color=@kaguya.Color::hex(0xCBD5E1U),
         children=[
           // Header bar: Title + remaining tasks badge
           @kaguya.row(
@@ -156,7 +156,7 @@ fn desktop_todo_app() -> @kaguya.Node {
               ]),
               @kaguya.row(
                 padding=@kaguya.Edge::symmetric(vertical=6.0, horizontal=12.0),
-                bg=Some(@kaguya.Color::hex(0xEEF2FFU)),
+                bg=@kaguya.Color::hex(0xEEF2FFU),
                 radius=12.0,
                 children=[
                   @kaguya.text_dyn(
@@ -183,13 +183,13 @@ fn desktop_todo_app() -> @kaguya.Node {
                 draft,
                 placeholder="输入新任务（支持中文输入法）...",
                 width=@kaguya.Size::Px(376.0),
-                test_id=Some("todo-input"),
+                test_id="todo-input",
                 on_submit=fn(_) { add_todo() },
               ),
               @kaguya.button(
                 "+ 添加",
                 variant=@kaguya.ButtonVariant::Primary,
-                test_id=Some("todo-add"),
+                test_id="todo-add",
                 on_click=add_todo,
               ),
             ],
@@ -220,10 +220,10 @@ fn desktop_todo_app() -> @kaguya.Node {
                 width=@kaguya.Size::Fill,
                 padding=@kaguya.Edge::all(18.0),
                 justify=@kaguya.Justify::Center,
-                bg=Some(@kaguya.Color::hex(0xF8FAFCU)),
+                bg=@kaguya.Color::hex(0xF8FAFCU),
                 radius=10.0,
-                border_width=Some(1.0),
-                border_color=Some(@kaguya.Color::hex(0xE2E8F0U)),
+                border_width=1.0,
+                border_color=@kaguya.Color::hex(0xE2E8F0U),
                 children=[
                   @kaguya.text(
                     "当前列表为空，在上方添加一条任务吧！",
@@ -248,10 +248,10 @@ fn desktop_todo_app() -> @kaguya.Node {
                     ),
                     align=@kaguya.Align::Center,
                     justify=@kaguya.Justify::SpaceBetween,
-                    bg=Some(@kaguya.Color::hex(0xF8FAFCU)),
+                    bg=@kaguya.Color::hex(0xF8FAFCU),
                     radius=10.0,
-                    border_width=Some(1.0),
-                    border_color=Some(@kaguya.Color::hex(0xE2E8F0U)),
+                    border_width=1.0,
+                    border_color=@kaguya.Color::hex(0xE2E8F0U),
                     children=[
                       @kaguya.row(gap=10.0, align=@kaguya.Align::Center, children=[
                         @kaguya.show(

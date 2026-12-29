@@ -123,6 +123,7 @@ pub fn DevHmrRecord::initial() -> DevHmrRecord {
 pub struct DevAutomationServer {
   ipc : @local_ipc.IpcServer
   record : @local_ipc.InstanceRecord
+  require_auth : Bool
   sessions : Map[String, @engine_core.AutomationSession]
   rewind : RewindBuffer
   hmr : DevHmrRecord
@@ -130,6 +131,8 @@ pub struct DevAutomationServer {
 
 ///|
 /// Start a Dev-only JSONL IPC server and register the live instance under `.unmbt/kaguya/registry/`.
+/// Generates CSPRNG tiered session tokens (`readonly_token` / `control_token`) persisted in the
+/// user-private `0600` / DACL registry file when `require_auth` is enabled (default `true`).
 pub fn DevAutomationServer::start(
   app_id~ : String = "kaguya_dev",
   instance_id~ : String = "",
@@ -137,6 +140,7 @@ pub fn DevAutomationServer::start(
   cwd~ : String = "",
   wake_os_handle~ : Int64 = 0L,
   rewind_capacity~ : Int32 = 60,
+  require_auth~ : Bool = true,
 ) -> DevAutomationServer {
   let pid = @local_ipc.current_pid()
   let resolved_cwd = if cwd.length() > 0 {
@@ -156,6 +160,11 @@ pub fn DevAutomationServer::start(
   } else {
     "\{app_id} (pid \{pid})"
   }
+  let tokens = if require_auth {
+    @local_ipc.generate_session_tokens()
+  } else {
+    @local_ipc.IpcSessionTokens::empty()
+  }
   let record : @local_ipc.InstanceRecord = {
     app_id,
     instance_id: eff_instance_id,
@@ -165,11 +174,14 @@ pub fn DevAutomationServer::start(
     mode: "dev",
     endpoint,
     started_at_ms: @local_ipc.now_epoch_ms(),
+    readonly_token: tokens.readonly_token,
+    control_token: tokens.control_token,
   }
   let _ = @local_ipc.register_instance(record)
   {
     ipc,
     record,
+    require_auth,
     sessions: Map([]),
     rewind: RewindBuffer::new(capacity=rewind_capacity),
     hmr: DevHmrRecord::initial(),
@@ -369,6 +381,22 @@ fn parse_ipc_action(params : Map[String, Json]) -> @engine_core.AutomationAct? {
       Some(@engine_core.AutomationAct::ScrollIntoView)
     "scroll_up" | "scrollUp" => Some(@engine_core.AutomationAct::ScrollUp)
     "scroll_down" | "scrollDown" => Some(@engine_core.AutomationAct::ScrollDown)
+    "scroll_to_index" | "scrollToIndex" =>
+      Some(
+        @engine_core.AutomationAct::ScrollToIndex(
+          index=dev_j_num(params, "index").unwrap_or(0.0).to_int(),
+        ),
+      )
+    "scroll_page" | "scrollPage" => {
+      let dir = dev_j_str(params, "direction").unwrap_or("down")
+      Some(@engine_core.AutomationAct::ScrollPage(down=dir != "up"))
+    }
+    "query_list" | "queryList" =>
+      Some(
+        @engine_core.AutomationAct::QueryList(
+          query=dev_j_str(params, "query").unwrap_or(""),
+        ),
+      )
     "expand" => Some(@engine_core.AutomationAct::Expand)
     "collapse" => Some(@engine_core.AutomationAct::Collapse)
     _ => None
@@ -497,13 +525,61 @@ fn hmr_record_to_json(hmr : DevHmrRecord) -> Json {
 }
 
 ///|
+fn required_scope_for_dev_method(
+  method_name : String,
+) -> @local_ipc.IpcTokenScope {
+  match method_name {
+    "ping"
+    | "info"
+    | "tree"
+    | "snapshot"
+    | "capture"
+    | "stats"
+    | "state"
+    | "errors"
+    | "hmr_status"
+    | "hmr_wait"
+    | "rewind"
+    | "trace"
+    | "inspector_export_style"
+    | "dev_get_diagnostics"
+    | "dev_audit_layout"
+    | "dev_trace_reactivity"
+    | "dev_capture_strip"
+    | "dev_export_wbtest" => @local_ipc.IpcTokenScope::ReadOnly
+    _ => @local_ipc.IpcTokenScope::Control
+  }
+}
+
+///|
+fn dev_extract_auth_token(root : Map[String, Json]) -> String {
+  if dev_j_str(root, "_auth_token") is Some(s) && s.length() > 0 {
+    return s
+  }
+  if dev_j_str(root, "auth_token") is Some(s) && s.length() > 0 {
+    return s
+  }
+  if root.get("params") is Some(Json::Object(p)) {
+    if dev_j_str(p, "_auth_token") is Some(s) && s.length() > 0 {
+      return s
+    }
+    if dev_j_str(p, "auth_token") is Some(s) && s.length() > 0 {
+      return s
+    }
+  }
+  ""
+}
+
+///|
 /// Handle a single JSONL request line synchronously on the main thread and return its JSONL response.
+/// Set `check_auth=true` (automatic in `poll_and_handle`) to enforce CSPRNG tiered session tokens.
 pub fn DevAutomationServer::handle_jsonl_line(
   self : DevAutomationServer,
   host : DevHostRuntime,
   line : String,
   renderer_info_json~ : String = "{}",
   on_reload~ : () -> Bool = fn() { false },
+  check_auth~ : Bool = false,
 ) -> String {
   let parsed = @json.parse(line) catch {
     err => return err_response(Json::null(), "PARSE_ERROR", "\{err}")
@@ -522,6 +598,19 @@ pub fn DevAutomationServer::handle_jsonl_line(
     Some(m) => m
     None =>
       return err_response(req_id, "INVALID_REQUEST", "missing 'method' field")
+  }
+  if check_auth && self.require_auth {
+    let scope = required_scope_for_dev_method(method_name)
+    let presented = dev_extract_auth_token(root)
+    if !@local_ipc.validate_session_token(
+        presented,
+        self.record.tokens(),
+        required=scope,
+      ) {
+      return err_response(
+        req_id, "UNAUTHORIZED", "invalid or missing IPC session token",
+      )
+    }
   }
   let params : Map[String, Json] = match root.get("params") {
     Some(Json::Object(p)) => p
@@ -624,32 +713,93 @@ pub fn DevAutomationServer::handle_jsonl_line(
         None =>
           return err_response(req_id, "INVALID_PARAMS", "missing valid action")
       }
-      let act_res = dispatcher.act(target, action, session=Some(sess))
-      if !act_res.ok {
-        return err_response(req_id, act_res.code, act_res.message)
-      }
-      let res : Map[String, Json] = Map([])
-      res["code"] = Json::string(act_res.code)
-      res["message"] = Json::string(act_res.message)
-      if act_res.target_id is Some(tid) {
-        res["target_id"] = Json::number(tid.value.to_double())
-      }
+      let confirm_token = dev_j_str(params, "confirm_token")
       let do_settle = dev_j_bool(params, "settle").unwrap_or(false)
       if do_settle {
-        let idle = dispatcher.idle()
         let interactive = dev_j_bool(params, "interactive").unwrap_or(true)
-        res["settled"] = Json::boolean(idle.settled)
-        res["frames"] = Json::number(idle.frames.to_double())
-        res["diff"] = Json::string(
-          sess.diff_with_current(
-            dispatcher.tree(),
-            interactive_only=interactive,
-          ),
+        let (act_res, receipt_opt) = dispatcher.act_and_settle(
+          target,
+          action,
+          session=sess,
+          confirm_token~,
+          interactive_only=interactive,
         )
+        if !act_res.ok {
+          if act_res.confirm_token is Some(tok) {
+            let err : Map[String, Json] = Map([])
+            err["code"] = Json::string(act_res.code)
+            err["message"] = Json::string(act_res.message)
+            err["confirm_token"] = Json::string(tok)
+            let m : Map[String, Json] = Map([])
+            m["id"] = req_id
+            m["ok"] = Json::boolean(false)
+            m["error"] = Json::object(err)
+            return Json::object(m).stringify()
+          }
+          return err_response(req_id, act_res.code, act_res.message)
+        }
+        let res : Map[String, Json] = Map([])
+        res["code"] = Json::string(act_res.code)
+        res["message"] = Json::string(act_res.message)
+        if act_res.target_id is Some(tid) {
+          res["target_id"] = Json::number(tid.value.to_double())
+        }
+        if act_res.matched_indices.length() > 0 {
+          res["matched_indices"] = Json::array(
+            act_res.matched_indices.map(fn(i) { Json::number(i.to_double()) }),
+          )
+        }
+        if receipt_opt is Some(receipt) {
+          res["settled"] = Json::boolean(receipt.settled)
+          res["frames"] = Json::number(receipt.frames.to_double())
+          res["diff"] = Json::string(receipt.diff)
+          res["pending_tasks"] = Json::number(receipt.pending_tasks.to_double())
+          let live_arr : Array[Json] = []
+          for pair in receipt.live_announcements {
+            let (msg, assertive) = pair
+            let lo : Map[String, Json] = Map([])
+            lo["message"] = Json::string(msg)
+            lo["assertive"] = Json::boolean(assertive)
+            live_arr.push(Json::object(lo))
+          }
+          res["live_announcements"] = Json::array(live_arr)
+        }
+        ok_response(req_id, Json::object(res))
       } else {
+        let act_res = dispatcher.act(
+          target,
+          action,
+          session=Some(sess),
+          confirm_token~,
+        )
+        if !act_res.ok {
+          if act_res.confirm_token is Some(tok) {
+            let err : Map[String, Json] = Map([])
+            err["code"] = Json::string(act_res.code)
+            err["message"] = Json::string(act_res.message)
+            err["confirm_token"] = Json::string(tok)
+            let m : Map[String, Json] = Map([])
+            m["id"] = req_id
+            m["ok"] = Json::boolean(false)
+            m["error"] = Json::object(err)
+            return Json::object(m).stringify()
+          }
+          return err_response(req_id, act_res.code, act_res.message)
+        }
+        let res : Map[String, Json] = Map([])
+        res["code"] = Json::string(act_res.code)
+        res["message"] = Json::string(act_res.message)
+        if act_res.target_id is Some(tid) {
+          res["target_id"] = Json::number(tid.value.to_double())
+        }
+        if act_res.matched_indices.length() > 0 {
+          res["matched_indices"] = Json::array(
+            act_res.matched_indices.map(fn(i) { Json::number(i.to_double()) }),
+          )
+        }
         app.advance()
+        ok_response(req_id, Json::object(res))
       }
-      ok_response(req_id, Json::object(res))
     }
     "input" => {
       let ev = match parse_ipc_input(params) {
@@ -836,6 +986,235 @@ pub fn DevAutomationServer::handle_jsonl_line(
           )
       }
     }
+    "inspector_tweak" => {
+      let node_id = match dev_j_num(params, "node_id") {
+        Some(n) if n > 0.0 => Some(@ui_protocol.NodeId::new(n.to_uint()))
+        _ =>
+          match dev_j_str(params, "test_id") {
+            Some(tid) => app.arena().node_id_by_test_id(tid)
+            None => app.inspector_config().selected_node
+          }
+      }
+      let target_id = match node_id {
+        Some(id) => id
+        None =>
+          return err_response(
+            req_id, "NOT_FOUND", "missing node_id/test_id or selected inspector node",
+          )
+      }
+      let gap : Float? = dev_j_num(params, "gap").map(Float::from_double)
+      let padding : @ui_protocol.Edge? = dev_j_num(params, "padding").map(fn(
+        v,
+      ) {
+        @ui_protocol.Edge::all(Float::from_double(v))
+      })
+      let radius : Float? = dev_j_num(params, "radius").map(Float::from_double)
+      let border_width : Float? = dev_j_num(params, "border_width").map(
+        Float::from_double,
+      )
+      let opacity : Float? = dev_j_num(params, "opacity").map(
+        Float::from_double,
+      )
+      let ok = app.inspector_tweak_style(
+        id=target_id,
+        gap?,
+        padding?,
+        radius?,
+        border_width?,
+        opacity?,
+      )
+      if ok {
+        app.advance(ms=0.0)
+      }
+      let res : Map[String, Json] = Map([])
+      res["ok"] = Json::boolean(ok)
+      res["node_id"] = Json::number(target_id.value.to_double())
+      if app.inspector_export_style(id=target_id) is Some(snippet) {
+        res["style_mbt"] = Json::string(snippet)
+      }
+      ok_response(req_id, Json::object(res))
+    }
+    "inspector_export_style" => {
+      let node_id = match dev_j_num(params, "node_id") {
+        Some(n) if n > 0.0 => Some(@ui_protocol.NodeId::new(n.to_uint()))
+        _ =>
+          match dev_j_str(params, "test_id") {
+            Some(tid) => app.arena().node_id_by_test_id(tid)
+            None => app.inspector_config().selected_node
+          }
+      }
+      match node_id.bind(fn(id) { app.inspector_export_style(id~) }) {
+        Some(snippet) => {
+          let res : Map[String, Json] = Map([])
+          res["style_mbt"] = Json::string(snippet)
+          ok_response(req_id, Json::object(res))
+        }
+        None =>
+          err_response(
+            req_id, "NOT_FOUND", "no live node found for inspector style export",
+          )
+      }
+    }
+    "trace" => {
+      let limit = dev_j_num(params, "limit").unwrap_or(20.0).to_int()
+      let traces = app.causal_traces()
+      let start = if limit > 0 && traces.length() > limit {
+        traces.length() - limit
+      } else {
+        0
+      }
+      let arr : Array[Json] = []
+      for i in start..<traces.length() {
+        arr.push(traces[i].to_json())
+      }
+      let res : Map[String, Json] = Map([])
+      res["trace_enabled"] = Json::boolean(host.config.trace_enabled)
+      res["entries"] = Json::array(arr)
+      ok_response(req_id, Json::object(res))
+    }
+    "dev_get_diagnostics" => {
+      let res : Map[String, Json] = Map([])
+      match app.error_overlay() {
+        Some(ov) => {
+          let o : Map[String, Json] = Map([])
+          o["title"] = Json::string(ov.title)
+          o["message"] = Json::string(ov.message)
+          o["location"] = Json::string(ov.location)
+          o["details"] = Json::string(ov.details)
+          res["overlay"] = Json::object(o)
+        }
+        None => res["overlay"] = Json::null()
+      }
+      let rdiags = if dev_j_bool(params, "drain").unwrap_or(false) {
+        @ui_reactive.take_diagnostics()
+      } else {
+        @ui_reactive.peek_diagnostics()
+      }
+      let diag_arr : Array[Json] = rdiags.map(fn(d) {
+        Json::string(@ui_reactive.format_diagnostic(d))
+      })
+      res["build_exit_code"] = Json::number(
+        self.hmr.build_exit_code.to_double(),
+      )
+      res["compiler_diagnostics"] = Json::string(self.hmr.compiler_diagnostics)
+      res["location"] = Json::string(self.hmr.location)
+      res["reactive_diagnostics"] = Json::array(diag_arr)
+      res["hmr"] = hmr_record_to_json(self.hmr)
+      res["has_error"] = Json::boolean(
+        app.error_overlay() is Some(_) ||
+        self.hmr.build_exit_code != 0 ||
+        diag_arr.length() > 0,
+      )
+      ok_response(req_id, Json::object(res))
+    }
+    "dev_audit_layout" => {
+      let issues = app.audit_layout()
+      let res : Map[String, Json] = Map([])
+      res["count"] = Json::number(issues.length().to_double())
+      res["issues"] = Json::array(issues.map(fn(i) { i.to_json() }))
+      ok_response(req_id, Json::object(res))
+    }
+    "dev_trace_reactivity" => {
+      let limit = dev_j_num(params, "limit").unwrap_or(20.0).to_int()
+      let traces = app.causal_traces()
+      let start = if limit > 0 && traces.length() > limit {
+        traces.length() - limit
+      } else {
+        0
+      }
+      let arr : Array[Json] = []
+      for i in start..<traces.length() {
+        arr.push(traces[i].to_json())
+      }
+      let rdiags = @ui_reactive.peek_diagnostics().map(fn(d) {
+        Json::string(@ui_reactive.format_diagnostic(d))
+      })
+      let graph = @ui_reactive.snapshot_reactive_graph()
+      let res : Map[String, Json] = Map([])
+      res["trace_enabled"] = Json::boolean(host.config.trace_enabled)
+      res["entries"] = Json::array(arr)
+      res["reactive_diagnostics"] = Json::array(rdiags)
+      res["graph_summary"] = Json::string(graph.summary())
+      ok_response(req_id, Json::object(res))
+    }
+    "dev_capture_strip" => {
+      let deltas : Array[Double] = []
+      if params.get("deltas_ms") is Some(Json::Array(arr)) {
+        for d in arr {
+          if d is Json::Number(v, ..) {
+            deltas.push(v)
+          }
+        }
+      }
+      if deltas.length() == 0 {
+        deltas.push(0.0)
+        deltas.push(32.0)
+        deltas.push(64.0)
+        deltas.push(128.0)
+      }
+      let gap = dev_j_num(params, "gap").unwrap_or(8.0).to_int()
+      let png = dispatcher.render_keyframe_strip_png(deltas, gap~)
+      let res : Map[String, Json] = Map([])
+      res["bytes"] = Json::number(png.length().to_double())
+      res["deltas_ms"] = Json::array(deltas.map(fn(v) { Json::number(v) }))
+      if dev_j_str(params, "path") is Some(out_path) && out_path.length() > 0 {
+        if c_write_file_bytes(@utf8.encode(out_path), png) != 0 {
+          return err_response(
+            req_id,
+            "IO_ERROR",
+            "failed to write strip PNG to '\{out_path}'",
+          )
+        }
+        res["path"] = Json::string(out_path)
+      }
+      ok_response(req_id, Json::object(res))
+    }
+    "dev_export_wbtest" => {
+      let sid = dev_j_str(params, "session_id").unwrap_or("default")
+      let sess = self.get_or_create_session(sid)
+      let test_name = dev_j_str(params, "test_name").unwrap_or(
+        "recorded_dev_flow",
+      )
+      let mount_expr = dev_j_str(params, "mount_expr").unwrap_or("mount_app()")
+      let src = sess.export_wbtest(
+        dispatcher.tree(),
+        test_name~,
+        mount_expr~,
+        width=app.viewport_width(),
+        height=app.viewport_height(),
+      )
+      let res : Map[String, Json] = Map([])
+      res["steps_count"] = Json::number(
+        sess.recorded_steps().length().to_double(),
+      )
+      res["source"] = Json::string(src)
+      ok_response(req_id, Json::object(res))
+    }
+    "dev_mcp" => {
+      let payload = match dev_j_str(params, "jsonrpc_line") {
+        Some(s) => s
+        None =>
+          match params.get("request") {
+            Some(j) => j.stringify()
+            None =>
+              return err_response(
+                req_id, "INVALID_PARAMS", "dev_mcp requires 'jsonrpc_line' or 'request'",
+              )
+          }
+      }
+      let resp_opt = self.handle_dev_mcp_jsonrpc(
+        host,
+        payload,
+        renderer_info_json~,
+        on_reload~,
+      )
+      let res : Map[String, Json] = Map([])
+      res["response"] = match resp_opt {
+        Some(r) => @json.parse(r) catch { _ => Json::string(r) }
+        None => Json::null()
+      }
+      ok_response(req_id, Json::object(res))
+    }
     "mcp" => {
       // Dev V8 Guest MCP bridge: forward JSON-RPC 2.0 to Guest `globalThis.__kaguya_mcp_dispatch`
       // when the app imported `@ui_mcp` in Dev mode, preserving Dev/Release symmetry.
@@ -890,6 +1269,7 @@ pub fn DevAutomationServer::poll_and_handle(
           req.line,
           renderer_info_json~,
           on_reload~,
+          check_auth=true,
         )
         let _ = self.ipc.respond(req.req_id, resp)
         count = count + 1

@@ -1,0 +1,113 @@
+name: release-dev-host
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-dev-host:
+    name: build-dev-host (${{ matrix.artifact_suffix }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            artifact_suffix: windows-x64
+            exe_ext: .exe
+          - os: ubuntu-latest
+            artifact_suffix: linux-x64
+            exe_ext: ''
+          - os: macos-latest
+            artifact_suffix: macos-arm64
+            exe_ext: ''
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install MoonBit toolchain
+        uses: moonbit-community/setup-moonbit@04293a8a813bfd4b6c2fce22701b52ae1050d100
+
+      - name: Update dependencies & fetch prebuilt V8 monolith
+        shell: bash
+        run: |
+          cd packages/dev_host_v8
+          moon update
+          moonx .mooncakes/unmbt/v8/scripts/fetch_v8.mbtx --consumer
+
+      - name: Build kaguya-dev-host & kaguya_ctl (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $devDir = (Resolve-Path "packages/dev_host_v8").Path
+          $v8Lib = (Resolve-Path "packages/dev_host_v8/.mooncakes/unmbt/v8/third_party/v8/lib/v8_monolith.lib").Path
+          $env:LINK = "`"$v8Lib`" winmm.lib dbghelp.lib shlwapi.lib advapi32.lib bcrypt.lib synchronization.lib userenv.lib ntdll.lib ws2_32.lib"
+          Set-Location $devDir
+          moon build --release --target native cmd/kaguya_dev
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:LINK = ""
+          moon build --release --target native cmd/kaguya_ctl
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build kaguya-dev-host & kaguya_ctl (Linux / macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          cd packages/dev_host_v8
+          V8_LIB="$(pwd)/.mooncakes/unmbt/v8/third_party/v8/lib/libv8_monolith.a"
+          cat <<EOF > /tmp/kaguya-release-v8-cc
+          #!/usr/bin/env bash
+          for arg in "\$@"; do
+            if [ "\$arg" = "-c" ]; then
+              exec cc "\$@"
+            fi
+          done
+          if [ "\$(uname -s)" = "Darwin" ]; then
+            exec cc "\$@" "${V8_LIB}" -lc++ -lpthread -ldl -lm
+          else
+            exec cc "\$@" "${V8_LIB}" -lstdc++ -lpthread -ldl -lm
+          fi
+          EOF
+          chmod +x /tmp/kaguya-release-v8-cc
+          MOON_CC=/tmp/kaguya-release-v8-cc MOON_AR="$(which ar)" moon build --release --target native cmd/kaguya_dev
+          moon build --release --target native cmd/kaguya_ctl
+
+      - name: Stage release artifacts
+        shell: bash
+        run: |
+          mkdir -p dist
+          DEV_BIN="packages/dev_host_v8/_build/native/release/build/unmbt/kaguya-dev-host-v8/cmd/kaguya_dev/kaguya_dev.exe"
+          CTL_BIN="packages/dev_host_v8/_build/native/release/build/unmbt/kaguya-dev-host-v8/cmd/kaguya_ctl/kaguya_ctl.exe"
+          cp "${DEV_BIN}" "dist/kaguya-dev-host-${{ matrix.artifact_suffix }}${{ matrix.exe_ext }}"
+          cp "${CTL_BIN}" "dist/kaguya_ctl-${{ matrix.artifact_suffix }}${{ matrix.exe_ext }}"
+          ls -lh dist/
+
+      - name: Upload prebuilt artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: kaguya-dev-host-${{ matrix.artifact_suffix }}
+          path: dist/*
+
+  publish-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build-dev-host
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Publish GitHub Release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" release-assets/* \
+            --title "Kaguya ${GITHUB_REF_NAME}" \
+            --generate-notes || \
+          gh release upload "${GITHUB_REF_NAME}" release-assets/* --clobber

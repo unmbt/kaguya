@@ -132,7 +132,12 @@ test "DevAutomationServer end-to-end JSONL IPC: snapshot, act, state, errors, hm
   assert_true(r_cap.contains("\"ok\":true"))
 
   // Real cross-client Named Pipe / UDS round-trip through poll_and_handle!
+  // 1) Missing token MUST be rejected with UNAUTHORIZED.
   let ep = srv.endpoint()
+  let ro_tok = srv.instance_record().readonly_token
+  let ctrl_tok = srv.instance_record().control_token
+  assert_eq(ro_tok.length(), 64)
+  assert_eq(ctrl_tok.length(), 64)
   let cli = match @local_ipc.IpcClient::connect(ep) {
     Some(c) => c
     None => {
@@ -142,7 +147,7 @@ test "DevAutomationServer end-to-end JSONL IPC: snapshot, act, state, errors, hm
     }
   }
   assert_eq(
-    cli.send_line("{\"id\":99,\"method\":\"ping\",\"params\":{}}"),
+    cli.send_line("{\"id\":98,\"method\":\"ping\",\"params\":{}}"),
     true,
   )
   let mut polled = 0
@@ -152,10 +157,259 @@ test "DevAutomationServer end-to-end JSONL IPC: snapshot, act, state, errors, hm
     spins = spins + 1
   }
   assert_eq(polled, 1)
+  let denied = cli.recv_line(timeout_ms=2000).unwrap_or("")
+  assert_true(denied.contains("UNAUTHORIZED"))
+
+  // 2) Valid readonly_token succeeds on read-only ping!
+  assert_eq(
+    cli.send_line(
+      "{\"id\":99,\"_auth_token\":\"\{ro_tok}\",\"method\":\"ping\",\"params\":{}}",
+    ),
+    true,
+  )
+  polled = 0
+  spins = 0
+  while polled == 0 && spins < 500000 {
+    polled = srv.poll_and_handle(host)
+    spins = spins + 1
+  }
+  assert_eq(polled, 1)
   let pong = cli.recv_line(timeout_ms=2000).unwrap_or("")
   assert_true(pong.contains("\"instance_id\":\"dev-test-1\""))
 
+  // 3) ReadOnly token MUST be rejected on mutating 'act' (Control scope)!
+  assert_eq(
+    cli.send_line(
+      "{\"id\":100,\"_auth_token\":\"\{ro_tok}\",\"method\":\"act\",\"params\":{\"target\":\"btn-dev-test\",\"action\":\"press\"}}",
+    ),
+    true,
+  )
+  polled = 0
+  spins = 0
+  while polled == 0 && spins < 500000 {
+    polled = srv.poll_and_handle(host)
+    spins = spins + 1
+  }
+  assert_eq(polled, 1)
+  let ro_act_denied = cli.recv_line(timeout_ms=2000).unwrap_or("")
+  assert_true(ro_act_denied.contains("UNAUTHORIZED"))
+
   cli.close()
+  srv.stop()
+  host.dispose()
+}
+
+///|
+test "Phase 8 parse_preview_spec and Dev IPC trace/inspector_tweak/inspector_export_style" {
+  // 1. Verify --preview <pkg>:<component_fn> target parsing.
+  let p1 = @dev_host_v8.parse_preview_spec("demo_apps:counter_app").unwrap()
+  assert_eq(p1.pkg_import, "unmbt/kaguya/packages/demo_apps")
+  assert_eq(p1.fn_name, "counter_app")
+  assert_eq(p1.watch_file, None)
+
+  let p2 = @dev_host_v8.parse_preview_spec("packages/demo_apps:showcase_app").unwrap()
+  assert_eq(p2.pkg_import, "unmbt/kaguya/packages/demo_apps")
+  assert_eq(p2.fn_name, "showcase_app")
+
+  let p3 = @dev_host_v8.parse_preview_spec("cmd/hmr_demo/app.mbt:counter_card").unwrap()
+  assert_eq(p3.fn_name, "counter_card")
+  assert_true(p3.watch_file is Some(_))
+  assert_eq(@dev_host_v8.parse_preview_spec("invalid_no_colon"), None)
+
+  // 2. Verify IPC trace + inspector_tweak + inspector_export_style.
+  let host = @dev_host_v8.DevHostRuntime::new(config={
+    ..@dev_host_v8.DevHostConfig::default(),
+    trace_enabled: true,
+  })
+  let app = host.app()
+  let root_id = @ui_protocol.NodeId::new(1U)
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=root_id,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetTestId(id=root_id, test_id="preview-box"),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=root_id, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      gap: Some(6.0),
+      padding: Some(@ui_protocol.Edge::all(8.0)),
+    }),
+  )
+  host.advance_frame(frame_ms=0.75)
+
+  let srv = @dev_host_v8.DevAutomationServer::start(
+    app_id="kaguya_dev_p8_test",
+    instance_id="p8-1",
+    display_name="Phase 8 Dev Test",
+  )
+  let r_trace = srv.handle_jsonl_line(
+    host, "{\"id\":10,\"method\":\"trace\",\"params\":{\"limit\":5}}",
+  )
+  assert_true(r_trace.contains("\"trace_enabled\":true"))
+  assert_true(r_trace.contains("\"entries\""))
+
+  let r_tweak = srv.handle_jsonl_line(
+    host, "{\"id\":11,\"method\":\"inspector_tweak\",\"params\":{\"test_id\":\"preview-box\",\"gap\":14,\"padding\":16,\"radius\":12}}",
+  )
+  assert_true(r_tweak.contains("\"ok\":true"))
+  assert_true(r_tweak.contains("@ui_dsl.gap(14.0)"))
+  assert_true(r_tweak.contains("@ui_dsl.pad(16.0)"))
+  assert_true(r_tweak.contains("@ui_dsl.radius(12.0)"))
+
+  let r_exp = srv.handle_jsonl_line(
+    host, "{\"id\":12,\"method\":\"inspector_export_style\",\"params\":{\"test_id\":\"preview-box\"}}",
+  )
+  assert_true(r_exp.contains("@ui_dsl.Style::of(["))
+
+  srv.stop()
+  host.dispose()
+}
+
+///|
+test "Phase 9 Dev MCP Server exposes dev_get_diagnostics, dev_audit_layout, dev_trace_reactivity, dev_capture_strip, and dev_export_wbtest" {
+  let host = @dev_host_v8.DevHostRuntime::new(config={
+    ..@dev_host_v8.DevHostConfig::default(),
+    trace_enabled: true,
+  })
+  let app = host.app()
+  let root = @ui_protocol.NodeId::new(1U)
+  let collapsed = @ui_protocol.NodeId::new(2U)
+  let btn = @ui_protocol.NodeId::new(3U)
+  for id in [root, collapsed, btn] {
+    app.apply_command(
+      @ui_protocol.Command::CreateNode(
+        id~,
+        kind=@ui_protocol.NodeKind::Box,
+        flags=b'\x00',
+        component_slot_id=0U,
+      ),
+    )
+  }
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=root, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Px(320.0)),
+      height: Some(@ui_protocol.Size::Px(200.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::MarkComponentBoundary(
+      id=root,
+      component_id="DevMcpPage",
+      instance_path="App/DevMcpPage#0",
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetTestId(id=collapsed, test_id="zero-card"),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=collapsed, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Px(120.0)),
+      height: Some(@ui_protocol.Size::Px(0.0)),
+    }),
+  )
+  app.apply_command(@ui_protocol.Command::SetTestId(id=btn, test_id="go-btn"))
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=btn, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Px(80.0)),
+      height: Some(@ui_protocol.Size::Px(32.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetSemantics(id=btn, props={
+      ..@ui_protocol.A11yProps::empty(),
+      role: Some(@ui_protocol.A11yRole::Button),
+      label: Some("Go"),
+      state_bits: Some(@ui_protocol.A11Y_STATE_FOCUSABLE),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::BindEvent(
+      id=btn,
+      kind=@ui_protocol.EventKind::Click,
+      handler_id=@ui_protocol.HandlerId::new(42U),
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=collapsed, index=-1),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=btn, index=-1),
+  )
+  app.advance()
+
+  let srv = @dev_host_v8.DevAutomationServer::start(
+    app_id="kaguya_dev_mcp_p9",
+    instance_id="p9-dev",
+    display_name="Phase 9 Dev MCP",
+  )
+
+  // 1. tools/list exposes all 5 Phase 9 Dev MCP tools
+  let list_resp = srv
+    .handle_dev_mcp_jsonrpc(
+      host, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}",
+    )
+    .unwrap_or("")
+  assert_true(list_resp.contains("\"dev_get_diagnostics\""))
+  assert_true(list_resp.contains("\"dev_audit_layout\""))
+  assert_true(list_resp.contains("\"dev_trace_reactivity\""))
+  assert_true(list_resp.contains("\"dev_capture_strip\""))
+  assert_true(list_resp.contains("\"dev_export_wbtest\""))
+
+  // 2. dev_audit_layout reports zero_size_collapse with exact component_id & instance_path
+  let audit_resp = srv
+    .handle_dev_mcp_jsonrpc(
+      host, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"dev_audit_layout\",\"arguments\":{}}}",
+    )
+    .unwrap_or("")
+  assert_true(audit_resp.contains("zero_size_collapse"))
+  assert_true(audit_resp.contains("DevMcpPage"))
+  assert_true(audit_resp.contains("App/DevMcpPage#0"))
+
+  // 3. dev_get_diagnostics & dev_trace_reactivity
+  let diag_resp = srv
+    .handle_dev_mcp_jsonrpc(
+      host, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"dev_get_diagnostics\",\"arguments\":{}}}",
+    )
+    .unwrap_or("")
+  assert_true(diag_resp.contains("reactive_diagnostics"))
+
+  let trace_resp = srv
+    .handle_dev_mcp_jsonrpc(
+      host, "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"dev_trace_reactivity\",\"arguments\":{\"limit\":5}}}",
+    )
+    .unwrap_or("")
+  assert_true(trace_resp.contains("graph_summary"))
+
+  // 4. dev_capture_strip returns non-zero PNG bytes
+  let strip_resp = srv
+    .handle_dev_mcp_jsonrpc(
+      host, "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"dev_capture_strip\",\"arguments\":{\"deltas_ms\":[0,16,32]}}}",
+    )
+    .unwrap_or("")
+  assert_true(strip_resp.contains("bytes"))
+
+  // 5. dev_act + dev_export_wbtest exports valid MoonBit regression test
+  let _ = srv.handle_dev_mcp_jsonrpc(
+    host, "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"dev_act\",\"arguments\":{\"target\":\"key=go-btn\",\"action\":\"press\",\"settle\":true,\"session_id\":\"s9\"}}}",
+  )
+  let exp_resp = srv
+    .handle_dev_mcp_jsonrpc(
+      host, "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"dev_export_wbtest\",\"arguments\":{\"session_id\":\"s9\",\"test_name\":\"p9_exported\"}}}",
+    )
+    .unwrap_or("")
+  assert_true(exp_resp.contains("p9_exported"))
+  assert_true(exp_resp.contains("HeadlessApp::new"))
+  assert_true(exp_resp.contains("go-btn"))
+
   srv.stop()
   host.dispose()
 }

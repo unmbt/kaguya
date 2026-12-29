@@ -48,10 +48,52 @@ test "McpWindowHost + dual concurrent proxies, Signal Effect push, dynamic metad
     }
   }
 
-  // Agent 1 calls `inc(by=3)`; main thread drains -> mutates Signal -> Effect broadcasts notification!
+  // Agent 1 calls `inc(by=3)` with valid control_token; invalid/missing token MUST be rejected!
+  let ctrl_tok = host.instance_record().control_token
+  let ro_tok = host.instance_record().readonly_token
+  assert_eq(ctrl_tok.length(), 64)
+  assert_eq(ro_tok.length(), 64)
+
+  // Unauthenticated call MUST return UNAUTHORIZED (-32005)
   assert_eq(
     c1.send_line(
-      "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"inc\",\"arguments\":{\"by\":3}}}",
+      "{\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"tools/call\",\"params\":{\"name\":\"inc\",\"arguments\":{\"by\":9}}}",
+    ),
+    true,
+  )
+  let mut h_unauth = 0
+  let mut s_unauth = 0
+  while h_unauth == 0 && s_unauth < 500000 {
+    h_unauth = host.poll_and_handle(app)
+    s_unauth = s_unauth + 1
+  }
+  assert_eq(h_unauth, 1)
+  assert_eq(count.peek(), 0)
+  let unauth_resp = c1.recv_line(timeout_ms=2000).unwrap_or("")
+  assert_true(unauth_resp.contains("UNAUTHORIZED"))
+
+  // ReadOnly token on mutating tools/call MUST ALSO be rejected!
+  assert_eq(
+    c1.send_line(
+      "{\"jsonrpc\":\"2.0\",\"id\":100,\"_auth_token\":\"\{ro_tok}\",\"method\":\"tools/call\",\"params\":{\"name\":\"inc\",\"arguments\":{\"by\":9}}}",
+    ),
+    true,
+  )
+  h_unauth = 0
+  s_unauth = 0
+  while h_unauth == 0 && s_unauth < 500000 {
+    h_unauth = host.poll_and_handle(app)
+    s_unauth = s_unauth + 1
+  }
+  assert_eq(h_unauth, 1)
+  assert_eq(count.peek(), 0)
+  let ro_denied = c1.recv_line(timeout_ms=2000).unwrap_or("")
+  assert_true(ro_denied.contains("UNAUTHORIZED"))
+
+  // Agent 1 calls `inc(by=3)` with valid control_token; main thread drains -> mutates Signal -> Effect broadcasts notification!
+  assert_eq(
+    c1.send_line(
+      "{\"jsonrpc\":\"2.0\",\"id\":1,\"_auth_token\":\"\{ctrl_tok}\",\"method\":\"tools/call\",\"params\":{\"name\":\"inc\",\"arguments\":{\"by\":3}}}",
     ),
     true,
   )
@@ -79,10 +121,11 @@ test "McpWindowHost + dual concurrent proxies, Signal Effect push, dynamic metad
   assert_true(a1_resp.contains("count=3"))
 
   // Disconnecting Agent 1 does NOT kill or disrupt GUI host or Agent 2!
+  // Agent 2 uses readonly_token to read resources cleanly.
   c1.close()
   assert_eq(
     c2.send_line(
-      "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"resources/read\",\"params\":{\"uri\":\"counter://value\"}}",
+      "{\"jsonrpc\":\"2.0\",\"id\":2,\"_auth_token\":\"\{ro_tok}\",\"method\":\"resources/read\",\"params\":{\"uri\":\"counter://value\"}}",
     ),
     true,
   )
@@ -122,6 +165,8 @@ test "McpProxyRouter multi-account disambiguation: static --instance, AMBIGUOUS_
     mode: "release",
     endpoint: ep_work,
     started_at_ms: 1L,
+    readonly_token: "",
+    control_token: "",
   }
   let rec_pers : @local_ipc.InstanceRecord = {
     app_id: "chat_multi",
@@ -132,6 +177,8 @@ test "McpProxyRouter multi-account disambiguation: static --instance, AMBIGUOUS_
     mode: "release",
     endpoint: ep_pers,
     started_at_ms: 2L,
+    readonly_token: "",
+    control_token: "",
   }
   let lister = fn() { [rec_work, rec_pers] }
 

@@ -20,9 +20,13 @@ pub struct HeadlessApp {
   mut applied_commands : Int32
   mut last_shape_misses : Int32
   mut last_wrap_misses : Int32
+  mut last_glyph_rasterizes : Int32
   mut error_overlay : ErrorOverlay?
   mut inspector : InspectorConfig
   mut last_a11y_tree : A11yTreeSnapshot?
+  mut pending_tasks : Int32
+  desktop_mocks : HeadlessDesktopMocks
+  causal_traces : Array[CausalFrameTrace]
   mut event_dispatcher : (@ui_protocol.HandlerId, @ui_protocol.EventFrame) -> Unit
 }
 
@@ -59,9 +63,13 @@ pub fn HeadlessApp::new(
     applied_commands: 0,
     last_shape_misses: 0,
     last_wrap_misses: 0,
+    last_glyph_rasterizes: glyph_rasterize_count(),
     error_overlay: None,
     inspector: InspectorConfig::default(),
     last_a11y_tree: None,
+    pending_tasks: 0,
+    desktop_mocks: HeadlessDesktopMocks::new(),
+    causal_traces: [],
     event_dispatcher: fn(hid, evt) {
       let _ = @ui_protocol.dispatch_event(hid, evt)
     },
@@ -287,11 +295,112 @@ pub fn HeadlessApp::inspect_node(
 }
 
 ///|
+/// Live-tweak style properties on `id` (or the currently selected Inspector node when omitted).
+pub fn HeadlessApp::inspector_tweak_style(
+  self : HeadlessApp,
+  id? : @ui_protocol.NodeId,
+  gap? : Float,
+  padding? : @ui_protocol.Edge,
+  radius? : Float,
+  bg_color? : @ui_protocol.Color,
+  border_width? : Float,
+  border_color? : @ui_protocol.Color,
+  opacity? : Float,
+) -> Bool {
+  let target = match id {
+    Some(nid) => nid
+    None =>
+      match self.inspector.selected_node {
+        Some(sid) => sid
+        None => return false
+      }
+  }
+  self.arena.tweak_node_style(
+    target,
+    gap?,
+    padding?,
+    radius?,
+    bg_color?,
+    border_width?,
+    border_color?,
+    opacity?,
+  )
+}
+
+///|
+/// Export a copy-pasteable MoonBit `@ui_dsl.Style::of([...])` code snippet for `id`
+/// (or the currently selected Inspector node when omitted).
+pub fn HeadlessApp::inspector_export_style(
+  self : HeadlessApp,
+  id? : @ui_protocol.NodeId,
+) -> String? {
+  let target = match id {
+    Some(nid) => nid
+    None =>
+      match self.inspector.selected_node {
+        Some(sid) => sid
+        None => return None
+      }
+  }
+  self.arena.export_node_style_mbt(target)
+}
+
+///|
 /// Return all currently hot (recently dirtied) retained nodes for Dev Inspector heatmap diagnostics.
 pub fn HeadlessApp::dirty_heatmap_entries(
   self : HeadlessApp,
 ) -> Array[DirtyHeatmapEntry] {
   self.arena.dirty_heatmap_entries()
+}
+
+///|
+/// Run automated layout and visual accessibility auditing (text clipping, zero-size collapse,
+/// sibling/overlay occlusion, and WCAG 2.1 AA contrast checks).
+pub fn HeadlessApp::audit_layout(
+  self : HeadlessApp,
+  default_bg~ : @ui_protocol.Color = @ui_protocol.Color::hex(0xF8FAFCU),
+) -> Array[LayoutAuditIssue] {
+  self.arena.audit_layout(default_bg~)
+}
+
+///|
+/// Access programmable headless desktop side-effect stubs (mock clipboard, file dialogs,
+/// notifications, external URL captures, and multi-window focus simulation).
+pub fn HeadlessApp::desktop_mocks(self : HeadlessApp) -> HeadlessDesktopMocks {
+  self.desktop_mocks
+}
+
+///|
+/// Increment the count of pending asynchronous tasks tracked for deterministic Post-Settle receipts.
+pub fn HeadlessApp::begin_async_task(self : HeadlessApp) -> Unit {
+  self.pending_tasks = self.pending_tasks + 1
+}
+
+///|
+/// Decrement the count of pending asynchronous tasks (clamped at 0).
+pub fn HeadlessApp::end_async_task(self : HeadlessApp) -> Unit {
+  if self.pending_tasks > 0 {
+    self.pending_tasks = self.pending_tasks - 1
+  }
+}
+
+///|
+/// Return the number of currently pending asynchronous tasks.
+pub fn HeadlessApp::pending_tasks(self : HeadlessApp) -> Int32 {
+  self.pending_tasks
+}
+
+///|
+/// Return the currently highlighted node awaiting two-phase destructive confirmation, if any.
+pub fn HeadlessApp::confirmation_highlight_node(
+  self : HeadlessApp,
+) -> @ui_protocol.NodeId? {
+  let s = self.arena.confirmation_highlight_slot
+  if s >= 0 && s < self.arena.alive.length() && self.arena.alive[s] {
+    Some(@ui_protocol.NodeId::new(self.arena.slot_to_id[s]))
+  } else {
+    None
+  }
 }
 
 ///|
@@ -480,6 +589,30 @@ pub fn HeadlessApp::dispatch_a11y_action(
         64.0,
       )
     }
+    @ui_protocol.A11yAction::ScrollToIndex(index~) =>
+      if @ui_protocol.dispatch_list_scroll_to_index(id, index) {
+        true
+      } else {
+        false
+      }
+    @ui_protocol.A11yAction::ScrollPage(down~) =>
+      if @ui_protocol.dispatch_list_scroll_page(id, down) {
+        true
+      } else {
+        let r = self.arena.slot_screen_rect(slot)
+        let page_h = if r.height > (16.0 : Float) {
+          r.height * (0.85 : Float)
+        } else {
+          (240.0 : Float)
+        }
+        let dy = if down { page_h } else { -page_h }
+        self.scroll(
+          r.x + r.width * (0.5 : Float),
+          r.y + r.height * (0.5 : Float),
+          0.0,
+          dy,
+        )
+      }
     @ui_protocol.A11yAction::ScrollIntoView => {
       let target_rect = self.arena.layout_rect[slot]
       let mut anc = self.arena.parent[slot]
@@ -659,17 +792,66 @@ pub fn HeadlessApp::advance(self : HeadlessApp, ms~ : Double = 16.666) -> Unit {
   let tc = self.arena.text_cache_stats()
   let shaped_delta = tc.shaping_misses - self.last_shape_misses
   let wrapped_delta = tc.linebreak_misses - self.last_wrap_misses
+  let cur_glyphs = glyph_rasterize_count()
+  let glyphs_delta = cur_glyphs - self.last_glyph_rasterizes
   self.last_shape_misses = tc.shaping_misses
   self.last_wrap_misses = tc.linebreak_misses
+  self.last_glyph_rasterizes = cur_glyphs
   stats.nodes_laid_out = laid_out
   stats.texts_shaped = if shaped_delta > 0 { shaped_delta } else { 0 }
   stats.texts_wrapped = if wrapped_delta > 0 { wrapped_delta } else { 0 }
+  stats.glyphs_rasterized = if glyphs_delta > 0 { glyphs_delta } else { 0 }
   stats.active_animations = self.arena.active_animation_count()
   stats.total_applied_commands = self.applied_commands
   self.last_stats = stats
   let _ = self.arena.flush_retired()
   if self.inspector.enabled {
     self.arena.decay_dirty_heatmap()
+  }
+}
+
+///|
+/// Record a causal commit trace entry for the most recently committed frame (bounded ring of 64 entries).
+pub fn HeadlessApp::record_causal_trace(
+  self : HeadlessApp,
+  mutations : Array[CausalMutation],
+  frame_ms~ : Double = 0.0,
+) -> CausalFrameTrace {
+  let mut total_effects = 0
+  for m in mutations {
+    total_effects = total_effects + m.effects_ran
+  }
+  let entry : CausalFrameTrace = {
+    frame_index: self.frame_count,
+    frame_ms,
+    mutations: mutations.copy(),
+    effects_ran: total_effects,
+    nodes_laid_out: self.last_stats.nodes_laid_out,
+    glyphs_rasterized: self.last_stats.glyphs_rasterized,
+    paint_nodes: self.last_stats.paint_nodes,
+  }
+  if self.causal_traces.length() >= 64 {
+    let _ = self.causal_traces.remove(0)
+  }
+  self.causal_traces.push(entry)
+  entry
+}
+
+///|
+/// Return the bounded ring buffer of recorded causal frame traces.
+pub fn HeadlessApp::causal_traces(
+  self : HeadlessApp,
+) -> Array[CausalFrameTrace] {
+  self.causal_traces.copy()
+}
+
+///|
+/// Return the most recent causal frame trace entry, if any.
+pub fn HeadlessApp::last_causal_trace(self : HeadlessApp) -> CausalFrameTrace? {
+  if self.causal_traces.length() == 0 {
+    None
+  } else {
+    Some(self.causal_traces[self.causal_traces.length() - 1])
   }
 }
 

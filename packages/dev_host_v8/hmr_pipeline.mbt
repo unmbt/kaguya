@@ -271,3 +271,164 @@ pub fn ShadowHmrProject::inject_and_build(
   self.gen = self.gen + 1
   ShadowBuildOutcome::Built(js_code~, diff~, gen=self.gen)
 }
+
+///|
+/// Parsed target specification for single-component isolated sandbox preview (`--preview <pkg>:<fn>`).
+#derive(Eq, Debug)
+pub(all) struct PreviewTarget {
+  /// Full MoonBit package import path (e.g. `"unmbt/kaguya/packages/demo_apps"`), empty for `.mbt` file preview.
+  pkg_import : String
+  /// Component function name to mount inside the preview sandbox.
+  fn_name : String
+  /// Optional source `.mbt` file path when previewing a single file directly (`path/to/app.mbt:fn_name`).
+  watch_file : String?
+}
+
+///|
+/// Parse a `--preview <pkg>:<component_fn>` specification into a structured `PreviewTarget`.
+/// Supports:
+/// - Package shorthand: `demo_apps:counter_app` -> `unmbt/kaguya/packages/demo_apps`
+/// - Relative package path: `packages/demo_apps:showcase_app` -> `unmbt/kaguya/packages/demo_apps`
+/// - Full package path: `unmbt/kaguya/packages/demo_apps:todo_app`
+/// - Direct `.mbt` file: `cmd/hmr_demo/app.mbt:counter_card`
+pub fn parse_preview_spec(
+  spec : String,
+  kaguya_root~ : String = ".",
+) -> PreviewTarget? {
+  let chars : Array[Char] = []
+  for ch in spec {
+    chars.push(ch)
+  }
+  let mut colon_idx = -1
+  for i = chars.length() - 1; i >= 0; i = i - 1 {
+    if chars[i] == ':' {
+      colon_idx = i
+      break
+    }
+  }
+  if colon_idx <= 0 || colon_idx + 1 >= chars.length() {
+    return None
+  }
+  let left_sb = StringBuilder()
+  for i in 0..<colon_idx {
+    left_sb.write_char(chars[i])
+  }
+  let right_sb = StringBuilder()
+  for i in (colon_idx + 1)..<chars.length() {
+    right_sb.write_char(chars[i])
+  }
+  let raw_pkg = left_sb.to_string()
+  let fn_name = right_sb.to_string()
+  if raw_pkg.length() == 0 || fn_name.length() == 0 {
+    return None
+  }
+  if raw_pkg.has_suffix(".mbt") {
+    let resolved_file = if file_mtime_ms(raw_pkg) > 0L {
+      raw_pkg
+    } else {
+      "\{kaguya_root}/\{raw_pkg}"
+    }
+    return Some({ pkg_import: "", fn_name, watch_file: Some(resolved_file), })
+  }
+  let pkg_import = if raw_pkg.has_prefix("unmbt/kaguya/") {
+    raw_pkg
+  } else if raw_pkg.has_prefix("packages/") {
+    "unmbt/kaguya/\{raw_pkg}"
+  } else {
+    "unmbt/kaguya/packages/\{raw_pkg}"
+  }
+  Some({ pkg_import, fn_name, watch_file: None, })
+}
+
+///|
+/// Generate and build a single-component isolated preview sandbox in `self.shadow_dir`
+/// for `target` (`--preview <pkg>:<component_fn>`), wrapping the component in a centered
+/// theme-aware preview canvas ready for live GPU/Headless rendering and PNG capture.
+pub fn ShadowHmrProject::build_preview(
+  self : ShadowHmrProject,
+  target : PreviewTarget,
+) -> ShadowBuildOutcome raise DevHostError {
+  if target.watch_file is Some(file_path) {
+    self.entry_fn = target.fn_name
+    let src = read_utf8_file(file_path)
+    return self.inject_and_build(src)
+  }
+  if !ensure_dir(self.shadow_dir) {
+    raise DevHostError::IoFailure(path=self.shadow_dir)
+  }
+  let abs_root = abs_path(self.kaguya_root)
+  let root_for_work = if abs_root.length() > 0 {
+    abs_root
+  } else {
+    self.kaguya_root
+  }
+  let moon_work = "members = [\n  \"\{root_for_work}\",\n  \".\",\n]\n"
+  let moon_mod =
+    #|name = "unmbt/kaguya-hmr-shadow"
+    #|version = "0.1.0"
+    #|preferred_target = "js"
+    #|import {
+    #|  "unmbt/kaguya@0.1.0",
+    #|}
+    #|
+  let moon_pkg = "import {\n" +
+    "  \"unmbt/kaguya/packages/ui_dsl\",\n" +
+    "  \"unmbt/kaguya/packages/ui_protocol\",\n" +
+    "  \"unmbt/kaguya/packages/ui_reactive\",\n" +
+    "  \"unmbt/kaguya/packages/ui_widgets\",\n" +
+    "  \"\{target.pkg_import}\" @preview_target,\n" +
+    "}\n" +
+    "pkgtype(kind: \"executable\")\n"
+  let main_mbt = "///|\n" +
+    "fn main {\n" +
+    "  @ui_protocol.install_event_bridge()\n" +
+    "  @ui_dsl.install_hmr_apply_hook()\n" +
+    "  let theme = @ui_reactive.use_signal(@ui_dsl.ThemeTokens::light())\n" +
+    "  let _ = @ui_reactive.with_scope(fn() {\n" +
+    "    @ui_dsl.provide_theme(theme, fn() {\n" +
+    "      @ui_dsl.column(\n" +
+    "        width=@ui_protocol.Size::Fill,\n" +
+    "        height=@ui_protocol.Size::Fill,\n" +
+    "        padding=@ui_protocol.Edge::all(20.0),\n" +
+    "        align=@ui_protocol.Align::Center,\n" +
+    "        justify=@ui_protocol.Justify::Center,\n" +
+    "        bg=@ui_dsl.use_theme_peek().bg_canvas,\n" +
+    "        test_id=\"preview-sandbox-root\",\n" +
+    "        children=[@preview_target.\{target.fn_name}()],\n" +
+    "      )\n" +
+    "    })\n" +
+    "  })\n" +
+    "  let _ = @ui_protocol.flush_frame()\n" +
+    "}\n"
+  write_utf8_file("\{self.shadow_dir}/moon.work", moon_work)
+  write_utf8_file("\{self.shadow_dir}/moon.mod", moon_mod)
+  write_utf8_file("\{self.shadow_dir}/moon.pkg", moon_pkg)
+  write_utf8_file("\{self.shadow_dir}/main.mbt", main_mbt)
+  write_utf8_file("\{self.shadow_dir}/app.mbt", "///|\n")
+  let abs_shadow = abs_path(self.shadow_dir)
+  let dir_arg = if abs_shadow.length() > 0 {
+    abs_shadow
+  } else {
+    self.shadow_dir
+  }
+  let empty_diff : HmrSourceDiff = {
+    module_path: target.pkg_import,
+    injected: @hmr_injector.inject_hmr_source(target.pkg_import, ""),
+    body_changed_ids: [],
+    signature_changed_ids: [],
+    added_ids: [],
+  }
+  let (rc, diag) = run_build_command_capture(
+    "moon -C \"\{dir_arg}\" build --target js",
+  )
+  if rc != 0 {
+    return ShadowBuildOutcome::BuildFailed(
+      exit_code=rc,
+      diagnostics=diag,
+      diff=empty_diff,
+    )
+  }
+  let js_code = read_utf8_file(self.js_output_path())
+  self.gen = self.gen + 1
+  ShadowBuildOutcome::Built(js_code~, diff=empty_diff, gen=self.gen)
+}

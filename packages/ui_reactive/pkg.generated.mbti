@@ -55,7 +55,13 @@ pub fn is_diagnostics_enabled() -> Bool
 
 pub fn is_graph_tracking_enabled() -> Bool
 
+pub fn is_trace_enabled() -> Bool
+
 pub fn on_cleanup(() -> Unit) -> Unit
+
+pub fn peek_diagnostics() -> Array[ReactiveDiagnostic]
+
+pub fn peek_trace_events() -> Array[SignalMutationEvent]
 
 pub fn[T, R] provide(Context[T], T, () -> R) -> R
 
@@ -69,9 +75,13 @@ pub fn set_graph_tracking_enabled(Bool) -> Unit
 
 pub fn set_state_store_hook(StateStoreHook) -> Unit
 
+pub fn set_trace_enabled(Bool) -> Unit
+
 pub fn snapshot_reactive_graph() -> ReactiveGraphSnapshot
 
 pub fn take_diagnostics() -> Array[ReactiveDiagnostic]
+
+pub fn take_trace_events() -> Array[SignalMutationEvent]
 
 pub fn[T] untracked(() -> T) -> T
 
@@ -92,6 +102,8 @@ pub fn[T : @json.ToJson + @json.FromJson] use_signal_json(String, String, T, ini
 pub fn[T] use_signal_keyed(String, T) -> Signal[T]
 
 pub fn[T : StateCodec] use_signal_retained(String, T, init_hash? : UInt64) -> Signal[T]
+
+pub fn[T : @json.ToJson + @json.FromJson] use_state(String, T, type_tag? : String, init_hash? : UInt64) -> Signal[T]
 
 pub fn[R] with_context_snapshot(ContextSnapshot, () -> R) -> R
 
@@ -178,11 +190,20 @@ type Signal[T]
 pub fn[T] Signal::get(Self[T]) -> T
 pub fn[T] Signal::is_ephemeral(Self[T]) -> Bool
 pub fn[T] Signal::peek(Self[T]) -> T
-pub fn[T : Eq] Signal::set(Self[T], T) -> Unit
-pub fn[T] Signal::set_unchecked(Self[T], T) -> Unit
+pub fn[T : Eq] Signal::set(Self[T], T, loc? : String) -> Unit
+pub fn[T] Signal::set_unchecked(Self[T], T, loc? : String) -> Unit
 pub fn[T] Signal::slot_key(Self[T]) -> String?
 pub fn[T] Signal::subscriber_count(Self[T]) -> Int32
-pub fn[T : Eq] Signal::update(Self[T], (T) -> T) -> Unit
+pub fn[T : Eq] Signal::update(Self[T], (T) -> T, loc? : String) -> Unit
+
+#derive(Eq, @debug.Debug)
+pub(all) struct SignalMutationEvent {
+  signal_id : UInt32
+  label : String
+  instance_path : String
+  source_loc : String
+  effects_ran : Int32
+}
 
 #derive(Eq, @debug.Debug)
 pub(all) enum StateLookup {

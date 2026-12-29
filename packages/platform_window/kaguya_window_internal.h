@@ -80,16 +80,37 @@ typedef struct {
 } KgyGpuState;
 
 typedef struct {
+  uint32_t id;
+  uint32_t parent_id;
+  float x;
+  float y;
+  float width;
+  float height;
+  uint32_t state_bits;
+  char role[32];
+  char label[256];
+  char value[256];
+} KgyA11yNodeRecord;
+
+typedef struct {
   int32_t initialized;
   int32_t active_clients;
+  int32_t accesskit_c_loaded;
+  int32_t provider_ready;
+  int32_t provider_queries;
   char backend_name[64];
   int32_t synced_nodes;
   int32_t update_count;
   int32_t announcement_count;
+  uint32_t root_node_id;
   uint32_t focus_node_id;
+  KgyA11yNodeRecord *nodes;
+  int32_t node_count;
+  int32_t node_cap;
   char *last_update_json;
   int32_t last_update_json_len;
   char last_announcement[512];
+  void *platform_provider;
 } KgyA11yState;
 
 typedef struct {
@@ -161,6 +182,14 @@ void kgy_gpu_init(KgyNativeWindow *win, int32_t requested_pref);
 void kgy_gpu_shutdown(KgyNativeWindow *win);
 void kgy_a11y_init(KgyNativeWindow *win);
 void kgy_a11y_shutdown(KgyNativeWindow *win);
+#if defined(_WIN32)
+int kgy_a11y_win32_handle_getobject(
+  KgyNativeWindow *win,
+  WPARAM wp,
+  LPARAM lp,
+  LRESULT *out_res
+);
+#endif
 void kgy_gpu_resize(KgyNativeWindow *win, int32_t phys_w, int32_t phys_h);
 int32_t kgy_gpu_atlas_reset(KgyNativeWindow *win, int32_t atlas_w, int32_t atlas_h);
 int32_t kgy_gpu_atlas_upload(

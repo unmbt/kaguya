@@ -18,11 +18,13 @@ extern "c" fn c_sleep_ms(ms : Int32) -> Unit = "kaguya_mcp_sleep_ms"
 
 ///|
 /// Native GUI-side MCP IPC host binding a `@ui_mcp.Server` to a per-`(app_id, pid)` local IPC
-/// endpoint under `.unmbt/kaguya/registry/` with dynamic metadata updates and resource broadcasts.
+/// endpoint under `.unmbt/kaguya/registry/` with dynamic metadata updates, CSPRNG tiered
+/// session token handshake enforcement, and resource/tool list change broadcasts.
 pub struct McpWindowHost {
   server : @ui_mcp.Server
   ipc : @local_ipc.IpcServer
   mut record : @local_ipc.InstanceRecord
+  require_auth : Bool
 }
 
 ///|
@@ -31,6 +33,7 @@ pub fn McpWindowHost::start(
   server : @ui_mcp.Server,
   mode~ : String = "release",
   wake_os_handle~ : Int64 = 0L,
+  require_auth~ : Bool = true,
 ) -> McpWindowHost {
   let pid = @local_ipc.current_pid()
   let app_id = server.name()
@@ -46,6 +49,11 @@ pub fn McpWindowHost::start(
   } else {
     "\{app_id} (pid \{pid})"
   }
+  let tokens = if require_auth {
+    @local_ipc.generate_session_tokens()
+  } else {
+    @local_ipc.IpcSessionTokens::empty()
+  }
   let record : @local_ipc.InstanceRecord = {
     app_id,
     instance_id: inst_id,
@@ -55,9 +63,11 @@ pub fn McpWindowHost::start(
     mode,
     endpoint,
     started_at_ms: @local_ipc.now_epoch_ms(),
+    readonly_token: tokens.readonly_token,
+    control_token: tokens.control_token,
   }
   let _ = @local_ipc.register_instance(record)
-  let host : McpWindowHost = { server, ipc, record, }
+  let host : McpWindowHost = { server, ipc, record, require_auth, }
   // Dynamically refresh `.unmbt/kaguya/registry/` when the app updates account/profile identity at runtime!
   server.set_metadata_hook(fn(new_id, new_disp) {
     let eff_id = if new_id.length() > 0 {
@@ -106,7 +116,93 @@ pub fn McpWindowHost::attach_window(
 }
 
 ///|
+fn required_scope_for_mcp_line(
+  root : Map[String, Json],
+) -> @local_ipc.IpcTokenScope {
+  let method_name = match root.get("method") {
+    Some(Json::String(s)) => s
+    _ => ""
+  }
+  match method_name {
+    "ping"
+    | "initialize"
+    | "tools/list"
+    | "resources/list"
+    | "resources/read"
+    | "resources/subscribe"
+    | "resources/unsubscribe"
+    | "notifications/initialized"
+    | "notifications/cancelled" => @local_ipc.IpcTokenScope::ReadOnly
+    "tools/call" =>
+      match root.get("params") {
+        Some(Json::Object(p)) =>
+          match p.get("name") {
+            Some(Json::String("ui_snapshot" | "ui_screenshot")) =>
+              @local_ipc.IpcTokenScope::ReadOnly
+            _ => @local_ipc.IpcTokenScope::Control
+          }
+        _ => @local_ipc.IpcTokenScope::Control
+      }
+    _ => @local_ipc.IpcTokenScope::Control
+  }
+}
+
+///|
+fn extract_auth_token(root : Map[String, Json]) -> String {
+  if root.get("_auth_token") is Some(Json::String(s)) && s.length() > 0 {
+    return s
+  }
+  if root.get("auth_token") is Some(Json::String(s)) && s.length() > 0 {
+    return s
+  }
+  if root.get("params") is Some(Json::Object(p)) {
+    if p.get("_auth_token") is Some(Json::String(s)) && s.length() > 0 {
+      return s
+    }
+    if p.get("auth_token") is Some(Json::String(s)) && s.length() > 0 {
+      return s
+    }
+  }
+  ""
+}
+
+///|
+/// Validate the IPC session token on an inbound JSON-RPC line against this host's tiered tokens.
+/// Returns `None` if authorized, or `Some(jsonrpc_error_response)` if unauthorized.
+pub fn McpWindowHost::check_request_auth(
+  self : McpWindowHost,
+  line : String,
+) -> String? {
+  if !self.require_auth {
+    return None
+  }
+  let parsed = @json.parse(line) catch { _ => return None }
+  match parsed {
+    Json::Object(root) => {
+      let req_id = root.get("id").unwrap_or(Json::null())
+      let scope = required_scope_for_mcp_line(root)
+      let presented = extract_auth_token(root)
+      if @local_ipc.validate_session_token(
+          presented,
+          self.record.tokens(),
+          required=scope,
+        ) {
+        None
+      } else {
+        Some(
+          proxy_jsonrpc_err(
+            req_id, -32005, "UNAUTHORIZED: invalid or missing IPC session token",
+          ),
+        )
+      }
+    }
+    _ => None
+  }
+}
+
+///|
 /// Drain all queued JSON-RPC requests synchronously on the GUI main thread (MoonBit GC safe!).
+/// Enforces CSPRNG tiered session token validation before invoking `@ui_mcp.Server`.
 /// Returns the number of requests handled.
 pub fn McpWindowHost::poll_and_handle(
   self : McpWindowHost,
@@ -117,13 +213,19 @@ pub fn McpWindowHost::poll_and_handle(
     match self.ipc.poll_request() {
       None => break
       Some(req) => {
-        match self.server.handle_jsonrpc_line(req.line, app=Some(app)) {
-          Some(resp) => {
-            let _ = self.ipc.respond(req.req_id, resp)
+        match self.check_request_auth(req.line) {
+          Some(unauth_resp) => {
+            let _ = self.ipc.respond(req.req_id, unauth_resp)
           }
-          None => {
-            let _ = self.ipc.respond(req.req_id, "")
-          }
+          None =>
+            match self.server.handle_jsonrpc_line(req.line, app=Some(app)) {
+              Some(resp) => {
+                let _ = self.ipc.respond(req.req_id, resp)
+              }
+              None => {
+                let _ = self.ipc.respond(req.req_id, "")
+              }
+            }
         }
         count = count + 1
       }
@@ -500,8 +602,16 @@ pub fn McpProxyRouter::handle_jsonrpc_line(
     Resolved(rec) =>
       match self.connect_to_record(rec) {
         Err(msg) => Some(proxy_jsonrpc_err(req_id, -32003, msg))
-        Ok(client) =>
-          match client.request(line, timeout_ms=10000) {
+        Ok(client) => {
+          let forwarded = if rec.control_token.length() > 0 {
+            let with_auth : Map[String, Json] = Map([])
+            root.each(fn(k, v) { with_auth[k] = v })
+            with_auth["_auth_token"] = Json::string(rec.control_token)
+            Json::object(with_auth).stringify()
+          } else {
+            line
+          }
+          match client.request(forwarded, timeout_ms=10000) {
             None => {
               self.close()
               Some(
@@ -540,6 +650,7 @@ pub fn McpProxyRouter::handle_jsonrpc_line(
                 Some(resp_line)
               }
           }
+        }
       }
   }
 }

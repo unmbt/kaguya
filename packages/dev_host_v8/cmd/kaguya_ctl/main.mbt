@@ -1,4 +1,11 @@
 ///|
+extern "c" fn c_ctl_stdin_read_line() -> Bytes = "kaguya_ctl_stdin_read_line"
+
+///|
+#borrow(line)
+extern "c" fn c_ctl_stdout_write_line(line : Bytes) -> Int32 = "kaguya_ctl_stdout_write_line"
+
+///|
 priv struct CtlOpts {
   mut pid : Int32?
   mut instance_id : String?
@@ -141,7 +148,15 @@ fn parse_ctl_args(args : Array[String]) -> CtlOpts {
         arg == "--dy" ||
         arg == "--key" ||
         arg == "--max-frames" ||
-        arg == "--timeout-ms"
+        arg == "--timeout-ms" ||
+        arg == "--confirm-token" ||
+        arg == "--index" ||
+        arg == "--direction" ||
+        arg == "--query" ||
+        arg == "--deltas" ||
+        arg == "--name" ||
+        arg == "--mount" ||
+        arg == "--limit"
       ) &&
       i + 1 < args.length() {
       opts.flags[arg] = args[i + 1]
@@ -230,6 +245,7 @@ fn send_rpc(
   endpoint : String,
   method_name : String,
   params : Map[String, Json],
+  auth_token~ : String = "",
 ) -> Result[Json, String] {
   let client = match @local_ipc.IpcClient::connect(endpoint, timeout_ms=2000) {
     Some(c) => c
@@ -239,6 +255,9 @@ fn send_rpc(
   req["id"] = Json::number(1.0)
   req["method"] = Json::string(method_name)
   req["params"] = Json::object(params)
+  if auth_token.length() > 0 {
+    req["_auth_token"] = Json::string(auth_token)
+  }
   let raw_resp = client.request(Json::object(req).stringify(), timeout_ms=10000)
   client.close()
   match raw_resp {
@@ -278,35 +297,73 @@ fn send_rpc(
 ///|
 fn print_skill_doc() -> Unit {
   let doc =
-    #|# Kaguya Agent Automation Skill (`kaguya ctl` v0.1)
+    #|# Kaguya Agent Skill (`kaguya_ctl` & Dev MCP v0.2)
     #|
-    #|Drive running `kaguya_dev` instances over local JSONL IPC (`.unmbt/kaguya/`) with low-token
-    #|semantic trees, generational `@eN` references, and `+ / - / / / =` incremental diffs.
+    #|Build, audit, and operate `unmbt/kaguya` MoonBit GUI applications with zero-drift semantics:
+    #|monotonic `@eN` references (tombstoned on unmount), 2-space hierarchy indentation, `[redacted]`
+    #|secret fields, two-phase destructive confirmation, CSPRNG tiered IPC session tokens, and
+    #|unified Dev MCP / `kaguya_ctl` automation.
     #|
-    #|## Core Workflow (90% text loop, PNG only for final visual verification)
-    #|1. Discover live instances:
+    #|## Architecture Rules (Non-Negotiable)
+    #|1. **Run-once Components**: Component functions run once on mount. NEVER read `sig.get()` bare at the top level of a component; wrap dynamic UI in `text_dyn(fn() { ... })`, `show(fn() { ... }, ...)`, `for_each(...)`, or `Style::of([bg_dyn(...)])`.
+    #|2. **Dual-Target Isolation**: Pure packages (`ui_reactive`, `ui_protocol`, `ui_dsl`, `ui_widgets`, `engine_core`, `ui_svg`, `ui_lottie`, `ui_mcp`, `platform_shell`, `ui_webview`) must pass `moon check --deny-warn --target all` with zero Native FFI or V8 imports.
+    #|3. **Release Zero Bloat**: Never import `dev_host_v8` or `unmbt/v8` into Release targets. Optional packages (`ui_mcp`, `ui_svg`, `ui_lottie`, `platform_shell`, `ui_webview`) link at `0B` delta when unused.
+    #|4. **Native Optional Params & `Style::of`**: Pass `bg=color`, `test_id="id"`, `style=Style::of([...])` directly (never wrap in `Some(...)`).
+    #|5. **Render-Thread Animations**: Drive transitions via `animate=Transition::spring_duration(...)` / `theme_transition()`; never animate by calling `sig.set` on a timer.
+    #|6. **Headless-First Verification**: Verify logic and layout deterministically via `HeadlessApp` + `AutomationDispatcher` before visual PNG checks.
+    #|
+    #|## Build Loop (Coding Agent Workflow)
+    #|1. Discover & bind live `kaguya_dev` instance (never guesses across >= 2 instances):
     #|   `kaguya_ctl list`
-    #|2. Bind target when multiple instances run (never guesses across >= 2 instances):
     #|   `kaguya_ctl use <instance_id|pid>`
-    #|3. Inspect compact interactive controls (`@eN [role] "label" key=<test_id>`):
+    #|2. Inspect compact semantic tree (`@eN [role] "label" key=<test_id>`):
     #|   `kaguya_ctl snapshot -i`
-    #|4. Act with automatic idle settle and semantic diff:
+    #|3. Act with automatic Post-Settle receipt (diff + Live Region announcements + `pending_tasks`):
     #|   `kaguya_ctl fill @e1 "测试中文" --ime --settle`
     #|   `kaguya_ctl press @e2 --settle`
-    #|5. Inspect externalized Signal state (`HostStateStore`) and reactive graph:
-    #|   `kaguya_ctl state --component TodoApp`
-    #|6. Check compiler diagnostics / ErrorOverlay after edits and wait for HMR:
+    #|   `kaguya_ctl act @e3 scroll_to_index --index 5000 --settle`
+    #|4. Diagnose compiler, HMR, and reactive errors (`UntrackedRead`, `DisposedMemoRead`):
+    #|   `kaguya_ctl diagnostics`
     #|   `kaguya_ctl errors`
     #|   `kaguya_ctl hmr-wait`
-    #|7. Capture PNG or rewind historical frames only when visually verifying layout:
+    #|5. Audit layout & WCAG contrast automatically (text clipping, 0px collapse, overlay occlusion, contrast):
+    #|   `kaguya_ctl audit`
+    #|6. Trace causal frame commits (`file.mbt:line -> effects -> layout/glyphs`) and Signal state:
+    #|   `kaguya_ctl trace --limit 10`
+    #|   `kaguya_ctl state --component TodoApp`
+    #|7. Capture PNGs, animation keyframe strips, or export a deterministic `*_wbtest.mbt`:
     #|   `kaguya_ctl screenshot check.png`
-    #|   `kaguya_ctl rewind list`
-    #|   `kaguya_ctl rewind capture <frame> frame.png`
+    #|   `kaguya_ctl strip anim.png --deltas 0,32,64,128`
+    #|   `kaguya_ctl export-wbtest --name todo_flow --mount "todo_app()"`
+    #|8. Connect any MCP coding client directly to the Dev MCP Server over stdio:
+    #|   `kaguya_ctl mcp-stdio`
     #|
-    #|## Safety Rules
-    #|- `@eN` refs are bound to generational `NodeId` + `test_id`; if `STALE_REF` is returned, run `snapshot -i` to refresh.
-    #|- Prefer `key=<test_id>` for deterministic scripts; prefer `--settle` instead of arbitrary sleeps.
+    #|## Safety & Operate Loop Rules
+    #|- `@eN` refs are monotonic and bound to `(NodeId, Generation)`; unmounted refs enter tombstones and return `STALE_REF`.
+    #|- Sensitive fields (`text_input(secret=true)`) always emit `value="[redacted]"` across snapshots and A11y bridges.
+    #|- Destructive buttons (`button(..., destructive=true)`) and destructive Tier 1 MCP tools return `CONFIRM_REQUIRED` with a short-lived one-time `confirm_token`; never bypass user confirmation.
+    #|- Local IPC enforces CSPRNG tiered session tokens (`readonly_token` / `control_token`) stored in user-private `0600`/DACL registry files.
   println(doc)
+}
+
+///|
+fn parse_deltas_csv(csv : String) -> Array[Double] {
+  let out : Array[Double] = []
+  let sb = StringBuilder()
+  for ch in csv {
+    if ch == ',' {
+      if parse_double_opt(sb.to_string()) is Some(v) {
+        out.push(v)
+      }
+      sb.reset()
+    } else if ch != ' ' {
+      sb.write_char(ch)
+    }
+  }
+  if parse_double_opt(sb.to_string()) is Some(v) {
+    out.push(v)
+  }
+  out
 }
 
 ///|
@@ -314,7 +371,7 @@ fn main {
   let opts = parse_ctl_args(@env.args())
   if opts.positional.length() == 0 {
     println(
-      "Usage: kaguya_ctl <list|use|snapshot|press|fill|act|input|idle|state|errors|hmr-wait|stats|screenshot|rewind|skill> [options]",
+      "Usage: kaguya_ctl <list|use|snapshot|press|fill|act|input|idle|state|errors|diagnostics|audit|trace|hmr-wait|stats|tree|screenshot|strip|export-wbtest|rewind|mcp-stdio|skill> [options]",
     )
     return
   }
@@ -378,14 +435,142 @@ fn main {
     }
   }
   let ep = target.endpoint
+  let auth_tok = if target.control_token.length() > 0 {
+    target.control_token
+  } else {
+    target.readonly_token
+  }
+  let rpc = fn(
+    method_name : String,
+    params : Map[String, Json],
+  ) -> Result[Json, String] {
+    send_rpc(ep, method_name, params, auth_token=auth_tok)
+  }
 
   match cmd {
+    "mcp-stdio" => {
+      // Thin stdio JSON-RPC 2.0 proxy exposing the unified Dev MCP Server on `kaguya_dev`.
+      while true {
+        let raw = c_ctl_stdin_read_line()
+        if raw.length() == 0 {
+          break
+        }
+        let line = @utf8.decode(raw[1:]) catch { _ => continue }
+        if line.length() == 0 {
+          continue
+        }
+        let p : Map[String, Json] = Map([])
+        p["jsonrpc_line"] = Json::string(line)
+        match rpc("dev_mcp", p) {
+          Ok(Json::Object(res_o)) =>
+            if res_o.get("response") is Some(resp) && !(resp is Json::Null) {
+              let _ = c_ctl_stdout_write_line(@utf8.encode(resp.stringify()))
+            }
+          Ok(_) => ()
+          Err(msg) => {
+            let e : Map[String, Json] = Map([])
+            e["code"] = Json::number(-32004.0)
+            e["message"] = Json::string(msg)
+            let m : Map[String, Json] = Map([])
+            m["jsonrpc"] = Json::string("2.0")
+            m["id"] = Json::null()
+            m["error"] = Json::object(e)
+            let _ = c_ctl_stdout_write_line(
+              @utf8.encode(Json::object(m).stringify()),
+            )
+          }
+        }
+      }
+      return
+    }
+    "diagnostics" =>
+      match rpc("dev_get_diagnostics", Map([])) {
+        Ok(res) => println(res.stringify(indent=2))
+        Err(msg) => {
+          println("ERROR: \{msg}")
+          abort("diagnostics failed")
+        }
+      }
+    "audit" =>
+      match rpc("dev_audit_layout", Map([])) {
+        Ok(res) => println(res.stringify(indent=2))
+        Err(msg) => {
+          println("ERROR: \{msg}")
+          abort("audit failed")
+        }
+      }
+    "trace" => {
+      let params : Map[String, Json] = Map([])
+      if opts.flags.get("--limit") is Some(s) && parse_double_opt(s) is Some(n) {
+        params["limit"] = Json::number(n)
+      }
+      match rpc("dev_trace_reactivity", params) {
+        Ok(res) => println(res.stringify(indent=2))
+        Err(msg) => {
+          println("ERROR: \{msg}")
+          abort("trace failed")
+        }
+      }
+    }
+    "strip" => {
+      if opts.positional.length() < 2 {
+        println(
+          "ERROR: usage: kaguya_ctl strip <out.png> [--deltas 0,32,64,128]",
+        )
+        abort("missing strip output path")
+      }
+      let params : Map[String, Json] = Map([])
+      params["path"] = Json::string(opts.positional[1])
+      if opts.flags.get("--deltas") is Some(csv) {
+        let ds = parse_deltas_csv(csv)
+        if ds.length() > 0 {
+          params["deltas_ms"] = Json::array(ds.map(fn(v) { Json::number(v) }))
+        }
+      }
+      match rpc("dev_capture_strip", params) {
+        Ok(res) => println(res.stringify(indent=2))
+        Err(msg) => {
+          println("ERROR: \{msg}")
+          abort("strip failed")
+        }
+      }
+    }
+    "export-wbtest" => {
+      let params : Map[String, Json] = Map([])
+      params["session_id"] = Json::string(opts.session)
+      if opts.flags.get("--name") is Some(n) {
+        params["test_name"] = Json::string(n)
+      }
+      if opts.flags.get("--mount") is Some(m) {
+        params["mount_expr"] = Json::string(m)
+      }
+      match rpc("dev_export_wbtest", params) {
+        Ok(res) =>
+          if opts.raw_json {
+            println(res.stringify(indent=2))
+          } else {
+            match res {
+              Json::Object(o) =>
+                if o.get("source") is Some(Json::String(src)) {
+                  println(src)
+                } else {
+                  println(res.stringify(indent=2))
+                }
+              _ => println(res.stringify(indent=2))
+            }
+          }
+        Err(msg) => {
+          println("ERROR: \{msg}")
+          abort("export-wbtest failed")
+        }
+      }
+    }
     "snapshot" => {
       let params : Map[String, Json] = Map([])
       params["session_id"] = Json::string(opts.session)
       let interactive = !opts.bool_flags.contains("--all")
       params["interactive"] = Json::boolean(interactive)
-      match send_rpc(ep, "snapshot", params) {
+      match rpc("snapshot", params) {
         Ok(res) =>
           if opts.raw_json {
             println(res.stringify(indent=2))
@@ -415,7 +600,10 @@ fn main {
       params["target"] = Json::string(opts.positional[1])
       params["action"] = Json::string("press")
       params["settle"] = Json::boolean(opts.bool_flags.contains("--settle"))
-      match send_rpc(ep, "act", params) {
+      if opts.flags.get("--confirm-token") is Some(tok) {
+        params["confirm_token"] = Json::string(tok)
+      }
+      match rpc("act", params) {
         Ok(res) =>
           if opts.raw_json {
             println(res.stringify(indent=2))
@@ -451,20 +639,20 @@ fn main {
         fp["session_id"] = Json::string(opts.session)
         fp["target"] = Json::string(elem)
         fp["action"] = Json::string("focus")
-        if send_rpc(ep, "act", fp) is Err(msg) {
+        if rpc("act", fp) is Err(msg) {
           println("ERROR: \{msg}")
           abort("fill focus failed")
         }
         let pp : Map[String, Json] = Map([])
         pp["kind"] = Json::string("ime_preedit")
         pp["preedit"] = Json::string(text)
-        let _ = send_rpc(ep, "input", pp)
+        let _ = rpc("input", pp)
         let cp : Map[String, Json] = Map([])
         cp["session_id"] = Json::string(opts.session)
         cp["kind"] = Json::string("ime_commit")
         cp["text"] = Json::string(text)
         cp["settle"] = Json::boolean(settle)
-        match send_rpc(ep, "input", cp) {
+        match rpc("input", cp) {
           Ok(res) =>
             if opts.raw_json {
               println(res.stringify(indent=2))
@@ -490,7 +678,7 @@ fn main {
         params["action"] = Json::string("set_value")
         params["value"] = Json::string(text)
         params["settle"] = Json::boolean(settle)
-        match send_rpc(ep, "act", params) {
+        match rpc("act", params) {
           Ok(res) =>
             if opts.raw_json {
               println(res.stringify(indent=2))
@@ -528,8 +716,20 @@ fn main {
       if opts.flags.get("--text") is Some(t) {
         params["text"] = Json::string(t)
       }
+      if opts.flags.get("--index") is Some(s) && parse_double_opt(s) is Some(v) {
+        params["index"] = Json::number(v)
+      }
+      if opts.flags.get("--direction") is Some(d) {
+        params["direction"] = Json::string(d)
+      }
+      if opts.flags.get("--query") is Some(q) {
+        params["query"] = Json::string(q)
+      }
+      if opts.flags.get("--confirm-token") is Some(tok) {
+        params["confirm_token"] = Json::string(tok)
+      }
       params["settle"] = Json::boolean(opts.bool_flags.contains("--settle"))
-      match send_rpc(ep, "act", params) {
+      match rpc("act", params) {
         Ok(res) => println(res.stringify(indent=2))
         Err(msg) => {
           println("ERROR: \{msg}")
@@ -566,7 +766,7 @@ fn main {
         params["text"] = Json::string(t)
       }
       params["settle"] = Json::boolean(opts.bool_flags.contains("--settle"))
-      match send_rpc(ep, "input", params) {
+      match rpc("input", params) {
         Ok(res) => println(res.stringify(indent=2))
         Err(msg) => {
           println("ERROR: \{msg}")
@@ -580,7 +780,7 @@ fn main {
         parse_double_opt(s) is Some(v) {
         params["max_frames"] = Json::number(v)
       }
-      match send_rpc(ep, "idle", params) {
+      match rpc("idle", params) {
         Ok(res) => println(res.stringify(indent=2))
         Err(msg) => {
           println("ERROR: \{msg}")
@@ -595,7 +795,7 @@ fn main {
       } else if opts.flags.get("--prefix") is Some(p) {
         params["prefix"] = Json::string(p)
       }
-      match send_rpc(ep, "state", params) {
+      match rpc("state", params) {
         Ok(res) =>
           if opts.raw_json {
             println(res.stringify(indent=2))
@@ -643,7 +843,7 @@ fn main {
       }
     }
     "errors" =>
-      match send_rpc(ep, "errors", Map([])) {
+      match rpc("errors", Map([])) {
         Ok(res) =>
           if opts.raw_json {
             println(res.stringify(indent=2))
@@ -669,7 +869,7 @@ fn main {
       } else {
         "hmr_wait"
       }
-      match send_rpc(ep, rpc_name, Map([])) {
+      match rpc(rpc_name, Map([])) {
         Ok(res) => println(res.stringify(indent=2))
         Err(msg) => {
           println("ERROR: \{msg}")
@@ -678,7 +878,7 @@ fn main {
       }
     }
     "stats" | "tree" =>
-      match send_rpc(ep, cmd, Map([])) {
+      match rpc(cmd, Map([])) {
         Ok(res) => println(res.stringify(indent=2))
         Err(msg) => {
           println("ERROR: \{msg}")
@@ -692,7 +892,7 @@ fn main {
       }
       let params : Map[String, Json] = Map([])
       params["path"] = Json::string(opts.positional[1])
-      match send_rpc(ep, "capture", params) {
+      match rpc("capture", params) {
         Ok(res) => println(res.stringify(indent=2))
         Err(msg) => {
           println("ERROR: \{msg}")
@@ -715,7 +915,7 @@ fn main {
       if opts.positional.length() >= 4 {
         params["path"] = Json::string(opts.positional[3])
       }
-      match send_rpc(ep, "rewind", params) {
+      match rpc("rewind", params) {
         Ok(res) => println(res.stringify(indent=2))
         Err(msg) => {
           println("ERROR: \{msg}")

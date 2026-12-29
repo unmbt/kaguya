@@ -46,6 +46,8 @@ test "namespace path computation and multi-instance deterministic routing" {
     mode: "release",
     endpoint: "\\\\.\\pipe\\chat-1001",
     started_at_ms: 100L,
+    readonly_token: "",
+    control_token: "",
   }
   let rec_b : @local_ipc.InstanceRecord = {
     app_id: "chat",
@@ -56,6 +58,8 @@ test "namespace path computation and multi-instance deterministic routing" {
     mode: "release",
     endpoint: "\\\\.\\pipe\\chat-2002",
     started_at_ms: 200L,
+    readonly_token: "",
+    control_token: "",
   }
   // Never guess when >= 2 instances exist and no selector matches.
   match
@@ -122,6 +126,8 @@ test "local_ipc server/client Named Pipe or UDS JSONL round-trip and registry li
     mode: "dev",
     endpoint: ep,
     started_at_ms: @local_ipc.now_epoch_ms(),
+    readonly_token: "",
+    control_token: "",
   }
   assert_eq(@local_ipc.register_instance(rec), true)
   let found = @local_ipc.list_live_instances(app_id=Some("local_ipc_unit_test"))
@@ -172,4 +178,84 @@ test "local_ipc server/client Named Pipe or UDS JSONL round-trip and registry li
   c2.close()
   srv.stop()
   @local_ipc.unregister_instance("local_ipc_unit_test", pid)
+}
+
+///|
+test "CSPRNG tiered session tokens generation, registry round-trip, and scope validation" {
+  let t1 = @local_ipc.generate_session_tokens()
+  let t2 = @local_ipc.generate_session_tokens()
+  assert_eq(t1.readonly_token.length(), 64)
+  assert_eq(t1.control_token.length(), 64)
+  assert_true(t1.readonly_token != t1.control_token)
+  assert_true(t1.control_token != t2.control_token)
+
+  // ReadOnly scope accepts both readonly and control tokens, rejects forged/empty
+  assert_eq(
+    @local_ipc.validate_session_token(
+      t1.readonly_token,
+      t1,
+      required=@local_ipc.IpcTokenScope::ReadOnly,
+    ),
+    true,
+  )
+  assert_eq(
+    @local_ipc.validate_session_token(
+      t1.control_token,
+      t1,
+      required=@local_ipc.IpcTokenScope::ReadOnly,
+    ),
+    true,
+  )
+  assert_eq(
+    @local_ipc.validate_session_token(
+      "",
+      t1,
+      required=@local_ipc.IpcTokenScope::ReadOnly,
+    ),
+    false,
+  )
+  assert_eq(
+    @local_ipc.validate_session_token(
+      "forged-token",
+      t1,
+      required=@local_ipc.IpcTokenScope::ReadOnly,
+    ),
+    false,
+  )
+
+  // Control scope accepts ONLY control_token (rejects readonly_token and forged!)
+  assert_eq(
+    @local_ipc.validate_session_token(
+      t1.control_token,
+      t1,
+      required=@local_ipc.IpcTokenScope::Control,
+    ),
+    true,
+  )
+  assert_eq(
+    @local_ipc.validate_session_token(
+      t1.readonly_token,
+      t1,
+      required=@local_ipc.IpcTokenScope::Control,
+    ),
+    false,
+  )
+
+  // Registry JSON round-trip preserves tiered session tokens
+  let rec : @local_ipc.InstanceRecord = {
+    app_id: "tok_test",
+    instance_id: "tok-1",
+    display_name: "Token Test",
+    pid: 4242,
+    cwd: "/tmp",
+    mode: "release",
+    endpoint: "\\\\.\\pipe\\tok-4242",
+    started_at_ms: 123456L,
+    readonly_token: t1.readonly_token,
+    control_token: t1.control_token,
+  }
+  let parsed = @local_ipc.InstanceRecord::from_json_string(rec.to_json_string()).unwrap()
+  assert_eq(parsed.readonly_token, t1.readonly_token)
+  assert_eq(parsed.control_token, t1.control_token)
+  assert_eq(parsed.tokens(), t1)
 }

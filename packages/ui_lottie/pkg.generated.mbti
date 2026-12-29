@@ -13,7 +13,7 @@ pub fn lottie_orbit_loader_json() -> String
 
 pub fn lottie_success_check_json() -> String
 
-pub fn lottie_view(String, width? : Float, height? : Float, playing? : @ui_reactive.Signal[Bool]?, progress? : @ui_reactive.Signal[Double]?, replay_trigger? : @ui_reactive.Signal[Int32]?, loop_anim? : Bool, speed? : Double, label? : String?, test_id? : String?) -> @ui_dsl.Node
+pub fn lottie_view(String, width? : Float, height? : Float, playing? : @ui_reactive.Signal[Bool], progress? : @ui_reactive.Signal[Double], replay_trigger? : @ui_reactive.Signal[Int32], loop_anim? : Bool, speed? : Double, label? : String, test_id? : String) -> @ui_dsl.Node
 
 // Errors
 #derive(Eq, @debug.Debug)

@@ -27,7 +27,7 @@ test "lottie_view steps at 120Hz on render thread with 0 reactive callbacks and 
         width=96.0,
         height=96.0,
         loop_anim=false,
-        test_id=Some("lottie-check"),
+        test_id="lottie-check",
       ),
     ])
   })
@@ -65,14 +65,14 @@ test "lottie_view looping orbital loader reuses single GPU atlas slot in-place a
         width=80.0,
         height=80.0,
         loop_anim=true,
-        test_id=Some("orbit-loop"),
+        test_id="orbit-loop",
       ),
       @ui_lottie.lottie_view(
         @ui_lottie.lottie_success_check_json(),
         width=80.0,
         height=80.0,
-        progress=Some(progress),
-        test_id=Some("scrub-check"),
+        progress~,
+        test_id="scrub-check",
       ),
     ])
   })

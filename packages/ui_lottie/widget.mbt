@@ -5,13 +5,13 @@ pub fn lottie_view(
   json_str : String,
   width~ : Float = 96.0,
   height~ : Float = 96.0,
-  playing~ : @ui_reactive.Signal[Bool]? = None,
-  progress~ : @ui_reactive.Signal[Double]? = None,
-  replay_trigger~ : @ui_reactive.Signal[Int32]? = None,
+  playing? : @ui_reactive.Signal[Bool],
+  progress? : @ui_reactive.Signal[Double],
+  replay_trigger? : @ui_reactive.Signal[Int32],
   loop_anim~ : Bool = true,
   speed~ : Double = 1.0,
-  label~ : String? = None,
-  test_id~ : String? = None,
+  label? : String,
+  test_id? : String,
 ) -> @ui_dsl.Node {
   let w_dip = if width < (8.0 : Float) { (8.0 : Float) } else { width }
   let h_dip = if height < (8.0 : Float) { (8.0 : Float) } else { height }

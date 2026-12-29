@@ -1441,3 +1441,73 @@ moonbit_bytes_t kaguya_ipc_client_recv_line(KgyIpcClient *c, int32_t timeout_ms)
   free(line);
   return out;
 }
+
+/* ============================================================================
+ * OS CSPRNG (zero extra link flags: dynamic bcrypt.dll / arc4random / urandom)
+ * ========================================================================== */
+
+#if defined(_WIN32)
+typedef long (WINAPI *PfnBCryptGenRandom)(void *, unsigned char *, unsigned long, unsigned long);
+typedef unsigned char (WINAPI *PfnSystemFunction036)(void *, unsigned long);
+#endif
+
+MOONBIT_FFI_EXPORT
+moonbit_bytes_t kaguya_ipc_random_bytes(int32_t count) {
+  if (count <= 0) return moonbit_make_bytes(0, 0);
+  if (count > 4096) count = 4096;
+  moonbit_bytes_t out = moonbit_make_bytes(count, 0);
+  unsigned char *buf = (unsigned char *)out;
+#if defined(_WIN32)
+  int ok = 0;
+  HMODULE h_bcrypt = LoadLibraryA("bcrypt.dll");
+  if (h_bcrypt) {
+    PfnBCryptGenRandom fn_rng = (PfnBCryptGenRandom)GetProcAddress(h_bcrypt, "BCryptGenRandom");
+    if (fn_rng && fn_rng(NULL, buf, (unsigned long)count, 0x00000002UL) == 0) {
+      ok = 1;
+    }
+    FreeLibrary(h_bcrypt);
+  }
+  if (!ok) {
+    HMODULE h_adv = LoadLibraryA("advapi32.dll");
+    if (h_adv) {
+      PfnSystemFunction036 fn_rtl = (PfnSystemFunction036)GetProcAddress(h_adv, "SystemFunction036");
+      if (fn_rtl && fn_rtl(buf, (unsigned long)count) != 0) {
+        ok = 1;
+      }
+      FreeLibrary(h_adv);
+    }
+  }
+  if (!ok) {
+    /* Last-resort entropy fallback */
+    uint64_t s = (uint64_t)GetTickCount64() ^ ((uint64_t)GetCurrentProcessId() << 32) ^ (uint64_t)(uintptr_t)buf;
+    for (int32_t i = 0; i < count; i++) {
+      s ^= s >> 12; s ^= s << 25; s ^= s >> 27;
+      buf[i] = (unsigned char)((s * 2685821657736338717ULL) >> 56);
+    }
+  }
+#elif defined(__APPLE__)
+  arc4random_buf(buf, (size_t)count);
+#else
+  int fd = open("/dev/urandom", O_RDONLY);
+  int32_t off = 0;
+  if (fd >= 0) {
+    while (off < count) {
+      ssize_t r = read(fd, buf + off, (size_t)(count - off));
+      if (r <= 0) {
+        if (r < 0 && errno == EINTR) continue;
+        break;
+      }
+      off += (int32_t)r;
+    }
+    close(fd);
+  }
+  if (off < count) {
+    uint64_t s = (uint64_t)kaguya_ipc_now_ms() ^ ((uint64_t)getpid() << 32) ^ (uint64_t)(uintptr_t)buf;
+    for (int32_t i = off; i < count; i++) {
+      s ^= s >> 12; s ^= s << 25; s ^= s >> 27;
+      buf[i] = (unsigned char)((s * 2685821657736338717ULL) >> 56);
+    }
+  }
+#endif
+  return out;
+}

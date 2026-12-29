@@ -22,7 +22,7 @@ pub fn TabItem::new(
 pub fn tabs(
   active : @ui_reactive.Signal[String],
   items : Array[TabItem],
-  test_id~ : String? = None,
+  test_id? : String,
   on_change~ : (String) -> Unit = fn(_) {  },
 ) -> @ui_dsl.Node {
   let t0 = @ui_dsl.use_theme_peek()
@@ -76,16 +76,14 @@ pub fn tabs(
       padding=@ui_protocol.Edge::symmetric(vertical=7.0, horizontal=14.0),
       align=@ui_protocol.Align::Center,
       justify=@ui_protocol.Justify::Center,
-      bg=Some(
-        if active.peek() == tid {
-          t0.accent_primary
-        } else {
-          t0.bg_surface_secondary
-        },
-      ),
+      bg=if active.peek() == tid {
+        t0.accent_primary
+      } else {
+        t0.bg_surface_secondary
+      },
       radius=t0.radius_sm,
       animate=@ui_dsl.theme_transition(),
-      test_id=tab_tid,
+      test_id?=tab_tid,
       children=[lbl],
     )
     @ui_dsl.bind_visual_style(tab_btn, fn() {
@@ -156,7 +154,7 @@ pub fn tabs(
         ])
         @ui_dsl.animate_enter(
           panel_box,
-          from_opacity=Some((0.0 : Float)),
+          from_opacity=0.0,
           from_ty=5.0,
           transition=@ui_protocol.Transition::spring_duration(
             duration_s=0.18,
@@ -181,7 +179,7 @@ pub fn tabs(
     padding=@ui_protocol.Edge::only(top=10.0),
     children=panels,
   )
-  @ui_dsl.column(width=@ui_protocol.Size::Fill, test_id~, children=[
+  @ui_dsl.column(width=@ui_protocol.Size::Fill, test_id?, children=[
     bar, panel_host,
   ])
 }
@@ -192,7 +190,7 @@ pub fn tabs(
 pub fn accordion(
   expanded : @ui_reactive.Signal[Bool],
   title~ : String = "Details",
-  test_id~ : String? = None,
+  test_id? : String,
   children~ : () -> Array[@ui_dsl.Node] = fn() { [] },
 ) -> @ui_dsl.Node {
   let t0 = @ui_dsl.use_theme_peek()
@@ -223,10 +221,10 @@ pub fn accordion(
     width=@ui_protocol.Size::Fill,
     padding=@ui_protocol.Edge::symmetric(vertical=10.0, horizontal=12.0),
     align=@ui_protocol.Align::Center,
-    bg=Some(t0.bg_surface_secondary),
+    bg=t0.bg_surface_secondary,
     radius=t0.radius_sm,
     animate=@ui_dsl.theme_transition(),
-    test_id=header_tid,
+    test_id?=header_tid,
     children=[header_text],
   )
   @ui_dsl.bind_visual_style(header, fn() {
@@ -286,7 +284,7 @@ pub fn accordion(
     )
     @ui_dsl.animate_enter(
       body_box,
-      from_opacity=Some((0.0 : Float)),
+      from_opacity=0.0,
       from_ty=-6.0,
       transition=@ui_protocol.Transition::spring_duration(
         duration_s=0.20,
@@ -297,12 +295,12 @@ pub fn accordion(
   })
   let wrapper = @ui_dsl.column(
     width=@ui_protocol.Size::Fill,
-    bg=Some(t0.bg_surface),
+    bg=t0.bg_surface,
     radius=t0.radius_md,
-    border_width=Some(1.0),
-    border_color=Some(t0.border),
+    border_width=1.0,
+    border_color=t0.border,
     animate=@ui_dsl.theme_transition(),
-    test_id~,
+    test_id?,
     children=[header, body],
   )
   @ui_dsl.bind_visual_style(wrapper, fn() {
@@ -329,7 +327,7 @@ pub fn select(
   placeholder~ : String = "Select...",
   width~ : Float = 220.0,
   disabled~ : Bool = false,
-  test_id~ : String? = None,
+  test_id? : String,
   on_change~ : (String) -> Unit = fn(_) {  },
 ) -> @ui_dsl.Node {
   let t0 = @ui_dsl.use_theme_peek()
@@ -368,13 +366,13 @@ pub fn select(
     padding=@ui_protocol.Edge::symmetric(vertical=8.0, horizontal=12.0),
     align=@ui_protocol.Align::Center,
     justify=@ui_protocol.Justify::SpaceBetween,
-    bg=Some(t0.bg_surface),
+    bg=t0.bg_surface,
     radius=t0.radius_sm,
-    border_width=Some(1.0),
-    border_color=Some(t0.border),
-    opacity=if disabled { Some((0.5 : Float)) } else { None },
+    border_width=1.0,
+    border_color=t0.border,
+    opacity?=if disabled { Some((0.5 : Float)) } else { None },
     animate=@ui_dsl.theme_transition(),
-    test_id~,
+    test_id?,
     children=[trigger_label],
   )
   @ui_dsl.bind_visual_style(trigger, fn() {
@@ -467,9 +465,9 @@ pub fn select(
         width=@ui_protocol.Size::Fill,
         padding=@ui_protocol.Edge::symmetric(vertical=8.0, horizontal=12.0),
         align=@ui_protocol.Align::Center,
-        bg=if is_sel { Some(t.accent_primary) } else { None },
+        bg?=if is_sel { Some(t.accent_primary) } else { None },
         radius=4.0,
-        test_id=opt_tid,
+        test_id?=opt_tid,
         children=[item_txt],
       )
       @ui_protocol.emit_set_semantics(item_node.id(), {
@@ -515,24 +513,22 @@ pub fn select(
     }
     let menu = @ui_dsl.overlay(
       position=@ui_protocol.PositionMode::Absolute,
-      top=Some(40.0),
-      left=Some(0.0),
+      top=40.0,
+      left=0.0,
       z_index=200,
       width=@ui_protocol.Size::Px(box_w),
       padding=@ui_protocol.Edge::all(4.0),
       gap=2.0,
-      bg=Some(t.bg_surface_elevated),
+      bg=t.bg_surface_elevated,
       radius=t.radius_md,
-      border_width=Some(1.0),
-      border_color=Some(t.border),
-      shadow=Some(
-        @ui_protocol.BoxShadow::new(
-          offset_y=8.0,
-          blur=20.0,
-          color=@ui_protocol.Color::rgba(15, 23, 42, 0.22),
-        ),
+      border_width=1.0,
+      border_color=t.border,
+      shadow=@ui_protocol.BoxShadow::new(
+        offset_y=8.0,
+        blur=20.0,
+        color=@ui_protocol.Color::rgba(15, 23, 42, 0.22),
       ),
-      test_id=menu_tid,
+      test_id?=menu_tid,
       children=menu_items,
     )
     @ui_protocol.emit_set_semantics(menu.id(), {
@@ -542,7 +538,7 @@ pub fn select(
     })
     @ui_dsl.animate_enter(
       menu,
-      from_opacity=Some((0.0 : Float)),
+      from_opacity=0.0,
       from_ty=-8.0,
       transition=@ui_protocol.Transition::spring_duration(
         duration_s=0.18,
@@ -575,7 +571,7 @@ pub fn modal(
   width~ : Float = 420.0,
   animation~ : ModalAnimation = ModalAnimation::FromCursor,
   close_on_backdrop~ : Bool = true,
-  test_id~ : String? = None,
+  test_id? : String,
   on_close~ : () -> Unit = fn() {  },
   children~ : () -> Array[@ui_dsl.Node] = fn() { [] },
 ) -> @ui_dsl.Node {
@@ -613,7 +609,7 @@ pub fn modal(
       button(
         "Close",
         variant=ButtonVariant::Ghost,
-        test_id=close_tid,
+        test_id?=close_tid,
         on_click=close_now,
       ),
     ],
@@ -626,19 +622,17 @@ pub fn modal(
     width=@ui_protocol.Size::Px(width),
     padding=@ui_protocol.Edge::all(20.0),
     gap=14.0,
-    bg=Some(t0.bg_surface_elevated),
+    bg=t0.bg_surface_elevated,
     radius=t0.radius_lg,
-    opacity=Some((0.0 : Float)),
-    border_width=Some(1.0),
-    border_color=Some(t0.border),
-    shadow=Some(
-      @ui_protocol.BoxShadow::new(
-        offset_y=12.0,
-        blur=28.0,
-        color=@ui_protocol.Color::rgba(15, 23, 42, 0.32),
-      ),
+    opacity=0.0,
+    border_width=1.0,
+    border_color=t0.border,
+    shadow=@ui_protocol.BoxShadow::new(
+      offset_y=12.0,
+      blur=28.0,
+      color=@ui_protocol.Color::rgba(15, 23, 42, 0.32),
     ),
-    test_id~,
+    test_id?,
     children=dialog_children,
   )
   @ui_dsl.bind_visual_style(dialog_card, fn() {
@@ -694,16 +688,16 @@ pub fn modal(
   }
   let backdrop = @ui_dsl.overlay(
     position=@ui_protocol.PositionMode::Fixed,
-    top=Some(0.0),
-    right=Some(0.0),
-    bottom=Some(0.0),
-    left=Some(0.0),
+    top=0.0,
+    right=0.0,
+    bottom=0.0,
+    left=0.0,
     z_index=500,
     align=@ui_protocol.Align::Center,
     justify=@ui_protocol.Justify::Center,
-    bg=Some(t0.bg_backdrop),
-    opacity=Some((0.0 : Float)),
-    test_id=backdrop_tid,
+    bg=t0.bg_backdrop,
+    opacity=0.0,
+    test_id?=backdrop_tid,
     children=[dialog_card],
   )
   @ui_dsl.bind_visual_style(backdrop, fn() {

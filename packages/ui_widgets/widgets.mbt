@@ -10,11 +10,14 @@ pub(all) enum ButtonVariant {
 
 ///|
 /// Standard clickable button widget emitting a styled container and click handler.
+/// Pass `destructive=true` for irreversible actions so Agent automation enforces
+/// two-phase confirmation (`CONFIRM_REQUIRED` + one-time `confirm_token`).
 pub fn button(
   label : String,
   variant~ : ButtonVariant = Primary,
   disabled~ : Bool = false,
-  test_id~ : String? = None,
+  destructive~ : Bool = false,
+  test_id? : String,
   on_click~ : () -> Unit = fn() {  },
 ) -> @ui_dsl.Node {
   let initial_theme = @ui_dsl.use_theme_peek()
@@ -43,11 +46,11 @@ pub fn button(
     padding=@ui_protocol.Edge::symmetric(vertical=8.0, horizontal=16.0),
     align=@ui_protocol.Align::Center,
     justify=@ui_protocol.Justify::Center,
-    bg=resolve_bg(initial_theme),
+    bg?=resolve_bg(initial_theme),
     radius=initial_theme.radius_md,
-    opacity=if disabled { Some((0.5 : Float)) } else { None },
+    opacity?=if disabled { Some((0.5 : Float)) } else { None },
     animate=@ui_dsl.theme_transition(),
-    test_id~,
+    test_id?,
     children=[label_node],
   )
   if @ui_dsl.use_theme_signal() is Some(_) {
@@ -77,6 +80,11 @@ pub fn button(
   let btn_state = @ui_protocol.A11Y_STATE_FOCUSABLE |
     (if disabled {
       @ui_protocol.A11Y_STATE_DISABLED
+    } else {
+      @ui_protocol.A11Y_STATE_NONE
+    }) |
+    (if destructive {
+      @ui_protocol.A11Y_STATE_DESTRUCTIVE
     } else {
       @ui_protocol.A11Y_STATE_NONE
     })
@@ -115,7 +123,7 @@ pub fn text_input(
   read_only~ : Bool = false,
   secret~ : Bool = false,
   width~ : @ui_protocol.Size = @ui_protocol.Size::Px(240.0),
-  test_id~ : String? = None,
+  test_id? : String,
   on_submit~ : (String) -> Unit = fn(_) {  },
 ) -> @ui_dsl.Node {
   let editor = TextEditState::new(initial=value.peek(), multiline=false)
@@ -175,12 +183,12 @@ pub fn text_input(
     padding=@ui_protocol.Edge::symmetric(vertical=8.0, horizontal=12.0),
     align=@ui_protocol.Align::Center,
     width~,
-    bg=Some(initial_theme.bg_surface),
+    bg=initial_theme.bg_surface,
     radius=initial_theme.radius_sm,
-    border_width=Some(1.0),
-    border_color=Some(initial_theme.border),
+    border_width=1.0,
+    border_color=initial_theme.border,
     animate=@ui_dsl.theme_transition(),
-    test_id~,
+    test_id?,
     children=[text_node],
   )
   if @ui_dsl.use_theme_signal() is Some(_) {
@@ -315,7 +323,7 @@ pub fn text_area(
   width~ : @ui_protocol.Size = @ui_protocol.Size::Fill,
   height~ : @ui_protocol.Size = @ui_protocol.Size::Px(140.0),
   font_size~ : Float = 14.0,
-  test_id~ : String? = None,
+  test_id? : String,
   on_submit~ : (String) -> Unit = fn(_) {  },
 ) -> @ui_dsl.Node {
   let editor = TextEditState::new(initial=value.peek(), multiline=true)
@@ -358,12 +366,12 @@ pub fn text_area(
   let node = @ui_dsl.scroll_container(
     width~,
     height~,
-    bg=Some(initial_theme.bg_surface),
+    bg=initial_theme.bg_surface,
     radius=initial_theme.radius_sm,
-    border_width=Some(1.0),
-    border_color=Some(initial_theme.border),
+    border_width=1.0,
+    border_color=initial_theme.border,
     animate=@ui_dsl.theme_transition(),
-    test_id~,
+    test_id?,
     children=[inner],
   )
   if @ui_dsl.use_theme_signal() is Some(_) {
@@ -476,10 +484,10 @@ pub fn text_area(
 pub fn scroll_view(
   width~ : @ui_protocol.Size = @ui_protocol.Size::Fill,
   height~ : @ui_protocol.Size = @ui_protocol.Size::Fill,
-  test_id~ : String? = None,
+  test_id? : String,
   children~ : Array[@ui_dsl.Node] = [],
 ) -> @ui_dsl.Node {
-  @ui_dsl.scroll_container(width~, height~, test_id~, children~)
+  @ui_dsl.scroll_container(width~, height~, test_id?, children~)
 }
 
 ///|
@@ -698,14 +706,18 @@ pub fn VirtualListState::visible_window(
 
 ///|
 /// High-performance virtualized list widget mounting only the visible viewport window
-/// plus `overscan` buffer items. Uses `Double` scroll math for 1,000,000+ rows in O(viewport) nodes.
+/// plus `overscan` buffer items. Uses `Double` scroll math for 1,000,000+ rows in O(viewport) nodes,
+/// exposes semantic window metadata (`window=start..end total=N can_scroll_y=true`),
+/// and supports `scroll_to_index` / `scroll_page` / `on_agent_query` offscreen reachability.
 pub fn virtual_list(
   item_count : () -> Int32,
   item_height~ : Float,
   viewport_height~ : Float,
   width~ : @ui_protocol.Size = @ui_protocol.Size::Fill,
   overscan~ : Int32 = 3,
-  test_id~ : String? = None,
+  label~ : String = "",
+  test_id? : String,
+  on_agent_query? : (String) -> Array[Int32],
   render_item : (Int32) -> @ui_dsl.Node,
 ) -> @ui_dsl.Node {
   let row_h = if item_height < (1.0 : Float) {
@@ -725,20 +737,25 @@ pub fn virtual_list(
     viewport_height=vp_h,
     width~,
     overscan~,
-    test_id~,
+    label~,
+    test_id?,
+    on_agent_query?,
     render_item,
   )
 }
 
 ///|
-/// Dynamic-height virtualized list backed by `VirtualListState` (`Double` offset + Anchor-Row stability).
+/// Dynamic-height virtualized list backed by `VirtualListState` (`Double` offset + Anchor-Row stability)
+/// with offscreen semantic window projection and Agent `scroll_to_index`/`scroll_page`/`on_agent_query`.
 pub fn virtual_list_dynamic(
   item_count : () -> Int32,
   state~ : VirtualListState,
   viewport_height~ : Float,
   width~ : @ui_protocol.Size = @ui_protocol.Size::Fill,
   overscan~ : Int32 = 3,
-  test_id~ : String? = None,
+  label~ : String = "",
+  test_id? : String,
+  on_agent_query? : (String) -> Array[Int32],
   render_item : (Int32) -> @ui_dsl.Node,
 ) -> @ui_dsl.Node {
   let vp_h = if viewport_height < (1.0 : Float) {
@@ -801,12 +818,57 @@ pub fn virtual_list_dynamic(
   let scroller = @ui_dsl.scroll_container(
     width~,
     height=@ui_protocol.Size::Px(vp_h),
-    test_id~,
+    test_id?,
     children=[top_spacer, list_body, bottom_spacer],
   )
-  @ui_protocol.emit_set_semantics(scroller.id(), {
-    ..@ui_protocol.A11yProps::empty(),
-    role: Some(@ui_protocol.A11yRole::List),
+  let _ = @ui_reactive.use_effect(fn() {
+    let raw_total = item_count()
+    let (start, end, _, _) = window.get()
+    let total_h = state.total_height(raw_total)
+    let can_scroll = total_h > vp_h.to_double() + 0.5
+    let meta = "window=\{start}..\{end} total=\{raw_total} can_scroll_y=\{can_scroll}"
+    let state_bits = if can_scroll {
+      @ui_protocol.A11Y_STATE_CAN_SCROLL_Y
+    } else {
+      @ui_protocol.A11Y_STATE_NONE
+    }
+    @ui_protocol.emit_set_semantics(scroller.id(), {
+      role: Some(@ui_protocol.A11yRole::List),
+      label: if label.length() > 0 {
+        Some(label)
+      } else {
+        None
+      },
+      value: None,
+      description: Some(meta),
+      state_bits: Some(state_bits),
+    })
+  })
+  @ui_protocol.register_list_controller(scroller.id(), {
+    scroll_to_index: fn(index) {
+      let total = @ui_reactive.untracked(item_count)
+      let clamped = if index < 0 {
+        0
+      } else if total > 0 && index >= total {
+        total - 1
+      } else {
+        index
+      }
+      state.scroll_to_index(clamped)
+      true
+    },
+    scroll_page: fn(down) {
+      let step = vp_h.to_double() * 0.85
+      let dy = if down { step } else { -step }
+      state.scroll_by(dy)
+      true
+    },
+    query: fn(q) {
+      match on_agent_query {
+        Some(f) => f(q)
+        None => []
+      }
+    },
   })
 
   let scroll_handler = @ui_protocol.register_handler(fn(evt) {
@@ -823,6 +885,7 @@ pub fn virtual_list_dynamic(
   )
   @ui_reactive.on_cleanup(fn() {
     @ui_protocol.unregister_handler(scroll_handler)
+    @ui_protocol.unregister_list_controller(scroller.id())
   })
   scroller
 }

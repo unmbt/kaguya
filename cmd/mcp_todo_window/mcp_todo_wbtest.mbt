@@ -50,5 +50,40 @@ test "mcp_todo_window Tier 1 tools drive reactive UI tree and push Resource upda
   assert_eq(mcp.instance_id(), "acct:personal")
   assert_true(app.dump_tree().contains("Kaguya MCP Todo [personal]"))
 
+  // Phase 9: Scoped `use_mcp_tool` mounts `clear_all_todos` ONLY while Danger Zone is open,
+  // enforces two-phase confirmation (`CONFIRM_REQUIRED`), and auto-unregisters on close!
+  assert_eq(mcp.has_tool("clear_all_todos"), false)
+  state.danger_zone_open.set(true)
+  app.advance()
+  assert_eq(mcp.has_tool("clear_all_todos"), true)
+  assert_true(
+    pushed.any(fn(n) { n.contains("notifications/tools/list_changed") }),
+  )
+
+  // Calling destructive `clear_all_todos` without confirm_token is blocked!
+  let blocked = mcp
+    .handle_jsonrpc_line(
+      "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"clear_all_todos\",\"arguments\":{}}}",
+      app=Some(app),
+    )
+    .unwrap_or("")
+  assert_true(blocked.contains("CONFIRM_REQUIRED"))
+  assert_true(state.items.peek().length() > 0)
+
+  // Confirming with one-time confirm_token clears todos cleanly!
+  let confirmed = mcp
+    .handle_jsonrpc_line(
+      "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"clear_all_todos\",\"arguments\":{\"confirm_token\":\"kgy-mcp-confirm-clear_all_todos-1\"}}}",
+      app=Some(app),
+    )
+    .unwrap_or("")
+  assert_true(confirmed.contains("Cleared"))
+  assert_eq(state.items.peek().length(), 0)
+
+  // Closing Danger Zone auto-unregisters `clear_all_todos` via ReactiveScope `on_cleanup`!
+  state.danger_zone_open.set(false)
+  app.advance()
+  assert_eq(mcp.has_tool("clear_all_todos"), false)
+
   scope.dispose()
 }

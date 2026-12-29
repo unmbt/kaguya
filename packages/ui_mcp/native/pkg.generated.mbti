@@ -36,12 +36,14 @@ pub struct McpWindowHost {
   server : @ui_mcp.Server
   ipc : @local_ipc.IpcServer
   mut record : @local_ipc.InstanceRecord
+  require_auth : Bool
 }
 pub fn McpWindowHost::attach_window(Self, @platform_window.NativeWindow) -> Unit
+pub fn McpWindowHost::check_request_auth(Self, String) -> String?
 pub fn McpWindowHost::endpoint(Self) -> String
 pub fn McpWindowHost::instance_record(Self) -> @local_ipc.InstanceRecord
 pub fn McpWindowHost::poll_and_handle(Self, @engine_core.HeadlessApp) -> Int32
-pub fn McpWindowHost::start(@ui_mcp.Server, mode? : String, wake_os_handle? : Int64) -> Self
+pub fn McpWindowHost::start(@ui_mcp.Server, mode? : String, wake_os_handle? : Int64, require_auth? : Bool) -> Self
 pub fn McpWindowHost::stop(Self) -> Unit
 
 // Type aliases

@@ -75,12 +75,12 @@ fn rasterize_static_svg_cached(
 pub fn svg_icon(
   markup : String,
   size~ : Float = 24.0,
-  width~ : Float? = None,
-  height~ : Float? = None,
-  color~ : @ui_protocol.Color? = None,
+  width? : Float,
+  height? : Float,
+  color? : @ui_protocol.Color,
   follow_theme~ : Bool = true,
-  label~ : String? = None,
-  test_id~ : String? = None,
+  label? : String,
+  test_id? : String,
 ) -> @ui_dsl.Node {
   let doc = SvgDocument::parse(markup)
   let w_dip = match width {
@@ -147,7 +147,7 @@ pub fn svg_icon(
     image_id=img_id,
     width=@ui_protocol.Size::Px(w_dip),
     height=@ui_protocol.Size::Px(h_dip),
-    test_id~,
+    test_id?,
   )
   if label is Some(lbl) {
     @ui_protocol.emit_set_semantics(node.id(), {
@@ -183,16 +183,16 @@ pub fn svg_icon(
 pub fn svg_animated(
   markup : String,
   size~ : Float = 24.0,
-  width~ : Float? = None,
-  height~ : Float? = None,
-  color~ : @ui_protocol.Color? = None,
+  width? : Float,
+  height? : Float,
+  color? : @ui_protocol.Color,
   follow_theme~ : Bool = true,
-  playing~ : @ui_reactive.Signal[Bool]? = None,
-  replay_trigger~ : @ui_reactive.Signal[Int32]? = None,
+  playing? : @ui_reactive.Signal[Bool],
+  replay_trigger? : @ui_reactive.Signal[Int32],
   speed~ : Double = 1.0,
-  loop_override~ : Bool? = None,
-  label~ : String? = None,
-  test_id~ : String? = None,
+  loop_override? : Bool,
+  label? : String,
+  test_id? : String,
 ) -> @ui_dsl.Node {
   let doc = SvgDocument::parse(markup)
   let w_dip = match width {
@@ -385,8 +385,8 @@ pub fn canvas(
   draw : (VectorCanvas, Double) -> Bool,
   animate~ : Bool = false,
   radius~ : Float = 0.0,
-  label~ : String? = None,
-  test_id~ : String? = None,
+  label? : String,
+  test_id? : String,
 ) -> @ui_dsl.Node {
   let w_dip = if width < (1.0 : Float) { (1.0 : Float) } else { width }
   let h_dip = if height < (1.0 : Float) { (1.0 : Float) } else { height }

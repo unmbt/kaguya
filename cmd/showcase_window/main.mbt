@@ -148,7 +148,7 @@ fn build_showcase_view(
       width=@ui_protocol.Size::Fill,
       padding=@ui_protocol.Edge::symmetric(vertical=12.0, horizontal=16.0),
       gap=10.0,
-      test_id=Some("header-card"),
+      test_id="header-card",
       children=[
         @ui_dsl.row(
           width=@ui_protocol.Size::Fill,
@@ -159,12 +159,12 @@ fn build_showcase_view(
               @ui_svg.svg_icon(
                 @ui_svg.icon_iconify_sparkles(),
                 size=22.0,
-                color=Some(@ui_protocol.Color::hex(0x4F46E5U)),
-                label=Some("Kaguya"),
+                color=@ui_protocol.Color::hex(0x4F46E5U),
+                label="Kaguya",
               ),
               heading_text("Kaguya Showcase", 20.0),
               @ui_widgets.badge(
-                "Phase 6",
+                "Phase 8",
                 variant=@ui_widgets.BadgeVariant::Accent,
               ),
               @ui_widgets.badge(
@@ -174,7 +174,7 @@ fn build_showcase_view(
                   "OS: Light"
                 },
                 variant=@ui_widgets.BadgeVariant::Success,
-                test_id=Some("os-theme-badge"),
+                test_id="os-theme-badge",
               ),
             ]),
             @ui_dsl.row(gap=8.0, align=@ui_protocol.Align::Center, children=[
@@ -184,23 +184,23 @@ fn build_showcase_view(
                   @ui_svg.svg_animated(
                     @ui_svg.icon_line_md_sun(),
                     size=22.0,
-                    color=Some(@ui_protocol.Color::hex(0xF59E0BU)),
-                    label=Some("Light Theme"),
+                    color=@ui_protocol.Color::hex(0xF59E0BU),
+                    label="Light Theme",
                   )
                 },
                 fn() {
                   @ui_svg.svg_animated(
                     @ui_svg.icon_line_md_moon(),
                     size=22.0,
-                    color=Some(@ui_protocol.Color::hex(0x818CF8U)),
-                    label=Some("Dark Theme"),
+                    color=@ui_protocol.Color::hex(0x818CF8U),
+                    label="Dark Theme",
                   )
                 },
               ),
               @ui_widgets.switch_toggle(
                 dark_switch,
                 label="Dark Mode",
-                test_id=Some("dark-switch"),
+                test_id="dark-switch",
                 on_change=fn(is_dark) {
                   theme_pref_key.set(if is_dark { "dark" } else { "light" })
                 },
@@ -234,7 +234,7 @@ fn build_showcase_view(
                 ("dark", "Dark"),
               ],
               direction=@ui_protocol.Direction::Row,
-              test_id=Some("theme-pref-radio"),
+              test_id="theme-pref-radio",
             ),
           ],
         ),
@@ -249,12 +249,12 @@ fn build_showcase_view(
             @ui_widgets.checkbox(
               notify_on,
               label="Desktop notifications",
-              test_id=Some("notify-cb"),
+              test_id="notify-cb",
             ),
             @ui_widgets.checkbox(
               gpu_on,
               label="GPU 2D Uber-Quad",
-              test_id=Some("gpu-cb"),
+              test_id="gpu-cb",
             ),
           ]),
           @ui_widgets.divider(),
@@ -264,7 +264,7 @@ fn build_showcase_view(
               plan,
               [("free", "Free"), ("pro", "Pro"), ("team", "Team")],
               direction=@ui_protocol.Direction::Row,
-              test_id=Some("plan-radio"),
+              test_id="plan-radio",
             ),
             body_text_dyn(fn() { "(selected: \{plan.get()})" }, true),
           ]),
@@ -282,7 +282,7 @@ fn build_showcase_view(
                 step=1.0,
                 width=280.0,
                 label="Master Volume",
-                test_id=Some("vol-slider"),
+                test_id="vol-slider",
               ),
             ]),
             @ui_dsl.column(gap=8.0, children=[
@@ -293,7 +293,7 @@ fn build_showcase_view(
                 width=240.0,
                 height=10.0,
                 label="Volume Progress",
-                test_id=Some("vol-progress"),
+                test_id="vol-progress",
               ),
             ]),
           ]),
@@ -312,7 +312,7 @@ fn build_showcase_view(
               ],
               placeholder="Choose region",
               width=260.0,
-              test_id=Some("region-select"),
+              test_id="region-select",
             ),
             body_text_dyn(fn() { "Current: \{region.get()}" }, true),
           ]),
@@ -321,19 +321,19 @@ fn build_showcase_view(
             @ui_widgets.button(
               "Modal (From Cursor)",
               variant=@ui_widgets.ButtonVariant::Primary,
-              test_id=Some("open-modal-btn"),
+              test_id="open-modal-btn",
               on_click=fn() { modal_cursor_open.set(true) },
             ),
             @ui_widgets.button(
               "Modal (From Center)",
               variant=@ui_widgets.ButtonVariant::Secondary,
-              test_id=Some("open-modal-center-btn"),
+              test_id="open-modal-center-btn",
               on_click=fn() { modal_center_open.set(true) },
             ),
             @ui_widgets.button(
               "Count +1",
               variant=@ui_widgets.ButtonVariant::Ghost,
-              test_id=Some("inc-btn"),
+              test_id="inc-btn",
               on_click=fn() { action_count.update(fn(n) { n + 1 }) },
             ),
             @ui_widgets.button(
@@ -377,7 +377,7 @@ fn build_showcase_view(
         @ui_widgets.accordion(
           acc_theme_open,
           title="How O(delta) Reactive Theming Works",
-          test_id=Some("acc-theme"),
+          test_id="acc-theme",
           children=fn() {
             [
               body_text_dyn(
@@ -392,7 +392,7 @@ fn build_showcase_view(
         @ui_widgets.accordion(
           acc_overlay_open,
           title="How Z-Index Overlays & Modal Scrims Work",
-          test_id=Some("acc-overlay"),
+          test_id="acc-overlay",
           children=fn() {
             [
               body_text_dyn(
@@ -418,7 +418,7 @@ fn build_showcase_view(
           title_input,
           placeholder="Window title...",
           width=@ui_protocol.Size::Px(360.0),
-          test_id=Some("showcase-input"),
+          test_id="showcase-input",
         ),
         body_text_dyn(fn() { "Multiline Text Area:" }, true),
         @ui_widgets.text_area(
@@ -426,7 +426,7 @@ fn build_showcase_view(
           placeholder="Write notes...",
           width=@ui_protocol.Size::Fill,
           height=@ui_protocol.Size::Px(130.0),
-          test_id=Some("showcase-textarea"),
+          test_id="showcase-textarea",
         ),
         body_text_dyn(
           fn() {
@@ -453,7 +453,7 @@ fn build_showcase_view(
               @ui_widgets.button(
                 "Replay line-md",
                 variant=@ui_widgets.ButtonVariant::Secondary,
-                test_id=Some("replay-linemd-btn"),
+                test_id="replay-linemd-btn",
                 on_click=fn() { svg_replay.update(fn(n) { n + 1 }) },
               ),
             ],
@@ -468,67 +468,67 @@ fn build_showcase_view(
               @ui_svg.svg_icon(
                 @ui_svg.icon_iconify_sparkles(),
                 size=26.0,
-                label=Some("Sparkles"),
+                label="Sparkles",
               ),
               @ui_svg.svg_icon(
                 @ui_svg.icon_iconify_palette(),
                 size=26.0,
-                label=Some("Palette"),
+                label="Palette",
               ),
               @ui_svg.svg_icon(
                 @ui_svg.icon_iconify_sliders(),
                 size=26.0,
-                label=Some("Sliders"),
+                label="Sliders",
               ),
               @ui_svg.svg_icon(
                 @ui_svg.icon_iconify_layers(),
                 size=26.0,
-                label=Some("Layers"),
+                label="Layers",
               ),
               @ui_svg.svg_icon(
                 @ui_svg.icon_iconify_rocket(),
                 size=26.0,
-                color=Some(@ui_protocol.Color::hex(0x4F46E5U)),
-                label=Some("Rocket"),
+                color=@ui_protocol.Color::hex(0x4F46E5U),
+                label="Rocket",
               ),
               @ui_dsl.column(
                 width=@ui_protocol.Size::Px(1.0),
                 height=@ui_protocol.Size::Px(22.0),
-                bg=Some(t0.border),
+                bg=t0.border,
               ),
               body_text_dyn(fn() { "line-md Live:" }, true),
               @ui_svg.svg_animated(
                 @ui_svg.icon_line_md_loading_loop(),
                 size=28.0,
-                color=Some(@ui_protocol.Color::hex(0x4F46E5U)),
-                label=Some("Loading"),
+                color=@ui_protocol.Color::hex(0x4F46E5U),
+                label="Loading",
               ),
               @ui_svg.svg_animated(
                 @ui_svg.icon_line_md_confirm_circle(),
                 size=28.0,
-                color=Some(@ui_protocol.Color::hex(0x10B981U)),
-                replay_trigger=Some(svg_replay),
-                label=Some("Confirm"),
-                test_id=Some("linemd-confirm"),
+                color=@ui_protocol.Color::hex(0x10B981U),
+                replay_trigger=svg_replay,
+                label="Confirm",
+                test_id="linemd-confirm",
               ),
               @ui_svg.svg_animated(
                 @ui_svg.icon_line_md_sun(),
                 size=28.0,
-                color=Some(@ui_protocol.Color::hex(0xF59E0BU)),
-                label=Some("Sun"),
+                color=@ui_protocol.Color::hex(0xF59E0BU),
+                label="Sun",
               ),
               @ui_svg.svg_animated(
                 @ui_svg.icon_line_md_moon(),
                 size=28.0,
-                color=Some(@ui_protocol.Color::hex(0x6366F1U)),
-                replay_trigger=Some(svg_replay),
-                label=Some("Moon"),
+                color=@ui_protocol.Color::hex(0x6366F1U),
+                replay_trigger=svg_replay,
+                label="Moon",
               ),
               @ui_svg.svg_animated(
                 @ui_svg.icon_line_md_bell_alert(),
                 size=28.0,
-                color=Some(@ui_protocol.Color::hex(0xEF4444U)),
-                label=Some("Bell"),
+                color=@ui_protocol.Color::hex(0xEF4444U),
+                label="Bell",
               ),
             ],
           ),
@@ -560,27 +560,27 @@ fn build_showcase_view(
                 @ui_lottie.lottie_orbit_loader_json(),
                 width=76.0,
                 height=76.0,
-                playing=Some(lottie_playing),
+                playing=lottie_playing,
                 loop_anim=true,
-                label=Some("Orbit Loader"),
-                test_id=Some("lottie-orbit"),
+                label="Orbit Loader",
+                test_id="lottie-orbit",
               ),
               @ui_lottie.lottie_view(
                 @ui_lottie.lottie_success_check_json(),
                 width=76.0,
                 height=76.0,
-                replay_trigger=Some(lottie_replay),
+                replay_trigger=lottie_replay,
                 loop_anim=false,
-                label=Some("Success Check"),
-                test_id=Some("lottie-success"),
+                label="Success Check",
+                test_id="lottie-success",
               ),
               @ui_dsl.column(gap=4.0, children=[
                 @ui_lottie.lottie_view(
                   @ui_lottie.lottie_success_check_json(),
                   width=60.0,
                   height=60.0,
-                  progress=Some(lottie_scrub_d),
-                  label=Some("Scrubbed Check"),
+                  progress=lottie_scrub_d,
+                  label="Scrubbed Check",
                 ),
                 @ui_widgets.slider(
                   lottie_scrub,
@@ -604,8 +604,8 @@ fn build_showcase_view(
               height=110.0,
               animate=true,
               radius=10.0,
-              label=Some("Live Vector Wave"),
-              test_id=Some("wave-canvas"),
+              label="Live Vector Wave",
+              test_id="wave-canvas",
               fn(surface, elapsed_ms) {
                 let w = surface.width().to_double()
                 let h = surface.height().to_double()
@@ -711,7 +711,7 @@ fn build_showcase_view(
         ),
         @ui_widgets.TabItem::new(id="inputs", label="Text & Inputs", inputs_tab),
       ],
-      test_id=Some("showcase-tabs"),
+      test_id="showcase-tabs",
     )
 
     let dialog_cursor = @ui_widgets.modal(
@@ -719,7 +719,7 @@ fn build_showcase_view(
       title="Modal (From Cursor)",
       width=460.0,
       animation=@ui_widgets.ModalAnimation::FromCursor,
-      test_id=Some("showcase-modal"),
+      test_id="showcase-modal",
       children=fn() {
         [
           body_text_dyn(
@@ -761,7 +761,7 @@ fn build_showcase_view(
       title="Modal (From Center)",
       width=460.0,
       animation=@ui_widgets.ModalAnimation::FromCenter,
-      test_id=Some("showcase-modal-center"),
+      test_id="showcase-modal-center",
       children=fn() {
         [
           body_text_dyn(
@@ -790,21 +790,17 @@ fn build_showcase_view(
       },
     )
 
-    let root = @ui_dsl.column(
-      width=@ui_protocol.Size::Fill,
-      height=@ui_protocol.Size::Fill,
-      padding=@ui_protocol.Edge::all(18.0),
-      gap=14.0,
-      bg=Some(t0.bg_canvas),
-      animate=@ui_dsl.theme_transition(),
-      test_id=Some("showcase-window-root"),
-      children=[header, tab_view, dialog_cursor, dialog_center],
-    )
-    @ui_dsl.bind_visual_style(root, fn() {
-      let t = @ui_dsl.use_theme()
-      { ..@ui_protocol.VisualStyle::empty(), bg_color: Some(t.bg_canvas), }
-    })
-    root
+    let root_style = @ui_dsl.Style::of([
+      @ui_dsl.w_fill(),
+      @ui_dsl.h_fill(),
+      @ui_dsl.pad(18.0),
+      @ui_dsl.gap(14.0),
+      @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_canvas }),
+      @ui_dsl.animate(@ui_dsl.theme_transition()),
+    ])
+    @ui_dsl.column(style=root_style, test_id="showcase-window-root", children=[
+      header, tab_view, dialog_cursor, dialog_center,
+    ])
   })
 }
 

@@ -42,3 +42,18 @@ fn target_default_diagnostics_enabled() -> Bool {
 fn target_report_diagnostic(_msg : String) -> Unit {
   ()
 }
+
+///|
+fn target_default_trace_enabled() -> Bool {
+  false
+}
+
+///|
+fn target_report_signal_trace(
+  _label : String,
+  _instance_path : String,
+  _source_loc : String,
+  _effects_ran : Int32,
+) -> Unit {
+  ()
+}

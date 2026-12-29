@@ -1,0 +1,23 @@
+// Generated file, DON'T EDIT IT
+package "unmbt/kaguya/packages/platform_shell/native"
+
+import {
+  "unmbt/kaguya/packages/platform_shell",
+}
+
+// Values
+pub fn clear_native_shell() -> Unit
+
+pub fn install_native_shell() -> Unit
+
+pub fn native_shell_backend() -> @platform_shell.ShellBackend
+
+pub fn native_shell_capabilities() -> @platform_shell.ShellCapabilities
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

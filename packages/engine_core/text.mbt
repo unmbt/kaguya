@@ -228,6 +228,9 @@ let glyph_cache_cold : Ref[Map[String, RasterizedGlyph]] = Ref(Map([]))
 let glyph_cache_rotation_count : Ref[Int32] = Ref(0)
 
 ///|
+let glyph_rasterize_total : Ref[Int32] = Ref(0)
+
+///|
 /// Active display scale factor used when rasterizing native HiDPI glyphs (`1.0` in Headless).
 let native_glyph_scale : Ref[Float] = Ref(1.0)
 
@@ -318,6 +321,12 @@ pub fn glyph_cache_rotations() -> Int32 {
 }
 
 ///|
+/// Cumulative count of newly rasterized glyph cache misses since startup.
+pub fn glyph_rasterize_count() -> Int32 {
+  glyph_rasterize_total.val
+}
+
+///|
 /// Look up or rasterize a grapheme cluster via the active native glyph rasterizer (two-gen LRU).
 pub fn lookup_or_rasterize_glyph(
   cluster : String,
@@ -344,6 +353,7 @@ pub fn lookup_or_rasterize_glyph(
       }
       match rasterizer(cluster, eff, weight) {
         Some(glyph) => {
+          glyph_rasterize_total.val = glyph_rasterize_total.val + 1
           rotate_glyph_cache_if_full()
           glyph_cache_hot.val[key] = glyph
           Some(glyph)

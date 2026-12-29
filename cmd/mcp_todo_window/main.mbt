@@ -16,6 +16,7 @@ priv struct AppState {
   draft : @kaguya.Signal[String]
   next_id : @kaguya.Signal[Int32]
   items : @kaguya.Signal[Array[TodoItem]]
+  danger_zone_open : @kaguya.Signal[Bool]
 }
 
 ///|
@@ -24,6 +25,7 @@ fn create_app_state(initial_profile : String) -> AppState {
     profile: @kaguya.use_signal(initial_profile),
     draft: @kaguya.use_signal(""),
     next_id: @kaguya.use_signal(3),
+    danger_zone_open: @kaguya.use_signal(false),
     items: @kaguya.use_signal([
       {
         id: 1,
@@ -201,21 +203,22 @@ fn mcp_todo_view(mcp : @ui_mcp.Server, state : AppState) -> @kaguya.Node {
       state.draft.set("")
     }
   }
-  @kaguya.column(
-    width=@kaguya.Size::Fill,
-    height=@kaguya.Size::Fill,
-    padding=@kaguya.Edge::all(20.0),
-    bg=Some(@kaguya.Color::hex(0xEEF2F6U)),
-    children=[
-      @kaguya.column(
-        gap=14.0,
-        padding=@kaguya.Edge::all(20.0),
-        width=@kaguya.Size::Fill,
-        bg=Some(@kaguya.Color::hex(0xFFFFFFU)),
-        radius=14.0,
-        border_width=Some(1.0),
-        border_color=Some(@kaguya.Color::hex(0xCBD5E1U)),
-        children=[
+  let card_style = @kaguya.Style::of([
+    @kaguya.gap(14.0),
+    @kaguya.pad(20.0),
+    @kaguya.width(@kaguya.Size::Fill),
+    @kaguya.bg(@kaguya.Color::hex(0xFFFFFFU)),
+    @kaguya.radius(14.0),
+    @kaguya.border(1.0, @kaguya.Color::hex(0xCBD5E1U)),
+  ])
+  @ui_mcp.provide_mcp_server(mcp, fn() {
+    @kaguya.column(
+      width=@kaguya.Size::Fill,
+      height=@kaguya.Size::Fill,
+      padding=@kaguya.Edge::all(20.0),
+      bg=@kaguya.Color::hex(0xEEF2F6U),
+      children=[
+        @kaguya.column(style=card_style, children=[
           @kaguya.row(
             width=@kaguya.Size::Fill,
             align=@kaguya.Align::Center,
@@ -227,7 +230,7 @@ fn mcp_todo_view(mcp : @ui_mcp.Server, state : AppState) -> @kaguya.Node {
                   size=20.0,
                   weight=@kaguya.FontWeight::Bold,
                   color=@kaguya.Color::hex(0x4F46E5U),
-                  test_id=Some("mcp-todo-title"),
+                  test_id="mcp-todo-title",
                 ),
                 @kaguya.text(
                   "单二进制双角色：GUI 本体 + --mcp-stdio 代理（零 V8）",
@@ -237,7 +240,7 @@ fn mcp_todo_view(mcp : @ui_mcp.Server, state : AppState) -> @kaguya.Node {
               ]),
               @kaguya.row(
                 padding=@kaguya.Edge::symmetric(vertical=6.0, horizontal=12.0),
-                bg=Some(@kaguya.Color::hex(0xEEF2FFU)),
+                bg=@kaguya.Color::hex(0xEEF2FFU),
                 radius=12.0,
                 children=[
                   @kaguya.text_dyn(
@@ -247,7 +250,7 @@ fn mcp_todo_view(mcp : @ui_mcp.Server, state : AppState) -> @kaguya.Node {
                     size=12.0,
                     weight=@kaguya.FontWeight::SemiBold,
                     color=@kaguya.Color::hex(0x4338CAU),
-                    test_id=Some("mcp-todo-badge"),
+                    test_id="mcp-todo-badge",
                   ),
                 ],
               ),
@@ -263,7 +266,7 @@ fn mcp_todo_view(mcp : @ui_mcp.Server, state : AppState) -> @kaguya.Node {
             @kaguya.button(
               "Work",
               variant=@kaguya.ButtonVariant::Secondary,
-              test_id=Some("profile-work"),
+              test_id="profile-work",
               on_click=fn() {
                 state.profile.set("work")
                 mcp.set_instance_id("acct:work")
@@ -273,27 +276,75 @@ fn mcp_todo_view(mcp : @ui_mcp.Server, state : AppState) -> @kaguya.Node {
             @kaguya.button(
               "Personal",
               variant=@kaguya.ButtonVariant::Secondary,
-              test_id=Some("profile-personal"),
+              test_id="profile-personal",
               on_click=fn() {
                 state.profile.set("personal")
                 mcp.set_instance_id("acct:personal")
                 mcp.set_display_name("Kaguya Todo (personal)")
               },
             ),
+            @kaguya.button(
+              "高危管理面板",
+              variant=@kaguya.ButtonVariant::Ghost,
+              test_id="toggle-danger-zone",
+              on_click=fn() {
+                state.danger_zone_open.update(fn(open) { !open })
+              },
+            ),
           ]),
+          // Scoped dynamic MCP panel: mounts `clear_all_todos` (destructive=true) ONLY while open
+          // and auto-unregisters + emits `notifications/tools/list_changed` upon close!
+          @kaguya.show(fn() { state.danger_zone_open.get() }, fn() {
+            let _ = @ui_mcp.use_mcp_tool(
+              "clear_all_todos",
+              description="Permanently clear all todo items (scoped to Danger Zone panel)",
+              destructive=true,
+              impact="Removes every todo item in the current profile",
+              fn(_args) {
+                let removed = state.items.peek().length()
+                state.items.set([])
+                @ui_mcp.text("Cleared \{removed} todos")
+              },
+            )
+            @kaguya.row(
+              gap=10.0,
+              padding=@kaguya.Edge::symmetric(vertical=8.0, horizontal=12.0),
+              align=@kaguya.Align::Center,
+              justify=@kaguya.Justify::SpaceBetween,
+              bg=@kaguya.Color::hex(0xFEF2F2U),
+              radius=10.0,
+              border_width=1.0,
+              border_color=@kaguya.Color::hex(0xFCA5A5U),
+              test_id="danger-zone-panel",
+              children=[
+                @kaguya.text(
+                  "高危操作已激活（已动态挂载 MCP 工具 clear_all_todos）",
+                  size=12.0,
+                  color=@kaguya.Color::hex(0x991B1BU),
+                ),
+                @kaguya.button(
+                  "清空全部",
+                  variant=@kaguya.ButtonVariant::Danger,
+                  destructive=true,
+                  test_id="todo-clear-all",
+                  on_click=fn() { state.items.set([]) },
+                ),
+              ],
+            )
+          }),
           // Input row
           @kaguya.row(gap=10.0, width=@kaguya.Size::Fill, children=[
             @kaguya.text_input(
               state.draft,
               placeholder="输入新任务或由 AI Agent 调用 add_todo...",
               width=@kaguya.Size::Px(360.0),
-              test_id=Some("todo-input"),
+              test_id="todo-input",
               on_submit=fn(_) { submit_draft() },
             ),
             @kaguya.button(
               "+ 添加",
               variant=@kaguya.ButtonVariant::Primary,
-              test_id=Some("todo-add"),
+              test_id="todo-add",
               on_click=submit_draft,
             ),
           ]),
@@ -309,10 +360,10 @@ fn mcp_todo_view(mcp : @ui_mcp.Server, state : AppState) -> @kaguya.Node {
                 padding=@kaguya.Edge::symmetric(vertical=8.0, horizontal=12.0),
                 align=@kaguya.Align::Center,
                 justify=@kaguya.Justify::SpaceBetween,
-                bg=Some(@kaguya.Color::hex(0xF8FAFCU)),
+                bg=@kaguya.Color::hex(0xF8FAFCU),
                 radius=10.0,
-                border_width=Some(1.0),
-                border_color=Some(@kaguya.Color::hex(0xE2E8F0U)),
+                border_width=1.0,
+                border_color=@kaguya.Color::hex(0xE2E8F0U),
                 children=[
                   @kaguya.row(gap=10.0, align=@kaguya.Align::Center, children=[
                     @kaguya.show(
@@ -321,7 +372,7 @@ fn mcp_todo_view(mcp : @ui_mcp.Server, state : AppState) -> @kaguya.Node {
                         @kaguya.button(
                           "[ ]",
                           variant=@kaguya.ButtonVariant::Secondary,
-                          test_id=Some("todo-toggle-\{item.id}"),
+                          test_id="todo-toggle-\{item.id}",
                           on_click=fn() { item.done.set(true) },
                         )
                       },
@@ -329,7 +380,7 @@ fn mcp_todo_view(mcp : @ui_mcp.Server, state : AppState) -> @kaguya.Node {
                         @kaguya.button(
                           "[x]",
                           variant=@kaguya.ButtonVariant::Primary,
-                          test_id=Some("todo-toggle-\{item.id}"),
+                          test_id="todo-toggle-\{item.id}",
                           on_click=fn() { item.done.set(false) },
                         )
                       },
@@ -343,17 +394,17 @@ fn mcp_todo_view(mcp : @ui_mcp.Server, state : AppState) -> @kaguya.Node {
                   @kaguya.button(
                     "X",
                     variant=@kaguya.ButtonVariant::Danger,
-                    test_id=Some("todo-del-\{item.id}"),
+                    test_id="todo-del-\{item.id}",
                     on_click=fn() { ignore(remove_todo_item(state, item.id)) },
                   ),
                 ],
               )
             },
           ),
-        ],
-      ),
-    ],
-  )
+        ]),
+      ],
+    )
+  })
 }
 
 ///|

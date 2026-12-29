@@ -8,6 +8,88 @@ pub(all) enum PlatformKind {
 }
 
 ///|
+/// Privilege scope for local IPC tiered session tokens (ADR-012).
+#derive(Eq, Debug)
+pub(all) enum IpcTokenScope {
+  ReadOnly
+  Control
+}
+
+///|
+/// Pair of CSPRNG tiered session tokens persisted in the user-private `0600`/DACL registry.
+#derive(Eq, Debug)
+pub(all) struct IpcSessionTokens {
+  readonly_token : String
+  control_token : String
+}
+
+///|
+/// Empty (unauthenticated) token pair.
+pub fn IpcSessionTokens::empty() -> IpcSessionTokens {
+  { readonly_token: "", control_token: "", }
+}
+
+///|
+/// Constant-time string comparison preventing timing leaks during token verification.
+pub fn constant_time_eq(a : String, b : String) -> Bool {
+  let ba = @utf8.encode(a)
+  let bb = @utf8.encode(b)
+  if ba.length() != bb.length() {
+    return false
+  }
+  let mut diff = 0
+  for i in 0..<ba.length() {
+    diff = diff | (ba[i].to_int() ^ bb[i].to_int())
+  }
+  diff == 0
+}
+
+///|
+/// Validate a presented IPC session token against the server's tiered tokens.
+/// - `ReadOnly` scope accepts either `readonly_token` or `control_token`;
+/// - `Control` scope accepts ONLY `control_token`;
+/// - If the server configured no tokens (both empty), returns `true`.
+pub fn validate_session_token(
+  presented : String,
+  tokens : IpcSessionTokens,
+  required~ : IpcTokenScope = IpcTokenScope::ReadOnly,
+) -> Bool {
+  if tokens.readonly_token.length() == 0 && tokens.control_token.length() == 0 {
+    return true
+  }
+  if presented.length() == 0 {
+    return false
+  }
+  match required {
+    IpcTokenScope::ReadOnly =>
+      (
+        tokens.readonly_token.length() > 0 &&
+        constant_time_eq(presented, tokens.readonly_token)
+      ) ||
+      (
+        tokens.control_token.length() > 0 &&
+        constant_time_eq(presented, tokens.control_token)
+      )
+    IpcTokenScope::Control =>
+      tokens.control_token.length() > 0 &&
+      constant_time_eq(presented, tokens.control_token)
+  }
+}
+
+///|
+/// Encode raw random bytes into lowercase hexadecimal characters.
+pub fn encode_hex_lower(bytes : Bytes) -> String {
+  let hex = "0123456789abcdef"
+  let sb = StringBuilder(capacity=bytes.length() * 2)
+  for b in bytes {
+    let v = b.to_int()
+    sb.write_char(hex[(v >> 4) & 0xF].to_int().unsafe_to_char())
+    sb.write_char(hex[v & 0xF].to_int().unsafe_to_char())
+  }
+  sb.to_string()
+}
+
+///|
 /// Live instance metadata persisted in `.unmbt/kaguya/registry/<app_id>-<pid>.json`.
 #derive(Eq, Debug)
 pub(all) struct InstanceRecord {
@@ -19,6 +101,8 @@ pub(all) struct InstanceRecord {
   mode : String
   endpoint : String
   started_at_ms : Int64
+  readonly_token : String
+  control_token : String
 }
 
 ///|
@@ -196,16 +280,7 @@ pub fn build_endpoint_for(
 ///|
 /// Serialize an `InstanceRecord` to a compact JSON object string.
 pub fn InstanceRecord::to_json_string(self : InstanceRecord) -> String {
-  let m : Map[String, Json] = Map([])
-  m["app_id"] = Json::string(self.app_id)
-  m["instance_id"] = Json::string(self.instance_id)
-  m["display_name"] = Json::string(self.display_name)
-  m["pid"] = Json::number(self.pid.to_double())
-  m["cwd"] = Json::string(self.cwd)
-  m["mode"] = Json::string(self.mode)
-  m["endpoint"] = Json::string(self.endpoint)
-  m["started_at_ms"] = Json::number(self.started_at_ms.to_double())
-  Json::object(m).stringify()
+  self.to_json().stringify()
 }
 
 ///|
@@ -220,7 +295,19 @@ pub fn InstanceRecord::to_json(self : InstanceRecord) -> Json {
   m["mode"] = Json::string(self.mode)
   m["endpoint"] = Json::string(self.endpoint)
   m["started_at_ms"] = Json::number(self.started_at_ms.to_double())
+  if self.readonly_token.length() > 0 {
+    m["readonly_token"] = Json::string(self.readonly_token)
+  }
+  if self.control_token.length() > 0 {
+    m["control_token"] = Json::string(self.control_token)
+  }
   Json::object(m)
+}
+
+///|
+/// Extract the `IpcSessionTokens` pair from this `InstanceRecord`.
+pub fn InstanceRecord::tokens(self : InstanceRecord) -> IpcSessionTokens {
+  { readonly_token: self.readonly_token, control_token: self.control_token, }
 }
 
 ///|
@@ -259,6 +346,8 @@ pub fn InstanceRecord::from_json_string(raw : String) -> InstanceRecord? {
         mode: j_str(m, "mode"),
         endpoint,
         started_at_ms: j_num(m, "started_at_ms").to_int64(),
+        readonly_token: j_str(m, "readonly_token"),
+        control_token: j_str(m, "control_token"),
       })
     }
     _ => None
@@ -305,6 +394,8 @@ pub fn resolve_instance(
       mode: "direct",
       endpoint: ep,
       started_at_ms: 0L,
+      readonly_token: "",
+      control_token: "",
     })
   }
 

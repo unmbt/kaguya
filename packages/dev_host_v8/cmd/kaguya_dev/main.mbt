@@ -2,6 +2,7 @@
 /// Parsed CLI options for the Kaguya one-command live GPU + V8 ESM HMR development runner.
 priv struct CliConfig {
   mut watch_mbt : String?
+  mut preview_spec : String?
   mut entry_fn : String
   mut kaguya_root : String
   mut shadow_dir : String
@@ -19,6 +20,7 @@ priv struct CliConfig {
   mut emit_tree : Bool
   mut strip_path : String?
   mut script_path : String?
+  mut trace : Bool
 }
 
 ///|
@@ -86,6 +88,7 @@ fn parse_cli() -> CliConfig {
   let root = detect_default_kaguya_root()
   let cfg : CliConfig = {
     watch_mbt: None,
+    preview_spec: None,
     entry_fn: "",
     kaguya_root: root,
     shadow_dir: "\{root}/_build/kaguya_hmr_shadow",
@@ -103,6 +106,7 @@ fn parse_cli() -> CliConfig {
     emit_tree: false,
     strip_path: None,
     script_path: None,
+    trace: false,
   }
   let args = @env.args()
   let mut i = 1
@@ -110,6 +114,9 @@ fn parse_cli() -> CliConfig {
     let arg = args[i]
     if (arg == "--watch" || arg == "--watch-mbt") && i + 1 < args.length() {
       cfg.watch_mbt = Some(args[i + 1])
+      i = i + 2
+    } else if arg == "--preview" && i + 1 < args.length() {
+      cfg.preview_spec = Some(args[i + 1])
       i = i + 2
     } else if arg == "--entry" && i + 1 < args.length() {
       cfg.entry_fn = args[i + 1]
@@ -164,11 +171,16 @@ fn parse_cli() -> CliConfig {
     } else if arg == "--once" {
       cfg.once = true
       i = i + 1
+    } else if arg == "--trace" {
+      cfg.trace = true
+      i = i + 1
     } else {
       i = i + 1
     }
   }
-  if cfg.watch_mbt is None && cfg.bundle_path is None {
+  if cfg.watch_mbt is None &&
+    cfg.bundle_path is None &&
+    cfg.preview_spec is None {
     cfg.watch_mbt = Some("\{cfg.kaguya_root}/cmd/hmr_demo/app.mbt")
   }
   cfg
@@ -386,6 +398,7 @@ fn main {
     ..@dev_host_v8.DevHostConfig::default(),
     viewport_width: cfg.width,
     viewport_height: cfg.height,
+    trace_enabled: cfg.trace,
   }
   let host = @dev_host_v8.DevHostRuntime::new(config=host_cfg) catch {
     err => {
@@ -412,6 +425,76 @@ fn main {
     Some(srv)
   } else {
     None
+  }
+
+  match cfg.preview_spec {
+    Some(spec) =>
+      match @dev_host_v8.parse_preview_spec(spec, kaguya_root=cfg.kaguya_root) {
+        Some(target) =>
+          match target.watch_file {
+            Some(mbt_path) => {
+              cfg.watch_mbt = Some(mbt_path)
+              cfg.entry_fn = target.fn_name
+            }
+            None => {
+              let shadow = @dev_host_v8.ShadowHmrProject::new(
+                "\{cfg.shadow_dir}_preview",
+                cfg.kaguya_root,
+                module_path=target.pkg_import,
+                entry_fn=target.fn_name,
+              )
+              shadow_opt = Some(shadow)
+              let build_res : @dev_host_v8.ShadowBuildOutcome? = Some(
+                shadow.build_preview(target),
+              ) catch {
+                err => {
+                  host.report_compile_error(
+                    format_dev_error(err),
+                    location=spec,
+                    details="Preview sandbox build failed.",
+                  )
+                  None
+                }
+              }
+              match build_res {
+                None => ()
+                Some(BuildFailed(exit_code~, diagnostics~, ..)) => {
+                  println(
+                    "[kaguya_dev] preview build failed (exit=\{exit_code}) for \{spec}",
+                  )
+                  host.report_compile_error(
+                    "Preview build exited with code \{exit_code}",
+                    location=spec,
+                    details=truncate_diag(diagnostics, 240),
+                  )
+                }
+                Some(Built(js_code~, ..)) => {
+                  let _ = host.eval_guest_js(js_code, filename="hmr_preview.js") catch {
+                    err => {
+                      host.report_compile_error(
+                        format_dev_error(err),
+                        location=spec,
+                        details="Preview mount failed.",
+                      )
+                      ""
+                    }
+                  }
+                  mounted.val = true
+                  host.clear_error_overlay()
+                  host.advance_frame()
+                  println(
+                    "[kaguya_dev] preview mounted spec=\{spec} nodes=\{host.app().live_node_count()}",
+                  )
+                }
+              }
+            }
+          }
+        None =>
+          println(
+            "[kaguya_dev] invalid --preview spec '\{spec}' (expected <pkg>:<component_fn>)",
+          )
+      }
+    None => ()
   }
 
   match cfg.watch_mbt {
@@ -552,6 +635,12 @@ fn main {
       }
       if !win.pump_frame(host.app(), bg~) {
         break
+      }
+      if cfg.trace {
+        let fms = win.renderer_info().last_frame_ms.to_double()
+        if host.flush_causal_trace(frame_ms=fms) is Some(trace_line) {
+          println(trace_line)
+        }
       }
       let should_check_files = match watcher_opt {
         Some(w) => w.take_changed()

@@ -4,6 +4,17 @@
 pub const MAX_FLUSH_PASSES : Int32 = 32
 
 ///|
+/// Causal mutation record emitted when `--trace` / `set_trace_enabled(true)` is active.
+#derive(Eq, Debug)
+pub(all) struct SignalMutationEvent {
+  signal_id : UInt32
+  label : String
+  instance_path : String
+  source_loc : String
+  effects_ran : Int32
+}
+
+///|
 /// Runtime diagnostics emitted by `ui_reactive` guardrails (Dev / Headless mode).
 #derive(Eq, Debug)
 pub(all) enum ReactiveDiagnostic {
@@ -61,6 +72,8 @@ priv struct ReactiveRuntime {
   mut diagnostics_enabled : Bool
   diagnostics : Array[ReactiveDiagnostic]
   mut diagnostic_handler : ((ReactiveDiagnostic) -> Unit)?
+  mut trace_enabled : Bool
+  trace_events : Array[SignalMutationEvent]
   mut effect_runs_total : Int32
   mut graph_tracking_enabled : Bool
   tracked_signals : Map[UInt32, TrackedSignalEntry]
@@ -81,6 +94,8 @@ let runtime : ReactiveRuntime = {
   diagnostics_enabled: target_default_diagnostics_enabled(),
   diagnostics: [],
   diagnostic_handler: None,
+  trace_enabled: target_default_trace_enabled(),
+  trace_events: [],
   effect_runs_total: 0,
   graph_tracking_enabled: false,
   tracked_signals: {},
@@ -142,6 +157,38 @@ pub fn take_diagnostics() -> Array[ReactiveDiagnostic] {
   let out = runtime.diagnostics.copy()
   runtime.diagnostics.clear()
   out
+}
+
+///|
+/// Return a copy of all currently buffered reactive diagnostics without clearing them.
+pub fn peek_diagnostics() -> Array[ReactiveDiagnostic] {
+  runtime.diagnostics.copy()
+}
+
+///|
+/// Enable or disable causal signal mutation tracing (`--trace`).
+pub fn set_trace_enabled(enabled : Bool) -> Unit {
+  runtime.trace_enabled = enabled
+}
+
+///|
+/// Return whether causal signal mutation tracing is currently enabled.
+pub fn is_trace_enabled() -> Bool {
+  runtime.trace_enabled || target_default_trace_enabled()
+}
+
+///|
+/// Drain and return all buffered causal signal mutation events since the last call.
+pub fn take_trace_events() -> Array[SignalMutationEvent] {
+  let out = runtime.trace_events.copy()
+  runtime.trace_events.clear()
+  out
+}
+
+///|
+/// Return a non-destructive copy of buffered causal signal mutation events.
+pub fn peek_trace_events() -> Array[SignalMutationEvent] {
+  runtime.trace_events.copy()
 }
 
 ///|
@@ -772,6 +819,20 @@ pub fn[T : ToJson + @json.FromJson] use_signal_json(
 }
 
 ///|
+/// Unified zero-boilerplate retained state hook powered by MoonBit compiler trait dispatch
+/// (`ToJson + @json.FromJson`, e.g. via `#derive(ToJson, FromJson)` or built-in scalars/arrays).
+/// On Native Release builds without an external HMR state store, incurs zero serialization overhead.
+pub fn[T : ToJson + @json.FromJson] use_state(
+  key : String,
+  initial : T,
+  type_tag~ : String = "",
+  init_hash~ : UInt64 = 0UL,
+) -> Signal[T] {
+  let tag = if type_tag.length() > 0 { type_tag } else { "state:\{key}" }
+  use_signal_json(key, tag, initial, init_hash~)
+}
+
+///|
 /// Create an ephemeral signal explicitly excluded from HMR state persistence.
 pub fn[T] use_ephemeral(init : () -> T) -> Signal[T] {
   let source = new_leaf_source()
@@ -823,34 +884,90 @@ pub fn[T] Signal::subscriber_count(self : Signal[T]) -> Int32 {
 }
 
 ///|
+fn record_mutation_trace(
+  sig_id : UInt32,
+  key : String?,
+  loc : String,
+  effects_ran : Int32,
+) -> Unit {
+  let label = match key {
+    Some(k) => k
+    None => "sig#\{sig_id}"
+  }
+  let path = current_instance_path()
+  if runtime.trace_events.length() < 256 {
+    runtime.trace_events.push({
+      signal_id: sig_id,
+      label,
+      instance_path: path,
+      source_loc: loc,
+      effects_ran,
+    })
+  }
+  target_report_signal_trace(label, path, loc, effects_ran)
+}
+
+///|
 /// Replace the signal value and notify subscribers (skipping structurally equal values).
-pub fn[T : Eq] Signal::set(self : Signal[T], next : T) -> Unit {
+pub fn[T : Eq] Signal::set(
+  self : Signal[T],
+  next : T,
+  loc~ : String = "",
+) -> Unit {
   if self.value == next {
     return
   }
+  let tracing = is_trace_enabled()
+  let before_runs = runtime.effect_runs_total
   self.value = next
   if self.persist is Some(save) {
     save(next)
   }
   push_dirty(self.source)
   flush_pending()
+  if tracing {
+    record_mutation_trace(
+      self.source.id,
+      self.key,
+      loc,
+      runtime.effect_runs_total - before_runs,
+    )
+  }
 }
 
 ///|
 /// Replace the signal value unconditionally (for types without `Eq`).
-pub fn[T] Signal::set_unchecked(self : Signal[T], next : T) -> Unit {
+pub fn[T] Signal::set_unchecked(
+  self : Signal[T],
+  next : T,
+  loc~ : String = "",
+) -> Unit {
+  let tracing = is_trace_enabled()
+  let before_runs = runtime.effect_runs_total
   self.value = next
   if self.persist is Some(save) {
     save(next)
   }
   push_dirty(self.source)
   flush_pending()
+  if tracing {
+    record_mutation_trace(
+      self.source.id,
+      self.key,
+      loc,
+      runtime.effect_runs_total - before_runs,
+    )
+  }
 }
 
 ///|
 /// Transform the signal value with a pure updater function without creating a tracking dependency.
-pub fn[T : Eq] Signal::update(self : Signal[T], f : (T) -> T) -> Unit {
-  self.set(f(self.value))
+pub fn[T : Eq] Signal::update(
+  self : Signal[T],
+  f : (T) -> T,
+  loc~ : String = "",
+) -> Unit {
+  self.set(f(self.value), loc~)
 }
 
 ///|

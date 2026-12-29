@@ -242,6 +242,197 @@ fn NodeArena::inspect_slot(self : NodeArena, slot : Int32) -> InspectedNodeInfo 
 }
 
 ///|
+/// Read the current retained `LayoutStyle` of `id`, if alive.
+pub fn NodeArena::layout_style_of(
+  self : NodeArena,
+  id : @ui_protocol.NodeId,
+) -> @ui_protocol.LayoutStyle? {
+  self.slot_of(id).map(fn(slot) { self.layout_style[slot] })
+}
+
+///|
+/// Live-tweak layout/visual style properties on a retained node directly from the Dev Inspector
+/// without rebuilding the component tree. Returns `true` when `id` is live and updated.
+pub fn NodeArena::tweak_node_style(
+  self : NodeArena,
+  id : @ui_protocol.NodeId,
+  gap? : Float,
+  padding? : @ui_protocol.Edge,
+  radius? : Float,
+  bg_color? : @ui_protocol.Color,
+  border_width? : Float,
+  border_color? : @ui_protocol.Color,
+  opacity? : Float,
+) -> Bool {
+  let slot = match self.slot_of(id) {
+    Some(s) => s
+    None => return false
+  }
+  let mut layout_changed = false
+  let mut paint_changed = false
+  let mut lstyle = self.layout_style[slot]
+  if gap is Some(g) {
+    let clamped = if g < (0.0 : Float) { (0.0 : Float) } else { g }
+    lstyle = { ..lstyle, gap: Some(clamped), }
+    layout_changed = true
+  }
+  if padding is Some(p) {
+    lstyle = { ..lstyle, padding: Some(p), }
+    layout_changed = true
+  }
+  if layout_changed {
+    self.layout_style[slot] = lstyle
+    self.mark_dirty(slot, DIRTY_LAYOUT | DIRTY_PAINT | DIRTY_HIT_TEST)
+  }
+  let mut vstyle = self.visual_style[slot]
+  if radius is Some(r) {
+    let clamped = if r < (0.0 : Float) { (0.0 : Float) } else { r }
+    vstyle = { ..vstyle, radius: Some(clamped), }
+    paint_changed = true
+  }
+  if bg_color is Some(c) {
+    vstyle = { ..vstyle, bg_color: Some(c), }
+    paint_changed = true
+  }
+  if border_width is Some(bw) {
+    let clamped = if bw < (0.0 : Float) { (0.0 : Float) } else { bw }
+    vstyle = { ..vstyle, border_width: Some(clamped), }
+    paint_changed = true
+  }
+  if border_color is Some(bc) {
+    vstyle = { ..vstyle, border_color: Some(bc), }
+    paint_changed = true
+  }
+  if opacity is Some(op) {
+    let clamped = clamp_f32(op, 0.0, 1.0)
+    vstyle = { ..vstyle, opacity: Some(clamped), }
+    paint_changed = true
+  }
+  if paint_changed {
+    self.visual_style[slot] = vstyle
+    self.mark_dirty(slot, DIRTY_PAINT)
+  }
+  layout_changed || paint_changed
+}
+
+///|
+fn format_f32_mbt(v : Float) -> String {
+  let scaled = (v.to_double() * 10.0 +
+  (if v >= (0.0 : Float) { 0.5 } else { -0.5 })).to_int()
+  let whole = scaled / 10
+  let frac = (scaled % 10).abs()
+  "\{whole}.\{frac}"
+}
+
+///|
+fn format_color_mbt(c : @ui_protocol.Color) -> String {
+  let digits = "0123456789ABCDEF"
+  let d_chars : Array[Char] = []
+  for ch in digits {
+    d_chars.push(ch)
+  }
+  let hex2 = fn(b : Byte) -> String {
+    let v = b.to_int()
+    let sb = StringBuilder()
+    sb.write_char(d_chars[(v >> 4) & 0xF])
+    sb.write_char(d_chars[v & 0xF])
+    sb.to_string()
+  }
+  if c.a == b'\xFF' {
+    "@ui_protocol.Color::hex(0x\{hex2(c.r)}\{hex2(c.g)}\{hex2(c.b)}U)"
+  } else {
+    let alpha = c.a.to_int().to_double() / 255.0
+    let a_str = format_f32_mbt(Float::from_double(alpha))
+    "@ui_protocol.Color::rgba(\{c.r.to_int()}, \{c.g.to_int()}, \{c.b.to_int()}, \{a_str})"
+  }
+}
+
+///|
+/// Export the inspected node's current retained layout and visual properties as a copy-pasteable
+/// MoonBit `@ui_dsl.Style::of([...])` snippet (reflecting any live Inspector tweaks).
+pub fn NodeArena::export_node_style_mbt(
+  self : NodeArena,
+  id : @ui_protocol.NodeId,
+) -> String? {
+  let slot = match self.slot_of(id) {
+    Some(s) => s
+    None => return None
+  }
+  let lstyle = self.layout_style[slot]
+  let vstyle = self.visual_style[slot]
+  let entries : Array[String] = []
+  if lstyle.gap is Some(g) && g > (0.0 : Float) {
+    entries.push("@ui_dsl.gap(\{format_f32_mbt(g)})")
+  }
+  if lstyle.padding is Some(p) {
+    if p.top > (0.0 : Float) ||
+      p.right > (0.0 : Float) ||
+      p.bottom > (0.0 : Float) ||
+      p.left > (0.0 : Float) {
+      if p.top == p.right && p.top == p.bottom && p.top == p.left {
+        entries.push("@ui_dsl.pad(\{format_f32_mbt(p.top)})")
+      } else if p.top == p.bottom && p.left == p.right {
+        entries.push(
+          "@ui_dsl.pad_xy(\{format_f32_mbt(p.left)}, \{format_f32_mbt(p.top)})",
+        )
+      } else {
+        entries.push(
+          "@ui_dsl.pad_edge(@ui_protocol.Edge::only(top=\{format_f32_mbt(p.top)}, right=\{format_f32_mbt(p.right)}, bottom=\{format_f32_mbt(p.bottom)}, left=\{format_f32_mbt(p.left)}))",
+        )
+      }
+    }
+  }
+  if lstyle.width is Some(w) {
+    match w {
+      @ui_protocol.Size::Px(px) =>
+        entries.push("@ui_dsl.w(\{format_f32_mbt(px)})")
+      @ui_protocol.Size::Fill => entries.push("@ui_dsl.w_fill()")
+      _ => ()
+    }
+  }
+  if lstyle.height is Some(h) {
+    match h {
+      @ui_protocol.Size::Px(px) =>
+        entries.push("@ui_dsl.h(\{format_f32_mbt(px)})")
+      @ui_protocol.Size::Fill => entries.push("@ui_dsl.h_fill()")
+      _ => ()
+    }
+  }
+  if vstyle.bg_color is Some(bg) {
+    entries.push("@ui_dsl.bg(\{format_color_mbt(bg)})")
+  }
+  if vstyle.radius is Some(r) && r > (0.0 : Float) {
+    entries.push("@ui_dsl.radius(\{format_f32_mbt(r)})")
+  }
+  match (vstyle.border_width, vstyle.border_color) {
+    (Some(bw), Some(bc)) if bw > (0.0 : Float) =>
+      entries.push(
+        "@ui_dsl.border(\{format_f32_mbt(bw)}, \{format_color_mbt(bc)})",
+      )
+    (Some(bw), None) if bw > (0.0 : Float) =>
+      entries.push("@ui_dsl.border_width(\{format_f32_mbt(bw)})")
+    (None, Some(bc)) =>
+      entries.push("@ui_dsl.border_color(\{format_color_mbt(bc)})")
+    _ => ()
+  }
+  if vstyle.opacity is Some(op) && op < (0.999 : Float) {
+    entries.push("@ui_dsl.opacity(\{format_f32_mbt(op)})")
+  }
+  if entries.length() == 0 {
+    return Some("@ui_dsl.Style::empty()")
+  }
+  let sb = StringBuilder()
+  sb.write_string("@ui_dsl.Style::of([\n")
+  for e in entries {
+    sb.write_string("  ")
+    sb.write_string(e)
+    sb.write_string(",\n")
+  }
+  sb.write_string("])")
+  Some(sb.to_string())
+}
+
+///|
 /// Inspect a retained node by protocol `NodeId`.
 pub fn NodeArena::inspect_node(
   self : NodeArena,

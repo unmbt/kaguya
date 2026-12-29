@@ -115,7 +115,7 @@ pub fn card(
   width~ : @ui_protocol.Size = @ui_protocol.Size::Auto,
   height~ : @ui_protocol.Size = @ui_protocol.Size::Auto,
   elevated~ : Bool = false,
-  test_id~ : String? = None,
+  test_id? : String,
   children~ : Array[@ui_dsl.Node] = [],
 ) -> @ui_dsl.Node {
   let t0 = @ui_dsl.use_theme_peek()
@@ -135,13 +135,13 @@ pub fn card(
     padding~,
     width~,
     height~,
-    bg=Some(if elevated { t0.bg_surface_elevated } else { t0.bg_surface }),
+    bg=if elevated { t0.bg_surface_elevated } else { t0.bg_surface },
     radius=t0.radius_lg,
-    border_width=Some(1.0),
-    border_color=Some(t0.border),
-    shadow~,
+    border_width=1.0,
+    border_color=t0.border,
+    shadow?,
     animate=@ui_dsl.theme_transition(),
-    test_id~,
+    test_id?,
     children~,
   )
   @ui_dsl.bind_visual_style(node, fn() {
@@ -169,7 +169,7 @@ pub fn card(
 pub fn badge(
   label : String,
   variant~ : BadgeVariant = Neutral,
-  test_id~ : String? = None,
+  test_id? : String,
 ) -> @ui_dsl.Node {
   let t0 = @ui_dsl.use_theme_peek()
   let resolve_colors = fn(
@@ -195,10 +195,10 @@ pub fn badge(
     padding=@ui_protocol.Edge::symmetric(vertical=3.0, horizontal=10.0),
     align=@ui_protocol.Align::Center,
     justify=@ui_protocol.Justify::Center,
-    bg=Some(bg0),
+    bg=bg0,
     radius=999.0,
     animate=@ui_dsl.theme_transition(),
-    test_id~,
+    test_id?,
     children=[txt],
   )
   @ui_dsl.bind_visual_style(node, fn() {
@@ -226,7 +226,7 @@ pub fn badge(
 pub fn divider(
   vertical~ : Bool = false,
   thickness~ : Float = 1.0,
-  test_id~ : String? = None,
+  test_id? : String,
 ) -> @ui_dsl.Node {
   let t0 = @ui_dsl.use_theme_peek()
   let thick = if thickness < (1.0 : Float) { (1.0 : Float) } else { thickness }
@@ -241,9 +241,9 @@ pub fn divider(
     } else {
       @ui_protocol.Size::Px(thick)
     },
-    bg=Some(t0.border),
+    bg=t0.border,
     animate=@ui_dsl.theme_transition(),
-    test_id~,
+    test_id?,
   )
   @ui_dsl.bind_visual_style(node, fn() {
     let t = @ui_dsl.use_theme()
@@ -259,7 +259,7 @@ pub fn checkbox(
   checked : @ui_reactive.Signal[Bool],
   label~ : String = "",
   disabled~ : Bool = false,
-  test_id~ : String? = None,
+  test_id? : String,
   on_change~ : (Bool) -> Unit = fn(_) {  },
 ) -> @ui_dsl.Node {
   let t0 = @ui_dsl.use_theme_peek()
@@ -274,16 +274,10 @@ pub fn checkbox(
     height=@ui_protocol.Size::Px(20.0),
     align=@ui_protocol.Align::Center,
     justify=@ui_protocol.Justify::Center,
-    bg=Some(if checked.peek() { t0.accent_primary } else { t0.bg_surface }),
+    bg=if checked.peek() { t0.accent_primary } else { t0.bg_surface },
     radius=5.0,
-    border_width=Some(1.5),
-    border_color=Some(
-      if checked.peek() {
-        t0.accent_primary
-      } else {
-        t0.border
-      },
-    ),
+    border_width=1.5,
+    border_color=if checked.peek() { t0.accent_primary } else { t0.border },
     animate=@ui_protocol.Transition::spring_duration(
       duration_s=0.18,
       bounce=0.12,
@@ -333,8 +327,8 @@ pub fn checkbox(
     gap=8.0,
     padding=@ui_protocol.Edge::symmetric(vertical=4.0, horizontal=2.0),
     align=@ui_protocol.Align::Center,
-    opacity=if disabled { Some((0.5 : Float)) } else { None },
-    test_id~,
+    opacity?=if disabled { Some((0.5 : Float)) } else { None },
+    test_id?,
     children=row_children,
   )
   let _ = @ui_reactive.use_effect(fn() {
@@ -395,14 +389,14 @@ pub fn switch_toggle(
   checked : @ui_reactive.Signal[Bool],
   label~ : String = "",
   disabled~ : Bool = false,
-  test_id~ : String? = None,
+  test_id? : String,
   on_change~ : (Bool) -> Unit = fn(_) {  },
 ) -> @ui_dsl.Node {
   let t0 = @ui_dsl.use_theme_peek()
   let thumb = @ui_dsl.row(
     width=@ui_protocol.Size::Px(18.0),
     height=@ui_protocol.Size::Px(18.0),
-    bg=Some(@ui_protocol.Color::hex(0xFFFFFFU)),
+    bg=@ui_protocol.Color::hex(0xFFFFFFU),
     radius=9.0,
     animate=@ui_protocol.Transition::spring_duration(
       duration_s=0.20,
@@ -418,13 +412,7 @@ pub fn switch_toggle(
     height=@ui_protocol.Size::Px(24.0),
     padding=@ui_protocol.Edge::all(3.0),
     align=@ui_protocol.Align::Center,
-    bg=Some(
-      if checked.peek() {
-        t0.accent_primary
-      } else {
-        t0.bg_surface_secondary
-      },
-    ),
+    bg=if checked.peek() { t0.accent_primary } else { t0.bg_surface_secondary },
     radius=12.0,
     animate=@ui_protocol.Transition::spring_duration(
       duration_s=0.18,
@@ -470,8 +458,8 @@ pub fn switch_toggle(
     gap=10.0,
     padding=@ui_protocol.Edge::symmetric(vertical=4.0, horizontal=2.0),
     align=@ui_protocol.Align::Center,
-    opacity=if disabled { Some((0.5 : Float)) } else { None },
-    test_id~,
+    opacity?=if disabled { Some((0.5 : Float)) } else { None },
+    test_id?,
     children=row_children,
   )
   let _ = @ui_reactive.use_effect(fn() {
@@ -533,7 +521,7 @@ pub fn radio_group(
   options : Array[(String, String)],
   direction~ : @ui_protocol.Direction = @ui_protocol.Direction::Column,
   disabled~ : Bool = false,
-  test_id~ : String? = None,
+  test_id? : String,
   on_change~ : (String) -> Unit = fn(_) {  },
 ) -> @ui_dsl.Node {
   let t0 = @ui_dsl.use_theme_peek()
@@ -551,8 +539,8 @@ pub fn radio_group(
       width=@ui_protocol.Size::Px(8.0),
       height=@ui_protocol.Size::Px(8.0),
       radius=4.0,
-      bg=Some(t0.accent_primary),
-      opacity=Some(if selected.peek() == opt_val { 1.0 } else { 0.0 }),
+      bg=t0.accent_primary,
+      opacity=if selected.peek() == opt_val { 1.0 } else { 0.0 },
       animate=@ui_protocol.Transition::spring_duration(
         duration_s=0.18,
         bounce=0.15,
@@ -573,16 +561,14 @@ pub fn radio_group(
       height=@ui_protocol.Size::Px(18.0),
       align=@ui_protocol.Align::Center,
       justify=@ui_protocol.Justify::Center,
-      bg=Some(t0.bg_surface),
+      bg=t0.bg_surface,
       radius=9.0,
-      border_width=Some(1.5),
-      border_color=Some(
-        if selected.peek() == opt_val {
-          t0.accent_primary
-        } else {
-          t0.border
-        },
-      ),
+      border_width=1.5,
+      border_color=if selected.peek() == opt_val {
+        t0.accent_primary
+      } else {
+        t0.border
+      },
       animate=@ui_dsl.theme_transition(),
       children=[dot],
     )
@@ -620,8 +606,8 @@ pub fn radio_group(
       gap=8.0,
       padding=@ui_protocol.Edge::symmetric(vertical=4.0, horizontal=2.0),
       align=@ui_protocol.Align::Center,
-      opacity=if disabled { Some((0.5 : Float)) } else { None },
-      test_id=opt_tid,
+      opacity?=if disabled { Some((0.5 : Float)) } else { None },
+      test_id?=opt_tid,
       children=[ring, lbl],
     )
     let _ = @ui_reactive.use_effect(fn() {
@@ -688,11 +674,11 @@ pub fn radio_group(
       @ui_dsl.row(
         gap=14.0,
         align=@ui_protocol.Align::Center,
-        test_id~,
+        test_id?,
         children=item_nodes,
       )
     @ui_protocol.Direction::Column =>
-      @ui_dsl.column(gap=6.0, test_id~, children=item_nodes)
+      @ui_dsl.column(gap=6.0, test_id?, children=item_nodes)
   }
   @ui_protocol.emit_set_semantics(group_node.id(), {
     ..@ui_protocol.A11yProps::empty(),
@@ -712,7 +698,7 @@ pub fn slider(
   width~ : Float = 220.0,
   label~ : String = "Slider",
   disabled~ : Bool = false,
-  test_id~ : String? = None,
+  test_id? : String,
   on_change~ : (Float) -> Unit = fn(_) {  },
 ) -> @ui_dsl.Node {
   let t0 = @ui_dsl.use_theme_peek()
@@ -738,7 +724,7 @@ pub fn slider(
   let fill_bar = @ui_dsl.row(
     height=@ui_protocol.Size::Px(6.0),
     width=@ui_protocol.Size::Px(fill_width_for(ratio_of(value.peek()))),
-    bg=Some(t0.accent_primary),
+    bg=t0.accent_primary,
     radius=3.0,
     animate=slider_spring,
   )
@@ -760,7 +746,7 @@ pub fn slider(
   let track = @ui_dsl.row(
     width=@ui_protocol.Size::Px(track_w),
     height=@ui_protocol.Size::Px(6.0),
-    bg=Some(t0.bg_surface_secondary),
+    bg=t0.bg_surface_secondary,
     radius=3.0,
     animate=@ui_dsl.theme_transition(),
     children=[fill_bar],
@@ -774,15 +760,15 @@ pub fn slider(
     }
   })
   let thumb = @ui_dsl.row(
-    position=Some(@ui_protocol.PositionMode::Absolute),
-    left=Some(0.0),
-    top=Some(4.0),
+    position=@ui_protocol.PositionMode::Absolute,
+    left=0.0,
+    top=4.0,
     width=@ui_protocol.Size::Px(thumb_size),
     height=@ui_protocol.Size::Px(thumb_size),
-    bg=Some(t0.bg_surface),
+    bg=t0.bg_surface,
     radius=thumb_size * (0.5 : Float),
-    border_width=Some(2.0),
-    border_color=Some(t0.accent_primary),
+    border_width=2.0,
+    border_color=t0.accent_primary,
     animate=slider_spring,
   )
   @ui_dsl.bind_transform(thumb, fn() {
@@ -804,8 +790,8 @@ pub fn slider(
     width=@ui_protocol.Size::Px(track_w),
     height=@ui_protocol.Size::Px(24.0),
     align=@ui_protocol.Align::Center,
-    opacity=if disabled { Some((0.5 : Float)) } else { None },
-    test_id~,
+    opacity?=if disabled { Some((0.5 : Float)) } else { None },
+    test_id?,
     children=[track, thumb],
   )
   let _ = @ui_reactive.use_effect(fn() {
@@ -941,7 +927,7 @@ pub fn progress_bar(
   width~ : Float = 220.0,
   height~ : Float = 8.0,
   label~ : String = "Progress",
-  test_id~ : String? = None,
+  test_id? : String,
 ) -> @ui_dsl.Node {
   let t0 = @ui_dsl.use_theme_peek()
   let bar_w = if width < (24.0 : Float) { (24.0 : Float) } else { width }
@@ -951,7 +937,7 @@ pub fn progress_bar(
   let fill = @ui_dsl.row(
     width=@ui_protocol.Size::Px(0.0),
     height=@ui_protocol.Size::Px(bar_h),
-    bg=Some(t0.accent_primary),
+    bg=t0.accent_primary,
     radius=rad,
     animate=@ui_protocol.Transition::spring_duration(
       duration_s=0.20,
@@ -976,10 +962,10 @@ pub fn progress_bar(
   let node = @ui_dsl.row(
     width=@ui_protocol.Size::Px(bar_w),
     height=@ui_protocol.Size::Px(bar_h),
-    bg=Some(t0.bg_surface_secondary),
+    bg=t0.bg_surface_secondary,
     radius=rad,
     animate=@ui_dsl.theme_transition(),
-    test_id~,
+    test_id?,
     children=[fill],
   )
   @ui_dsl.bind_visual_style(node, fn() {

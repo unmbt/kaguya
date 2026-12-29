@@ -154,6 +154,7 @@ pub(all) struct DevHostConfig {
   recycle_after_reloads : Int32
   recycle_heap_threshold_bytes : UInt64
   recycle_detached_contexts : UInt64
+  trace_enabled : Bool
 }
 
 ///|
@@ -169,6 +170,7 @@ pub fn DevHostConfig::default() -> DevHostConfig {
     recycle_after_reloads: DEFAULT_RECYCLE_AFTER_RELOADS,
     recycle_heap_threshold_bytes: DEFAULT_RECYCLE_HEAP_BYTES,
     recycle_detached_contexts: DEFAULT_RECYCLE_DETACHED_CONTEXTS,
+    trace_enabled: false,
   }
 }
 
@@ -271,6 +273,7 @@ pub struct DevHostRuntime {
   last_protocol_error : Ref[@ui_protocol.ProtocolError?]
   last_dispatch_error : Ref[String?]
   reactive_diagnostics : Array[String]
+  pending_signal_traces : Array[@engine_core.CausalMutation]
   staging : TransportStaging
   mut disposed : Bool
 }
@@ -376,6 +379,8 @@ fn configure_context(
   state_store : HostStateStore,
   staging : TransportStaging,
   reactive_diagnostics : Array[String],
+  pending_signal_traces : Array[@engine_core.CausalMutation],
+  trace_enabled : Bool,
   timeout_ms : Int32,
   epoch_ref : Ref[UInt32],
   stale_drops_ref : Ref[Int32],
@@ -592,8 +597,30 @@ fn configure_context(
       raise DevHostError::V8Failure(message="\{e}")
     }
   }
-  let prelude_js =
-    #|globalThis.__kaguya_dev_diagnostics = true;
+  context.register_value_fn("__host_signal_trace", (ctx, args) => {
+    if args.length() >= 4 {
+      let label = args[0].to_string(ctx)
+      let instance_path = args[1].to_string(ctx)
+      let source_loc = args[2].to_string(ctx)
+      let effects_ran = args[3].to_int32(ctx) catch { _ => 0 }
+      if pending_signal_traces.length() < 64 {
+        pending_signal_traces.push({
+          label,
+          instance_path,
+          source_loc,
+          effects_ran,
+        })
+      }
+    }
+    ctx.new_int32(0)
+  }) catch {
+    e => {
+      context.dispose()
+      raise DevHostError::V8Failure(message="\{e}")
+    }
+  }
+  let trace_flag_js = if trace_enabled { "true" } else { "false" }
+  let prelude_body =
     #|globalThis.__kaguya_map_seed = (Math.random() * 0x100000000) >>> 0;
     #|globalThis.__kaguya_lock_hash_seed = () => {
     #|  globalThis.__kaguya_prev_crypto = globalThis.crypto;
@@ -609,6 +636,9 @@ fn configure_context(
     #|  delete globalThis.__kaguya_prev_crypto;
     #|};
     #|
+  let prelude_js = "globalThis.__kaguya_dev_diagnostics = true;\n" +
+    "globalThis.__kaguya_trace_enabled = \{trace_flag_js};\n" +
+    prelude_body
   let _ = context.eval_js(
     prelude_js,
     filename="kaguya_hmr_prelude.js",
@@ -730,6 +760,7 @@ pub fn DevHostRuntime::new(
   let state_store = HostStateStore::new()
   let staging = TransportStaging::new()
   let reactive_diagnostics : Array[String] = []
+  let pending_signal_traces : Array[@engine_core.CausalMutation] = []
   let epoch_ref : Ref[UInt32] = Ref(1U)
   let stale_drops_ref : Ref[Int32] = Ref(0)
   let flush_counter : Ref[Int32] = Ref(0)
@@ -750,6 +781,8 @@ pub fn DevHostRuntime::new(
     state_store,
     staging,
     reactive_diagnostics,
+    pending_signal_traces,
+    config.trace_enabled,
     config.timeout_ms,
     epoch_ref,
     stale_drops_ref,
@@ -801,6 +834,7 @@ pub fn DevHostRuntime::new(
     last_protocol_error,
     last_dispatch_error,
     reactive_diagnostics,
+    pending_signal_traces,
     staging,
     disposed: false,
   }
@@ -1185,6 +1219,8 @@ pub fn DevHostRuntime::recycle_context_now(
     self.state_store,
     self.staging,
     self.reactive_diagnostics,
+    self.pending_signal_traces,
+    self.config.trace_enabled,
     self.config.timeout_ms,
     self.epoch_ref,
     self.stale_drops_ref,
@@ -1384,12 +1420,38 @@ pub fn DevHostRuntime::apply_compiled_mbt_hmr(
 }
 
 ///|
-/// Advance the host headless engine frame clock and flush dirty subtrees.
+/// Advance the host headless engine frame clock, flush dirty subtrees, and commit any
+/// pending causal `--trace` signal mutations into `app.causal_traces()`.
 pub fn DevHostRuntime::advance_frame(
   self : DevHostRuntime,
   ms~ : Double = 16.666,
+  frame_ms~ : Double = 0.0,
 ) -> Unit {
   self.app.advance(ms~)
+  let _ = self.flush_causal_trace(frame_ms~)
+}
+
+///|
+/// Drain pending guest signal mutations and commit a `CausalFrameTrace` entry onto `self.app`.
+/// Returns `Some(formatted_line)` when tracing is enabled and either signal mutations or layout/paint work occurred.
+pub fn DevHostRuntime::flush_causal_trace(
+  self : DevHostRuntime,
+  frame_ms~ : Double = 0.0,
+) -> String? {
+  let muts = self.pending_signal_traces.copy()
+  self.pending_signal_traces.clear()
+  if !self.config.trace_enabled && muts.length() == 0 {
+    return None
+  }
+  let st = self.app.stats()
+  if muts.length() == 0 &&
+    st.nodes_laid_out == 0 &&
+    st.paint_nodes == 0 &&
+    st.glyphs_rasterized == 0 {
+    return None
+  }
+  let entry = self.app.record_causal_trace(muts, frame_ms~)
+  Some(@engine_core.format_causal_frame_trace(entry))
 }
 
 ///|

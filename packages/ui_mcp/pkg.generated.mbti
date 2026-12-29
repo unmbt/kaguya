@@ -21,9 +21,17 @@ pub fn num(description? : String, required? : Bool) -> Schema
 
 pub fn obj(Array[(String, Schema)], description? : String) -> Schema
 
+pub fn[R] provide_mcp_server(Server, () -> R) -> R
+
 pub fn str(description? : String, required? : Bool) -> Schema
 
 pub fn text(String) -> ToolResult
+
+pub fn use_mcp_resource(String, server? : Server, name? : String, description? : String, mime_type? : String, () -> String) -> String
+
+pub fn use_mcp_server() -> Server?
+
+pub fn use_mcp_tool(String, server? : Server, scope_prefix? : String, description? : String, schema? : Schema, destructive? : Bool, impact? : String, (ToolArgs) -> ToolResult raise ToolError) -> String
 
 // Errors
 #derive(Eq, @debug.Debug)
@@ -33,6 +41,14 @@ pub(all) suberror ToolError {
 }
 
 // Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct PendingToolConfirmation {
+  token : String
+  tool_name : String
+  impact : String
+  mut approved : Bool
+}
+
 #derive(Eq, @debug.Debug)
 pub(all) enum ProxyLaunchPolicy {
   ConnectExisting
@@ -55,24 +71,32 @@ pub struct Server {
   mut instance_id : String
   mut display_name : String
   mut ui_tool_mode : UiToolMode
+  mut next_confirm_seq : Int32
   mut on_metadata_change : (String, String) -> Unit
   mut on_notification : (String) -> Unit
   // private fields
 }
+pub fn Server::approve_confirmation(Self, String) -> Bool
 pub fn Server::display_name(Self) -> String
 pub fn Server::enable_ui_tools(Self, mode? : UiToolMode) -> Unit
 pub fn Server::handle_jsonrpc_line(Self, String, app? : @engine_core.HeadlessApp?) -> String?
+pub fn Server::has_tool(Self, String) -> Bool
 pub fn Server::instance_id(Self) -> String
 pub fn Server::name(Self) -> String
 pub fn Server::new(name? : String, version? : String, instance_id? : String, display_name? : String) -> Self
 pub fn Server::notify_resource_updated(Self, String) -> Unit
+pub fn Server::notify_resources_list_changed(Self) -> Unit
+pub fn Server::notify_tools_list_changed(Self) -> Unit
+pub fn Server::pending_confirmation(Self, String) -> PendingToolConfirmation?
 pub fn Server::resource(Self, String, name? : String, description? : String, mime_type? : String, () -> String) -> Unit
 pub fn Server::set_display_name(Self, String) -> Unit
 pub fn Server::set_instance_id(Self, String) -> Unit
 pub fn Server::set_metadata_hook(Self, (String, String) -> Unit) -> Unit
 pub fn Server::set_notification_hook(Self, (String) -> Unit) -> Unit
-pub fn Server::tool(Self, String, description? : String, schema? : Schema, (ToolArgs) -> ToolResult raise ToolError) -> Unit
+pub fn Server::tool(Self, String, description? : String, schema? : Schema, destructive? : Bool, impact? : String, (ToolArgs) -> ToolResult raise ToolError) -> Unit
 pub fn Server::ui_tool_mode(Self) -> UiToolMode
+pub fn Server::unregister_resource(Self, String) -> Bool
+pub fn Server::unregister_tool(Self, String) -> Bool
 pub fn Server::version(Self) -> String
 pub fn Server::watch_resource(Self, String, () -> Unit) -> @ui_reactive.Effect
 

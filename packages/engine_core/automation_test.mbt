@@ -541,3 +541,329 @@ test "AutomationSession keeps monotonic @eN on widget shift, tombstones removed 
   assert_eq(stale_act.ok, false)
   assert_eq(stale_act.code, "STALE_REF")
 }
+
+///|
+test "Layout auditor detects text clipping, zero-size collapse, overlay occlusion, and low WCAG contrast" {
+  let app = @engine_core.HeadlessApp::new(width=400, height=300)
+  let root = @ui_protocol.NodeId::new(1U)
+  let narrow_box = @ui_protocol.NodeId::new(2U)
+  let clipped_text = @ui_protocol.NodeId::new(3U)
+  let collapsed_box = @ui_protocol.NodeId::new(4U)
+  let low_contrast_text = @ui_protocol.NodeId::new(5U)
+  let covered_btn = @ui_protocol.NodeId::new(6U)
+  let blocker_overlay = @ui_protocol.NodeId::new(7U)
+
+  for id in [root, narrow_box, collapsed_box, covered_btn, blocker_overlay] {
+    app.apply_command(
+      @ui_protocol.Command::CreateNode(
+        id~,
+        kind=@ui_protocol.NodeKind::Box,
+        flags=b'\x00',
+        component_slot_id=0U,
+      ),
+    )
+  }
+  for id in [clipped_text, low_contrast_text] {
+    app.apply_command(
+      @ui_protocol.Command::CreateNode(
+        id~,
+        kind=@ui_protocol.NodeKind::Text,
+        flags=b'\x00',
+        component_slot_id=0U,
+      ),
+    )
+  }
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=root, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Px(400.0)),
+      height: Some(@ui_protocol.Size::Px(300.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetVisualStyle(id=root, style={
+      ..@ui_protocol.VisualStyle::empty(),
+      bg_color: Some(@ui_protocol.Color::hex(0xFFFFFFU)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::MarkComponentBoundary(
+      id=root,
+      component_id="AuditPage",
+      instance_path="App/AuditPage#0",
+    ),
+  )
+
+  // 1. Narrow fixed-width box causing TextClipped
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=narrow_box, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Px(30.0)),
+      height: Some(@ui_protocol.Size::Px(24.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetText(
+      id=clipped_text,
+      content="This text is far too wide for a 30px container",
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetTextStyle(id=clipped_text, style={
+      font_size: 14.0,
+      weight: @ui_protocol.FontWeight::Regular,
+      color: @ui_protocol.Color::hex(0x0F172AU),
+      align: @ui_protocol.TextAlign::Left,
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(
+      parent=narrow_box,
+      child=clipped_text,
+      index=-1,
+    ),
+  )
+
+  // 2. ZeroSizeCollapse container with test_id
+  app.apply_command(
+    @ui_protocol.Command::SetTestId(id=collapsed_box, test_id="collapsed-panel"),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=collapsed_box, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Px(100.0)),
+      height: Some(@ui_protocol.Size::Px(0.0)),
+    }),
+  )
+
+  // 3. LowContrast light gray text on white background
+  app.apply_command(
+    @ui_protocol.Command::SetText(
+      id=low_contrast_text,
+      content="Barely readable text",
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetTextStyle(id=low_contrast_text, style={
+      font_size: 14.0,
+      weight: @ui_protocol.FontWeight::Regular,
+      color: @ui_protocol.Color::hex(0xE2E8F0U),
+      align: @ui_protocol.TextAlign::Left,
+    }),
+  )
+
+  // 4. Interactive button occluded by higher-z absolute overlay
+  app.apply_command(
+    @ui_protocol.Command::SetTestId(id=covered_btn, test_id="occluded-btn"),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=covered_btn, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      position: Some(@ui_protocol.PositionMode::Absolute),
+      left: Some(20.0),
+      top: Some(120.0),
+      width: Some(@ui_protocol.Size::Px(120.0)),
+      height: Some(@ui_protocol.Size::Px(40.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetSemantics(id=covered_btn, props={
+      ..@ui_protocol.A11yProps::empty(),
+      role: Some(@ui_protocol.A11yRole::Button),
+      label: Some("Hidden Action"),
+      state_bits: Some(@ui_protocol.A11Y_STATE_FOCUSABLE),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=blocker_overlay, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      position: Some(@ui_protocol.PositionMode::Absolute),
+      left: Some(10.0),
+      top: Some(110.0),
+      width: Some(@ui_protocol.Size::Px(160.0)),
+      height: Some(@ui_protocol.Size::Px(60.0)),
+      z_index: Some(100),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetVisualStyle(id=blocker_overlay, style={
+      ..@ui_protocol.VisualStyle::empty(),
+      bg_color: Some(@ui_protocol.Color::hex(0x1E293BU)),
+    }),
+  )
+
+  for
+    c in [
+      narrow_box, collapsed_box, low_contrast_text, covered_btn, blocker_overlay,
+    ] {
+    app.apply_command(
+      @ui_protocol.Command::InsertChild(parent=root, child=c, index=-1),
+    )
+  }
+  app.advance()
+
+  let issues = app.audit_layout()
+  let mut saw_clipped = false
+  let mut saw_zero = false
+  let mut saw_occluded = false
+  let mut saw_contrast = false
+  for iss in issues {
+    assert_eq(iss.component_id, "AuditPage")
+    assert_eq(iss.instance_path, "App/AuditPage#0")
+    match iss.kind {
+      @engine_core.LayoutAuditIssueKind::TextClipped => saw_clipped = true
+      @engine_core.LayoutAuditIssueKind::ZeroSizeCollapse => saw_zero = true
+      @engine_core.LayoutAuditIssueKind::OverlayOcclusion => saw_occluded = true
+      @engine_core.LayoutAuditIssueKind::LowContrast => saw_contrast = true
+    }
+  }
+  assert_eq(saw_clipped, true)
+  assert_eq(saw_zero, true)
+  assert_eq(saw_occluded, true)
+  assert_eq(saw_contrast, true)
+}
+
+///|
+test "Destructive two-phase confirmation, Post-Settle Live Region receipt, export_wbtest, and HeadlessDesktopMocks" {
+  let app = @engine_core.HeadlessApp::new(width=400, height=300)
+  let root = @ui_protocol.NodeId::new(1U)
+  let del_btn = @ui_protocol.NodeId::new(2U)
+  let live_status = @ui_protocol.NodeId::new(3U)
+  for id in [root, del_btn, live_status] {
+    app.apply_command(
+      @ui_protocol.Command::CreateNode(
+        id~,
+        kind=@ui_protocol.NodeKind::Box,
+        flags=b'\x00',
+        component_slot_id=0U,
+      ),
+    )
+  }
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=root, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Px(400.0)),
+      height: Some(@ui_protocol.Size::Px(300.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetTestId(id=del_btn, test_id="btn-wipe"),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetSemantics(id=del_btn, props={
+      ..@ui_protocol.A11yProps::empty(),
+      role: Some(@ui_protocol.A11yRole::Button),
+      label: Some("Wipe Database"),
+      state_bits: Some(
+        @ui_protocol.A11Y_STATE_FOCUSABLE | @ui_protocol.A11Y_STATE_DESTRUCTIVE,
+      ),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::BindEvent(
+      id=del_btn,
+      kind=@ui_protocol.EventKind::Click,
+      handler_id=@ui_protocol.HandlerId::new(99U),
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetSemantics(id=live_status, props={
+      ..@ui_protocol.A11yProps::empty(),
+      role: Some(@ui_protocol.A11yRole::Alert),
+      label: Some("Ready"),
+      state_bits: Some(@ui_protocol.A11Y_STATE_LIVE_ASSERTIVE),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=del_btn, index=-1),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=live_status, index=-1),
+  )
+  let wiped : Ref[Int32] = Ref(0)
+  app.set_event_dispatcher(fn(hid, _) {
+    if hid.value == 99U {
+      wiped.val = wiped.val + 1
+      app.apply_command(
+        @ui_protocol.Command::SetSemantics(id=live_status, props={
+          ..@ui_protocol.A11yProps::empty(),
+          label: Some("Database wiped"),
+        }),
+      )
+    }
+  })
+  app.advance()
+
+  let dispatcher = @engine_core.AutomationDispatcher::new(app)
+  let sess = @engine_core.AutomationSession::new()
+  let snap = sess.snapshot(dispatcher.tree())
+  assert_true(snap.contains("[destructive]"))
+
+  // Phase 1: pressing destructive button without token MUST be blocked and highlight target!
+  let r1 = dispatcher.act(
+    @engine_core.AutomationTarget::Ref("@e1"),
+    @engine_core.AutomationAct::Press,
+    session=Some(sess),
+  )
+  assert_eq(r1.ok, false)
+  assert_eq(r1.code, "CONFIRM_REQUIRED")
+  assert_eq(wiped.val, 0)
+  assert_eq(app.confirmation_highlight_node(), Some(del_btn))
+  let tok = r1.confirm_token.unwrap()
+  assert_true(sess.approve_confirmation(tok))
+
+  // Phase 2: re-invoking with valid one-time token executes and returns Post-Settle receipt with Live Region + pending_tasks!
+  app.begin_async_task()
+  let (r2, receipt_opt) = dispatcher.act_and_settle(
+    @engine_core.AutomationTarget::Ref("@e1"),
+    @engine_core.AutomationAct::Press,
+    session=sess,
+    confirm_token=Some(tok),
+  )
+  assert_eq(r2.ok, true)
+  assert_eq(wiped.val, 1)
+  assert_eq(app.confirmation_highlight_node(), None)
+  let receipt = receipt_opt.unwrap()
+  assert_eq(receipt.pending_tasks, 1)
+  assert_eq(receipt.live_announcements.length(), 1)
+  assert_eq(receipt.live_announcements[0], ("Database wiped", true))
+  app.end_async_task()
+  assert_eq(app.pending_tasks(), 0)
+
+  // Phase 3: replaying consumed one-time token MUST be blocked again!
+  let r3 = dispatcher.act(
+    @engine_core.AutomationTarget::Ref("@e1"),
+    @engine_core.AutomationAct::Press,
+    session=Some(sess),
+    confirm_token=Some(tok),
+  )
+  assert_eq(r3.ok, false)
+  assert_eq(r3.code, "CONFIRM_REQUIRED")
+  assert_eq(wiped.val, 1)
+
+  // Export recorded session as compilable wbtest source
+  let wbtest = sess.export_wbtest(dispatcher.tree(), test_name="wipe_flow")
+  assert_true(wbtest.contains("test \"wipe_flow\""))
+  assert_true(wbtest.contains("dispatcher.act"))
+  assert_true(wbtest.contains("find_by_test_id(\"btn-wipe\")"))
+
+  // HeadlessDesktopMocks verification
+  let mocks = app.desktop_mocks()
+  mocks.install_clipboard_bridge()
+  mocks.set_clipboard("copied-secret")
+  assert_eq(@ui_protocol.clipboard_get_text(), "copied-secret")
+  mocks.queue_open_file_result(["/tmp/a.mbt", "/tmp/b.mbt"])
+  assert_eq(mocks.open_file_dialog(), ["/tmp/a.mbt", "/tmp/b.mbt"])
+  mocks.queue_save_file_result(Some("/tmp/out.png"))
+  assert_eq(mocks.save_file_dialog(), Some("/tmp/out.png"))
+  mocks.send_notification("Build Done", "0 warnings", tag="build")
+  assert_eq(mocks.notifications().length(), 1)
+  mocks.open_external_url("https://docs.moonbitlang.com")
+  assert_eq(mocks.opened_urls(), ["https://docs.moonbitlang.com"])
+  mocks.register_window("prefs", "Preferences", focused=true)
+  assert_eq(mocks.focused_window_id(), "prefs")
+  assert_true(mocks.focus_window("main"))
+  assert_eq(mocks.focused_window_id(), "main")
+  @ui_protocol.clear_clipboard_backend()
+  app.set_event_dispatcher(fn(_, _) { () })
+}

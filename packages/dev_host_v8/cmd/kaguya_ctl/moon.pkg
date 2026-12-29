@@ -1,4 +1,5 @@
 import {
+  "moonbitlang/core/encoding/utf8",
   "moonbitlang/core/env",
   "moonbitlang/core/json",
   "unmbt/kaguya/packages/local_ipc",
@@ -7,3 +8,7 @@ import {
 pkgtype(kind: "executable")
 
 supported_targets = "-all+native"
+
+options(
+  "native-stub": [ "ctl_stdio.c" ],
+)
