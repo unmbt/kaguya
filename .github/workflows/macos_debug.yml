@@ -13,14 +13,14 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: "macOS Runner 镜像 (macos-15 / macos-26 / macos-latest)"
+        description: "macOS Runner 镜像 (macos-latest / macos-26 / macos-15)"
         required: false
-        default: "macos-15"
+        default: "macos-latest"
         type: choice
         options:
-          - macos-15
-          - macos-26
           - macos-latest
+          - macos-26
+          - macos-15
       interactive_ssh:
         description: "开启 tmate SSH 交互调试 (跑 lldb / 现场改 C 代码 1-2 秒增量重编)"
         required: false
@@ -29,7 +29,7 @@ on:
 
 jobs:
   macos-metal:
-    runs-on: ${{ inputs.runner || 'macos-15' }} # Apple Silicon arm64 + Paravirtualized Metal GPU + Aqua WindowServer
+    runs-on: ${{ inputs.runner || 'macos-latest' }} # Apple Silicon arm64 (macos-26-arm64) + Paravirtualized Metal GPU + Aqua WindowServer
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
