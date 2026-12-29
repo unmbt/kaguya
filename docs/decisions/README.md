@@ -14,3 +14,6 @@
 | [ADR-008](008-agent-native-automation-and-optional-ui-mcp.md) | Agent-Native UI 自动化、Dev IPC 闭环与可选 `packages/ui_mcp` 双角色运行时 | `Implemented` |
 | [ADR-009](009-overlay-layering-reactive-theme-and-widget-kit.md) | 离流浮层与 Z-Index 分层、$O(\Delta)$ 响应式 Theme 与核心桌面组件库 | `Implemented` |
 | [ADR-010](010-optional-vector-svg-lottie-and-canvas.md) | 可选纯 MoonBit 矢量引擎（`packages/ui_svg` / `packages/ui_lottie`）与声明式自绘 `canvas` | `Implemented` |
+| [ADR-011](011-composable-style-bundles-and-untracked-signal-guards.md) | 无 `Some(...)` 可选参数、可组合 `Style::of` 样式包与响应式诊断护栏 | `Proposed` |
+| [ADR-012](012-monotonic-semantic-refs-scoped-mcp-and-agent-security.md) | 单调持久化 `@eN` 语义引用、作用域动态 MCP 与 Agent 安全护栏 | `Proposed` |
+| [ADR-013](013-system-text-shaping-swapchain-damage-and-platform-shell.md) | 现代系统文本塑形、交换链脏矩形局部重绘、macOS 后端与可选外壳边界 | `Proposed` |

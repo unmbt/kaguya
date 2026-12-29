@@ -19,6 +19,11 @@
 | **Phase 5.5** | `Implemented` | **全组件 120Hz 动效、主题色渐变与指针捕获拖拽** | 3–5 天 | `NodeArena` 指针捕获（`captured_slot` + Win32 `SetCapture`/`ReleaseCapture`）修复并完善滑块跨边界流畅拖拽；`AnimationTrackArena` 新增 `border_color`、`text_color`（0 重排/0 重塑）、`width`/`height` 120Hz 轨道；`ui_dsl::animate_enter` / `theme_transition` 与全套组件默认微动效（主题背景/卡片/边框/文本丝滑渐变、滑块与进度条弹簧跟随、下拉/弹窗/折叠面板/标签页 120Hz 进场动效） | **滑块跨轨垂直偏移 120px 持续拖拽通过 + 主题 120Hz 渐变期间每帧 `nodes_laid_out == 0` 且 `texts_shaped == 0` + `select`/`modal`/`accordion`/`tabs` 进场动画收敛 + 全目标测试全绿** |
 | **Phase 6A** | `Implemented` | **可选 `packages/ui_svg`：Iconify 矢量图标与 `line-md` 动态 SVG 动画** | 2–3 周 | 独立可选纯 MoonBit 包 `packages/ui_svg`（零外部 C 库、未引入 Release 0 字节增幅）：完整解析 Iconify SVG 子集（`<path d>` M/L/H/V/C/S/Q/T/A/Z 含紧凑弧标志、基础几何图元、`<g transform>`、`currentColor` 响应式跟随 `ThemeTokens`）；抗锯齿 4x 扫描线填充与解析 SDF 圆头/方头描边光栅化；静态图标按 `(svg_hash, size, color)` 缓存至 GPU RGBA8 图集（稳态 0 上传）；**支持 `line-md` 风格动态 SVG（SMIL `<animate>` / `<animateTransform>` / `<set>` 驱动弧长参数化 `stroke-dasharray`/`stroke-dashoffset` 描边生长、`opacity` 与 `transform`，在渲染线程 120Hz 时钟推进，0 JS 回调，原地 GPU 图集覆盖 0 扩容）** | **静态 Iconify 图标稳态 GPU 0 上传 + `currentColor` 换色 0 重排 + `line-md` 动态图标 120Hz 步进期间 JS/响应式回调 == 0 + 原地 GPU 图集 0 扩容 + 未引入 `@ui_svg` 时 Release 体积增量 == 0B** |
 | **Phase 6B** | `Implemented` | **可选 `packages/ui_lottie` 矢量动画与 `NodeKind::Custom` 自绘 `canvas`** | 2–3 周 | 独立可选纯 MoonBit 包 `packages/ui_lottie`：复用 `ui_svg` 的 2D 贝塞尔矢量路径、Trim Path（描边裁剪）、层级变换与渲染线程 120Hz 时间轴内核解码播放 Lottie JSON 动画（支持播放/暂停/循环/倍速/进度 `progress` 拖拽预览）；开放 `NodeKind::Custom` 声明式矢量自绘 `canvas(...)` 原语（路径、填充、描边、线性/径向渐变），并在 `cmd/showcase_window` 落地 **SVG, Lottie & Canvas** 交互展示 | **Lottie 矢量微动效 120Hz 渲染线程 0 JS/响应式回调 + 有限动画自动收敛 + 原地 GPU 图集 0 扩容 + `canvas(...)` Headless PNG 与 GPU 2D 一致 + 按需链接零体积污染** |
+| **Phase 7A** | `Proposed` | **引擎边界硬化、协议/引用安全与 Dev 诊断默认接线** | 1–2 周 | `for_each` 稳定键 HMR 实例路径 + LIS 最小重排 + `ui_reactive` 全量 `Context` 快照透传 + `Selector[K]` / `for_each_reactive`；`V8Buffer` 跨块事务分段刷写（`__host_flush_chunk`/`__host_commit`）、单条超大载荷与 `> 16 KiB` 反向大事件按需拉取（严守单源协议）；`AutomationSession` 单调持久化 `@eN` + 墓碑 `STALE_REF` + 2 空格层级缩进 + `text_input(secret=true)` `[redacted]` 脱敏；CPU `glyph_cache` 与 GPU R8/RGBA8 图集分架 LRU 淘汰；Linux X11 剪贴板/XIM 锚点与根 `moon.mod` `preferred_target = "native"`；Dev/Headless 默认开启 `ReactiveDiagnostic` 接线；`run_loop` 无限休眠与 `kaguya_dev` OS 文件监视唤醒 | **列表头/中部增删项后 HMR 状态槽位 0 串台 + 单条超大载荷与粘贴 256 KiB 文本 0 断流 + 卸载/移位旧 `@eN` 100% 返回 `STALE_REF` + `secret=true` 快照/日志 0 明文泄露 + 10,000 汉字滚动 CPU/GPU 缓存 0 全清尖峰 + Linux 跨进程剪贴板通过 + Dev 顶层裸读 `sig.get()` 100% 触发精确告警 + Release/Dev 静止空闲 CPU `< 0.05%`** |
+| **Phase 7B** | `Proposed` | **现代文本塑形、GPU 局部重绘、百万行列表与免 C 工具链 Dev Host** | 2–3 周 | Windows 动态加载 DirectWrite（含彩色 Emoji）与 Linux `dlopen` HarfBuzz+FreeType + 纯 ASCII 零分配快速路径（彩色 Emoji 路由至现有 `u_rgba_atlas`）；GPU 交换链脏矩形 `Ages`（最多 8 个不相交 Scissor）局部重绘；渲染线程解析解弹簧（Analytic Spring，$O(1)$ 任意步长精确求值）；`scroll_y` 升级 `Double` + `virtual_list` 动态行高锚点稳定与 `scroll_view` 离屏文本测量延迟；发布预编译 `kaguya-dev-host` 免本机 MSVC/C 工具链一键拉起 JS HMR | **Windows/Linux GPU vs CPU 像素一致性达标 + 彩色 Emoji/连字/Kerning/RTL 验收通过 + 局部悬停/光标闪烁仅重绘脏 Scissor + 100 万行动态变高虚拟列表 0 精度抖动与 0 视口跳变 + 虚拟时钟大步进弹簧 $O(1)$ 精确收敛 + 无 MSVC 裸机一键拉起 JS Dev HMR** |
+| **Phase 7C** | `Proposed` | **macOS 原生后端（与 Windows/Linux 迭代解耦）** | 2–3 周 | 延续零外部重 SDK 路线，单 `.m` 封装 Cocoa `NSWindow`、`CAMetalLayer`（复用 5 原语 Uber-Quad MSL）、`CADisplayLink` 120Hz、CoreText 文本塑形与彩色 Emoji、`NSTextInputClient` IME 与原生剪贴板/深色标题栏 | **macOS GPU(Metal) vs CPU 像素一致性达标 + CoreText 中英文/Emoji/IME 候选框与跨进程剪贴板验证通过 + Apple Silicon 120Hz 稳态零扩容** |
+| **Phase 8** | `Proposed` | **零噪音 DX、因果追踪与可选桌面外壳/原生无障碍桥** | 2–3 周 | 容器/控件可选参数迁移至 MoonBit 原生 `param? : T` + 新增可组合 `ui_dsl::Style::of([...])` / `.merge([...])`（Run-once 静态折叠、动态细粒度绑定）；全面启用 `#derive(ToJson, FromJson)` 与编译器 Trait 分派的零样板 HMR 状态；`--trace` 源码行号级重绘因果日志；Dev Inspector 实时微调样式导出 `.mbt` 代码与 `--preview <pkg>:<fn>` 单组件预览；可选 `packages/platform_shell`（原生菜单/托盘/文件对话框/通知/全局快捷键/签名更新器）与可选 `accesskit_c` 原生无障碍提供者桥 | **示例应用 UI 样板代码缩减 `>= 30%` + `Some(...)` 样式包装清零 + 静态 `Style::of` 零额外 `Effect` + 未导入 `platform_shell` 时 Release 增量 `== 0B` + Windows Narrator / Linux Orca / macOS VoiceOver 真实读屏聚焦通过** |
+| **Phase 9** | `Proposed` | **AI-Native 开发与操控双闭环正式版** | 2–3 周 | Kaguya 专属根 `AGENTS.md` + 与 `kaguya_ctl skill` 同源的 `skills/kaguya/SKILL.md` + CI `check_docs_sync` 代码块编译同步门禁；基于统一 `DevAutomationServer` 暴露开发态 Dev MCP Server（`dev_get_diagnostics` / `dev_audit_layout` / `dev_trace_reactivity` / `dev_capture_strip` / `dev_export_wbtest`）与 `HeadlessApp` 假桌面副作用桩；`ui_mcp` 组件 `ReactiveScope` 动态 `use_mcp_tool` / `unregister_tool` + `notifications/tools/list_changed`、`virtual_list` 屏外检索协议、`ui_act` Post-Settle Live Region & `pending_tasks` 回执、高危两阶段 `confirm_token` 与 `local_ipc` CSPRNG 分级会话令牌；可选按需懒加载 `packages/ui_webview` | **文档与 `SKILL.md` 代码块 CI 编译通过率 100% + `dev_audit_layout` 自动检出文本裁剪/0 尺寸坍缩/浮层遮挡/低对比度 + 模态框关闭后作用域 MCP 工具 100% 自动注销 + 高危工具无二次确认 100% 拦截 + 无效会话令牌 IPC 握手 100% 拒绝 + 未导入 `ui_webview` 时 Release 增量 `== 0B`** |
 
 ---
 
@@ -229,6 +234,35 @@
 ### Phase 6B：可选 `packages/ui_lottie` 与自定义矢量 `canvas`
 1. **可选 `packages/ui_lottie`**：复用 `ui_svg` 的 2D 矢量路径、Trim Path、贝塞尔关键帧与渲染线程时间轴内核，提供零外部 C 依赖的 Lottie JSON 动画播放控件（播放/暂停/循环/倍速/进度 Signal 绑定）。
 2. **自定义矢量自绘 `canvas(...)`**：开放 `NodeKind::Custom` 的声明式矢量绘制原语，支撑业务自定义图表、曲线、波形与复杂交互可视化组件；未使用 `@ui_svg` / `@ui_lottie` 时 Release 产物保持 **0 字节体积增量**。
+
+---
+
+## Phase 7–9：引擎硬化、三端渲染能效、零噪音 DX 与 AI-Native 演进（ADR-011 ~ ADR-013）
+
+> 完整源码审计定位、跨框架取舍矩阵与设计细则见 [Phase 7–9 架构审计与演进规划](phase7-evolution-and-hardening.md)。
+
+### Phase 7A：引擎边界硬化、协议/引用安全与 Dev 诊断默认接线
+1. **`ui_dsl::for_each` 与全量 Context 透传**：引入基于稳定业务键的 HMR 实例路径（兼容现有 `K : Eq + Hash` 约束）、过滤已删键后的 LIS 最小重排、`ui_reactive` 全量 `Context` 快照透传（覆盖 `show` / `for_each` / `overlay`），以及 `Selector[K]` / `for_each_reactive`。
+2. **`V8Buffer` 大载荷与跨块事务刷写**：严守红线 #2 单源纯 MoonBit `CommandWriter`，拆分 `__host_flush_chunk` / `__host_commit` 保障跨块事务原子性，补齐单条超大命令载荷与 `> 16 KiB` 反向大事件的句柄按需拉取。
+3. **`AutomationSession` 安全与隐私硬化**：会话级单调递增 `@eN` + `(NodeId, Generation)` 双向表 + 墓碑集永不复用（杜绝插删控件后的移位误点）、2 空格语义树层级缩进，以及 `text_input(secret=true)` 快照/JSON/日志 `[redacted]` 脱敏。
+4. **CPU/GPU 双图集 LRU 与平台/休眠收口**：CPU `glyph_cache` 与 GPU R8/RGBA8 图集升级为双代/分架 LRU 淘汰；补齐 Linux X11 跨进程剪贴板与 XIM 候选框同步；根 `moon.mod` 默认目标调整为 `"native"`；在 Dev/Headless 默认开启已实现的 `ReactiveDiagnostic` 护栏接线；将 `run_loop` 无动画空闲升级为无限阻塞等待并将 `kaguya_dev` 改造成 OS 文件监视事件唤醒。
+
+### Phase 7B：现代文本塑形、GPU 局部重绘、百万行列表与免 C 工具链 Dev Host
+1. **现代文本塑形与彩色 Emoji**：纯 ASCII 零分配快速宽度路径 + Windows 动态加载 DirectWrite（含彩色 Emoji）+ Linux `dlopen` HarfBuzz+FreeType，彩色 Emoji 复用现有预乘 `u_rgba_atlas`。
+2. **GPU 交换链脏矩形局部重绘与解析解弹簧**：交换链 4 帧历史脏矩形追踪（最多 8 个不相交 Scissor 裁剪框）；以阻尼谐振子闭合解析解替换固定步长 RK4 数值积分。
+3. **百万行动态虚拟列表与预编译 Dev Host**：`scroll_y` 升级 `Double` + 动态行高锚点稳定 + `scroll_view` 离屏测量延迟；发布各平台预编译 `kaguya-dev-host` 二进制，消除本地 MSVC/C 工具链启动门槛。
+
+### Phase 7C：macOS 原生后端（与 Windows/Linux 主线解耦）
+1. 延续零外部重 SDK 路线，单 `.m` 封装 `NSWindow`、`CAMetalLayer`（复用 5 原语 Uber-Quad MSL）、`CADisplayLink` 120Hz、CoreText、`NSTextInputClient` IME、原生剪贴板与深色标题栏，实现三端 GPU vs CPU 像素一致性闭环。
+
+### Phase 8：零噪音 DX、因果追踪与可选桌面外壳/原生无障碍桥（ADR-011 / ADR-013）
+1. **消除 `Some(...)` 样板**：将声明式可选参数逐步迁移为 MoonBit 原生 `param? : T`，并新增可组合可覆盖的 `Style::of([...])` / `.merge([...])` 样式包（Run-once 静态折叠，动态细粒度绑定）。
+2. **零样板 HMR 状态与调试增强**：全面使用 `#derive(ToJson, FromJson)` 与编译器 Trait 分派的统一持久化入口；新增 `--trace` 源码行号级因果提交日志、Inspector 实时微调导出 `.mbt` 代码与 `--preview <pkg>:<fn>` 单组件隔离预览。
+3. **可选桌面外壳与原生无障碍提供者**：提供独立可选包 `packages/platform_shell`（菜单/托盘/文件对话框/通知/全局快捷键/签名更新器，未导入 Release 增量 `0B`）与可选 `accesskit_c` 原生无障碍提供者桥接。
+
+### Phase 9：AI-Native 开发与操控双闭环正式版（ADR-012 / ADR-013）
+1. **Build Loop**：升级 Kaguya 专属根 `AGENTS.md`、与 `kaguya_ctl skill` 同源的 `skills/kaguya/SKILL.md` 及 CI `check_docs_sync` 代码块编译门禁；基于统一 `DevAutomationServer` 暴露 Dev MCP Server（`dev_get_diagnostics` / `dev_audit_layout` / `dev_trace_reactivity` / `dev_capture_strip` / `dev_export_wbtest`）与 `HeadlessApp` 假桌面副作用桩。
+2. **Operate Loop 与可选混合 WebView**：`ui_mcp` 新增绑定 `ReactiveScope` 的 `use_mcp_tool` / `use_mcp_resource` 自动注册注销与 `notifications/tools/list_changed`、`virtual_list` 屏外检索与窗口化元数据、`ui_act` Post-Settle Live Region & `pending_tasks` 回执、高危两阶段 `confirm_token` 与 `local_ipc` CSPRNG 分级会话令牌；按需提供懒加载可选包 `packages/ui_webview`（未导入 Release 增量 `0B`）。
 
 ---
 

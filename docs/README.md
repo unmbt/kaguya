@@ -14,8 +14,9 @@
 6. [纯 MoonBit UI 语法与 Dev-only 无侵入 HMR 注入器](architecture/syntax-and-hmr-injector.md)：DSL 与纯 `.mbt` 权衡、MoonBit 声明式人体工学、保留行号的 Dev-only 源码重写器与 Option B → A → C 演进路线。
 7. [二进制命令协议与 Bridge 契约](spec/protocol-and-bridge-contract.md)：`V8Buffer` 共享内存布局、Command Buffer 二进制帧格式、Opcode 清单、事件反向派发帧与 `bridge_native.mbt` / `bridge_js.mbt` 契约。
 8. [公开 MoonBit API 契约](spec/moonbit-api-contract.md)：`ui_reactive`、`ui_dsl`、`ui_widgets`、`HeadlessApp` 与主题 Token 的 `declare` 级公开签名规范。
-9. [分阶段路线图与验收门禁](spec/roadmap-and-acceptance.md)：Phase 0 ~ Phase 6 交付切片、HMR 延迟/零泄漏门禁、Headless 截图回归、Agent 自动化/MCP、浮层/主题/组件套件、可选 SVG/Lottie/`canvas` 与稳态帧零分配基准。
-10. [架构决策记录（ADR）](decisions/README.md)：关键架构选型与不可变约束（ADR-001 ~ ADR-010）。
+9. [分阶段路线图与验收门禁](spec/roadmap-and-acceptance.md)：Phase 0 ~ Phase 6 交付切片与 Phase 7 ~ Phase 9 演进路线、HMR 延迟/零泄漏门禁、Headless 截图回归、Agent 自动化/MCP、浮层/主题/组件套件、可选 SVG/Lottie/`canvas` 与稳态帧零分配基准。
+10. [Phase 7–9 架构审计与演进规划](spec/phase7-evolution-and-hardening.md)：基于 `0ce3afd` 基线的源码核验勘误清单、跨框架能力取舍矩阵、DX 降噪方案与 AI-Native 双闭环演进规范。
+11. [架构决策记录（ADR）](decisions/README.md)：关键架构选型与不可变约束（ADR-001 ~ ADR-010 已落地，ADR-011 ~ ADR-013 `Proposed`）。
 
 ## 文档目录结构
 
@@ -32,7 +33,8 @@ docs/
 │   ├── requirements.md                                    # 硬边界、平台支持矩阵、Non-Goals 与 REQ-KGY-* 追踪表
 │   ├── protocol-and-bridge-contract.md                    # 二进制 Command Buffer 线协议与双端 Bridge 契约
 │   ├── moonbit-api-contract.md                            # 高层公开 MoonBit API 契约（Signal / DSL / Widgets / Headless）
-│   └── roadmap-and-acceptance.md                          # Phase 0 ~ Phase 3 路线图、里程碑与验收门禁
+│   ├── roadmap-and-acceptance.md                          # Phase 0 ~ Phase 9 路线图、里程碑与验收门禁
+│   └── phase7-evolution-and-hardening.md                  # Phase 7 ~ Phase 9 架构审计勘误、DX 优化与 AI-Native 演进规范
 └── decisions/
     ├── README.md                                          # ADR 索引
     ├── 001-dual-mode-host-guest-architecture.md           # 双模式 Host/Guest 架构：Release 原生 AOT + Dev mbt-v8 HMR
@@ -44,7 +46,10 @@ docs/
     ├── 007-engine-hardening-and-safety-invariants.md      # 引擎性能硬化、渲染精度与 HMR/响应式运行期安全不变量
     ├── 008-agent-native-automation-and-optional-ui-mcp.md # Agent-Native 自动化、Dev IPC 闭环与可选 ui_mcp 双角色运行时
     ├── 009-overlay-layering-reactive-theme-and-widget-kit.md # 离流浮层、Z-Index 分层、响应式 Theme 与核心桌面组件库
-    └── 010-optional-vector-svg-lottie-and-canvas.md       # 可选纯 MoonBit 矢量引擎（ui_svg / ui_lottie）与自绘 canvas
+    ├── 010-optional-vector-svg-lottie-and-canvas.md       # 可选纯 MoonBit 矢量引擎（ui_svg / ui_lottie）与自绘 canvas
+    ├── 011-composable-style-bundles-and-untracked-signal-guards.md # [Proposed] 无 Some(...) 可选参数、Style::of 与诊断护栏
+    ├── 012-monotonic-semantic-refs-scoped-mcp-and-agent-security.md # [Proposed] 单调 @eN、作用域动态 MCP 与 Agent 安全护栏
+    └── 013-system-text-shaping-swapchain-damage-and-platform-shell.md # [Proposed] 系统文本塑形、交换链脏矩形、macOS 与可选外壳
 ```
 
 ## 运行模式与目标矩阵
