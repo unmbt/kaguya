@@ -78,7 +78,7 @@ let runtime : ReactiveRuntime = {
   flushing: false,
   pending_effects: [],
   pending_ids: {},
-  diagnostics_enabled: false,
+  diagnostics_enabled: target_default_diagnostics_enabled(),
   diagnostics: [],
   diagnostic_handler: None,
   effect_runs_total: 0,
@@ -88,10 +88,29 @@ let runtime : ReactiveRuntime = {
 }
 
 ///|
+/// Format a `ReactiveDiagnostic` into a human- and agent-readable warning message.
+pub fn format_diagnostic(diag : ReactiveDiagnostic) -> String {
+  match diag {
+    UntrackedRead(instance_path~, slot_key~) => {
+      let sig_name = match slot_key {
+        Some(k) => "'\{k}'"
+        None => "<anonymous>"
+      }
+      "[Kaguya Reactive Warning] Untracked Signal read (\{sig_name}) during one-time mount of '\{instance_path}'. Wrap dynamic UI bindings in a closure (e.g. text_dyn) or use untracked(...) if intentional."
+    }
+    DisposedMemoRead(memo_id~) =>
+      "[Kaguya Reactive Warning] Read from disposed Memo #\{memo_id} (returning stale cached snapshot)."
+    EffectCycleDetected(effect_id~, passes~) =>
+      "[Kaguya Reactive Warning] Infinite effect cycle detected on Effect #\{effect_id} after \{passes} passes; cycle broken."
+  }
+}
+
+///|
 fn emit_diagnostic(diag : ReactiveDiagnostic) -> Unit {
   if runtime.diagnostics.length() < 256 {
     runtime.diagnostics.push(diag)
   }
+  target_report_diagnostic(format_diagnostic(diag))
   if runtime.diagnostic_handler is Some(handler) {
     handler(diag)
   }
@@ -186,6 +205,7 @@ pub struct ReactiveScope {
   mut disposed : Bool
   mut cleanups : Array[() -> Unit]
   mut children : Array[ReactiveScope]
+  mut context_binders : Array[(UInt32) -> () -> Unit]
 }
 
 ///|
@@ -198,8 +218,18 @@ pub fn ReactiveScope::new() -> ReactiveScope {
     disposed: false,
     cleanups: [],
     children: [],
+    context_binders: [],
   }
   if parent is Some(p) {
+    if p.children.length() >= 32 {
+      let alive : Array[ReactiveScope] = []
+      for ch in p.children {
+        if !ch.disposed {
+          alive.push(ch)
+        }
+      }
+      p.children = alive
+    }
     p.children.push(scope)
   }
   scope
@@ -222,6 +252,7 @@ pub fn ReactiveScope::dispose(self : ReactiveScope) -> Unit {
   for i = cleanups.length() - 1; i >= 0; i = i - 1 {
     cleanups[i]()
   }
+  self.context_binders = []
   self.parent = None
 }
 
@@ -279,6 +310,73 @@ pub fn[T] create_context(default_value : T) -> Context[T] {
 }
 
 ///|
+/// Opaque snapshot of all active `Context[T]` bindings along the current `ReactiveScope` chain.
+/// Captured once at mount time and replayed across dynamic branches (`show`, `for_each`, overlays, HMR swaps).
+struct ContextSnapshot {
+  binders : Array[(UInt32) -> () -> Unit]
+}
+
+///|
+/// Capture all currently provided `Context[T]` values from outermost ancestor to innermost scope.
+pub fn capture_context_snapshot() -> ContextSnapshot {
+  let chain : Array[ReactiveScope] = []
+  let mut cursor = current_scope_opt()
+  while cursor is Some(scope) {
+    chain.push(scope)
+    cursor = scope.parent
+  }
+  let binders : Array[(UInt32) -> () -> Unit] = []
+  for i = chain.length() - 1; i >= 0; i = i - 1 {
+    for binder in chain[i].context_binders {
+      binders.push(binder)
+    }
+  }
+  { binders, }
+}
+
+///|
+/// Execute `f` with every `Context[T]` captured in `snapshot` restored into the active scope chain.
+pub fn[R] with_context_snapshot(snapshot : ContextSnapshot, f : () -> R) -> R {
+  if snapshot.binders.length() == 0 {
+    return f()
+  }
+  let has_parent = runtime.scope_stack.length() > 0
+  let in_effect = runtime.effect_cleanup_stack.length() > 0 &&
+    runtime.effect_cleanup_stack[runtime.effect_cleanup_stack.length() - 1]
+    is Some(_)
+  let scope : ReactiveScope = if in_effect {
+    {
+      id: alloc_reactive_id(),
+      parent: current_scope_opt(),
+      disposed: false,
+      cleanups: [],
+      children: [],
+      context_binders: snapshot.binders.copy(),
+    }
+  } else {
+    let sc = ReactiveScope::new()
+    for b in snapshot.binders {
+      sc.context_binders.push(b)
+    }
+    sc
+  }
+  for binder in snapshot.binders {
+    let cleanup = binder(scope.id)
+    scope.cleanups.push(cleanup)
+  }
+  if in_effect {
+    on_cleanup(fn() { scope.dispose() })
+  }
+  runtime.scope_stack.push(scope)
+  let res = f()
+  let _ = runtime.scope_stack.pop()
+  if !has_parent && !in_effect {
+    scope.dispose()
+  }
+  res
+}
+
+///|
 /// Provide `value` for `ctx` across a nested scope running `f`.
 /// Effects and memos created inside `f` retain access to `value` on subsequent re-runs
 /// until the enclosing scope is disposed.
@@ -287,6 +385,10 @@ pub fn[T, R] provide(ctx : Context[T], value : T, f : () -> R) -> R {
   let scope = ReactiveScope::new()
   ctx.values[scope.id] = value
   scope.cleanups.push(fn() { ctx.values.remove(scope.id) })
+  scope.context_binders.push(fn(target_id : UInt32) {
+    ctx.values[target_id] = value
+    fn() { ctx.values.remove(target_id) }
+  })
   runtime.scope_stack.push(scope)
   let res = f()
   let _ = runtime.scope_stack.pop()
@@ -943,4 +1045,115 @@ pub fn[T] Memo::dispose(self : Memo[T]) -> Unit {
   self.source.pull = fn(_) { false }
   self.sub.as_source = None
   self.sub.run_effect = fn(_) {  }
+}
+
+///|
+/// O(1) keyed selection fan-out primitive: calling `selector.is_selected(k)` subscribes only to
+/// transitions into or out of `k`, waking at most 2 subscribers (previous key + next key) instead of O(N).
+struct Selector[K] {
+  mut current : K
+  sources : Map[K, SourceNode]
+  mut prune_threshold : Int32
+  mut disposed : Bool
+  mut effect : Effect?
+}
+
+///|
+/// Create an O(1) keyed `Selector[K]` tracking `source`.
+pub fn[K : Eq + Hash] use_selector(source : () -> K) -> Selector[K] {
+  let initial = untracked(source)
+  let sel : Selector[K] = {
+    current: initial,
+    sources: {},
+    prune_threshold: 64,
+    disposed: false,
+    effect: None,
+  }
+  let eff = use_effect(fn() {
+    let next = source()
+    let prev = sel.current
+    if prev != next {
+      sel.current = next
+      batch(fn() {
+        if sel.sources.get(prev) is Some(prev_src) {
+          push_dirty(prev_src)
+        }
+        if sel.sources.get(next) is Some(next_src) {
+          push_dirty(next_src)
+        }
+      })
+    }
+  })
+  sel.effect = Some(eff)
+  on_cleanup(fn() { sel.dispose() })
+  sel
+}
+
+///|
+/// Check whether `key` is currently selected and subscribe to changes for `key` only (O(1) fan-out).
+pub fn[K : Eq + Hash] Selector::is_selected(
+  self : Selector[K],
+  key : K,
+) -> Bool {
+  if runtime.diagnostics_enabled &&
+    runtime.scope_stack.length() > 0 &&
+    runtime.tracking_stack.length() == 0 {
+    emit_diagnostic(
+      ReactiveDiagnostic::UntrackedRead(
+        instance_path=current_instance_path(),
+        slot_key=Some("selector"),
+      ),
+    )
+  }
+  if !self.disposed {
+    let src = match self.sources.get(key) {
+      Some(s) => s
+      None => {
+        if self.sources.length() >= self.prune_threshold {
+          let dead_keys : Array[K] = []
+          self.sources.each(fn(k, s) {
+            if s.subscribers.length() == 0 {
+              dead_keys.push(k)
+            }
+          })
+          for dk in dead_keys {
+            self.sources.remove(dk)
+          }
+          let next_thresh = self.sources.length() * 2
+          self.prune_threshold = if next_thresh > 64 { next_thresh } else { 64 }
+        }
+        let s = new_leaf_source()
+        self.sources[key] = s
+        s
+      }
+    }
+    track_source(src)
+  }
+  self.current == key
+}
+
+///|
+/// Check whether `key` is currently selected without registering a reactive dependency.
+pub fn[K : Eq] Selector::peek(self : Selector[K], key : K) -> Bool {
+  self.current == key
+}
+
+///|
+/// Return the number of currently tracked per-key subscriber buckets (for diagnostics/tests).
+pub fn[K] Selector::tracked_key_count(self : Selector[K]) -> Int32 {
+  self.sources.length()
+}
+
+///|
+/// Dispose this selector and release its internal source map and watcher effect.
+pub fn[K] Selector::dispose(self : Selector[K]) -> Unit {
+  if self.disposed {
+    return
+  }
+  self.disposed = true
+  if self.effect is Some(eff) {
+    eff.dispose()
+    self.effect = None
+  }
+  self.sources.clear()
 }

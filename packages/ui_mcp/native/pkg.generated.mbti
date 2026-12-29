@@ -1,0 +1,49 @@
+// Generated file, DON'T EDIT IT
+package "unmbt/kaguya/packages/ui_mcp/native"
+
+import {
+  "unmbt/kaguya/packages/engine_core",
+  "unmbt/kaguya/packages/local_ipc",
+  "unmbt/kaguya/packages/platform_window",
+  "unmbt/kaguya/packages/ui_dsl",
+  "unmbt/kaguya/packages/ui_mcp",
+  "unmbt/kaguya/packages/ui_protocol",
+}
+
+// Values
+pub fn maybe_run_stdio_proxy(@ui_mcp.Server, args? : Array[String]?, policy? : @ui_mcp.ProxyLaunchPolicy, headless_app? : (() -> @ui_dsl.Node)?, headless_width? : Int32, headless_height? : Int32) -> Bool
+
+pub fn run_window_with_mcp(server~ : @ui_mcp.Server, app~ : () -> @ui_dsl.Node, title? : String, width? : Int32, height? : Int32, headless? : Bool, renderer? : @platform_window.RenderBackendPreference, bg? : @ui_protocol.Color, idle_wait_ms? : Int32, on_ready? : (@platform_window.NativeWindow, @engine_core.HeadlessApp, McpWindowHost) -> Unit) -> Unit
+
+// Errors
+
+// Types and methods
+pub struct McpProxyRouter {
+  app_id : String
+  version : String
+  selector : @local_ipc.InstanceSelector
+  mut active_record : @local_ipc.InstanceRecord?
+  mut client : @local_ipc.IpcClient?
+  // private fields
+}
+pub fn McpProxyRouter::close(Self) -> Unit
+pub fn McpProxyRouter::handle_jsonrpc_line(Self, String) -> String?
+pub fn McpProxyRouter::new(app_id~ : String, version? : String, selector? : @local_ipc.InstanceSelector, list_instances? : (() -> Array[@local_ipc.InstanceRecord])?) -> Self
+pub fn McpProxyRouter::selected_instance(Self) -> @local_ipc.InstanceRecord?
+pub fn McpProxyRouter::try_recv_notification(Self, timeout_ms? : Int32) -> String?
+
+pub struct McpWindowHost {
+  server : @ui_mcp.Server
+  ipc : @local_ipc.IpcServer
+  mut record : @local_ipc.InstanceRecord
+}
+pub fn McpWindowHost::attach_window(Self, @platform_window.NativeWindow) -> Unit
+pub fn McpWindowHost::endpoint(Self) -> String
+pub fn McpWindowHost::instance_record(Self) -> @local_ipc.InstanceRecord
+pub fn McpWindowHost::poll_and_handle(Self, @engine_core.HeadlessApp) -> Int32
+pub fn McpWindowHost::start(@ui_mcp.Server, mode? : String, wake_os_handle? : Int64) -> Self
+pub fn McpWindowHost::stop(Self) -> Unit
+
+// Type aliases
+
+// Traits

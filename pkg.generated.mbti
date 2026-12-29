@@ -31,6 +31,8 @@ pub fn bind_visual_style(@ui_dsl.Node, () -> @ui_protocol.VisualStyle) -> Unit
 
 pub fn button(String, variant? : @ui_widgets.ButtonVariant, disabled? : Bool, test_id? : String?, on_click? : () -> Unit) -> @ui_dsl.Node
 
+pub fn capture_context_snapshot() -> @ui_reactive.ContextSnapshot
+
 pub fn card(padding? : @ui_protocol.Edge, gap? : Float, width? : @ui_protocol.Size, height? : @ui_protocol.Size, elevated? : Bool, test_id? : String?, children? : Array[@ui_dsl.Node]) -> @ui_dsl.Node
 
 pub fn checkbox(@ui_reactive.Signal[Bool], label? : String, disabled? : Bool, test_id? : String?, on_change? : (Bool) -> Unit) -> @ui_dsl.Node
@@ -51,7 +53,13 @@ pub fn divider(vertical? : Bool, thickness? : Float, test_id? : String?) -> @ui_
 
 pub fn encode_png(@engine_core.Framebuffer) -> Bytes
 
-pub fn[T, K : Eq + Hash] for_each(() -> Array[T], key~ : (T) -> K, (T) -> @ui_dsl.Node, direction? : @ui_protocol.Direction, gap? : Float, test_id? : String?) -> @ui_dsl.Node
+pub fn escape_instance_key(String) -> String
+
+pub fn[T, K : Eq + Hash] for_each(() -> Array[T], key~ : (T) -> K, (T) -> @ui_dsl.Node, direction? : @ui_protocol.Direction, gap? : Float, test_id? : String?, key_id? : ((K) -> String)?) -> @ui_dsl.Node
+
+pub fn[T : Eq, K : Eq + Hash] for_each_reactive(() -> Array[T], key~ : (T) -> K, (K, @ui_reactive.Memo[T]) -> @ui_dsl.Node, direction? : @ui_protocol.Direction, gap? : Float, test_id? : String?, key_id? : ((K) -> String)?) -> @ui_dsl.Node
+
+pub fn format_diagnostic(@ui_reactive.ReactiveDiagnostic) -> String
 
 pub fn format_dirty_mask(UInt32) -> String
 
@@ -65,9 +73,9 @@ pub fn image_rgba(Bytes, img_width~ : Int32, img_height~ : Int32, image_id? : UI
 
 pub fn modal(@ui_reactive.Signal[Bool], title? : String, width? : Float, animation? : @ui_widgets.ModalAnimation, close_on_backdrop? : Bool, test_id? : String?, on_close? : () -> Unit, children? : () -> Array[@ui_dsl.Node]) -> @ui_dsl.Node
 
-pub fn mount_headless_batched(@engine_core.HeadlessApp, () -> @ui_dsl.Node) -> (@ui_dsl.Node, @ui_reactive.ReactiveScope)
+pub fn mount_headless_batched(@engine_core.HeadlessApp, () -> @ui_dsl.Node, diagnostics? : Bool) -> (@ui_dsl.Node, @ui_reactive.ReactiveScope)
 
-pub fn mount_headless_direct(@engine_core.HeadlessApp, () -> @ui_dsl.Node) -> (@ui_dsl.Node, @ui_reactive.ReactiveScope)
+pub fn mount_headless_direct(@engine_core.HeadlessApp, () -> @ui_dsl.Node, diagnostics? : Bool) -> (@ui_dsl.Node, @ui_reactive.ReactiveScope)
 
 pub fn on_cleanup(() -> Unit) -> Unit
 
@@ -113,7 +121,7 @@ pub fn text_area(@ui_reactive.Signal[String], placeholder? : String, disabled? :
 
 pub fn text_dyn(() -> String, size? : Float, weight? : @ui_protocol.FontWeight, color? : @ui_protocol.Color, align? : @ui_protocol.TextAlign, animate? : @ui_protocol.Transition, test_id? : String?) -> @ui_dsl.Node
 
-pub fn text_input(@ui_reactive.Signal[String], placeholder? : String, disabled? : Bool, read_only? : Bool, width? : @ui_protocol.Size, test_id? : String?, on_submit? : (String) -> Unit) -> @ui_dsl.Node
+pub fn text_input(@ui_reactive.Signal[String], placeholder? : String, disabled? : Bool, read_only? : Bool, secret? : Bool, width? : @ui_protocol.Size, test_id? : String?, on_submit? : (String) -> Unit) -> @ui_dsl.Node
 
 pub fn theme_transition() -> @ui_protocol.Transition
 
@@ -126,6 +134,8 @@ pub fn use_effect(() -> Unit) -> @ui_reactive.Effect
 pub fn[T] use_ephemeral(() -> T) -> @ui_reactive.Signal[T]
 
 pub fn[T : Eq] use_memo(() -> T) -> @ui_reactive.Memo[T]
+
+pub fn[K : Eq + Hash] use_selector(() -> K) -> @ui_reactive.Selector[K]
 
 pub fn[T] use_signal(T) -> @ui_reactive.Signal[T]
 
@@ -142,6 +152,10 @@ pub fn use_theme_peek() -> @ui_dsl.ThemeTokens
 pub fn use_theme_signal() -> @ui_reactive.Signal[@ui_dsl.ThemeTokens]?
 
 pub fn virtual_list(() -> Int32, item_height~ : Float, viewport_height~ : Float, width? : @ui_protocol.Size, overscan? : Int32, test_id? : String?, (Int32) -> @ui_dsl.Node) -> @ui_dsl.Node
+
+pub fn virtual_list_dynamic(() -> Int32, state~ : @ui_widgets.VirtualListState, viewport_height~ : Float, width? : @ui_protocol.Size, overscan? : Int32, test_id? : String?, (Int32) -> @ui_dsl.Node) -> @ui_dsl.Node
+
+pub fn[R] with_context_snapshot(@ui_reactive.ContextSnapshot, () -> R) -> R
 
 pub fn[T] with_instance_path(String, () -> T) -> T
 
@@ -195,6 +209,10 @@ pub using @ui_protocol {type Color}
 pub using @engine_core {type CompactSnapshotLine}
 
 pub using @ui_reactive {type Context}
+
+pub using @ui_reactive {type ContextSnapshot}
+
+pub using @engine_core {type DamageRect}
 
 pub using @ui_protocol {type Direction}
 
@@ -260,6 +278,8 @@ pub using @engine_core {type Rect}
 
 pub using @engine_core {type ScriptRunReport}
 
+pub using @ui_reactive {type Selector}
+
 pub using @engine_core {type ShapedParagraph}
 
 pub using @ui_reactive {type Signal}
@@ -287,5 +307,7 @@ pub using @ui_dsl {type ThemePreference}
 pub using @ui_dsl {type ThemeTokens}
 
 pub using @ui_protocol {type Transition}
+
+pub using @ui_widgets {type VirtualListState}
 
 // Traits

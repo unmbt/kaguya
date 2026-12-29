@@ -7,6 +7,39 @@ pub const DEFAULT_CMD_BUF_BYTES : Int32 = 4 * 1024 * 1024
 pub const DEFAULT_EVT_BUF_BYTES : Int32 = 64 * 1024
 
 ///|
+/// Threshold above which reverse events switch to handle-based chunked pull (16 KiB).
+pub const LARGE_EVENT_PULL_THRESHOLD : Int32 = 16 * 1024
+
+///|
+/// Staging queues for multi-slice oversized frames, atomic cross-chunk transactions,
+/// and handle-based large reverse event payloads.
+struct TransportStaging {
+  raw_slice_buf : Array[Byte]
+  staged_frames : Array[Bytes]
+  pending_event_payloads : Map[Int32, Bytes]
+  mut next_payload_id : Int32
+  mut chunk_count : Int32
+}
+
+///|
+fn TransportStaging::new() -> TransportStaging {
+  {
+    raw_slice_buf: [],
+    staged_frames: [],
+    pending_event_payloads: {},
+    next_payload_id: 1,
+    chunk_count: 0,
+  }
+}
+
+///|
+fn TransportStaging::clear(self : TransportStaging) -> Unit {
+  self.raw_slice_buf.clear()
+  self.staged_frames.clear()
+  self.pending_event_payloads.clear()
+}
+
+///|
 /// Default V8 execution watchdog timeout in milliseconds.
 pub const DEFAULT_TIMEOUT_MS : Int32 = 500
 
@@ -33,6 +66,56 @@ extern "c" fn c_file_mtime_ms(path_bytes : Bytes) -> Int64 = "kaguya_file_mtime_
 ///|
 #borrow(cmd_bytes)
 extern "c" fn c_run_shell_cmd(cmd_bytes : Bytes) -> Int32 = "kaguya_run_shell_cmd"
+
+///|
+#borrow(path_bytes)
+extern "c" fn c_watcher_start(path_bytes : Bytes, wake_handle : Int64) -> Int64 = "kaguya_watcher_start"
+
+///|
+extern "c" fn c_watcher_take_changed(handle : Int64) -> Int32 = "kaguya_watcher_take_changed"
+
+///|
+extern "c" fn c_watcher_stop(handle : Int64) -> Unit = "kaguya_watcher_stop"
+
+///|
+/// OS-native zero-polling file watcher (`ReadDirectoryChangesW` on Windows, `inotify` on Linux)
+/// that signals a window's OS wake handle whenever the watched directory receives a file save.
+pub struct FileWatcher {
+  mut handle : Int64
+}
+
+///|
+/// Start watching the directory containing `file_path` and wake `wake_os_handle` on change.
+pub fn FileWatcher::start(
+  file_path : String,
+  wake_os_handle : Int64,
+) -> FileWatcher {
+  { handle: c_watcher_start(@utf8.encode(file_path), wake_os_handle), }
+}
+
+///|
+/// Return whether the OS file watcher is active.
+pub fn FileWatcher::is_active(self : FileWatcher) -> Bool {
+  self.handle != 0L
+}
+
+///|
+/// Atomically consume and return whether any file change event occurred since the last check.
+pub fn FileWatcher::take_changed(self : FileWatcher) -> Bool {
+  if self.handle == 0L {
+    return false
+  }
+  c_watcher_take_changed(self.handle) != 0
+}
+
+///|
+/// Stop the background file watcher thread and release OS handles.
+pub fn FileWatcher::stop(self : FileWatcher) -> Unit {
+  if self.handle != 0L {
+    c_watcher_stop(self.handle)
+    self.handle = 0L
+  }
+}
 
 ///|
 /// Return the file modification timestamp in milliseconds (or `-1` if missing).
@@ -187,6 +270,8 @@ pub struct DevHostRuntime {
   command_counter : Ref[Int32]
   last_protocol_error : Ref[@ui_protocol.ProtocolError?]
   last_dispatch_error : Ref[String?]
+  reactive_diagnostics : Array[String]
+  staging : TransportStaging
   mut disposed : Bool
 }
 
@@ -289,6 +374,8 @@ fn configure_context(
   evt_buf : @v8.V8Buffer,
   app : @engine_core.HeadlessApp,
   state_store : HostStateStore,
+  staging : TransportStaging,
+  reactive_diagnostics : Array[String],
   timeout_ms : Int32,
   epoch_ref : Ref[UInt32],
   stale_drops_ref : Ref[Int32],
@@ -321,6 +408,28 @@ fn configure_context(
       raise DevHostError::V8Failure(message="\{e}")
     }
   }
+  let commit_staged_frames = fn(final_frame : Bytes?) -> Int32 {
+    if final_frame is Some(f) {
+      staging.staged_frames.push(f)
+    }
+    let frames = staging.staged_frames.copy()
+    staging.staged_frames.clear()
+    let mut total_applied = 0
+    try {
+      for frame in frames {
+        total_applied = total_applied + app.apply_binary_batch(frame)
+      }
+      flush_counter.val = flush_counter.val + 1
+      command_counter.val = command_counter.val + total_applied
+      last_protocol_error.val = None
+      0
+    } catch {
+      err => {
+        last_protocol_error.val = Some(err)
+        -3
+      }
+    }
+  }
   context.register_value_fn("__host_flush", (ctx, args) => {
     if args.length() < 1 {
       return ctx.new_int32(-1)
@@ -337,19 +446,113 @@ fn configure_context(
       return ctx.new_int32(-2)
     }
     let slice = cmd_buf.read_bytes(offset=0, length=byte_len)
-    let status : Int32 = try {
-      let applied = app.apply_binary_batch(slice)
-      flush_counter.val = flush_counter.val + 1
-      command_counter.val = command_counter.val + applied
-      last_protocol_error.val = None
-      0
-    } catch {
-      err => {
-        last_protocol_error.val = Some(err)
-        -3
+    let status = if staging.raw_slice_buf.length() == 0 &&
+      staging.staged_frames.length() == 0 {
+      try {
+        let applied = app.apply_binary_batch(slice)
+        flush_counter.val = flush_counter.val + 1
+        command_counter.val = command_counter.val + applied
+        last_protocol_error.val = None
+        0
+      } catch {
+        err => {
+          last_protocol_error.val = Some(err)
+          -3
+        }
       }
+    } else {
+      let frame = if staging.raw_slice_buf.length() > 0 {
+        for i in 0..<slice.length() {
+          staging.raw_slice_buf.push(slice[i])
+        }
+        let full = Bytes::from_array(staging.raw_slice_buf)
+        staging.raw_slice_buf.clear()
+        full
+      } else {
+        slice
+      }
+      commit_staged_frames(Some(frame))
     }
     ctx.new_int32(status)
+  }) catch {
+    e => {
+      context.dispose()
+      raise DevHostError::V8Failure(message="\{e}")
+    }
+  }
+  context.register_value_fn("__host_flush_chunk", (ctx, args) => {
+    if args.length() < 2 {
+      return ctx.new_int32(-1)
+    }
+    if args.length() >= 3 {
+      let req_epoch = args[2].to_int32(ctx, timeout_ms~).reinterpret_as_uint()
+      if req_epoch != epoch_ref.val {
+        stale_drops_ref.val = stale_drops_ref.val + 1
+        return ctx.new_int32(-4)
+      }
+    }
+    let byte_len = args[0].to_int32(ctx, timeout_ms~)
+    let mode = args[1].to_int32(ctx, timeout_ms~)
+    if byte_len <= 0 || byte_len > cmd_buf.length() {
+      return ctx.new_int32(-2)
+    }
+    let slice = cmd_buf.read_bytes(offset=0, length=byte_len)
+    staging.chunk_count = staging.chunk_count + 1
+    if mode == 0 {
+      // Intermediate slice of a frame exceeding cmd_buf capacity.
+      for i in 0..<slice.length() {
+        staging.raw_slice_buf.push(slice[i])
+      }
+      return ctx.new_int32(0)
+    }
+    let frame = if staging.raw_slice_buf.length() > 0 {
+      for i in 0..<slice.length() {
+        staging.raw_slice_buf.push(slice[i])
+      }
+      let full = Bytes::from_array(staging.raw_slice_buf)
+      staging.raw_slice_buf.clear()
+      full
+    } else {
+      slice
+    }
+    if mode == 1 {
+      // Completed frame belonging to an open transaction: stage without committing yet.
+      staging.staged_frames.push(frame)
+      return ctx.new_int32(0)
+    }
+    let status = commit_staged_frames(Some(frame))
+    ctx.new_int32(status)
+  }) catch {
+    e => {
+      context.dispose()
+      raise DevHostError::V8Failure(message="\{e}")
+    }
+  }
+  context.register_value_fn("__host_pull_event_chunk", (ctx, args) => {
+    if args.length() < 3 {
+      return ctx.new_int32(-1)
+    }
+    let pid = args[0].to_int32(ctx, timeout_ms~)
+    let offset = args[1].to_int32(ctx, timeout_ms~)
+    let max_len = args[2].to_int32(ctx, timeout_ms~)
+    match staging.pending_event_payloads.get(pid) {
+      None => ctx.new_int32(-2)
+      Some(payload) => {
+        if offset < 0 || offset >= payload.length() || max_len <= 0 {
+          return ctx.new_int32(0)
+        }
+        let cap = if max_len < evt_buf.length() {
+          max_len
+        } else {
+          evt_buf.length()
+        }
+        let rem = payload.length() - offset
+        let take = if rem < cap { rem } else { cap }
+        let chunk = payload[offset:offset + take].to_owned()
+        evt_buf.write_bytes(chunk, offset=0)
+        ctx.new_int32(take)
+      }
+    }
   }) catch {
     e => {
       context.dispose()
@@ -374,7 +577,23 @@ fn configure_context(
       raise DevHostError::V8Failure(message="\{e}")
     }
   }
+  context.register_value_fn("__host_reactive_diagnostic", (ctx, args) => {
+    if args.length() >= 1 {
+      let msg = args[0].to_string(ctx)
+      if reactive_diagnostics.length() < 256 {
+        reactive_diagnostics.push(msg)
+      }
+      println(msg)
+    }
+    ctx.new_int32(0)
+  }) catch {
+    e => {
+      context.dispose()
+      raise DevHostError::V8Failure(message="\{e}")
+    }
+  }
   let prelude_js =
+    #|globalThis.__kaguya_dev_diagnostics = true;
     #|globalThis.__kaguya_map_seed = (Math.random() * 0x100000000) >>> 0;
     #|globalThis.__kaguya_lock_hash_seed = () => {
     #|  globalThis.__kaguya_prev_crypto = globalThis.crypto;
@@ -407,37 +626,78 @@ fn configure_context(
 fn dispatch_event_via_v8(
   context : @v8.Context,
   evt_buf : @v8.V8Buffer,
+  staging : TransportStaging,
   timeout_ms : Int32,
   handler_id : @ui_protocol.HandlerId,
   event : @ui_protocol.EventFrame,
 ) -> Int32 raise @v8.V8Error {
   let encoded = @ui_protocol.encode_event(event)
-  if encoded.length() > evt_buf.length() {
-    return -2
+  let use_pull = encoded.length() > LARGE_EVENT_PULL_THRESHOLD ||
+    encoded.length() > evt_buf.length()
+  let mut payload_id : Int32 = 0
+  if use_pull {
+    payload_id = staging.next_payload_id
+    staging.next_payload_id = payload_id + 1
+    staging.pending_event_payloads[payload_id] = encoded
+  } else {
+    evt_buf.write_bytes(encoded, offset=0)
   }
-  evt_buf.write_bytes(encoded, offset=0)
   let global = context.global_object()
   let dispatch_fn = global.get_property(
     context,
     "__kaguya_dispatch",
     timeout_ms~,
   )
-  let result = if dispatch_fn.kind() == @v8.V8ValueKind::Function {
-    let arg_hid = context.new_number(handler_id.value.to_double())
-    let arg_len = context.new_int32(encoded.length())
-    let ret = dispatch_fn.call(context, global, [arg_hid, arg_len], timeout_ms~)
-    let rc = ret.to_int32(context, timeout_ms~)
-    ret.dispose()
-    arg_hid.dispose()
-    arg_len.dispose()
-    context.perform_microtask_checkpoint(timeout_ms~)
-    rc
-  } else {
-    -1
+  let result : Result[Int32, @v8.V8Error] = try {
+    if dispatch_fn.kind() == @v8.V8ValueKind::Function {
+      let arg_hid = context.new_number(handler_id.value.to_double())
+      let rc = if use_pull {
+        let arg_neg = context.new_int32(-1)
+        let arg_pid = context.new_int32(payload_id)
+        let arg_total = context.new_int32(encoded.length())
+        let ret = dispatch_fn.call(
+          context,
+          global,
+          [arg_hid, arg_neg, arg_pid, arg_total],
+          timeout_ms~,
+        )
+        let code = ret.to_int32(context, timeout_ms~)
+        ret.dispose()
+        arg_neg.dispose()
+        arg_pid.dispose()
+        arg_total.dispose()
+        code
+      } else {
+        let arg_len = context.new_int32(encoded.length())
+        let ret = dispatch_fn.call(
+          context,
+          global,
+          [arg_hid, arg_len],
+          timeout_ms~,
+        )
+        let code = ret.to_int32(context, timeout_ms~)
+        ret.dispose()
+        arg_len.dispose()
+        code
+      }
+      arg_hid.dispose()
+      context.perform_microtask_checkpoint(timeout_ms~)
+      Ok(rc)
+    } else {
+      Ok(-1)
+    }
+  } catch {
+    err => Err(err)
+  }
+  if use_pull {
+    staging.pending_event_payloads.remove(payload_id)
   }
   dispatch_fn.dispose()
   global.dispose()
-  result
+  match result {
+    Ok(v) => v
+    Err(e) => raise e
+  }
 }
 
 ///|
@@ -468,6 +728,8 @@ pub fn DevHostRuntime::new(
     height=config.viewport_height,
   )
   let state_store = HostStateStore::new()
+  let staging = TransportStaging::new()
+  let reactive_diagnostics : Array[String] = []
   let epoch_ref : Ref[UInt32] = Ref(1U)
   let stale_drops_ref : Ref[Int32] = Ref(0)
   let flush_counter : Ref[Int32] = Ref(0)
@@ -486,6 +748,8 @@ pub fn DevHostRuntime::new(
     evt_buf,
     app,
     state_store,
+    staging,
+    reactive_diagnostics,
     config.timeout_ms,
     epoch_ref,
     stale_drops_ref,
@@ -500,6 +764,7 @@ pub fn DevHostRuntime::new(
     let _ = dispatch_event_via_v8(
       context_ref.val,
       evt_buf,
+      staging,
       config.timeout_ms,
       hid,
       evt,
@@ -535,6 +800,8 @@ pub fn DevHostRuntime::new(
     command_counter,
     last_protocol_error,
     last_dispatch_error,
+    reactive_diagnostics,
+    staging,
     disposed: false,
   }
 }
@@ -640,6 +907,7 @@ pub fn DevHostRuntime::dispatch_event(
   dispatch_event_via_v8(
     self.context_ref.val,
     self.evt_buf,
+    self.staging,
     self.config.timeout_ms,
     handler_id,
     event,
@@ -908,12 +1176,15 @@ pub fn DevHostRuntime::recycle_context_now(
   let transient = arena.capture_transient_snapshot()
 
   // V8Buffer belongs to Isolate (never call detach_array_buffer); re-attach zero-copy onto new_ctx.
+  self.staging.clear()
   let new_ctx = configure_context(
     self.isolate,
     self.cmd_buf,
     self.evt_buf,
     self.app,
     self.state_store,
+    self.staging,
+    self.reactive_diagnostics,
     self.config.timeout_ms,
     self.epoch_ref,
     self.stale_drops_ref,
@@ -1173,6 +1444,16 @@ pub fn DevHostRuntime::reload_count(self : DevHostRuntime) -> Int32 {
 /// Total number of silent V8 Context recycles performed.
 pub fn DevHostRuntime::recycle_count(self : DevHostRuntime) -> Int32 {
   self.recycle_count
+}
+
+///|
+/// Drain and return reactive guardrail warnings reported by the JS guest runtime.
+pub fn DevHostRuntime::take_reactive_diagnostics(
+  self : DevHostRuntime,
+) -> Array[String] {
+  let out = self.reactive_diagnostics.copy()
+  self.reactive_diagnostics.clear()
+  out
 }
 
 ///|

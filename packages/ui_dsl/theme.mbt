@@ -170,13 +170,10 @@ pub fn bind_visual_style(
   node : Node,
   compute : () -> @ui_protocol.VisualStyle,
 ) -> Unit {
-  let theme_sig = use_theme_signal()
+  let captured_ctx = @ui_reactive.capture_context_snapshot()
   let last : Ref[@ui_protocol.VisualStyle?] = Ref(None)
   let _ = @ui_reactive.use_effect(fn() {
-    let style = match theme_sig {
-      Some(_) => @ui_reactive.provide(theme_ctx, theme_sig, compute)
-      None => compute()
-    }
+    let style = @ui_reactive.with_context_snapshot(captured_ctx, compute)
     if last.val != Some(style) {
       last.val = Some(style)
       @ui_protocol.emit_set_visual(node.id, style)
@@ -191,13 +188,10 @@ pub fn bind_text_style(
   node : Node,
   compute : () -> @ui_protocol.TextStyle,
 ) -> Unit {
-  let theme_sig = use_theme_signal()
+  let captured_ctx = @ui_reactive.capture_context_snapshot()
   let last : Ref[@ui_protocol.TextStyle?] = Ref(None)
   let _ = @ui_reactive.use_effect(fn() {
-    let style = match theme_sig {
-      Some(_) => @ui_reactive.provide(theme_ctx, theme_sig, compute)
-      None => compute()
-    }
+    let style = @ui_reactive.with_context_snapshot(captured_ctx, compute)
     if last.val != Some(style) {
       last.val = Some(style)
       @ui_protocol.emit_set_text_style(node.id, style)
@@ -211,13 +205,10 @@ pub fn bind_layout_style(
   node : Node,
   compute : () -> @ui_protocol.LayoutStyle,
 ) -> Unit {
-  let theme_sig = use_theme_signal()
+  let captured_ctx = @ui_reactive.capture_context_snapshot()
   let last : Ref[@ui_protocol.LayoutStyle?] = Ref(None)
   let _ = @ui_reactive.use_effect(fn() {
-    let style = match theme_sig {
-      Some(_) => @ui_reactive.provide(theme_ctx, theme_sig, compute)
-      None => compute()
-    }
+    let style = @ui_reactive.with_context_snapshot(captured_ctx, compute)
     if last.val != Some(style) {
       last.val = Some(style)
       @ui_protocol.emit_set_layout(node.id, style)
@@ -288,13 +279,10 @@ pub fn bind_transform(
   node : Node,
   compute : () -> @ui_protocol.Transform2D,
 ) -> Unit {
-  let theme_sig = use_theme_signal()
+  let captured_ctx = @ui_reactive.capture_context_snapshot()
   let last : Ref[@ui_protocol.Transform2D?] = Ref(None)
   let _ = @ui_reactive.use_effect(fn() {
-    let tr = match theme_sig {
-      Some(_) => @ui_reactive.provide(theme_ctx, theme_sig, compute)
-      None => compute()
-    }
+    let tr = @ui_reactive.with_context_snapshot(captured_ctx, compute)
     if last.val != Some(tr) {
       last.val = Some(tr)
       @ui_protocol.emit_set_transform(node.id, tr)

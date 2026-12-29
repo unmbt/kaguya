@@ -32,3 +32,13 @@ fn target_state_set(
 fn target_state_remove(_instance_path : String, _slot_key : String) -> Unit {
   ()
 }
+
+///|
+fn target_default_diagnostics_enabled() -> Bool {
+  false
+}
+
+///|
+fn target_report_diagnostic(_msg : String) -> Unit {
+  ()
+}

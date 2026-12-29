@@ -137,8 +137,8 @@ fn NodeArena::slot_screen_rect(self : NodeArena, slot : Int32) -> Rect {
   if self.layout_style[slot].position != Some(@ui_protocol.PositionMode::Fixed) {
     let mut cur = self.parent[slot]
     while cur != -1 && self.alive[cur] {
-      ox = ox + self.transform[cur].tx - self.scroll_x[cur]
-      oy = oy + self.transform[cur].ty - self.scroll_y[cur]
+      ox = ox + self.transform[cur].tx - Float::from_double(self.scroll_x[cur])
+      oy = oy + self.transform[cur].ty - Float::from_double(self.scroll_y[cur])
       if self.layout_style[cur].position ==
         Some(@ui_protocol.PositionMode::Fixed) {
         break

@@ -75,6 +75,8 @@ pub const ANIM_PROP_TY : Byte = b'\x01'
 
 pub const ANIM_PROP_WIDTH : Byte = b'\x13'
 
+pub const DAMAGE_HISTORY_AGES : Int32 = 4
+
 pub const DIRTY_ALL : UInt32 = 255
 
 pub const DIRTY_ANIMATION : UInt32 = 16
@@ -117,7 +119,11 @@ pub const INTER_NONE : Byte = b'\x00'
 
 pub const INTER_PRESSED : Byte = b'\x02'
 
+pub const MAX_DAMAGE_RECTS : Int32 = 8
+
 pub const NODE_FLAG_EDITABLE_TEXT : UInt32 = 8
+
+pub const NODE_FLAG_OFFSCREEN_DEFERRED : UInt32 = 16
 
 pub const NODE_FLAG_REMOVED : UInt32 = 2
 
@@ -145,9 +151,13 @@ pub fn erf_approx(Float) -> Float
 
 pub fn format_dirty_mask(UInt32) -> String
 
+pub fn glyph_cache_rotations() -> Int32
+
 pub fn glyph_cache_size() -> Int32
 
 pub fn lookup_or_rasterize_glyph(String, Float, @ui_protocol.FontWeight) -> RasterizedGlyph?
+
+pub fn measure_ascii_width_fast(String, Float, weight? : @ui_protocol.FontWeight) -> Float?
 
 pub fn measure_text_intrinsic(String, Float) -> (Float, Float)
 
@@ -327,7 +337,10 @@ pub(all) struct AutomationRefEntry {
 
 pub struct AutomationSession {
   mut instance_key : String
+  mut next_ref_seq : Int32
   refs : Map[String, AutomationRefEntry]
+  node_to_ref : Map[(UInt32, UInt32), String]
+  tombstones : Map[String, Bool]
   mut last_lines : Array[CompactSnapshotLine]
 }
 pub fn AutomationSession::bind_instance(Self, String) -> Bool
@@ -378,6 +391,14 @@ pub(all) struct CustomFrameOutput {
   height : Int32
   rgba : Bytes
   still_active : Bool
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct DamageRect {
+  x : Int32
+  y : Int32
+  width : Int32
+  height : Int32
 }
 
 #derive(Eq, @debug.Debug)
@@ -449,6 +470,8 @@ pub(all) struct GpuFrameBatch {
   bg : @ui_protocol.Color
   quad_bytes : FixedArray[Byte]
   quad_count : Int32
+  damage_rects : Array[DamageRect]
+  is_full_damage : Bool
   atlas_width : Int32
   atlas_height : Int32
   atlas_reset : Bool
@@ -478,11 +501,14 @@ pub struct GpuSceneCompiler {
   // private fields
 }
 pub fn GpuSceneCompiler::atlas_glyph_count(Self) -> Int32
-pub fn GpuSceneCompiler::compile(Self, Int32, Int32, Array[DisplayOp], bg? : @ui_protocol.Color, scale_factor? : Double) -> GpuFrameBatch
+pub fn GpuSceneCompiler::compile(Self, Int32, Int32, Array[DisplayOp], bg? : @ui_protocol.Color, scale_factor? : Double, buffer_age? : Int32) -> GpuFrameBatch
+pub fn GpuSceneCompiler::full_atlas_resets(Self) -> Int32
+pub fn GpuSceneCompiler::glyph_shelf_evictions(Self) -> Int32
 pub fn GpuSceneCompiler::new(atlas_width? : Int32, atlas_height? : Int32, rgba_atlas_width? : Int32, rgba_atlas_height? : Int32) -> Self
 pub fn GpuSceneCompiler::quad_buffer_capacity(Self) -> Int32
 pub fn GpuSceneCompiler::reset_atlas(Self) -> Unit
 pub fn GpuSceneCompiler::rgba_atlas_image_count(Self) -> Int32
+pub fn GpuSceneCompiler::rgba_shelf_evictions(Self) -> Int32
 
 pub struct HeadlessApp {
   arena : NodeArena
@@ -660,8 +686,8 @@ pub struct NodeArena {
   instance_path : Array[String]
   test_id : Array[String]
   event_handlers : Array[Map[Byte, UInt32]]
-  scroll_x : Array[Float]
-  scroll_y : Array[Float]
+  scroll_x : Array[Double]
+  scroll_y : Array[Double]
   layout_rect : Array[Rect]
   transition_bits : Array[UInt32]
   transition_cfg : Array[@ui_protocol.Transition]
@@ -727,9 +753,11 @@ pub fn NodeArena::restore_from(Self, Self) -> Unit
 pub fn NodeArena::restore_transient_snapshot(Self, TransientSnapshot) -> Unit
 pub fn NodeArena::retire_node(Self, @ui_protocol.NodeId) -> Unit
 pub fn NodeArena::scroll_offset(Self, @ui_protocol.NodeId) -> (Float, Float)
+pub fn NodeArena::scroll_offset_f64(Self, @ui_protocol.NodeId) -> (Double, Double)
 pub fn NodeArena::semantics_of(Self, @ui_protocol.NodeId) -> @ui_protocol.A11yProps?
 pub fn NodeArena::set_focus(Self, @ui_protocol.NodeId) -> Unit
 pub fn NodeArena::set_scroll_offset(Self, @ui_protocol.NodeId, Float, Float) -> Unit
+pub fn NodeArena::set_scroll_offset_f64(Self, @ui_protocol.NodeId, Double, Double) -> Unit
 pub fn NodeArena::set_semantics(Self, @ui_protocol.NodeId, @ui_protocol.A11yProps) -> Unit
 pub fn NodeArena::set_text_selection(Self, @ui_protocol.NodeId, Int32, Int32, Int32) -> Unit
 pub fn NodeArena::slot_by_test_id(Self, String) -> Int32?
@@ -759,6 +787,7 @@ pub(all) struct RasterizedGlyph {
   advance : Float
   alpha : Bytes
 }
+pub fn RasterizedGlyph::is_color(Self) -> Bool
 
 #derive(Eq, @debug.Debug)
 pub(all) struct Rect {
@@ -844,7 +873,7 @@ pub(all) struct TextLine {
 #derive(Eq, @debug.Debug)
 pub(all) struct TransientSnapshot {
   focused_key : String
-  scroll_offsets : Map[String, (Float, Float)]
+  scroll_offsets : Map[String, (Double, Double)]
   text_selections : Map[String, (Int32, Int32, Int32)]
   ime_composition : ImeComposition?
 }

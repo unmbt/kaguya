@@ -756,3 +756,201 @@ test "HostStateStore prunes stale orphan slots by epoch while preserving active 
   assert_true(warns.length() > 0)
   assert_true(warns[warns.length() - 1].contains("initial value changed"))
 }
+
+///|
+test "V8Buffer chunked transport handles oversized single command (> cmd_buf), atomic tx staging, and 256 KiB reverse event" {
+  // Use a small 32 KiB cmd_buf and 64 KiB evt_buf to exercise multi-chunk streaming deterministically.
+  let cfg : @dev_host_v8.DevHostConfig = {
+    ..@dev_host_v8.DevHostConfig::default(),
+    cmd_buf_bytes: 32 * 1024,
+    evt_buf_bytes: 64 * 1024,
+  }
+  let host = @dev_host_v8.DevHostRuntime::new(config=cfg)
+
+  // 1. Build a single command frame > 128 KiB (4x larger than 32 KiB cmd_buf): 192x192 RGBA SetImage (~144 KiB).
+  let w = @ui_protocol.CommandWriter::new()
+  let root = @ui_protocol.NodeId::new(1U)
+  let img = @ui_protocol.NodeId::new(2U)
+  let rgba = Bytes::make(192 * 192 * 4, b'\x7F')
+  w.write_command(
+    @ui_protocol.Command::CreateNode(
+      id=root,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  w.write_command(
+    @ui_protocol.Command::CreateNode(
+      id=img,
+      kind=@ui_protocol.NodeKind::Image,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  w.write_command(@ui_protocol.Command::SetTestId(id=img, test_id="big-img"))
+  w.write_command(
+    @ui_protocol.Command::SetImage(
+      id=img,
+      image_id=99U,
+      width=192,
+      height=192,
+      rgba~,
+    ),
+  )
+  w.write_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=img, index=-1),
+  )
+  let big_frame = w.finish()
+  assert_true(big_frame.length() > 128 * 1024)
+
+  // Stream big_frame from JS across the 32 KiB __UI_CMD_BUF__ using __host_flush_chunk (mode 0 -> mode 2).
+  let hex = StringBuilder()
+  for i in 0..<big_frame.length() {
+    let b = big_frame[i].to_int()
+    let hi = (b >> 4) & 0xF
+    let lo = b & 0xF
+    let hc = if hi < 10 {
+      (48 + hi).unsafe_to_char()
+    } else {
+      (87 + hi).unsafe_to_char()
+    }
+    let lc = if lo < 10 {
+      (48 + lo).unsafe_to_char()
+    } else {
+      (87 + lo).unsafe_to_char()
+    }
+    hex.write_char(hc)
+    hex.write_char(lc)
+  }
+  let stream_js = "(() => {\n" +
+    "  const hex = '" +
+    hex.to_string() +
+    "';\n" +
+    "  const bytes = new Uint8Array(hex.length / 2);\n" +
+    "  for (let i = 0; i < bytes.length; i++) bytes[i] = parseInt(hex.substr(i * 2, 2), 16);\n" +
+    "  const buf = globalThis.__UI_CMD_BUF__;\n" +
+    "  const cap = buf.byteLength;\n" +
+    "  let off = 0;\n" +
+    "  while (off < bytes.length) {\n" +
+    "    const n = Math.min(cap, bytes.length - off);\n" +
+    "    buf.set(bytes.subarray(off, off + n), 0);\n" +
+    "    const mode = (off + n >= bytes.length) ? 2 : 0;\n" +
+    "    const rc = globalThis.__host_flush_chunk(n, mode);\n" +
+    "    if (rc < 0) return rc;\n" +
+    "    off += n;\n" +
+    "  }\n" +
+    "  return 0;\n" +
+    "})();"
+  assert_eq(host.eval_guest_js(stream_js, filename="stream_big.js"), "0")
+  assert_true(host.app().arena().node_id_by_test_id("big-img") is Some(_))
+
+  // 2. Atomic multi-frame transaction staging (mode 1 must NOT apply until mode 2 commits).
+  let tx_w1 = @ui_protocol.CommandWriter::new()
+  let staged_node = @ui_protocol.NodeId::new(3U)
+  tx_w1.write_command(@ui_protocol.Command::BeginTx(tx_id=7U))
+  tx_w1.write_command(
+    @ui_protocol.Command::CreateNode(
+      id=staged_node,
+      kind=@ui_protocol.NodeKind::Text,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  tx_w1.write_command(
+    @ui_protocol.Command::SetTestId(id=staged_node, test_id="staged-tx-node"),
+  )
+  let f1 = tx_w1.finish()
+  let tx_w2 = @ui_protocol.CommandWriter::new()
+  tx_w2.write_command(
+    @ui_protocol.Command::SetText(
+      id=staged_node,
+      content="Committed Atomically",
+    ),
+  )
+  tx_w2.write_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=staged_node, index=-1),
+  )
+  tx_w2.write_command(@ui_protocol.Command::CommitTx(tx_id=7U))
+  let f2 = tx_w2.finish()
+
+  let to_js_arr = fn(bs : Bytes) -> String {
+    let sb = StringBuilder()
+    sb.write_char('[')
+    for i in 0..<bs.length() {
+      if i > 0 {
+        sb.write_char(',')
+      }
+      sb.write_string(bs[i].to_int().to_string())
+    }
+    sb.write_char(']')
+    sb.to_string()
+  }
+  let stage_js = "(() => { const a = new Uint8Array(" +
+    to_js_arr(f1) +
+    "); globalThis.__UI_CMD_BUF__.set(a, 0); return globalThis.__host_flush_chunk(a.length, 1); })();"
+  assert_eq(host.eval_guest_js(stage_js, filename="tx_stage.js"), "0")
+  // Before mode 2 commit, staged_node must NOT be visible in arena!
+  assert_true(host.app().arena().node_id_by_test_id("staged-tx-node") is None)
+
+  let commit_js = "(() => { const a = new Uint8Array(" +
+    to_js_arr(f2) +
+    "); globalThis.__UI_CMD_BUF__.set(a, 0); return globalThis.__host_flush_chunk(a.length, 2); })();"
+  assert_eq(host.eval_guest_js(commit_js, filename="tx_commit.js"), "0")
+  assert_true(
+    host.app().arena().node_id_by_test_id("staged-tx-node") is Some(_),
+  )
+
+  // 3. Reverse event > 64 KiB (256 KiB pasted text!) across 64 KiB evt_buf via __host_pull_event_chunk.
+  let install_js =
+    #|globalThis.__received_len = 0;
+    #|globalThis.__received_head = "";
+    #|globalThis.__received_tail = "";
+    #|globalThis.__kaguya_dispatch = (handlerId, evtLen, payloadId, totalLen) => {
+    #|  const evtBuf = globalThis.__UI_EVT_BUF__;
+    #|  if (evtLen < 0 && totalLen > 0) {
+    #|    const out = new Uint8Array(totalLen);
+    #|    let off = 0;
+    #|    while (off < totalLen) {
+    #|      const n = globalThis.__host_pull_event_chunk(payloadId | 0, off | 0, evtBuf.byteLength | 0) | 0;
+    #|      if (n <= 0) return -2;
+    #|      out.set(evtBuf.subarray(0, n), off);
+    #|      off += n;
+    #|    }
+    #|    globalThis.__received_len = out.byteLength;
+    #|    // EventFrame::Text wire format: 1-byte kind (0x08), 4-byte LE str_len, UTF-8 bytes
+    #|    const strLen = out[1] | (out[2] << 8) | (out[3] << 16) | (out[4] << 24);
+    #|    globalThis.__received_str_len = strLen;
+    #|    const dec = new TextDecoder();
+    #|    globalThis.__received_head = dec.decode(out.subarray(5, 13));
+    #|    globalThis.__received_tail = dec.decode(out.subarray(5 + strLen - 8, 5 + strLen));
+    #|    return 1;
+    #|  }
+    #|  return -9;
+    #|};
+  let _ = host.eval_guest_js(install_js, filename="install_large_evt.js")
+  let big_text_sb = StringBuilder()
+  big_text_sb.write_string("HEAD_256")
+  for _ in 0..<32770 {
+    big_text_sb.write_string("ABCDEFGH")
+  }
+  big_text_sb.write_string("TAIL_256")
+  let big_text = big_text_sb.to_string()
+  assert_true(big_text.length() > 256 * 1024)
+  let rc = host.dispatch_event(
+    @ui_protocol.HandlerId::new(1U),
+    @ui_protocol.EventFrame::Text(
+      kind=@ui_protocol.EventKind::TextInput,
+      content=big_text,
+    ),
+  )
+  assert_eq(rc, 1)
+  assert_eq(
+    host.eval_guest_js("String(globalThis.__received_str_len)"),
+    big_text.length().to_string(),
+  )
+  assert_eq(host.eval_guest_js("globalThis.__received_head"), "HEAD_256")
+  assert_eq(host.eval_guest_js("globalThis.__received_tail"), "TAIL_256")
+
+  host.dispose()
+}

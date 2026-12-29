@@ -71,6 +71,9 @@ typedef struct {
   int32_t last_phys_w;
   int32_t last_phys_h;
   float last_bg[4];
+  int32_t damage_rects[8][4];
+  int32_t damage_count;
+  int32_t damage_full;
   void *impl;
 } KgyGpuState;
 

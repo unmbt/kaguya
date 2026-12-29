@@ -515,3 +515,66 @@ test "OS system theme detection and live ThemeChanged event round-trip" {
   )
   win.close()
 }
+
+///|
+test "native DirectWrite/HarfBuzz text shaping rasterizes Latin, CJK, and color Emoji into GPU RGBA atlas" {
+  @platform_window.install_native_text_renderer()
+
+  // 1. ASCII fast width path matches shape_text exactly.
+  let ascii_w = @engine_core.measure_ascii_width_fast("Hello World 123!", 16.0)
+  let shaped_ascii = @engine_core.shape_text("Hello World 123!", 16.0)
+  assert_eq(ascii_w, Some(shaped_ascii.natural_width))
+  assert_true(shaped_ascii.natural_width > (50.0 : Float))
+  // Non-ASCII returns None on fast path and shapes through full Unicode pipeline.
+  assert_eq(@engine_core.measure_ascii_width_fast("你好🚀", 16.0), None)
+
+  // 2. Latin & CJK rasterize with non-empty grayscale coverage.
+  let g_latin = @engine_core.lookup_or_rasterize_glyph(
+    "A",
+    18.0,
+    @ui_protocol.FontWeight::Regular,
+  )
+  assert_true(g_latin is Some(_))
+  assert_true(g_latin.unwrap().width > 0)
+  let g_cjk = @engine_core.lookup_or_rasterize_glyph(
+    "汉",
+    18.0,
+    @ui_protocol.FontWeight::Regular,
+  )
+  assert_true(g_cjk is Some(_))
+  assert_true(g_cjk.unwrap().width > 0)
+
+  // 3. Color Emoji routes cleanly into GPU RGBA8 atlas (Kind 4) when OS provides color emoji font.
+  let g_emoji = @engine_core.lookup_or_rasterize_glyph(
+    "🚀",
+    24.0,
+    @ui_protocol.FontWeight::Regular,
+  )
+  assert_true(g_emoji is Some(_))
+  let em = g_emoji.unwrap()
+  assert_true(em.width > 0 && em.height > 0)
+  let compiler = @engine_core.GpuSceneCompiler::new()
+  let ops : Array[@engine_core.DisplayOp] = [
+    @engine_core.DisplayOp::DrawText(
+      x=8.0,
+      y=8.0,
+      content="Hi 汉 🚀",
+      style={ ..@ui_protocol.TextStyle::default(), font_size: 24.0, },
+      opacity=1.0,
+      scale_x=1.0,
+      scale_y=1.0,
+    ),
+  ]
+  let batch = compiler.compile(300, 80, ops)
+  assert_true(batch.quad_count >= 4)
+  if em.is_color() {
+    assert_true(batch.rgba_atlas_uploads.length() >= 1)
+    assert_true(batch.rgba_atlas_image_count >= 1)
+  }
+
+  // Also verify CPU framebuffer renders color Emoji without error.
+  let fb = @engine_core.rasterize_display_list(300, 80, ops)
+  assert_eq(fb.width(), 300)
+
+  @platform_window.clear_native_text_renderer()
+}

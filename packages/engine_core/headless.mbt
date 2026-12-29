@@ -478,11 +478,20 @@ pub fn HeadlessApp::dispatch_a11y_action(
       while anc != -1 && self.arena.alive[anc] {
         if self.arena.node_kind[anc] == @ui_protocol.NodeKind::Scroll {
           let sr = self.arena.layout_rect[anc]
-          let next_y = max_f32((0.0 : Float), target_rect.y - sr.y)
+          let next_y = max_f32((0.0 : Float), target_rect.y - sr.y).to_double()
           self.arena.scroll_y[anc] = next_y
+          let extra = if self.arena.has_deferred_offscreen_child(anc) {
+            DIRTY_LAYOUT
+          } else {
+            DIRTY_NONE
+          }
           self.arena.mark_dirty(
             anc,
-            DIRTY_SCROLL | DIRTY_TRANSFORM | DIRTY_HIT_TEST | DIRTY_PAINT,
+            DIRTY_SCROLL |
+            DIRTY_TRANSFORM |
+            DIRTY_HIT_TEST |
+            DIRTY_PAINT |
+            extra,
           )
           return true
         }
@@ -1120,13 +1129,20 @@ pub fn HeadlessApp::scroll(
 ) -> Bool {
   match self.arena.hit_test_scroll_slot(x, y) {
     Some(slot) => {
-      let next_x = max_f32((0.0 : Float), self.arena.scroll_x[slot] + dx)
-      let next_y = max_f32((0.0 : Float), self.arena.scroll_y[slot] + dy)
+      let raw_x = self.arena.scroll_x[slot] + dx.to_double()
+      let raw_y = self.arena.scroll_y[slot] + dy.to_double()
+      let next_x = if raw_x < 0.0 { 0.0 } else { raw_x }
+      let next_y = if raw_y < 0.0 { 0.0 } else { raw_y }
       self.arena.scroll_x[slot] = next_x
       self.arena.scroll_y[slot] = next_y
+      let extra = if self.arena.has_deferred_offscreen_child(slot) {
+        DIRTY_LAYOUT
+      } else {
+        DIRTY_NONE
+      }
       self.arena.mark_dirty(
         slot,
-        DIRTY_TRANSFORM | DIRTY_HIT_TEST | DIRTY_PAINT,
+        DIRTY_SCROLL | DIRTY_TRANSFORM | DIRTY_HIT_TEST | DIRTY_PAINT | extra,
       )
       if self.arena.event_handlers[slot].get(
           @ui_protocol.EventKind::Scroll.to_byte(),
@@ -1135,8 +1151,8 @@ pub fn HeadlessApp::scroll(
         let evt = @ui_protocol.EventFrame::Scroll(
           dx~,
           dy~,
-          scroll_x=next_x,
-          scroll_y=next_y,
+          scroll_x=Float::from_double(next_x),
+          scroll_y=Float::from_double(next_y),
         )
         (self.event_dispatcher)(@ui_protocol.HandlerId::new(hid), evt)
       }

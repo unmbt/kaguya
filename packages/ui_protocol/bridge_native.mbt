@@ -5,6 +5,12 @@ fn transport_name() -> String {
 }
 
 ///|
+/// Stage a binary chunk on the native target when no custom sink is attached.
+fn transport_submit_chunk(_batch : Bytes) -> Int32 {
+  0
+}
+
+///|
 /// Submit a binary batch on the native target when no custom sink is attached.
 fn transport_submit_batch(_batch : Bytes) -> Int32 {
   0

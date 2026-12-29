@@ -37,6 +37,8 @@ pub const A11Y_STATE_NONE : UInt32 = 0
 
 pub const A11Y_STATE_READ_ONLY : UInt32 = 32
 
+pub const A11Y_STATE_SECRET : UInt32 = 1024
+
 pub const A11Y_STATE_SELECTED : UInt32 = 16
 
 pub const BATCH_FLAG_COMMIT_TX : Byte = b'\x02'
@@ -220,6 +222,8 @@ pub fn emit_set_transition(NodeId, UInt32, Transition) -> Unit
 pub fn emit_set_visual(NodeId, VisualStyle) -> Unit
 
 pub fn encode_event(EventFrame) -> Bytes
+
+pub fn flush_chunk() -> Int32
 
 pub fn flush_frame() -> Int32
 

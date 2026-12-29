@@ -182,6 +182,7 @@ typedef struct {
   const unsigned char *(KGY_GLAPI *glGetString)(KgyGLenum);
   KgyGLenum (KGY_GLAPI *glGetError)(void);
   void (KGY_GLAPI *glViewport)(KgyGLint, KgyGLint, KgyGLsizei, KgyGLsizei);
+  void (KGY_GLAPI *glScissor)(KgyGLint, KgyGLint, KgyGLsizei, KgyGLsizei);
   void (KGY_GLAPI *glClearColor)(KgyGLfloat, KgyGLfloat, KgyGLfloat, KgyGLfloat);
   void (KGY_GLAPI *glClear)(KgyGLbitfield);
   void (KGY_GLAPI *glEnable)(KgyGLenum);
@@ -581,7 +582,7 @@ static int32_t kgy_gl_rgba_atlas_upload(
   return 1;
 }
 
-static void kgy_gl_draw_quads(
+static void kgy_gl_draw_quads_damaged(
   KgyGlBackend *gl,
   int32_t phys_w,
   int32_t phys_h,
@@ -590,17 +591,20 @@ static void kgy_gl_draw_quads(
   float bg_b,
   float bg_a,
   const uint8_t *quad_bytes,
-  int32_t quad_count
+  int32_t quad_count,
+  const int32_t (*damage_rects)[4],
+  int32_t damage_count,
+  int32_t damage_full
 ) {
   gl->fn.glViewport(0, 0, phys_w, phys_h);
   gl->fn.glDisable(KGY_GL_DEPTH_TEST);
   gl->fn.glDisable(KGY_GL_CULL_FACE);
-  gl->fn.glDisable(KGY_GL_SCISSOR_TEST);
   gl->fn.glEnable(KGY_GL_BLEND);
   /* Unified premultiplied alpha blending (ONE, ONE_MINUS_SRC_ALPHA) per ADR-007. */
   gl->fn.glBlendFuncSeparate(KGY_GL_ONE, KGY_GL_ONE_MINUS_SRC_ALPHA, KGY_GL_ONE, KGY_GL_ONE_MINUS_SRC_ALPHA);
   gl->fn.glClearColor(bg_r, bg_g, bg_b, bg_a);
-  gl->fn.glClear(KGY_GL_COLOR_BUFFER_BIT);
+
+  int use_partial = (!damage_full && damage_rects && damage_count > 0 && gl->fn.glScissor != NULL);
 
   if (quad_count > 0 && quad_bytes) {
     int32_t byte_len = quad_count * KGY_GPU_QUAD_STRIDE;
@@ -625,11 +629,52 @@ static void kgy_gl_draw_quads(
       gl->fn.glBufferData(KGY_GL_ARRAY_BUFFER, gl->vbo_cap_bytes, NULL, KGY_GL_STREAM_DRAW);
     }
     gl->fn.glBufferSubData(KGY_GL_ARRAY_BUFFER, 0, byte_len, quad_bytes);
-    gl->fn.glDrawArraysInstanced(KGY_GL_TRIANGLES, 0, 6, quad_count);
+  }
+
+  if (use_partial) {
+    gl->fn.glEnable(KGY_GL_SCISSOR_TEST);
+    for (int32_t i = 0; i < damage_count; i++) {
+      int32_t dx = damage_rects[i][0];
+      int32_t dy = damage_rects[i][1];
+      int32_t dw = damage_rects[i][2];
+      int32_t dh = damage_rects[i][3];
+      if (dw <= 0 || dh <= 0) continue;
+      int32_t gl_y = phys_h - (dy + dh);
+      if (gl_y < 0) gl_y = 0;
+      gl->fn.glScissor(dx, gl_y, dw, dh);
+      gl->fn.glClear(KGY_GL_COLOR_BUFFER_BIT);
+      if (quad_count > 0 && quad_bytes) {
+        gl->fn.glDrawArraysInstanced(KGY_GL_TRIANGLES, 0, 6, quad_count);
+      }
+    }
+    gl->fn.glDisable(KGY_GL_SCISSOR_TEST);
+  } else {
+    gl->fn.glDisable(KGY_GL_SCISSOR_TEST);
+    gl->fn.glClear(KGY_GL_COLOR_BUFFER_BIT);
+    if (quad_count > 0 && quad_bytes) {
+      gl->fn.glDrawArraysInstanced(KGY_GL_TRIANGLES, 0, 6, quad_count);
+    }
+  }
+
+  if (quad_count > 0 && quad_bytes) {
     gl->fn.glBindVertexArray(0);
     gl->fn.glBindBuffer(KGY_GL_ARRAY_BUFFER, 0);
     gl->fn.glBindTexture(KGY_GL_TEXTURE_2D, 0);
   }
+}
+
+static void kgy_gl_draw_quads(
+  KgyGlBackend *gl,
+  int32_t phys_w,
+  int32_t phys_h,
+  float bg_r,
+  float bg_g,
+  float bg_b,
+  float bg_a,
+  const uint8_t *quad_bytes,
+  int32_t quad_count
+) {
+  kgy_gl_draw_quads_damaged(gl, phys_w, phys_h, bg_r, bg_g, bg_b, bg_a, quad_bytes, quad_count, NULL, 0, 1);
 }
 
 static int32_t kgy_gl_readback_rgba(
@@ -1280,6 +1325,7 @@ static int kgy_d3d11_try_init(KgyNativeWindow *win, char *err_out, size_t err_ca
   rd.FillMode = D3D11_FILL_SOLID;
   rd.CullMode = D3D11_CULL_NONE;
   rd.DepthClipEnable = TRUE;
+  rd.ScissorEnable = TRUE;
   if (FAILED(ID3D11Device_CreateRasterizerState(d->device, &rd, &d->rast_state))) {
     kgy_d3d11_destroy(d);
     kgy_copy_str(err_out, err_cap, "D3D11 rasterizer state failed");
@@ -1353,7 +1399,7 @@ static int kgy_d3d11_resize(KgyD3D11Backend *d, int32_t w, int32_t h) {
   return kgy_d3d11_create_rtv(d);
 }
 
-static int32_t kgy_d3d11_draw_pass(
+static int32_t kgy_d3d11_draw_pass_damaged(
   KgyD3D11Backend *d,
   int32_t phys_w,
   int32_t phys_h,
@@ -1362,7 +1408,10 @@ static int32_t kgy_d3d11_draw_pass(
   float bg_b,
   float bg_a,
   const uint8_t *quad_bytes,
-  int32_t quad_count
+  int32_t quad_count,
+  const int32_t (*damage_rects)[4],
+  int32_t damage_count,
+  int32_t damage_full
 ) {
   if (!d || !d->ctx || !d->swapchain) return 0;
   if (!kgy_d3d11_resize(d, phys_w, phys_h)) return 0;
@@ -1376,11 +1425,18 @@ static int32_t kgy_d3d11_draw_pass(
   vp.MaxDepth = 1.0f;
   ID3D11DeviceContext_RSSetViewports(d->ctx, 1, &vp);
   ID3D11DeviceContext_OMSetRenderTargets(d->ctx, 1, &d->rtv, NULL);
-  float clear_col[4] = { bg_r, bg_g, bg_b, bg_a };
-  ID3D11DeviceContext_ClearRenderTargetView(d->ctx, d->rtv, clear_col);
 
-  if (quad_count > 0 && quad_bytes) {
-    int32_t byte_len = quad_count * KGY_GPU_QUAD_STRIDE;
+  int use_partial = (!damage_full && damage_rects && damage_count > 0 && bg_a >= 0.999f);
+  int32_t extra_bg = use_partial ? 1 : 0;
+  int32_t total_quads = (quad_count > 0 && quad_bytes) ? (quad_count + extra_bg) : extra_bg;
+
+  if (!use_partial) {
+    float clear_col[4] = { bg_r, bg_g, bg_b, bg_a };
+    ID3D11DeviceContext_ClearRenderTargetView(d->ctx, d->rtv, clear_col);
+  }
+
+  if (total_quads > 0) {
+    int32_t byte_len = total_quads * KGY_GPU_QUAD_STRIDE;
     if (byte_len > d->instance_vb_cap) {
       int32_t new_cap = d->instance_vb_cap > 0 ? d->instance_vb_cap : (KGY_GPU_QUAD_STRIDE * 256);
       while (new_cap < byte_len) new_cap *= 2;
@@ -1410,7 +1466,22 @@ static int32_t kgy_d3d11_draw_pass(
     if (FAILED(ID3D11DeviceContext_Map(d->ctx, (ID3D11Resource *)d->instance_vb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
       return 0;
     }
-    memcpy(mapped.pData, quad_bytes, (size_t)byte_len);
+    uint8_t *dst_vb = (uint8_t *)mapped.pData;
+    if (use_partial) {
+      /* Prepend 1 full-viewport opaque bg quad; premultiplied (ONE, 1-srcA=0) acts as scissor-clipped clear. */
+      float bg_quad[20] = {
+        0.0f, 0.0f, (float)phys_w, (float)phys_h,
+        0.0f, 0.0f, (float)phys_w, (float)phys_h,
+        bg_r, bg_g, bg_b, 1.0f,
+        0.0f, 0.0f, 0.0f, 0.0f,
+        0.0f, 0.0f, 0.0f, 0.0f
+      };
+      memcpy(dst_vb, bg_quad, KGY_GPU_QUAD_STRIDE);
+      dst_vb += KGY_GPU_QUAD_STRIDE;
+    }
+    if (quad_count > 0 && quad_bytes) {
+      memcpy(dst_vb, quad_bytes, (size_t)(quad_count * KGY_GPU_QUAD_STRIDE));
+    }
     ID3D11DeviceContext_Unmap(d->ctx, (ID3D11Resource *)d->instance_vb, 0);
 
     UINT stride = (UINT)KGY_GPU_QUAD_STRIDE;
@@ -1428,9 +1499,39 @@ static int32_t kgy_d3d11_draw_pass(
     ID3D11DeviceContext_PSSetSamplers(d->ctx, 0, 2, samps);
     ID3D11DeviceContext_OMSetBlendState(d->ctx, d->blend_state, blend_factor, 0xFFFFFFFFU);
     ID3D11DeviceContext_RSSetState(d->ctx, d->rast_state);
-    ID3D11DeviceContext_DrawInstanced(d->ctx, 6, (UINT)quad_count, 0, 0);
+
+    if (use_partial) {
+      for (int32_t i = 0; i < damage_count; i++) {
+        D3D11_RECT sc;
+        sc.left = damage_rects[i][0];
+        sc.top = damage_rects[i][1];
+        sc.right = damage_rects[i][0] + damage_rects[i][2];
+        sc.bottom = damage_rects[i][1] + damage_rects[i][3];
+        if (sc.right <= sc.left || sc.bottom <= sc.top) continue;
+        ID3D11DeviceContext_RSSetScissorRects(d->ctx, 1, &sc);
+        ID3D11DeviceContext_DrawInstanced(d->ctx, 6, (UINT)total_quads, 0, 0);
+      }
+    } else {
+      D3D11_RECT full_sc = { 0, 0, phys_w, phys_h };
+      ID3D11DeviceContext_RSSetScissorRects(d->ctx, 1, &full_sc);
+      ID3D11DeviceContext_DrawInstanced(d->ctx, 6, (UINT)total_quads, 0, 0);
+    }
   }
   return 1;
+}
+
+static int32_t kgy_d3d11_draw_pass(
+  KgyD3D11Backend *d,
+  int32_t phys_w,
+  int32_t phys_h,
+  float bg_r,
+  float bg_g,
+  float bg_b,
+  float bg_a,
+  const uint8_t *quad_bytes,
+  int32_t quad_count
+) {
+  return kgy_d3d11_draw_pass_damaged(d, phys_w, phys_h, bg_r, bg_g, bg_b, bg_a, quad_bytes, quad_count, NULL, 0, 1);
 }
 
 static int32_t kgy_d3d11_render(
@@ -1442,9 +1543,12 @@ static int32_t kgy_d3d11_render(
   float bg_b,
   float bg_a,
   const uint8_t *quad_bytes,
-  int32_t quad_count
+  int32_t quad_count,
+  const int32_t (*damage_rects)[4],
+  int32_t damage_count,
+  int32_t damage_full
 ) {
-  if (!kgy_d3d11_draw_pass(d, phys_w, phys_h, bg_r, bg_g, bg_b, bg_a, quad_bytes, quad_count)) {
+  if (!kgy_d3d11_draw_pass_damaged(d, phys_w, phys_h, bg_r, bg_g, bg_b, bg_a, quad_bytes, quad_count, damage_rects, damage_count, damage_full)) {
     return 0;
   }
   HRESULT hr = IDXGISwapChain_Present(d->swapchain, 1, 0);
@@ -1663,6 +1767,7 @@ static int kgy_win32_gl_try_init(KgyNativeWindow *win, char *err_out, size_t err
   KGY_LOAD_WGL(glGetString);
   KGY_LOAD_WGL(glGetError);
   KGY_LOAD_WGL(glViewport);
+  KGY_LOAD_WGL(glScissor);
   KGY_LOAD_WGL(glClearColor);
   KGY_LOAD_WGL(glClear);
   KGY_LOAD_WGL(glEnable);
@@ -1960,6 +2065,7 @@ static int kgy_linux_load_gl_fns(KgyGlBackend *gl, int is_egl, char *err_out, si
   KGY_LOAD_LGL(glGetString);
   KGY_LOAD_LGL(glGetError);
   KGY_LOAD_LGL(glViewport);
+  KGY_LOAD_LGL(glScissor);
   KGY_LOAD_LGL(glClearColor);
   KGY_LOAD_LGL(glClear);
   KGY_LOAD_LGL(glEnable);
@@ -2506,13 +2612,16 @@ static int32_t kgy_gpu_render_impl(
   if (target_w <= 0 || target_h <= 0) return 1;
   double t0 = kgy_monotonic_ms();
   int32_t ok = 0;
+  int32_t use_full = (count_frame == 0) ? 1 : (win->gpu.damage_count <= 0 ? 1 : win->gpu.damage_full);
+  const int32_t (*drects)[4] = use_full ? NULL : (const int32_t (*)[4])win->gpu.damage_rects;
+  int32_t dcount = use_full ? 0 : win->gpu.damage_count;
 #if defined(_WIN32)
   if (win->gpu.backend == KGY_RENDER_BACKEND_WIN32_D3D11) {
-    ok = kgy_d3d11_render((KgyD3D11Backend *)win->gpu.impl, target_w, target_h, bg_r, bg_g, bg_b, bg_a, quad_bytes, quad_count);
+    ok = kgy_d3d11_render((KgyD3D11Backend *)win->gpu.impl, target_w, target_h, bg_r, bg_g, bg_b, bg_a, quad_bytes, quad_count, drects, dcount, use_full);
   } else if (win->gpu.backend == KGY_RENDER_BACKEND_WIN32_OPENGL3) {
     KgyGlBackend *gl = (KgyGlBackend *)win->gpu.impl;
     if (gl->wglMakeCurrent(gl->hdc, gl->hglrc)) {
-      kgy_gl_draw_quads(gl, target_w, target_h, bg_r, bg_g, bg_b, bg_a, quad_bytes, quad_count);
+      kgy_gl_draw_quads_damaged(gl, target_w, target_h, bg_r, bg_g, bg_b, bg_a, quad_bytes, quad_count, drects, dcount, use_full);
       ok = SwapBuffers(gl->hdc) ? 1 : 0;
     }
   }
@@ -2520,14 +2629,14 @@ static int32_t kgy_gpu_render_impl(
   if (win->gpu.backend == KGY_RENDER_BACKEND_LINUX_GLX_OPENGL3) {
     KgyGlBackend *gl = (KgyGlBackend *)win->gpu.impl;
     if (g_kgy_glx.glXMakeCurrent(win->x_display, win->x_window, gl->glx_ctx)) {
-      kgy_gl_draw_quads(gl, target_w, target_h, bg_r, bg_g, bg_b, bg_a, quad_bytes, quad_count);
+      kgy_gl_draw_quads_damaged(gl, target_w, target_h, bg_r, bg_g, bg_b, bg_a, quad_bytes, quad_count, drects, dcount, use_full);
       g_kgy_glx.glXSwapBuffers(win->x_display, win->x_window);
       ok = 1;
     }
   } else if (win->gpu.backend == KGY_RENDER_BACKEND_LINUX_EGL_GLES3) {
     KgyGlBackend *gl = (KgyGlBackend *)win->gpu.impl;
     if (g_kgy_egl.eglMakeCurrent(gl->egl_display, gl->egl_surface, gl->egl_surface, gl->egl_ctx)) {
-      kgy_gl_draw_quads(gl, target_w, target_h, bg_r, bg_g, bg_b, bg_a, quad_bytes, quad_count);
+      kgy_gl_draw_quads_damaged(gl, target_w, target_h, bg_r, bg_g, bg_b, bg_a, quad_bytes, quad_count, drects, dcount, use_full);
       ok = g_kgy_egl.eglSwapBuffers(gl->egl_display, gl->egl_surface) ? 1 : 0;
     }
   }

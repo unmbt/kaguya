@@ -25,6 +25,8 @@ pub const DEFAULT_RECYCLE_HEAP_BYTES : UInt64 = 134217728
 
 pub const DEFAULT_TIMEOUT_MS : Int32 = 500
 
+pub const LARGE_EVENT_PULL_THRESHOLD : Int32 = 16384
+
 pub fn abs_path(String) -> String
 
 pub fn ensure_dir(String) -> Bool
@@ -123,6 +125,8 @@ pub struct DevHostRuntime {
   command_counter : @ref.Ref[Int32]
   last_protocol_error : @ref.Ref[@ui_protocol.ProtocolError?]
   last_dispatch_error : @ref.Ref[String?]
+  reactive_diagnostics : Array[String]
+  staging : TransportStaging
   mut disposed : Bool
 }
 pub fn DevHostRuntime::advance_frame(Self, ms? : Double) -> Unit
@@ -153,8 +157,17 @@ pub fn DevHostRuntime::report_compile_error(Self, String, location? : String, de
 pub fn DevHostRuntime::set_recycle_bootstrap(Self, String) -> Unit
 pub fn DevHostRuntime::stale_epoch_drops(Self) -> Int32
 pub fn DevHostRuntime::state_store(Self) -> HostStateStore
+pub fn DevHostRuntime::take_reactive_diagnostics(Self) -> Array[String]
 pub fn DevHostRuntime::type_text(Self, String) -> Bool
 pub fn DevHostRuntime::used_heap_bytes(Self) -> UInt64 raise DevHostError
+
+pub struct FileWatcher {
+  mut handle : Int64
+}
+pub fn FileWatcher::is_active(Self) -> Bool
+pub fn FileWatcher::start(String, Int64) -> Self
+pub fn FileWatcher::stop(Self) -> Unit
+pub fn FileWatcher::take_changed(Self) -> Bool
 
 #derive(Eq, @debug.Debug)
 pub(all) enum HmrOutcome {
@@ -246,6 +259,8 @@ pub(all) struct StateEntrySnapshot {
   byte_len : Int32
   last_epoch : UInt32
 }
+
+type TransportStaging
 
 // Type aliases
 

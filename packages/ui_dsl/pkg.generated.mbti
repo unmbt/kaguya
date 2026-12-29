@@ -22,7 +22,11 @@ pub fn column(gap? : Float, padding? : @ui_protocol.Edge, align? : @ui_protocol.
 
 pub fn component(String, () -> Node, instance_path? : String) -> Node
 
-pub fn[T, K : Eq + Hash] for_each(() -> Array[T], key~ : (T) -> K, (T) -> Node, direction? : @ui_protocol.Direction, gap? : Float, test_id? : String?) -> Node
+pub fn escape_instance_key(String) -> String
+
+pub fn[T, K : Eq + Hash] for_each(() -> Array[T], key~ : (T) -> K, (T) -> Node, direction? : @ui_protocol.Direction, gap? : Float, test_id? : String?, key_id? : ((K) -> String)?) -> Node
+
+pub fn[T : Eq, K : Eq + Hash] for_each_reactive(() -> Array[T], key~ : (T) -> K, (K, @ui_reactive.Memo[T]) -> Node, direction? : @ui_protocol.Direction, gap? : Float, test_id? : String?, key_id? : ((K) -> String)?) -> Node
 
 pub fn grid(columns? : Array[@ui_protocol.GridTrack], rows? : Array[@ui_protocol.GridTrack]?, gap? : Float, row_gap? : Float?, padding? : @ui_protocol.Edge, align? : @ui_protocol.Align, justify? : @ui_protocol.Justify, width? : @ui_protocol.Size, height? : @ui_protocol.Size, margin? : @ui_protocol.Edge?, position? : @ui_protocol.PositionMode?, top? : Float?, right? : Float?, bottom? : Float?, left? : Float?, z_index? : Int32?, bg? : @ui_protocol.Color?, radius? : Float, opacity? : Float?, border_width? : Float?, border_color? : @ui_protocol.Color?, shadow? : @ui_protocol.BoxShadow?, animate? : @ui_protocol.Transition, test_id? : String?, children? : Array[Node]) -> Node
 

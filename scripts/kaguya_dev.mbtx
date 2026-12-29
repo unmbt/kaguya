@@ -3,6 +3,7 @@ import {
   "moonbitlang/core/async/fs",
   "moonbitlang/core/async/process",
   "moonbitlang/core/env",
+  "unmbt/native-toolchain@0.3.1" @toolchain,
 }
 ----
 
@@ -21,43 +22,6 @@ fn join_path(a : String, b : String) -> String {
 }
 
 ///|
-async fn find_vcvars64() -> String? raise {
-  let vswhere = "C:/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe"
-  if @fs.exists(vswhere) {
-    let res = @process.run(
-      vswhere,
-      [
-        "-latest", "-products", "*", "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
-        "-property", "installationPath",
-      ],
-      stdout=Collect,
-      stderr=Collect,
-    )
-    if res.exit_code == 0 {
-      let install_dir = res.stdout_text().trim().to_owned()
-      if install_dir.length() > 0 {
-        let cand = join_path(install_dir, "VC/Auxiliary/Build/vcvars64.bat")
-        if @fs.exists(cand) {
-          return Some(cand)
-        }
-      }
-    }
-  }
-  let fallbacks = [
-    "E:/Program Files/msvc/VC/Auxiliary/Build/vcvars64.bat",
-    "C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Auxiliary/Build/vcvars64.bat",
-    "C:/Program Files/Microsoft Visual Studio/2022/Professional/VC/Auxiliary/Build/vcvars64.bat",
-    "C:/Program Files/Microsoft Visual Studio/2022/Enterprise/VC/Auxiliary/Build/vcvars64.bat",
-    "C:/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/VC/Auxiliary/Build/vcvars64.bat",
-  ]
-  for cand in fallbacks {
-    if @fs.exists(cand) {
-      return Some(cand)
-    }
-  }
-  None
-}
-
 fn to_win_path(p : String) -> String {
   let sb = StringBuilder()
   for ch in p {
@@ -71,88 +35,176 @@ fn to_win_path(p : String) -> String {
 }
 
 ///|
+async fn find_prebuilt_host(cwd : String, win : Bool) -> String? {
+  let bin_name = if win { "kaguya-dev-host.exe" } else { "kaguya-dev-host" }
+  let plat_name = if win {
+    "kaguya-dev-host-windows-x64.exe"
+  } else {
+    "kaguya-dev-host-linux-x64"
+  }
+  if @env.get_env_var("KAGUYA_DEV_HOST_BIN") is Some(p) &&
+    p.length() > 0 &&
+    @fs.exists(p) {
+    return Some(p)
+  }
+  let candidates : Array[String] = [
+    join_path(cwd, ".unmbt/kaguya/bin/" + bin_name),
+    join_path(cwd, "dist/" + plat_name),
+    join_path(cwd, "dist/" + bin_name),
+  ]
+  if @env.get_env_var("USERPROFILE") is Some(home) && home.length() > 0 {
+    candidates.push(join_path(home, ".unmbt/kaguya/bin/" + bin_name))
+  }
+  if @env.get_env_var("HOME") is Some(home) && home.length() > 0 {
+    candidates.push(join_path(home, ".unmbt/kaguya/bin/" + bin_name))
+  }
+  for cand in candidates {
+    if @fs.exists(cand) {
+      return Some(cand)
+    }
+  }
+  None
+}
+
+///|
 /// One-command cross-platform launcher for Kaguya's live V8 15.9 JIT + GPU 2D HMR dev server.
+/// Automatically uses a prebuilt `kaguya-dev-host` binary when available (zero MSVC / C toolchain
+/// required!), and falls back to building from source when `--force-rebuild` or `--stage-prebuilt`
+/// is passed or no prebuilt binary is present.
 /// Usage:
 ///   moonx scripts/kaguya_dev.mbtx
 ///   moonx scripts/kaguya_dev.mbtx --watch cmd/hmr_demo/app.mbt
 ///   moonx scripts/kaguya_dev.mbtx --once --capture-png out.png
+///   moonx scripts/kaguya_dev.mbtx --stage-prebuilt
 fn main {
   let cwd = @env.current_dir().unwrap_or(".")
+  let win = is_windows()
   let dev_dir = join_path(cwd, "packages/dev_host_v8")
-  let v8_lib_dir = join_path(
-    dev_dir,
-    ".mooncakes/unmbt/v8/third_party/v8/lib",
-  )
+  let v8_lib_dir = join_path(dev_dir, ".mooncakes/unmbt/v8/third_party/v8/lib")
 
   let raw_args = @env.args()
   let forward_args : Array[String] = []
+  let mut force_rebuild = false
+  let mut stage_prebuilt = false
   for i in 1..<raw_args.length() {
-    forward_args.push(raw_args[i])
+    let a = raw_args[i]
+    if a == "--force-rebuild" {
+      force_rebuild = true
+    } else if a == "--stage-prebuilt" {
+      stage_prebuilt = true
+      force_rebuild = true
+    } else {
+      forward_args.push(a)
+    }
   }
 
   let exe_path = join_path(
-    dev_dir,
-    "_build/native/release/build/unmbt/kaguya-dev-host-v8/cmd/kaguya_dev/kaguya_dev.exe",
+    dev_dir, "_build/native/release/build/unmbt/kaguya-dev-host-v8/cmd/kaguya_dev/kaguya_dev.exe",
   )
+  let mut launch_bin = exe_path
 
-  if is_windows() {
-    let v8_lib = join_path(v8_lib_dir, "v8_monolith.lib")
-    if !@fs.exists(v8_lib) {
-      fail(
-        "Missing Windows V8 library at \{v8_lib}. Run: cd packages/dev_host_v8 && moonx .mooncakes/unmbt/v8/scripts/fetch_v8.mbtx --consumer",
+  if !force_rebuild {
+    if find_prebuilt_host(cwd, win) is Some(prebuilt) {
+      println("[kaguya_dev] using prebuilt dev-host: \{prebuilt}")
+      launch_bin = prebuilt
+    }
+  }
+
+  if launch_bin == exe_path && (force_rebuild || !@fs.exists(exe_path)) {
+    if win {
+      let v8_lib = join_path(v8_lib_dir, "v8_monolith.lib")
+      if !@fs.exists(v8_lib) {
+        fail(
+          "Missing Windows V8 library at \{v8_lib} and no prebuilt kaguya-dev-host found. Set KAGUYA_DEV_HOST_BIN or run: cd packages/dev_host_v8 && moonx .mooncakes/unmbt/v8/scripts/fetch_v8.mbtx --consumer",
+        )
+      }
+      let build_dir = join_path(cwd, "_build")
+      @fs.mkdir(build_dir, recursive=true, allow_existing=true)
+      let bat_path = join_path(build_dir, "kaguya_dev_win_build.cmd")
+      let v8_lib_win = to_win_path(v8_lib)
+      let dev_dir_win = to_win_path(dev_dir)
+      let link_flags = "\"\{v8_lib_win}\" winmm.lib dbghelp.lib shlwapi.lib advapi32.lib bcrypt.lib synchronization.lib userenv.lib ntdll.lib ws2_32.lib"
+      let sb = StringBuilder()
+      sb.write_string("@echo off\r\n")
+      if @toolchain.find_vcvars() is Some(vcvars) {
+        let vc_win = to_win_path(vcvars)
+        sb.write_string("call \"\{vc_win}\" >nul\r\n")
+      }
+      sb.write_string("set \"LINK=\{link_flags}\"\r\n")
+      sb.write_string("cd /d \"\{dev_dir_win}\"\r\n")
+      sb.write_string("moon build --release --target native cmd/kaguya_dev\r\n")
+      @fs.write_text(bat_path, sb.to_string())
+      let build_res = @process.run(
+        "cmd.exe",
+        ["/c", to_win_path(bat_path)],
+        stdout=Inherit,
+        stderr=Inherit,
       )
-    }
-    let build_dir = join_path(cwd, "_build")
-    @fs.mkdir(build_dir, recursive=true, allow_existing=true)
-    let bat_path = join_path(build_dir, "kaguya_dev_win_build.cmd")
-    let v8_lib_win = to_win_path(v8_lib)
-    let dev_dir_win = to_win_path(dev_dir)
-    let link_flags = "\"\{v8_lib_win}\" winmm.lib dbghelp.lib shlwapi.lib advapi32.lib bcrypt.lib synchronization.lib userenv.lib ntdll.lib ws2_32.lib"
-    let sb = StringBuilder()
-    sb.write_string("@echo off\r\n")
-    if find_vcvars64() is Some(vcvars) {
-      let vc_win = to_win_path(vcvars)
-      sb.write_string("call \"\{vc_win}\" >nul\r\n")
-    }
-    sb.write_string("set \"LINK=\{link_flags}\"\r\n")
-    sb.write_string("cd /d \"\{dev_dir_win}\"\r\n")
-    sb.write_string("moon build --release --target native cmd/kaguya_dev\r\n")
-    @fs.write_text(bat_path, sb.to_string())
-    let build_res = @process.run(
-      "cmd.exe",
-      ["/c", to_win_path(bat_path)],
-      stdout=Inherit,
-      stderr=Inherit,
-    )
-    if build_res.exit_code != 0 {
-      fail("Failed to build kaguya_dev (exit \{build_res.exit_code})")
-    }
-  } else {
-    let v8_lib = join_path(v8_lib_dir, "libv8_monolith.a")
-    if !@fs.exists(v8_lib) {
-      fail(
-        "Missing Linux V8 library at \{v8_lib}. Run: cd packages/dev_host_v8 && moonx .mooncakes/unmbt/v8/scripts/fetch_v8.mbtx --consumer",
+      if build_res.exit_code != 0 {
+        fail("Failed to build kaguya_dev (exit \{build_res.exit_code})")
+      }
+    } else {
+      let v8_lib = join_path(v8_lib_dir, "libv8_monolith.a")
+      if !@fs.exists(v8_lib) {
+        fail(
+          "Missing Linux V8 library at \{v8_lib} and no prebuilt kaguya-dev-host found. Set KAGUYA_DEV_HOST_BIN or run: cd packages/dev_host_v8 && moonx .mooncakes/unmbt/v8/scripts/fetch_v8.mbtx --consumer",
+        )
+      }
+      let wrapper = "/tmp/kaguya-dev-v8-cc"
+      let wrapper_src = "#!/usr/bin/env bash\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"-c\" ]; then\n    exec cc \"$@\"\n  fi\ndone\nexec cc \"$@\" \"\{v8_lib}\" -lstdc++ -lpthread -ldl -lm\n"
+      @fs.write_text(wrapper, wrapper_src)
+      let build_res = @process.run(
+        "bash",
+        [
+          "-c",
+          "chmod +x \"\{wrapper}\" && cd \"\{dev_dir}\" && MOON_CC=\"\{wrapper}\" MOON_AR=\"$(which ar)\" moon build --release --target native cmd/kaguya_dev",
+        ],
+        stdout=Inherit,
+        stderr=Inherit,
       )
+      if build_res.exit_code != 0 {
+        fail("Failed to build kaguya_dev (exit \{build_res.exit_code})")
+      }
     }
-    let wrapper = "/tmp/kaguya-dev-v8-cc"
-    let wrapper_src = "#!/usr/bin/env bash\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"-c\" ]; then\n    exec cc \"$@\"\n  fi\ndone\nexec cc \"$@\" \"\{v8_lib}\" -lstdc++ -lpthread -ldl -lm\n"
-    @fs.write_text(wrapper, wrapper_src)
-    let build_res = @process.run(
-      "bash",
-      [
-        "-c",
-        "chmod +x \"\{wrapper}\" && cd \"\{dev_dir}\" && MOON_CC=\"\{wrapper}\" MOON_AR=\"$(which ar)\" moon build --release --target native cmd/kaguya_dev",
-      ],
-      stdout=Inherit,
-      stderr=Inherit,
-    )
-    if build_res.exit_code != 0 {
-      fail("Failed to build kaguya_dev (exit \{build_res.exit_code})")
+    if stage_prebuilt {
+      let stage_dir = join_path(cwd, ".unmbt/kaguya/bin")
+      @fs.mkdir(stage_dir, recursive=true, allow_existing=true)
+      let stage_bin = join_path(
+        stage_dir,
+        if win {
+          "kaguya-dev-host.exe"
+        } else {
+          "kaguya-dev-host"
+        },
+      )
+      let copy_res = if win {
+        @process.run(
+          "cmd.exe",
+          ["/c", "copy", "/Y", to_win_path(exe_path), to_win_path(stage_bin)],
+          stdout=Inherit,
+          stderr=Inherit,
+        )
+      } else {
+        @process.run(
+          "cp",
+          ["-f", exe_path, stage_bin],
+          stdout=Inherit,
+          stderr=Inherit,
+        )
+      }
+      if copy_res.exit_code != 0 {
+        fail("Failed to stage prebuilt dev-host to \{stage_bin}")
+      }
+      println("[kaguya_dev] staged prebuilt dev-host -> \{stage_bin}")
+      if forward_args.length() == 0 {
+        return
+      }
+      launch_bin = stage_bin
     }
   }
 
   let run_res = @process.run(
-    exe_path,
+    launch_bin,
     forward_args,
     cwd~,
     stdout=Inherit,

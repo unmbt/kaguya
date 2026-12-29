@@ -1181,13 +1181,22 @@ fn NodeArena::layout_flex_line(
     }
     match dir {
       @ui_protocol.Direction::Column => {
-        self.layout_slot(
-          cslot,
-          origin_x + cm.left + cross_offset,
-          origin_y + cursor + cm.top,
-          final_cross[k],
-          final_main[k],
-        )
+        if (self.node_flags[cslot] & NODE_FLAG_OFFSCREEN_DEFERRED) != 0U {
+          self.layout_rect[cslot] = {
+            x: origin_x + cm.left + cross_offset,
+            y: origin_y + cursor + cm.top,
+            width: final_cross[k],
+            height: final_main[k],
+          }
+        } else {
+          self.layout_slot(
+            cslot,
+            origin_x + cm.left + cross_offset,
+            origin_y + cursor + cm.top,
+            final_cross[k],
+            final_main[k],
+          )
+        }
         cursor = cursor + cm.top + final_main[k] + cm.bottom + gap + extra_step
       }
       @ui_protocol.Direction::Row => {
@@ -1247,14 +1256,58 @@ fn NodeArena::layout_slot(
   let justify = resolve_justify(style)
   let wrap = resolve_flex_wrap(style)
 
+  let is_scroll_cull = self.node_kind[slot] == @ui_protocol.NodeKind::Scroll &&
+    dir == @ui_protocol.Direction::Column &&
+    wrap == @ui_protocol.FlexWrap::NoWrap &&
+    justify == @ui_protocol.Justify::Start &&
+    height > (0.0 : Float)
+  let scroll_vis_min : Float = Float::from_double(self.scroll_y[slot]) - height
+  let scroll_vis_max : Float = Float::from_double(self.scroll_y[slot]) +
+    height * (2.0 : Float)
+
   let children : Array[Int32] = []
   let child_w : Array[Float] = []
   let child_h : Array[Float] = []
   self.collect_flow_children(slot, children)
+  let mut est_y : Float = 0.0
   for cur in children {
-    let (mw, mh) = self.measure_slot(cur, content_w, content_h)
-    child_w.push(mw)
-    child_h.push(mh)
+    let cstyle = self.layout_style[cur]
+    let cm = resolve_margin(cstyle)
+    let mut deferred_measure = false
+    if is_scroll_cull {
+      match cstyle.height {
+        Some(@ui_protocol.Size::Px(fh)) => {
+          let band_top = est_y + cm.top
+          let band_bot = band_top + fh
+          if band_bot < scroll_vis_min || band_top > scroll_vis_max {
+            let cw = match cstyle.width {
+              Some(@ui_protocol.Size::Px(fw)) => fw
+              Some(@ui_protocol.Size::Fill) =>
+                max_f32((0.0 : Float), content_w - cm.left - cm.right)
+              _ => (0.0 : Float)
+            }
+            if cstyle.width is Some(@ui_protocol.Size::Px(_)) ||
+              cstyle.width is Some(@ui_protocol.Size::Fill) {
+              child_w.push(cw)
+              child_h.push(fh)
+              self.node_flags[cur] = self.node_flags[cur] |
+                NODE_FLAG_OFFSCREEN_DEFERRED
+              est_y = est_y + cm.top + fh + cm.bottom + gap
+              deferred_measure = true
+            }
+          }
+        }
+        _ => ()
+      }
+    }
+    if !deferred_measure {
+      self.node_flags[cur] = self.node_flags[cur] &
+        NODE_FLAG_OFFSCREEN_DEFERRED.lnot()
+      let (mw, mh) = self.measure_slot(cur, content_w, content_h)
+      child_w.push(mw)
+      child_h.push(mh)
+      est_y = est_y + cm.top + mh + cm.bottom + gap
+    }
   }
 
   let n = children.length()

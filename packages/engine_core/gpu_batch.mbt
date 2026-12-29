@@ -45,6 +45,24 @@ pub(all) struct GpuRgbaAtlasUpload {
 }
 
 ///|
+/// Maximum disjoint scissor damage rectangles emitted per GPU frame.
+pub const MAX_DAMAGE_RECTS : Int32 = 8
+
+///|
+/// Number of historical frames tracked in the swapchain damage `Ages` ring buffer.
+pub const DAMAGE_HISTORY_AGES : Int32 = 4
+
+///|
+/// Integer physical-pixel scissor damage rectangle for partial GPU swapchain redraw.
+#derive(Eq, Debug)
+pub(all) struct DamageRect {
+  x : Int32
+  y : Int32
+  width : Int32
+  height : Int32
+}
+
+///|
 /// Compiled GPU 2D frame payload produced from a `DisplayList`, ready for any GPU API
 /// (Direct3D 11, OpenGL 3.3 Core, OpenGL ES 3.0, or future Metal/WebGPU).
 pub(all) struct GpuFrameBatch {
@@ -53,6 +71,8 @@ pub(all) struct GpuFrameBatch {
   bg : @ui_protocol.Color
   quad_bytes : FixedArray[Byte]
   quad_count : Int32
+  damage_rects : Array[DamageRect]
+  is_full_damage : Bool
   atlas_width : Int32
   atlas_height : Int32
   atlas_reset : Bool
@@ -66,7 +86,17 @@ pub(all) struct GpuFrameBatch {
 }
 
 ///|
+priv struct AtlasShelf {
+  y : Int32
+  height : Int32
+  mut cursor_x : Int32
+  mut last_used_frame : UInt64
+  keys : Array[String]
+}
+
+///|
 priv struct AtlasGlyphSlot {
+  shelf_idx : Int32
   width : Int32
   height : Int32
   bearing_x : Int32
@@ -79,6 +109,7 @@ priv struct AtlasGlyphSlot {
 
 ///|
 priv struct AtlasImageSlot {
+  shelf_idx : Int32
   x : Int32
   y : Int32
   width : Int32
@@ -91,26 +122,37 @@ priv struct AtlasImageSlot {
 }
 
 ///|
-/// Stateful backend-agnostic GPU 2D scene compiler & shelf-packed R8 glyph + RGBA8 image atlas planner.
+/// Stateful backend-agnostic GPU 2D scene compiler & shelf-packed LRU R8 glyph + RGBA8 image atlas planner.
 /// Keeps persistent atlases and a geometrically-grown instance buffer so steady-state
-/// 120Hz frames perform 0 atlas uploads and 0 instance buffer reallocations.
+/// 120Hz frames perform 0 atlas uploads and 0 instance buffer reallocations, and evicts only the
+/// coldest shelf on overflow instead of full-page clears.
 pub struct GpuSceneCompiler {
   atlas_width : Int32
   atlas_height : Int32
   rgba_atlas_width : Int32
   rgba_atlas_height : Int32
-  priv mut shelf_x : Int32
-  priv mut shelf_y : Int32
-  priv mut shelf_row_h : Int32
+  priv mut frame_seq : UInt64
+  priv mut next_shelf_y : Int32
+  priv shelves : Array[AtlasShelf]
   priv mut atlas_dirty_reset : Bool
-  priv mut rgba_shelf_x : Int32
-  priv mut rgba_shelf_y : Int32
-  priv mut rgba_shelf_row_h : Int32
+  priv mut next_rgba_shelf_y : Int32
+  priv rgba_shelves : Array[AtlasShelf]
   priv mut rgba_atlas_dirty_reset : Bool
+  priv mut shelf_evictions : Int32
+  priv mut rgba_shelf_evictions : Int32
+  priv mut full_atlas_resets : Int32
   priv mut last_raster_epoch : Int32
   priv entries : Map[String, AtlasGlyphSlot]
   priv rgba_entries : Map[String, AtlasImageSlot]
   priv mut quad_buf : FixedArray[Byte]
+  priv mut prev_quad_buf : FixedArray[Byte]
+  priv mut prev_quad_count : Int32
+  priv mut prev_phys_w : Int32
+  priv mut prev_phys_h : Int32
+  priv mut prev_bg : @ui_protocol.Color
+  priv mut has_prev_frame : Bool
+  priv damage_history : Array[Array[DamageRect]]
+  priv mut damage_cursor : Int32
 }
 
 ///|
@@ -130,18 +172,28 @@ pub fn GpuSceneCompiler::new(
     atlas_height: ah,
     rgba_atlas_width: rw,
     rgba_atlas_height: rh,
-    shelf_x: 1,
-    shelf_y: 1,
-    shelf_row_h: 0,
+    frame_seq: 0UL,
+    next_shelf_y: 1,
+    shelves: [],
     atlas_dirty_reset: true,
-    rgba_shelf_x: 1,
-    rgba_shelf_y: 1,
-    rgba_shelf_row_h: 0,
+    next_rgba_shelf_y: 1,
+    rgba_shelves: [],
     rgba_atlas_dirty_reset: true,
+    shelf_evictions: 0,
+    rgba_shelf_evictions: 0,
+    full_atlas_resets: 0,
     last_raster_epoch: native_glyph_rasterizer_epoch(),
     entries: Map([]),
     rgba_entries: Map([]),
     quad_buf: FixedArray::make(GPU_QUAD_STRIDE_BYTES * 256, b'\x00'),
+    prev_quad_buf: FixedArray::make(0, b'\x00'),
+    prev_quad_count: 0,
+    prev_phys_w: 0,
+    prev_phys_h: 0,
+    prev_bg: @ui_protocol.Color::rgba(0, 0, 0, 0.0),
+    has_prev_frame: false,
+    damage_history: [[], [], [], []],
+    damage_cursor: 0,
   }
 }
 
@@ -149,15 +201,34 @@ pub fn GpuSceneCompiler::new(
 /// Clear the GPU glyph and RGBA image atlas caches and request fresh GPU texture resets on the next frame.
 pub fn GpuSceneCompiler::reset_atlas(self : GpuSceneCompiler) -> Unit {
   self.entries.clear()
-  self.shelf_x = 1
-  self.shelf_y = 1
-  self.shelf_row_h = 0
+  self.shelves.clear()
+  self.next_shelf_y = 1
   self.atlas_dirty_reset = true
   self.rgba_entries.clear()
-  self.rgba_shelf_x = 1
-  self.rgba_shelf_y = 1
-  self.rgba_shelf_row_h = 0
+  self.rgba_shelves.clear()
+  self.next_rgba_shelf_y = 1
   self.rgba_atlas_dirty_reset = true
+  self.has_prev_frame = false
+}
+
+///|
+/// Number of per-shelf LRU evictions performed on the R8 glyph atlas (avoiding full-page resets).
+pub fn GpuSceneCompiler::glyph_shelf_evictions(
+  self : GpuSceneCompiler,
+) -> Int32 {
+  self.shelf_evictions
+}
+
+///|
+/// Number of per-shelf LRU evictions performed on the RGBA8 atlas.
+pub fn GpuSceneCompiler::rgba_shelf_evictions(self : GpuSceneCompiler) -> Int32 {
+  self.rgba_shelf_evictions
+}
+
+///|
+/// Number of emergency full-atlas resets triggered when no prior-frame shelf could be reclaimed.
+pub fn GpuSceneCompiler::full_atlas_resets(self : GpuSceneCompiler) -> Int32 {
+  self.full_atlas_resets
 }
 
 ///|
@@ -234,12 +305,13 @@ fn GpuSceneCompiler::push_quad(
     let pad = Float::from_int(
       ((3.0 : Float) * max_f32((0.0 : Float), stroke_width) + (1.999 : Float)).to_int(),
     )
-    {
-      x: rect.x - pad,
-      y: rect.y - pad,
-      width: rect.width + pad * (2.0 : Float),
-      height: rect.height + pad * (2.0 : Float),
-    }
+    (
+      {
+        x: rect.x - pad,
+        y: rect.y - pad,
+        width: rect.width + pad * (2.0 : Float),
+        height: rect.height + pad * (2.0 : Float),
+      } : Rect)
   } else {
     rect
   }
@@ -337,6 +409,23 @@ fn rasterize_fallback_5x7_glyph(
 }
 
 ///|
+fn quantize_shelf_height(h : Int32) -> Int32 {
+  if h <= 16 {
+    16
+  } else if h <= 24 {
+    24
+  } else if h <= 32 {
+    32
+  } else if h <= 48 {
+    48
+  } else if h <= 64 {
+    64
+  } else {
+    (h + 15) / 16 * 16
+  }
+}
+
+///|
 fn GpuSceneCompiler::alloc_atlas_slot(
   self : GpuSceneCompiler,
   key : String,
@@ -348,6 +437,7 @@ fn GpuSceneCompiler::alloc_atlas_slot(
   let gh = glyph.height
   if gw <= 0 || gh <= 0 || glyph.alpha.length() < gw * gh {
     let empty : AtlasGlyphSlot = {
+      shelf_idx: -1,
       width: 0,
       height: 0,
       bearing_x: glyph.bearing_x,
@@ -362,23 +452,11 @@ fn GpuSceneCompiler::alloc_atlas_slot(
   }
   // 1px gutter prevents edge texel bleed across neighboring glyphs.
   let pad_w = gw + 1
-  let pad_h = gh + 1
-  if self.shelf_x + pad_w > self.atlas_width {
-    self.shelf_x = 1
-    self.shelf_y = self.shelf_y + self.shelf_row_h + 1
-    self.shelf_row_h = 0
-  }
-  if self.shelf_y + pad_h > self.atlas_height {
-    // Atlas full: evict and start a fresh atlas page cleanly.
-    self.entries.clear()
-    uploads.clear()
-    self.shelf_x = 1
-    self.shelf_y = 1
-    self.shelf_row_h = 0
-    atlas_reset_flag.val = true
-  }
+  let shelf_h = quantize_shelf_height(gh)
+  let pad_h = shelf_h + 1
   if pad_w > self.atlas_width - 1 || pad_h > self.atlas_height - 1 {
     return {
+      shelf_idx: -1,
       width: 0,
       height: 0,
       bearing_x: glyph.bearing_x,
@@ -389,15 +467,83 @@ fn GpuSceneCompiler::alloc_atlas_slot(
       v1: 0.0,
     }
   }
-  let x = self.shelf_x
-  let y = self.shelf_y
-  self.shelf_x = self.shelf_x + pad_w
-  if gh > self.shelf_row_h {
-    self.shelf_row_h = gh
+  // 1) Best-fit existing shelf with free horizontal space.
+  let mut chosen_idx = -1
+  let mut best_waste = 1_000_000
+  for i in 0..<self.shelves.length() {
+    let sh = self.shelves[i]
+    if sh.height >= gh && sh.cursor_x + pad_w <= self.atlas_width {
+      let waste = sh.height - gh
+      if waste <= 24 && waste < best_waste {
+        best_waste = waste
+        chosen_idx = i
+      }
+    }
   }
+  // 2) Allocate a new shelf if vertical space remains.
+  if chosen_idx < 0 && self.next_shelf_y + pad_h <= self.atlas_height {
+    let sh : AtlasShelf = {
+      y: self.next_shelf_y,
+      height: shelf_h,
+      cursor_x: 1,
+      last_used_frame: self.frame_seq,
+      keys: [],
+    }
+    chosen_idx = self.shelves.length()
+    self.shelves.push(sh)
+    self.next_shelf_y = self.next_shelf_y + pad_h
+  }
+  // 3) Shelf LRU eviction: reclaim the coldest prior-frame shelf tall enough for `gh`.
+  if chosen_idx < 0 {
+    let mut victim_idx = -1
+    let mut oldest_frame : UInt64 = self.frame_seq
+    for i in 0..<self.shelves.length() {
+      let sh = self.shelves[i]
+      if sh.height >= gh && sh.last_used_frame < oldest_frame {
+        oldest_frame = sh.last_used_frame
+        victim_idx = i
+      }
+    }
+    if victim_idx >= 0 {
+      let victim = self.shelves[victim_idx]
+      for old_k in victim.keys {
+        self.entries.remove(old_k)
+      }
+      victim.keys.clear()
+      victim.cursor_x = 1
+      victim.last_used_frame = self.frame_seq
+      self.shelf_evictions = self.shelf_evictions + 1
+      chosen_idx = victim_idx
+    } else {
+      // Extreme fallback: every shelf was touched in the current frame -> reset page.
+      self.entries.clear()
+      self.shelves.clear()
+      uploads.clear()
+      self.next_shelf_y = 1
+      self.full_atlas_resets = self.full_atlas_resets + 1
+      atlas_reset_flag.val = true
+      let sh : AtlasShelf = {
+        y: self.next_shelf_y,
+        height: shelf_h,
+        cursor_x: 1,
+        last_used_frame: self.frame_seq,
+        keys: [],
+      }
+      chosen_idx = 0
+      self.shelves.push(sh)
+      self.next_shelf_y = self.next_shelf_y + pad_h
+    }
+  }
+  let shelf = self.shelves[chosen_idx]
+  let x = shelf.cursor_x
+  let y = shelf.y
+  shelf.cursor_x = shelf.cursor_x + pad_w
+  shelf.last_used_frame = self.frame_seq
+  shelf.keys.push(key)
   let aw_f = Float::from_int(self.atlas_width)
   let ah_f = Float::from_int(self.atlas_height)
   let slot : AtlasGlyphSlot = {
+    shelf_idx: chosen_idx,
     width: gw,
     height: gh,
     bearing_x: glyph.bearing_x,
@@ -447,6 +593,7 @@ fn GpuSceneCompiler::alloc_rgba_slot(
 ) -> AtlasImageSlot {
   if img_w <= 0 || img_h <= 0 || rgba.length() < img_w * img_h * 4 {
     return {
+      shelf_idx: -1,
       x: 0,
       y: 0,
       width: 0,
@@ -463,22 +610,11 @@ fn GpuSceneCompiler::alloc_rgba_slot(
     atlas_reset_flag.val = true
   }
   let pad_w = img_w + 1
-  let pad_h = img_h + 1
-  if self.rgba_shelf_x + pad_w > self.rgba_atlas_width {
-    self.rgba_shelf_x = 1
-    self.rgba_shelf_y = self.rgba_shelf_y + self.rgba_shelf_row_h + 1
-    self.rgba_shelf_row_h = 0
-  }
-  if self.rgba_shelf_y + pad_h > self.rgba_atlas_height {
-    self.rgba_entries.clear()
-    uploads.clear()
-    self.rgba_shelf_x = 1
-    self.rgba_shelf_y = 1
-    self.rgba_shelf_row_h = 0
-    atlas_reset_flag.val = true
-  }
+  let shelf_h = quantize_shelf_height(img_h)
+  let pad_h = shelf_h + 1
   if pad_w > self.rgba_atlas_width - 1 || pad_h > self.rgba_atlas_height - 1 {
     return {
+      shelf_idx: -1,
       x: 0,
       y: 0,
       width: 0,
@@ -490,12 +626,77 @@ fn GpuSceneCompiler::alloc_rgba_slot(
       v1: 0.0,
     }
   }
-  let x = self.rgba_shelf_x
-  let y = self.rgba_shelf_y
-  self.rgba_shelf_x = self.rgba_shelf_x + pad_w
-  if img_h > self.rgba_shelf_row_h {
-    self.rgba_shelf_row_h = img_h
+  // 1) Best-fit existing RGBA shelf.
+  let mut chosen_idx = -1
+  let mut best_waste = 1_000_000
+  for i in 0..<self.rgba_shelves.length() {
+    let sh = self.rgba_shelves[i]
+    if sh.height >= img_h && sh.cursor_x + pad_w <= self.rgba_atlas_width {
+      let waste = sh.height - img_h
+      if waste <= 32 && waste < best_waste {
+        best_waste = waste
+        chosen_idx = i
+      }
+    }
   }
+  // 2) Allocate new shelf if space permits.
+  if chosen_idx < 0 && self.next_rgba_shelf_y + pad_h <= self.rgba_atlas_height {
+    let sh : AtlasShelf = {
+      y: self.next_rgba_shelf_y,
+      height: shelf_h,
+      cursor_x: 1,
+      last_used_frame: self.frame_seq,
+      keys: [],
+    }
+    chosen_idx = self.rgba_shelves.length()
+    self.rgba_shelves.push(sh)
+    self.next_rgba_shelf_y = self.next_rgba_shelf_y + pad_h
+  }
+  // 3) Evict coldest prior-frame RGBA shelf tall enough for `img_h`.
+  if chosen_idx < 0 {
+    let mut victim_idx = -1
+    let mut oldest_frame : UInt64 = self.frame_seq
+    for i in 0..<self.rgba_shelves.length() {
+      let sh = self.rgba_shelves[i]
+      if sh.height >= img_h && sh.last_used_frame < oldest_frame {
+        oldest_frame = sh.last_used_frame
+        victim_idx = i
+      }
+    }
+    if victim_idx >= 0 {
+      let victim = self.rgba_shelves[victim_idx]
+      for old_k in victim.keys {
+        self.rgba_entries.remove(old_k)
+      }
+      victim.keys.clear()
+      victim.cursor_x = 1
+      victim.last_used_frame = self.frame_seq
+      self.rgba_shelf_evictions = self.rgba_shelf_evictions + 1
+      chosen_idx = victim_idx
+    } else {
+      self.rgba_entries.clear()
+      self.rgba_shelves.clear()
+      uploads.clear()
+      self.next_rgba_shelf_y = 1
+      atlas_reset_flag.val = true
+      let sh : AtlasShelf = {
+        y: self.next_rgba_shelf_y,
+        height: shelf_h,
+        cursor_x: 1,
+        last_used_frame: self.frame_seq,
+        keys: [],
+      }
+      chosen_idx = 0
+      self.rgba_shelves.push(sh)
+      self.next_rgba_shelf_y = self.next_rgba_shelf_y + pad_h
+    }
+  }
+  let shelf = self.rgba_shelves[chosen_idx]
+  let x = shelf.cursor_x
+  let y = shelf.y
+  shelf.cursor_x = shelf.cursor_x + pad_w
+  shelf.last_used_frame = self.frame_seq
+  shelf.keys.push(key)
   let aw_f = Float::from_int(self.rgba_atlas_width)
   let ah_f = Float::from_int(self.rgba_atlas_height)
   // Half-texel inset avoids bilinear bleed into the 1px transparent gutter.
@@ -512,6 +713,7 @@ fn GpuSceneCompiler::alloc_rgba_slot(
     v0
   }
   let slot : AtlasImageSlot = {
+    shelf_idx: chosen_idx,
     x,
     y,
     width: img_w,
@@ -529,8 +731,261 @@ fn GpuSceneCompiler::alloc_rgba_slot(
 }
 
 ///|
-/// Compile a flat `DisplayList` into a packed GPU instanced quad batch and minimal
-/// R8 glyph atlas delta uploads at physical HiDPI resolution.
+fn read_f32_le_fixed(buf : FixedArray[Byte], off : Int32) -> Float {
+  let b0 = buf[off].to_uint()
+  let b1 = buf[off + 1].to_uint()
+  let b2 = buf[off + 2].to_uint()
+  let b3 = buf[off + 3].to_uint()
+  Float::reinterpret_from_uint(b0 | (b1 << 8) | (b2 << 16) | (b3 << 24))
+}
+
+///|
+fn quad_equals_bytes(
+  a : FixedArray[Byte],
+  off_a : Int32,
+  b : FixedArray[Byte],
+  off_b : Int32,
+) -> Bool {
+  for i in 0..<GPU_QUAD_STRIDE_BYTES {
+    if a[off_a + i] != b[off_b + i] {
+      return false
+    }
+  }
+  true
+}
+
+///|
+fn extract_quad_damage_rect(
+  buf : FixedArray[Byte],
+  off : Int32,
+  phys_w : Int32,
+  phys_h : Int32,
+) -> DamageRect? {
+  let rx = read_f32_le_fixed(buf, off + 0)
+  let ry = read_f32_le_fixed(buf, off + 4)
+  let rw = read_f32_le_fixed(buf, off + 8)
+  let rh = read_f32_le_fixed(buf, off + 12)
+  let cx = read_f32_le_fixed(buf, off + 16)
+  let cy = read_f32_le_fixed(buf, off + 20)
+  let cw = read_f32_le_fixed(buf, off + 24)
+  let ch = read_f32_le_fixed(buf, off + 28)
+  let stroke = read_f32_le_fixed(buf, off + 68)
+  let kind = read_f32_le_fixed(buf, off + 72)
+  let pad : Float = if kind >= (2.5 : Float) && kind < (3.5 : Float) {
+    Float::from_int(
+      ((3.0 : Float) * max_f32((0.0 : Float), stroke) + (2.0 : Float)).to_int(),
+    )
+  } else {
+    (2.0 : Float)
+  }
+  let x0_f = max_f32(rx - pad, cx)
+  let y0_f = max_f32(ry - pad, cy)
+  let x1_f = min_f32(rx + rw + pad, cx + cw)
+  let y1_f = min_f32(ry + rh + pad, cy + ch)
+  let x0 = clamp_i32(x0_f.to_int(), 0, phys_w)
+  let y0 = clamp_i32(y0_f.to_int(), 0, phys_h)
+  let x1 = clamp_i32((x1_f + (0.999 : Float)).to_int(), 0, phys_w)
+  let y1 = clamp_i32((y1_f + (0.999 : Float)).to_int(), 0, phys_h)
+  if x1 <= x0 || y1 <= y0 {
+    None
+  } else {
+    Some({ x: x0, y: y0, width: x1 - x0, height: y1 - y0, })
+  }
+}
+
+///|
+fn rects_overlap_or_touch(a : DamageRect, b : DamageRect) -> Bool {
+  a.x <= b.x + b.width &&
+  b.x <= a.x + a.width &&
+  a.y <= b.y + b.height &&
+  b.y <= a.y + a.height
+}
+
+///|
+fn union_damage_rect(a : DamageRect, b : DamageRect) -> DamageRect {
+  let x0 = if a.x < b.x { a.x } else { b.x }
+  let y0 = if a.y < b.y { a.y } else { b.y }
+  let ax1 = a.x + a.width
+  let bx1 = b.x + b.width
+  let x1 = if ax1 > bx1 { ax1 } else { bx1 }
+  let ay1 = a.y + a.height
+  let by1 = b.y + b.height
+  let y1 = if ay1 > by1 { ay1 } else { by1 }
+  { x: x0, y: y0, width: x1 - x0, height: y1 - y0, }
+}
+
+///|
+/// Merge overlapping/adjacent damage rects into at most `max_rects` disjoint scissor boxes.
+fn coalesce_damage_rects(
+  raw : Array[DamageRect],
+  max_rects : Int32,
+) -> Array[DamageRect] {
+  let out : Array[DamageRect] = []
+  for r in raw {
+    if r.width <= 0 || r.height <= 0 {
+      continue
+    }
+    let mut cur = r
+    let mut merged = true
+    while merged {
+      merged = false
+      let mut i = 0
+      while i < out.length() {
+        if rects_overlap_or_touch(cur, out[i]) {
+          cur = union_damage_rect(cur, out[i])
+          let _ = out.remove(i)
+          merged = true
+        } else {
+          i = i + 1
+        }
+      }
+    }
+    out.push(cur)
+  }
+  while out.length() > max_rects {
+    // Greedily merge the pair causing the smallest bounding-box area increase.
+    let mut best_i = 0
+    let mut best_j = 1
+    let mut best_cost : Int64 = 0x7FFF_FFFF_FFFF_FFFFL
+    for i in 0..<out.length() {
+      let ai = out[i].width.to_int64() * out[i].height.to_int64()
+      for j in (i + 1)..<out.length() {
+        let aj = out[j].width.to_int64() * out[j].height.to_int64()
+        let u = union_damage_rect(out[i], out[j])
+        let au = u.width.to_int64() * u.height.to_int64()
+        let cost = au - (ai + aj)
+        if cost < best_cost {
+          best_cost = cost
+          best_i = i
+          best_j = j
+        }
+      }
+    }
+    let merged_rect = union_damage_rect(out[best_i], out[best_j])
+    let _ = out.remove(best_j)
+    out[best_i] = merged_rect
+  }
+  out
+}
+
+///|
+fn GpuSceneCompiler::compute_swapchain_damage(
+  self : GpuSceneCompiler,
+  phys_w : Int32,
+  phys_h : Int32,
+  bg : @ui_protocol.Color,
+  quad_count : Int32,
+  atlas_reset : Bool,
+  rgba_atlas_reset : Bool,
+  buffer_age : Int32,
+) -> (Array[DamageRect], Bool) {
+  let full_rect : DamageRect = { x: 0, y: 0, width: phys_w, height: phys_h, }
+  let force_full = !self.has_prev_frame ||
+    atlas_reset ||
+    rgba_atlas_reset ||
+    phys_w != self.prev_phys_w ||
+    phys_h != self.prev_phys_h ||
+    bg != self.prev_bg
+  let this_frame : Array[DamageRect] = if force_full {
+    [full_rect]
+  } else {
+    let raw : Array[DamageRect] = []
+    let min_n = if quad_count < self.prev_quad_count {
+      quad_count
+    } else {
+      self.prev_quad_count
+    }
+    for i in 0..<min_n {
+      let off = i * GPU_QUAD_STRIDE_BYTES
+      if !quad_equals_bytes(self.quad_buf, off, self.prev_quad_buf, off) {
+        if extract_quad_damage_rect(self.prev_quad_buf, off, phys_w, phys_h)
+          is Some(r0) {
+          raw.push(r0)
+        }
+        if extract_quad_damage_rect(self.quad_buf, off, phys_w, phys_h)
+          is Some(r1) {
+          raw.push(r1)
+        }
+      }
+    }
+    for i in min_n..<self.prev_quad_count {
+      let off = i * GPU_QUAD_STRIDE_BYTES
+      if extract_quad_damage_rect(self.prev_quad_buf, off, phys_w, phys_h)
+        is Some(r0) {
+        raw.push(r0)
+      }
+    }
+    for i in min_n..<quad_count {
+      let off = i * GPU_QUAD_STRIDE_BYTES
+      if extract_quad_damage_rect(self.quad_buf, off, phys_w, phys_h)
+        is Some(r1) {
+        raw.push(r1)
+      }
+    }
+    coalesce_damage_rects(raw, MAX_DAMAGE_RECTS)
+  }
+
+  // Record this frame's damage in the 4-frame ring buffer.
+  let slot = self.damage_cursor % DAMAGE_HISTORY_AGES
+  self.damage_history[slot] = this_frame
+  self.damage_cursor = self.damage_cursor + 1
+
+  // Save current quad bytes as next frame's baseline.
+  let byte_len = quad_count * GPU_QUAD_STRIDE_BYTES
+  if byte_len > self.prev_quad_buf.length() {
+    let mut new_cap = if self.prev_quad_buf.length() > 0 {
+      self.prev_quad_buf.length()
+    } else {
+      GPU_QUAD_STRIDE_BYTES * 256
+    }
+    while new_cap < byte_len {
+      new_cap = new_cap * 2
+    }
+    self.prev_quad_buf = FixedArray::make(new_cap, b'\x00')
+  }
+  for i in 0..<byte_len {
+    self.prev_quad_buf[i] = self.quad_buf[i]
+  }
+  self.prev_quad_count = quad_count
+  self.prev_phys_w = phys_w
+  self.prev_phys_h = phys_h
+  self.prev_bg = bg
+  self.has_prev_frame = true
+
+  if force_full {
+    return ([full_rect], true)
+  }
+  let ages = clamp_i32(buffer_age, 1, DAMAGE_HISTORY_AGES)
+  let available = if self.damage_cursor < ages {
+    self.damage_cursor
+  } else {
+    ages
+  }
+  let combined : Array[DamageRect] = []
+  for k in 0..<available {
+    let hist_idx = (self.damage_cursor - 1 - k + DAMAGE_HISTORY_AGES * 4) %
+      DAMAGE_HISTORY_AGES
+    for r in self.damage_history[hist_idx] {
+      combined.push(r)
+    }
+  }
+  let merged = coalesce_damage_rects(combined, MAX_DAMAGE_RECTS)
+  let total_area = phys_w.to_int64() * phys_h.to_int64()
+  let mut dmg_area : Int64 = 0L
+  for r in merged {
+    dmg_area = dmg_area + r.width.to_int64() * r.height.to_int64()
+  }
+  if total_area > 0L && dmg_area * 4L >= total_area * 3L {
+    ([full_rect], true)
+  } else {
+    (merged, false)
+  }
+}
+
+///|
+/// Compile a flat `DisplayList` into a packed GPU instanced quad batch, swapchain damage
+/// scissor rectangles (4-frame `Ages` history, max 8 disjoint rects), and minimal
+/// R8 glyph / RGBA8 atlas delta uploads at physical HiDPI resolution.
 pub fn GpuSceneCompiler::compile(
   self : GpuSceneCompiler,
   width : Int32,
@@ -538,12 +993,14 @@ pub fn GpuSceneCompiler::compile(
   ops : Array[DisplayOp],
   bg~ : @ui_protocol.Color = @ui_protocol.Color::hex(0xF8FAFCU),
   scale_factor~ : Double = 1.0,
+  buffer_age~ : Int32 = 3,
 ) -> GpuFrameBatch {
   let cur_epoch = native_glyph_rasterizer_epoch()
   if cur_epoch != self.last_raster_epoch {
     self.last_raster_epoch = cur_epoch
     self.reset_atlas()
   }
+  self.frame_seq = self.frame_seq + 1UL
   let atlas_reset_flag : Ref[Bool] = Ref(self.atlas_dirty_reset)
   self.atlas_dirty_reset = false
   let rgba_reset_flag : Ref[Bool] = Ref(false)
@@ -648,7 +1105,11 @@ pub fn GpuSceneCompiler::compile(
       ) => {
         let key = "I:\{image_id}:\{img_width}x\{img_height}"
         let slot = match self.rgba_entries.get(key) {
-          Some(existing) =>
+          Some(existing) => {
+            if existing.shelf_idx >= 0 &&
+              existing.shelf_idx < self.rgba_shelves.length() {
+              self.rgba_shelves[existing.shelf_idx].last_used_frame = self.frame_seq
+            }
             if existing.revision != revision {
               let updated : AtlasImageSlot = { ..existing, revision, }
               self.rgba_entries[key] = updated
@@ -664,6 +1125,7 @@ pub fn GpuSceneCompiler::compile(
             } else {
               existing
             }
+          }
           None =>
             self.alloc_rgba_slot(
               key, revision, img_width, img_height, rgba, rgba_uploads, rgba_reset_flag,
@@ -712,25 +1174,107 @@ pub fn GpuSceneCompiler::compile(
           let line_y = sy + line.y_offset * s * scale_y
           for cluster in line.clusters {
             let mut slot_opt : AtlasGlyphSlot? = None
+            let mut color_slot_opt : (AtlasImageSlot, Int32, Int32)? = None
             if has_native_raster {
-              let key = "N:" +
-                make_shaping_key(cluster.text, phys_size, style.weight)
-              match self.entries.get(key) {
-                Some(existing) => slot_opt = Some(existing)
-                None =>
-                  if lookup_or_rasterize_glyph(
-                      cluster.text,
-                      phys_size,
-                      style.weight,
-                    )
-                    is Some(glyph) {
-                    slot_opt = Some(
-                      self.alloc_atlas_slot(
-                        key, glyph, uploads, atlas_reset_flag,
-                      ),
-                    )
+              let base_key = make_shaping_key(
+                cluster.text,
+                phys_size,
+                style.weight,
+              )
+              let key = "N:" + base_key
+              let color_key = "E:" + base_key
+              if self.rgba_entries.get(color_key) is Some(c_slot) {
+                if c_slot.shelf_idx >= 0 &&
+                  c_slot.shelf_idx < self.rgba_shelves.length() {
+                  self.rgba_shelves[c_slot.shelf_idx].last_used_frame = self.frame_seq
+                }
+                if lookup_or_rasterize_glyph(
+                    cluster.text,
+                    phys_size,
+                    style.weight,
+                  )
+                  is Some(glyph) {
+                  color_slot_opt = Some(
+                    (c_slot, glyph.bearing_x, glyph.bearing_y),
+                  )
+                }
+              } else {
+                match self.entries.get(key) {
+                  Some(existing) => {
+                    if existing.shelf_idx >= 0 &&
+                      existing.shelf_idx < self.shelves.length() {
+                      self.shelves[existing.shelf_idx].last_used_frame = self.frame_seq
+                    }
+                    slot_opt = Some(existing)
                   }
+                  None =>
+                    if lookup_or_rasterize_glyph(
+                        cluster.text,
+                        phys_size,
+                        style.weight,
+                      )
+                      is Some(glyph) {
+                      if glyph.is_color() {
+                        let c_slot = self.alloc_rgba_slot(
+                          color_key,
+                          1U,
+                          glyph.width,
+                          glyph.height,
+                          glyph.alpha,
+                          rgba_uploads,
+                          rgba_reset_flag,
+                        )
+                        color_slot_opt = Some(
+                          (c_slot, glyph.bearing_x, glyph.bearing_y),
+                        )
+                      } else {
+                        slot_opt = Some(
+                          self.alloc_atlas_slot(
+                            key, glyph, uploads, atlas_reset_flag,
+                          ),
+                        )
+                      }
+                    }
+                }
               }
+            }
+            if color_slot_opt is Some((c_slot, c_bx, c_by)) &&
+              c_slot.width > 0 &&
+              c_slot.height > 0 {
+              let qrect : Rect = if is_scaled {
+                {
+                  x: sx +
+                  (line.x_offset + rel_x) * s * scale_x +
+                  Float::from_int(c_bx) * scale_x,
+                  y: line_y + Float::from_int(c_by) * scale_y,
+                  width: Float::from_int(c_slot.width) * scale_x,
+                  height: Float::from_int(c_slot.height) * scale_y,
+                }
+              } else {
+                {
+                  x: Float::from_int((cursor_x + (0.5 : Float)).to_int() + c_bx),
+                  y: Float::from_int((line_y + (0.5 : Float)).to_int() + c_by),
+                  width: Float::from_int(c_slot.width),
+                  height: Float::from_int(c_slot.height),
+                }
+              }
+              quad_count = self.push_quad(
+                quad_count,
+                qrect,
+                cur_clip,
+                @ui_protocol.Color::rgb(255, 255, 255),
+                opacity,
+                c_slot.u0,
+                c_slot.v0,
+                c_slot.u1,
+                c_slot.v1,
+                0.0,
+                0.0,
+                GPU_QUAD_KIND_IMAGE_RGBA,
+              )
+              rel_x = rel_x + cluster.advance
+              cursor_x = cursor_x + cluster.advance * s
+              continue
             }
             if slot_opt is None {
               let mut first_ch : Char = ' '
@@ -741,7 +1285,13 @@ pub fn GpuSceneCompiler::compile(
               if first_ch != ' ' {
                 let key = "B:\{bmp_scale}:\{first_ch.to_int()}"
                 match self.entries.get(key) {
-                  Some(existing) => slot_opt = Some(existing)
+                  Some(existing) => {
+                    if existing.shelf_idx >= 0 &&
+                      existing.shelf_idx < self.shelves.length() {
+                      self.shelves[existing.shelf_idx].last_used_frame = self.frame_seq
+                    }
+                    slot_opt = Some(existing)
+                  }
                   None => {
                     let g = rasterize_fallback_5x7_glyph(
                       first_ch, bmp_scale, base_y_pad,
@@ -801,12 +1351,24 @@ pub fn GpuSceneCompiler::compile(
     }
   }
 
+  let (damage_rects, is_full_damage) = self.compute_swapchain_damage(
+    phys_w,
+    phys_h,
+    bg,
+    quad_count,
+    atlas_reset_flag.val,
+    rgba_reset_flag.val,
+    buffer_age,
+  )
+
   {
     phys_width: phys_w,
     phys_height: phys_h,
     bg,
     quad_bytes: self.quad_buf,
     quad_count,
+    damage_rects,
+    is_full_damage,
     atlas_width: self.atlas_width,
     atlas_height: self.atlas_height,
     atlas_reset: atlas_reset_flag.val,

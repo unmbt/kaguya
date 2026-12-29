@@ -19,6 +19,8 @@ pub fn active_store_backend() -> String
 
 pub fn batch(() -> Unit) -> Unit
 
+pub fn capture_context_snapshot() -> ContextSnapshot
+
 pub fn clear_reactive_graph() -> Unit
 
 pub fn clear_state_store_hook() -> Unit
@@ -46,6 +48,8 @@ pub fn external_state_get(String, String, String) -> StateLookup
 pub fn external_state_remove(String, String) -> Unit
 
 pub fn external_state_set(String, String, String, Bytes) -> Unit
+
+pub fn format_diagnostic(ReactiveDiagnostic) -> String
 
 pub fn is_diagnostics_enabled() -> Bool
 
@@ -79,6 +83,8 @@ pub fn[T] use_ephemeral(() -> T) -> Signal[T]
 
 pub fn[T : Eq] use_memo(() -> T) -> Memo[T]
 
+pub fn[K : Eq + Hash] use_selector(() -> K) -> Selector[K]
+
 pub fn[T] use_signal(T) -> Signal[T]
 
 pub fn[T : @json.ToJson + @json.FromJson] use_signal_json(String, String, T, init_hash? : UInt64) -> Signal[T]
@@ -86,6 +92,8 @@ pub fn[T : @json.ToJson + @json.FromJson] use_signal_json(String, String, T, ini
 pub fn[T] use_signal_keyed(String, T) -> Signal[T]
 
 pub fn[T : StateCodec] use_signal_retained(String, T, init_hash? : UInt64) -> Signal[T]
+
+pub fn[R] with_context_snapshot(ContextSnapshot, () -> R) -> R
 
 pub fn[T] with_instance_path(String, () -> T) -> T
 
@@ -95,6 +103,8 @@ pub fn[T] with_scope(() -> T) -> (T, ReactiveScope)
 
 // Types and methods
 type Context[T]
+
+type ContextSnapshot
 
 type Effect
 pub fn Effect::dispose(Self) -> Unit
@@ -153,9 +163,16 @@ pub struct ReactiveScope {
   mut disposed : Bool
   mut cleanups : Array[() -> Unit]
   mut children : Array[ReactiveScope]
+  mut context_binders : Array[(UInt32) -> () -> Unit]
 }
 pub fn ReactiveScope::dispose(Self) -> Unit
 pub fn ReactiveScope::new() -> Self
+
+type Selector[K]
+pub fn[K] Selector::dispose(Self[K]) -> Unit
+pub fn[K : Eq + Hash] Selector::is_selected(Self[K], K) -> Bool
+pub fn[K : Eq] Selector::peek(Self[K], K) -> Bool
+pub fn[K] Selector::tracked_key_count(Self[K]) -> Int32
 
 type Signal[T]
 pub fn[T] Signal::get(Self[T]) -> T

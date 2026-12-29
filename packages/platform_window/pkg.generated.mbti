@@ -1,0 +1,154 @@
+// Generated file, DON'T EDIT IT
+package "unmbt/kaguya/packages/platform_window"
+
+import {
+  "moonbitlang/core/debug",
+  "unmbt/kaguya/packages/engine_core",
+  "unmbt/kaguya/packages/ui_dsl",
+  "unmbt/kaguya/packages/ui_protocol",
+}
+
+// Values
+pub fn clear_native_clipboard() -> Unit
+
+pub fn clear_native_text_measurer() -> Unit
+
+pub fn clear_native_text_renderer() -> Unit
+
+pub fn clipboard_get_native() -> String
+
+pub fn clipboard_set_native(String) -> Unit
+
+pub fn install_native_clipboard() -> Unit
+
+pub fn install_native_text_measurer() -> Unit
+
+pub fn install_native_text_renderer() -> Unit
+
+pub fn measure_cluster_native(String, Float, @ui_protocol.FontWeight) -> Float
+
+pub fn platform_backend_name() -> String
+
+pub fn rasterize_glyph_native(String, Float, @ui_protocol.FontWeight) -> @engine_core.RasterizedGlyph?
+
+pub fn read_file_bytes(String) -> Bytes
+
+pub fn read_utf8_file(String) -> String?
+
+pub fn run_window(app~ : () -> @ui_dsl.Node, title? : String, width? : Int32, height? : Int32, headless? : Bool, renderer? : RenderBackendPreference, bg? : @ui_protocol.Color, bg_provider? : (() -> @ui_protocol.Color)?, idle_wait_ms? : Int32, on_ready? : (NativeWindow, @engine_core.HeadlessApp) -> Unit, on_external_tasks? : (NativeWindow, @engine_core.HeadlessApp) -> Bool, on_theme_change? : (Bool) -> Unit, on_close? : () -> Unit) -> Unit
+
+pub fn system_prefers_dark_theme() -> Bool
+
+pub fn write_png_file(String, Bytes) -> Bool
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct A11yBridgeInfo {
+  backend_name : String
+  active_clients : Bool
+  synced_nodes : Int32
+  update_count : Int32
+  announcement_count : Int32
+  last_announcement : String
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ActiveRenderBackend {
+  Win32D3D11
+  Win32OpenGL3
+  LinuxGlxOpenGL3
+  LinuxEglGles3
+  CpuSoftware
+}
+
+pub struct NativeWindow {
+  raw : RawWindow
+  gpu_compiler : @engine_core.GpuSceneCompiler
+  mut last_pointer_x : Float
+  mut last_pointer_y : Float
+}
+pub fn NativeWindow::a11y_announce(Self, String, assertive? : Bool) -> Unit
+pub fn NativeWindow::a11y_info(Self) -> A11yBridgeInfo
+pub fn NativeWindow::a11y_last_json(Self) -> String
+pub fn NativeWindow::bgra_capacity(Self) -> Int32
+pub fn NativeWindow::capture_framebuffer(Self) -> @engine_core.Framebuffer?
+pub fn NativeWindow::capture_png_bytes(Self) -> Bytes?
+pub fn NativeWindow::close(Self) -> Unit
+pub fn NativeWindow::create(config? : WindowConfig) -> Self
+pub fn NativeWindow::force_cpu_fallback(Self, reason? : String) -> Unit
+pub fn NativeWindow::inject_event(Self, WindowEvent) -> Unit
+pub fn NativeWindow::is_gpu_accelerated(Self) -> Bool
+pub fn NativeWindow::is_open(Self) -> Bool
+pub fn NativeWindow::poll_event(Self) -> WindowEvent?
+pub fn NativeWindow::present_count(Self) -> Int32
+pub fn NativeWindow::present_framebuffer(Self, @engine_core.Framebuffer) -> Bool
+pub fn NativeWindow::pump_frame(Self, @engine_core.HeadlessApp, dt_ms? : Double, bg? : @ui_protocol.Color) -> Bool
+pub fn NativeWindow::render_and_present(Self, @engine_core.HeadlessApp, bg? : @ui_protocol.Color) -> Bool
+pub fn NativeWindow::renderer_info(Self) -> RendererInfo
+pub fn NativeWindow::run_loop(Self, @engine_core.HeadlessApp, bg? : @ui_protocol.Color, bg_provider? : (() -> @ui_protocol.Color)?, idle_wait_ms? : Int32, on_external_tasks? : () -> Bool, on_theme_change? : (Bool) -> Unit) -> Unit
+pub fn NativeWindow::scale_factor(Self) -> Double
+pub fn NativeWindow::set_dark_titlebar(Self, Bool) -> Unit
+pub fn NativeWindow::set_ime_candidate_rect(Self, @engine_core.Rect) -> Unit
+pub fn NativeWindow::sync_a11y(Self, @engine_core.HeadlessApp) -> @engine_core.A11yTreeUpdate
+pub fn NativeWindow::wait_events(Self, timeout_ms? : Int32) -> Unit
+pub fn NativeWindow::wake(Self) -> Unit
+pub fn NativeWindow::wake_count(Self) -> Int32
+pub fn NativeWindow::wake_os_handle(Self) -> Int64
+
+type RawWindow
+
+#derive(Eq, @debug.Debug)
+pub(all) enum RenderBackendPreference {
+  Auto
+  GpuOnlyOrFallback
+  GpuD3D11
+  GpuOpenGL
+  CpuSoftware
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct RendererInfo {
+  backend : ActiveRenderBackend
+  backend_name : String
+  gpu_adapter : String
+  is_gpu_accelerated : Bool
+  fallback_reason : String
+  atlas_width : Int32
+  atlas_height : Int32
+  atlas_glyph_count : Int32
+  last_quad_count : Int32
+  last_frame_ms : Float
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct WindowConfig {
+  title : String
+  width : Int32
+  height : Int32
+  headless : Bool
+  renderer : RenderBackendPreference
+}
+pub fn WindowConfig::default(title? : String, width? : Int32, height? : Int32, headless? : Bool, renderer? : RenderBackendPreference) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum WindowEvent {
+  Close
+  Resize(width~ : Int32, height~ : Int32)
+  PointerDown(x~ : Float, y~ : Float, modifiers~ : Byte)
+  PointerUp(x~ : Float, y~ : Float, modifiers~ : Byte)
+  PointerMove(x~ : Float, y~ : Float, modifiers~ : Byte)
+  Scroll(dx~ : Float, dy~ : Float, modifiers~ : Byte)
+  KeyDown(key_code~ : UInt32, modifiers~ : Byte)
+  KeyUp(key_code~ : UInt32, modifiers~ : Byte)
+  TextInput(content~ : String)
+  ImePreedit(preedit~ : String)
+  ImeCommit(content~ : String)
+  ImeEnd
+  ThemeChanged(dark~ : Bool)
+}
+
+// Type aliases
+
+// Traits

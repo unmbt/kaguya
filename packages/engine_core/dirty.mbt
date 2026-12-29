@@ -62,6 +62,11 @@ const NODE_FLAG_IN_TIGHT_QUEUE : UInt32 = 1U << 2
 pub const NODE_FLAG_EDITABLE_TEXT : UInt32 = 1U << 3
 
 ///|
+/// Marks a fixed-size child inside a `Scroll` container whose inner layout/text measurement
+/// was deferred while outside the visible viewport + overscan band.
+pub const NODE_FLAG_OFFSCREEN_DEFERRED : UInt32 = 1U << 4
+
+///|
 /// Native engine-managed interaction state bits (updated in-engine without JS/V8 round-trips).
 pub const INTER_NONE : Byte = b'\x00'
 

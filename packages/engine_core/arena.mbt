@@ -62,7 +62,7 @@ pub fn FrameStats::empty() -> FrameStats {
 #derive(Eq, Debug)
 pub(all) struct TransientSnapshot {
   focused_key : String
-  scroll_offsets : Map[String, (Float, Float)]
+  scroll_offsets : Map[String, (Double, Double)]
   text_selections : Map[String, (Int32, Int32, Int32)]
   ime_composition : ImeComposition?
 }
@@ -114,8 +114,8 @@ pub struct NodeArena {
   instance_path : Array[String]
   test_id : Array[String]
   event_handlers : Array[Map[Byte, UInt32]]
-  scroll_x : Array[Float]
-  scroll_y : Array[Float]
+  scroll_x : Array[Double]
+  scroll_y : Array[Double]
   layout_rect : Array[Rect]
   transition_bits : Array[UInt32]
   transition_cfg : Array[@ui_protocol.Transition]
@@ -739,7 +739,7 @@ pub fn NodeArena::capture_transient_snapshot(
   self : NodeArena,
 ) -> TransientSnapshot {
   let focused_key = self.transient_key_for_slot(self.focused_slot)
-  let scroll_offsets : Map[String, (Float, Float)] = Map([])
+  let scroll_offsets : Map[String, (Double, Double)] = Map([])
   let text_selections : Map[String, (Int32, Int32, Int32)] = Map([])
   for slot in 0..<self.alive.length() {
     if !self.alive[slot] {
@@ -749,8 +749,7 @@ pub fn NodeArena::capture_transient_snapshot(
     if key.length() == 0 {
       continue
     }
-    if self.scroll_x[slot] != (0.0 : Float) ||
-      self.scroll_y[slot] != (0.0 : Float) {
+    if self.scroll_x[slot] != 0.0 || self.scroll_y[slot] != 0.0 {
       scroll_offsets[key] = (self.scroll_x[slot], self.scroll_y[slot])
     }
     if self.caret_pos[slot] != 0 ||
@@ -818,15 +817,47 @@ pub fn NodeArena::restore_transient_snapshot(
 }
 
 ///|
-/// Read the retained scroll offset `(scroll_x, scroll_y)` for a node.
+/// Read the retained scroll offset `(scroll_x, scroll_y)` as `Float` for a node.
 pub fn NodeArena::scroll_offset(
   self : NodeArena,
   id : @ui_protocol.NodeId,
 ) -> (Float, Float) {
   match self.slot_of(id) {
+    Some(slot) =>
+      (
+        Float::from_double(self.scroll_x[slot]),
+        Float::from_double(self.scroll_y[slot]),
+      )
+    None => (0.0, 0.0)
+  }
+}
+
+///|
+/// Read the full-precision `Double` scroll offset `(scroll_x, scroll_y)` for million-row lists.
+pub fn NodeArena::scroll_offset_f64(
+  self : NodeArena,
+  id : @ui_protocol.NodeId,
+) -> (Double, Double) {
+  match self.slot_of(id) {
     Some(slot) => (self.scroll_x[slot], self.scroll_y[slot])
     None => (0.0, 0.0)
   }
+}
+
+///|
+fn NodeArena::has_deferred_offscreen_child(
+  self : NodeArena,
+  slot : Int32,
+) -> Bool {
+  let mut c = self.first_child[slot]
+  while c != -1 {
+    if self.alive[c] &&
+      (self.node_flags[c] & NODE_FLAG_OFFSCREEN_DEFERRED) != 0U {
+      return true
+    }
+    c = self.next_sibling[c]
+  }
+  false
 }
 
 ///|
@@ -837,10 +868,29 @@ pub fn NodeArena::set_scroll_offset(
   x : Float,
   y : Float,
 ) -> Unit {
+  self.set_scroll_offset_f64(id, x.to_double(), y.to_double())
+}
+
+///|
+/// Update the full-precision `Double` scroll offset for a node.
+pub fn NodeArena::set_scroll_offset_f64(
+  self : NodeArena,
+  id : @ui_protocol.NodeId,
+  x : Double,
+  y : Double,
+) -> Unit {
   if self.slot_of(id) is Some(slot) {
     self.scroll_x[slot] = x
     self.scroll_y[slot] = y
-    self.mark_dirty(slot, DIRTY_TRANSFORM | DIRTY_HIT_TEST | DIRTY_PAINT)
+    let extra = if self.has_deferred_offscreen_child(slot) {
+      DIRTY_LAYOUT
+    } else {
+      DIRTY_NONE
+    }
+    self.mark_dirty(
+      slot,
+      DIRTY_SCROLL | DIRTY_TRANSFORM | DIRTY_HIT_TEST | DIRTY_PAINT | extra,
+    )
   }
 }
 

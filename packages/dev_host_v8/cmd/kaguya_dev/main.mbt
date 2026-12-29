@@ -503,9 +503,33 @@ fn main {
   }
 
   if !cfg.once {
+    let watch_target : String? = match (cfg.watch_mbt, cfg.bundle_path) {
+      (Some(p), _) => Some(p)
+      (None, Some(p)) => Some(p)
+      _ => None
+    }
+    let watcher_opt : @dev_host_v8.FileWatcher? = match watch_target {
+      Some(p) => {
+        let w = @dev_host_v8.FileWatcher::start(p, win.wake_os_handle())
+        if w.is_active() {
+          Some(w)
+        } else {
+          None
+        }
+      }
+      None => None
+    }
     let mut poll_ticks = 0
     while win.is_open() {
-      let wait_ms = if host.app().active_animation_count() > 0 { 8 } else { 25 }
+      let has_watcher = watcher_opt is Some(_)
+      // True zero-timer idle sleep (-1 / INFINITE) when OS file watcher is active and no animations run!
+      let wait_ms = if host.app().active_animation_count() > 0 {
+        8
+      } else if has_watcher {
+        -1
+      } else {
+        250
+      }
       win.wait_events(timeout_ms=wait_ms)
       let cur_scale = win.scale_factor()
       if cur_scale != host.app().scale_factor() {
@@ -529,9 +553,19 @@ fn main {
       if !win.pump_frame(host.app(), bg~) {
         break
       }
-      poll_ticks = poll_ticks + 1
-      if poll_ticks >= 6 {
-        poll_ticks = 0
+      let should_check_files = match watcher_opt {
+        Some(w) => w.take_changed()
+        None => {
+          poll_ticks = poll_ticks + 1
+          if poll_ticks >= 2 {
+            poll_ticks = 0
+            true
+          } else {
+            false
+          }
+        }
+      }
+      if should_check_files {
         match (cfg.watch_mbt, shadow_opt) {
           (Some(mbt_path), Some(shadow)) => {
             let mtime = @dev_host_v8.file_mtime_ms(mbt_path)
@@ -562,6 +596,9 @@ fn main {
             }
         }
       }
+    }
+    if watcher_opt is Some(w) {
+      w.stop()
     }
   }
 

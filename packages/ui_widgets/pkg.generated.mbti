@@ -39,9 +39,11 @@ pub fn tabs(@ui_reactive.Signal[String], Array[TabItem], test_id? : String?, on_
 
 pub fn text_area(@ui_reactive.Signal[String], placeholder? : String, disabled? : Bool, read_only? : Bool, width? : @ui_protocol.Size, height? : @ui_protocol.Size, font_size? : Float, test_id? : String?, on_submit? : (String) -> Unit) -> @ui_dsl.Node
 
-pub fn text_input(@ui_reactive.Signal[String], placeholder? : String, disabled? : Bool, read_only? : Bool, width? : @ui_protocol.Size, test_id? : String?, on_submit? : (String) -> Unit) -> @ui_dsl.Node
+pub fn text_input(@ui_reactive.Signal[String], placeholder? : String, disabled? : Bool, read_only? : Bool, secret? : Bool, width? : @ui_protocol.Size, test_id? : String?, on_submit? : (String) -> Unit) -> @ui_dsl.Node
 
 pub fn virtual_list(() -> Int32, item_height~ : Float, viewport_height~ : Float, width? : @ui_protocol.Size, overscan? : Int32, test_id? : String?, (Int32) -> @ui_dsl.Node) -> @ui_dsl.Node
+
+pub fn virtual_list_dynamic(() -> Int32, state~ : VirtualListState, viewport_height~ : Float, width? : @ui_protocol.Size, overscan? : Int32, test_id? : String?, (Int32) -> @ui_dsl.Node) -> @ui_dsl.Node
 
 // Errors
 
@@ -131,6 +133,26 @@ pub(all) enum TextKeyAction {
   TextChanged
   Submit
 }
+
+pub struct VirtualListState {
+  default_height : Double
+  scroll_y : @ui_reactive.Signal[Double]
+  mut anchor_index : Int32
+  mut anchor_top_delta : Double
+  height_overrides : Map[Int32, Double]
+  override_version : @ui_reactive.Signal[Int32]
+}
+pub fn VirtualListState::anchor(Self) -> (Int32, Double)
+pub fn VirtualListState::item_offset(Self, Int32) -> Double
+pub fn VirtualListState::new(default_height? : Double) -> Self
+pub fn VirtualListState::row_height(Self, Int32) -> Double
+pub fn VirtualListState::scroll_by(Self, Double) -> Unit
+pub fn VirtualListState::scroll_to_index(Self, Int32) -> Unit
+pub fn VirtualListState::scroll_y(Self) -> Double
+pub fn VirtualListState::set_item_height(Self, Int32, Double) -> Unit
+pub fn VirtualListState::set_scroll_y(Self, Double) -> Unit
+pub fn VirtualListState::total_height(Self, Int32) -> Double
+pub fn VirtualListState::visible_window(Self, Int32, Double, overscan? : Int32) -> (Int32, Int32, Double, Double)
 
 // Type aliases
 

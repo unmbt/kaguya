@@ -933,7 +933,52 @@ fn Framebuffer::draw_text(
           let gw = glyph.width
           let gh = glyph.height
           let alpha = glyph.alpha
-          if gw > 0 && gh > 0 && alpha.length() >= gw * gh {
+          if glyph.is_color() {
+            let gx0 = if is_scaled {
+              (x +
+              (line.x_offset + rel_x) * dpi_scale * scale_x +
+              Float::from_int(glyph.bearing_x) * scale_x).to_int()
+            } else {
+              (cursor_x + (0.5 : Float)).to_int() + glyph.bearing_x
+            }
+            let gy0 = if is_scaled {
+              (line_y + Float::from_int(glyph.bearing_y) * scale_y).to_int()
+            } else {
+              (line_y + (0.5 : Float)).to_int() + glyph.bearing_y
+            }
+            for row in 0..<gh {
+              let py = gy0 + row
+              if py < 0 || py >= self.height {
+                continue
+              }
+              let fy = Float::from_int(py)
+              if fy < clip.y || fy > clip.y + clip.height {
+                continue
+              }
+              let row_off = row * gw * 4
+              for col in 0..<gw {
+                let po = row_off + col * 4
+                let ca = alpha[po + 3].to_int()
+                if ca == 0 {
+                  continue
+                }
+                let px = gx0 + col
+                if px < 0 || px >= self.width {
+                  continue
+                }
+                let fx = Float::from_int(px)
+                if fx >= clip.x && fx <= clip.x + clip.width {
+                  let c : @ui_protocol.Color = {
+                    r: alpha[po + 0],
+                    g: alpha[po + 1],
+                    b: alpha[po + 2],
+                    a: alpha[po + 3],
+                  }
+                  self.blend_pixel(px, py, c, opacity)
+                }
+              }
+            }
+          } else if gw > 0 && gh > 0 && alpha.length() >= gw * gh {
             if is_scaled {
               let gx0 = x +
                 (line.x_offset + rel_x) * dpi_scale * scale_x +
@@ -1388,8 +1433,8 @@ fn NodeArena::emit_display_slot(
   if is_scroll {
     ops.push(DisplayOp::PushClip(rect=draw_rect))
   }
-  let child_ox = base_ox + tr.tx - self.scroll_x[slot]
-  let child_oy = base_oy + tr.ty - self.scroll_y[slot]
+  let child_ox = base_ox + tr.tx - Float::from_double(self.scroll_x[slot])
+  let child_oy = base_oy + tr.ty - Float::from_double(self.scroll_y[slot])
   let mut child = self.first_child[slot]
   while child != -1 {
     self.emit_display_slot(

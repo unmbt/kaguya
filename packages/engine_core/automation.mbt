@@ -91,16 +91,28 @@ pub(all) struct CompactSnapshotLine {
 ///|
 /// Per-session short-reference table and previous snapshot buffer for low-token `@eN`
 /// addressing and incremental `+ / - / / / =` semantic diffs.
+/// Live nodes retain a monotonic `@eN` across the session; unmounted refs enter `tombstones`
+/// and are never recycled, preventing accidental mis-clicks when widgets shift.
 pub struct AutomationSession {
   mut instance_key : String
+  mut next_ref_seq : Int32
   refs : Map[String, AutomationRefEntry]
+  node_to_ref : Map[(UInt32, UInt32), String]
+  tombstones : Map[String, Bool]
   mut last_lines : Array[CompactSnapshotLine]
 }
 
 ///|
 /// Create a new empty automation session optionally bound to `instance_key` (e.g. `app_id:pid`).
 pub fn AutomationSession::new(instance_key~ : String = "") -> AutomationSession {
-  { instance_key, refs: Map([]), last_lines: [], }
+  {
+    instance_key,
+    next_ref_seq: 1,
+    refs: Map([]),
+    node_to_ref: Map([]),
+    tombstones: Map([]),
+    last_lines: [],
+  }
 }
 
 ///|
@@ -120,7 +132,10 @@ pub fn AutomationSession::bind_instance(
     return false
   }
   self.instance_key = instance_key
+  self.next_ref_seq = 1
   self.refs.clear()
+  self.node_to_ref.clear()
+  self.tombstones.clear()
   self.last_lines = []
   true
 }
@@ -197,17 +212,23 @@ fn is_interactive_node(n : A11yNode) -> Bool {
 ///|
 fn format_compact_node_body(n : A11yNode) -> String {
   let sb = StringBuilder(capacity=96)
+  let is_secret = (n.state_bits & @ui_protocol.A11Y_STATE_SECRET) != 0U
   sb.write_string("[\{compact_role_name(n.role)}]")
   if n.label.length() > 0 {
     sb.write_string(" \"\{a11y_json_escape(n.label)}\"")
   }
-  if n.value.length() > 0 ||
+  if is_secret {
+    sb.write_string(" value=\"[redacted]\"")
+  } else if n.value.length() > 0 ||
     n.role == @ui_protocol.A11yRole::TextInput ||
     n.role == @ui_protocol.A11yRole::MultilineTextInput {
     sb.write_string(" value=\"\{a11y_json_escape(n.value)}\"")
   }
   if n.test_id.length() > 0 {
     sb.write_string(" key=\{n.test_id}")
+  }
+  if is_secret {
+    sb.write_string(" [secret]")
   }
   if n.focused {
     sb.write_string(" [focused]")
@@ -237,14 +258,37 @@ fn format_compact_node_body(n : A11yNode) -> String {
 }
 
 ///|
-fn build_compact_lines(
+fn AutomationSession::build_compact_lines(
+  self : AutomationSession,
   tree : A11yTreeSnapshot,
   interactive_only : Bool,
-) -> (Array[CompactSnapshotLine], Map[String, AutomationRefEntry]) {
-  let lines : Array[CompactSnapshotLine] = []
-  let refs : Map[String, AutomationRefEntry] = Map([])
-  let mut idx = 1
+) -> Array[CompactSnapshotLine] {
+  // 1. Index live nodes and retire unmounted refs into tombstones (never recycled).
+  let by_id : Map[UInt32, A11yNode] = Map([])
+  let live_keys : Map[(UInt32, UInt32), Bool] = Map([])
   for n in tree.nodes {
+    by_id[n.id.value] = n
+    live_keys[(n.id.value, n.generation)] = true
+  }
+  let dead_refs : Array[(String, (UInt32, UInt32))] = []
+  self.refs.each(fn(ref_id, entry) {
+    let key = (entry.node_id.value, entry.generation)
+    if !live_keys.contains(key) {
+      dead_refs.push((ref_id, key))
+    }
+  })
+  for pair in dead_refs {
+    let (ref_id, key) = pair
+    self.refs.remove(ref_id)
+    self.node_to_ref.remove(key)
+    self.tombstones[ref_id] = true
+  }
+
+  // 2. DFS traversal from tree.root_id with 2-space emitted-ancestor indentation.
+  let lines : Array[CompactSnapshotLine] = []
+  let visited : Map[UInt32, Bool] = Map([])
+
+  let emit_node = fn(n : A11yNode, depth : Int32) -> Bool {
     let include_node = if interactive_only {
       is_interactive_node(n)
     } else {
@@ -257,13 +301,30 @@ fn build_compact_lines(
       )
     }
     if !include_node {
-      continue
+      return false
     }
-    let ref_id = "@e\{idx}"
-    idx = idx + 1
+    let key = (n.id.value, n.generation)
+    let ref_id = match self.node_to_ref.get(key) {
+      Some(existing) => existing
+      None => {
+        let allocated = "@e\{self.next_ref_seq}"
+        self.next_ref_seq = self.next_ref_seq + 1
+        self.node_to_ref[key] = allocated
+        allocated
+      }
+    }
     let body = format_compact_node_body(n)
-    let rendered = "\{ref_id} \{body}"
-    refs[ref_id] = {
+    let indent = if depth > 0 {
+      let sb = StringBuilder(capacity=depth * 2)
+      for _ in 0..<depth {
+        sb.write_string("  ")
+      }
+      sb.to_string()
+    } else {
+      ""
+    }
+    let rendered = "\{indent}\{ref_id} \{body}"
+    self.refs[ref_id] = {
       ref_id,
       node_id: n.id,
       generation: n.generation,
@@ -279,21 +340,46 @@ fn build_compact_lines(
       signature: body,
       rendered,
     })
+    true
   }
-  (lines, refs)
+
+  fn visit(id : @ui_protocol.NodeId, depth : Int32) -> Unit {
+    if visited.contains(id.value) {
+      return
+    }
+    visited[id.value] = true
+    match by_id.get(id.value) {
+      None => ()
+      Some(n) => {
+        let emitted = emit_node(n, depth)
+        let child_depth = if emitted { depth + 1 } else { depth }
+        for cid in n.children {
+          visit(cid, child_depth)
+        }
+      }
+    }
+  }
+
+  if by_id.contains(tree.root_id.value) {
+    visit(tree.root_id, 0)
+  }
+  for n in tree.nodes {
+    if !visited.contains(n.id.value) {
+      visit(n.id, 0)
+    }
+  }
+  lines
 }
 
 ///|
 /// Generate a compact single-line-per-element snapshot (`@e1 [button] "Add" key=todo-add`),
-/// refreshing the session's `@eN` reference table and baseline snapshot.
+/// preserving monotonic `@eN` bindings for live nodes and updating the baseline snapshot.
 pub fn AutomationSession::snapshot(
   self : AutomationSession,
   tree : A11yTreeSnapshot,
   interactive_only~ : Bool = true,
 ) -> String {
-  let (lines, refs) = build_compact_lines(tree, interactive_only)
-  self.refs.clear()
-  refs.each(fn(k, v) { self.refs[k] = v })
+  let lines = self.build_compact_lines(tree, interactive_only)
   self.last_lines = lines
   if lines.length() == 0 {
     return "(no matching elements)"
@@ -326,9 +412,7 @@ pub fn AutomationSession::diff_with_current(
   interactive_only~ : Bool = true,
 ) -> String {
   let prev = self.last_lines
-  let (next, refs) = build_compact_lines(tree, interactive_only)
-  self.refs.clear()
-  refs.each(fn(k, v) { self.refs[k] = v })
+  let next = self.build_compact_lines(tree, interactive_only)
   self.last_lines = next
   if prev.length() == 0 {
     let sb = StringBuilder(capacity=next.length() * 48)
@@ -391,12 +475,17 @@ pub fn AutomationSession::diff_with_current(
 
 ///|
 /// Resolve a session short reference (`@e1`, `@e2`, ...) against the live `NodeArena`,
-/// rejecting stale references whose node disappeared, changed generation, or changed `test_id`.
+/// rejecting tombstoned or stale references whose node disappeared, changed generation, or changed `test_id`.
 pub fn AutomationSession::resolve_ref(
   self : AutomationSession,
   arena : NodeArena,
   ref_id : String,
 ) -> Result[@ui_protocol.NodeId, String] {
+  if self.tombstones.contains(ref_id) {
+    return Err(
+      "STALE_REF: reference '\{ref_id}' was unmounted; re-check latest snapshot/diff",
+    )
+  }
   match self.refs.get(ref_id) {
     None =>
       Err(
@@ -426,7 +515,7 @@ pub fn AutomationSession::resolve_ref(
 }
 
 ///|
-/// Serialize this session (`instance_key`, `@eN` refs, and baseline snapshot lines) to JSON
+/// Serialize this session (`instance_key`, monotonic sequence, tombstones, `@eN` refs, and baseline lines) to JSON
 /// for cross-invocation persistence under `.unmbt/kaguya/sessions/`.
 pub fn AutomationSession::to_json_string(self : AutomationSession) -> String {
   let refs_arr : Array[Json] = []
@@ -440,6 +529,8 @@ pub fn AutomationSession::to_json_string(self : AutomationSession) -> String {
     obj["label"] = Json::string(entry.label)
     refs_arr.push(Json::object(obj))
   })
+  let tombstones_arr : Array[Json] = []
+  self.tombstones.each(fn(k, _) { tombstones_arr.push(Json::string(k)) })
   let lines_arr : Array[Json] = []
   for line in self.last_lines {
     let obj : Map[String, Json] = Map([])
@@ -453,6 +544,8 @@ pub fn AutomationSession::to_json_string(self : AutomationSession) -> String {
   }
   let root : Map[String, Json] = Map([])
   root["instance_key"] = Json::string(self.instance_key)
+  root["next_ref_seq"] = Json::number(self.next_ref_seq.to_double())
+  root["tombstones"] = Json::array(tombstones_arr)
   root["refs"] = Json::array(refs_arr)
   root["last_lines"] = Json::array(lines_arr)
   Json::object(root).stringify()
@@ -494,6 +587,14 @@ pub fn AutomationSession::from_json_string(raw : String) -> AutomationSession? {
         None => ""
       }
       let session = AutomationSession::new(instance_key~)
+      let mut max_seq = 0
+      if root.get("tombstones") is Some(Json::Array(arr)) {
+        for item in arr {
+          if item is Json::String(s) && s.length() > 0 {
+            session.tombstones[s] = true
+          }
+        }
+      }
       if root.get("refs") is Some(Json::Array(arr)) {
         for item in arr {
           if item is Json::Object(o) {
@@ -518,9 +619,30 @@ pub fn AutomationSession::from_json_string(raw : String) -> AutomationSession? {
                 role,
                 label,
               }
+              session.node_to_ref[(nid, gen)] = ref_id
+              if ref_id.has_prefix("@e") {
+                let mut acc = 0
+                for idx in 2..<ref_id.length() {
+                  let ch = ref_id[idx].to_int()
+                  if ch >= 48 && ch <= 57 {
+                    acc = acc * 10 + (ch - 48)
+                  }
+                }
+                if acc > max_seq {
+                  max_seq = acc
+                }
+              }
             }
           }
         }
+      }
+      let stored_seq = json_get_double(root, "next_ref_seq")
+        .unwrap_or(0.0)
+        .to_int()
+      session.next_ref_seq = if stored_seq > max_seq {
+        stored_seq
+      } else {
+        max_seq + 1
       }
       if root.get("last_lines") is Some(Json::Array(arr)) {
         for item in arr {

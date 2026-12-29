@@ -78,3 +78,25 @@ fn target_state_remove(instance_path : String, slot_key : String) -> Unit {
   let req = encode_state_remove_request(instance_path, slot_key)
   let _ = js_host_state_call(STATE_OP_REMOVE, req, req.length())
 }
+
+///|
+extern "js" fn js_default_diagnostics_enabled() -> Bool =
+  #|() => globalThis.__kaguya_dev_diagnostics === true
+
+///|
+extern "js" fn js_report_diagnostic(msg : String) -> Unit =
+  #|(msg) => {
+  #|  if (typeof globalThis.__host_reactive_diagnostic === "function") {
+  #|    globalThis.__host_reactive_diagnostic(msg);
+  #|  }
+  #|}
+
+///|
+fn target_default_diagnostics_enabled() -> Bool {
+  js_default_diagnostics_enabled()
+}
+
+///|
+fn target_report_diagnostic(msg : String) -> Unit {
+  js_report_diagnostic(msg)
+}

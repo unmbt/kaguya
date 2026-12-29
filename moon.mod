@@ -21,6 +21,6 @@ license = "MIT"
 
 keywords = [ "gui", "ui", "declarative", "hmr", "native", "v8" ]
 
-preferred_target = "wasm"
+preferred_target = "native"
 
 description = "Next-generation declarative native GUI framework for MoonBit — Dev mbt-v8 HMR + Release Native AOT"

@@ -45,6 +45,7 @@ priv struct ComponentMount {
   component_id : String
   instance_path : String
   parent_mount : ComponentMount?
+  captured_ctx : @ui_reactive.ContextSnapshot
   render_thunk : () -> Node
   mut parent_id : @ui_protocol.NodeId
   mut root_id : @ui_protocol.NodeId
@@ -191,10 +192,12 @@ pub fn hmr_boundary(
     None
   }
   let _ = (body_hash, sig_hash)
+  let captured_ctx = @ui_reactive.capture_context_snapshot()
   let placeholder_mount : ComponentMount = {
     component_id: id,
     instance_path: path,
     parent_mount,
+    captured_ctx,
     render_thunk: render,
     parent_id: @ui_protocol.NodeId::invalid(),
     root_id: @ui_protocol.NodeId::invalid(),
@@ -263,7 +266,9 @@ fn swap_mount_in_place(m : ComponentMount, render_fn : () -> Node) -> Unit {
   dsl_runtime.child_counters.push({})
   dsl_runtime.swapping_component_id = Some(m.component_id)
   let (new_node, new_scope) = @ui_reactive.with_instance_path(m.instance_path, fn() {
-    @ui_reactive.with_scope(render_fn)
+    @ui_reactive.with_scope(fn() {
+      @ui_reactive.with_context_snapshot(m.captured_ctx, render_fn)
+    })
   })
   dsl_runtime.swapping_component_id = None
   let _ = dsl_runtime.child_counters.pop()
@@ -951,6 +956,107 @@ pub fn group(children~ : Array[Node] = []) -> Node {
 }
 
 ///|
+/// Escape a user key string so it forms a collision-free HMR instance path segment.
+pub fn escape_instance_key(raw : String) -> String {
+  let sb = StringBuilder()
+  for ch in raw {
+    match ch {
+      '%' => sb.write_string("%25")
+      '/' => sb.write_string("%2F")
+      '#' => sb.write_string("%23")
+      _ => sb.write_char(ch)
+    }
+  }
+  sb.to_string()
+}
+
+///|
+/// Compute the Longest Increasing Subsequence membership mask for `positions` (ignoring `-1` entries)
+/// in O(N log N) time so list reconciliation moves only the strict minimum `N - |LIS|` nodes.
+fn compute_lis_mask(positions : Array[Int32]) -> Array[Bool] {
+  let n = positions.length()
+  let in_lis : Array[Bool] = Array::make(n, false)
+  let tails_val : Array[Int32] = []
+  let tails_idx : Array[Int32] = []
+  let prev_idx : Array[Int32] = Array::make(n, -1)
+  for i in 0..<n {
+    let v = positions[i]
+    if v < 0 {
+      continue
+    }
+    // Binary search first tail >= v.
+    let mut lo = 0
+    let mut hi = tails_val.length()
+    while lo < hi {
+      let mid = lo + (hi - lo) / 2
+      if tails_val[mid] < v {
+        lo = mid + 1
+      } else {
+        hi = mid
+      }
+    }
+    if lo > 0 {
+      prev_idx[i] = tails_idx[lo - 1]
+    }
+    if lo == tails_val.length() {
+      tails_val.push(v)
+      tails_idx.push(i)
+    } else {
+      tails_val[lo] = v
+      tails_idx[lo] = i
+    }
+  }
+  if tails_idx.length() > 0 {
+    let mut cur = tails_idx[tails_idx.length() - 1]
+    while cur != -1 {
+      in_lis[cur] = true
+      cur = prev_idx[cur]
+    }
+  }
+  in_lis
+}
+
+///|
+fn[K : Eq] find_key_index(arr : Array[K], target : K) -> Int32 {
+  for i in 0..<arr.length() {
+    if arr[i] == target {
+      return i
+    }
+  }
+  -1
+}
+
+///|
+fn[K : Eq + Hash] resolve_stable_item_path(
+  base_path : String,
+  k : K,
+  key_id : ((K) -> String)?,
+  assigned_paths : Map[K, String],
+  used_path_counts : Map[String, Int32],
+) -> String {
+  if assigned_paths.get(k) is Some(existing) {
+    return existing
+  }
+  let raw_seg = match key_id {
+    Some(f) => escape_instance_key(f(k))
+    None => "h\{Hash::hash(k).reinterpret_as_uint()}"
+  }
+  let base_seg = "\{base_path}/key#\{raw_seg}"
+  let path = match used_path_counts.get(base_seg) {
+    None => {
+      used_path_counts[base_seg] = 1
+      base_seg
+    }
+    Some(count) => {
+      used_path_counts[base_seg] = count + 1
+      "\{base_seg}~\{count}"
+    }
+  }
+  assigned_paths[k] = path
+  path
+}
+
+///|
 /// Conditional mounting primitive with isolated `ReactiveScope` per branch.
 /// Backed by a transparent `NodeKind::Group` anchor so conditional branches never disturb parent Flex/Grid layout.
 pub fn show(
@@ -961,7 +1067,7 @@ pub fn show(
   let host_id = @ui_protocol.alloc_node_id()
   @ui_protocol.emit_create_node(host_id, @ui_protocol.NodeKind::Group)
   let base_path = @ui_reactive.current_instance_path()
-  let captured_theme = use_theme_signal()
+  let captured_ctx = @ui_reactive.capture_context_snapshot()
   let active_branch : Ref[Bool?] = Ref(None)
   let current_node : Ref[Node?] = Ref(None)
   let current_scope : Ref[@ui_reactive.ReactiveScope?] = Ref(None)
@@ -983,11 +1089,7 @@ pub fn show(
     let render_branch = if cond { child } else { fallback }
     let (next_node, next_scope) = @ui_reactive.with_instance_path(branch_path, fn() {
       @ui_reactive.with_scope(fn() {
-        match captured_theme {
-          Some(_) =>
-            @ui_reactive.provide(theme_ctx, captured_theme, render_branch)
-          None => render_branch()
-        }
+        @ui_reactive.with_context_snapshot(captured_ctx, render_branch)
       })
     })
     match current_node.val {
@@ -1012,7 +1114,8 @@ pub fn show(
 }
 
 ///|
-/// Keyed list reconciliation primitive with per-item `ReactiveScope` and stable node reuse.
+/// Keyed list reconciliation primitive with per-item `ReactiveScope`, stable key-based HMR paths,
+/// full context forwarding, and LIS-based minimal DOM reordering.
 pub fn[T, K : Eq + Hash] for_each(
   items : () -> Array[T],
   key~ : (T) -> K,
@@ -1020,6 +1123,7 @@ pub fn[T, K : Eq + Hash] for_each(
   direction~ : @ui_protocol.Direction = @ui_protocol.Direction::Column,
   gap~ : Float = 0.0,
   test_id~ : String? = None,
+  key_id~ : ((K) -> String)? = None,
 ) -> Node {
   let host_id = @ui_protocol.alloc_node_id()
   @ui_protocol.emit_create_node(host_id, @ui_protocol.NodeKind::Box)
@@ -1037,19 +1141,27 @@ pub fn[T, K : Eq + Hash] for_each(
     @ui_protocol.emit_set_test_id(host_id, tid)
   }
   let base_path = @ui_reactive.current_instance_path()
-  let captured_theme = use_theme_signal()
+  let captured_ctx = @ui_reactive.capture_context_snapshot()
   let mounted : Map[K, (Node, @ui_reactive.ReactiveScope)] = Map([])
+  let assigned_paths : Map[K, String] = Map([])
+  let used_path_counts : Map[String, Int32] = Map([])
   let prev_order : Array[K] = []
   let _ = @ui_reactive.use_effect(fn() {
-    let next_items = items()
+    let raw_items = items()
+    let next_items : Array[T] = []
     let next_keys : Array[K] = []
     let next_key_set : Map[K, Bool] = Map([])
-    for item in next_items {
+    for item in raw_items {
       let k = key(item)
-      next_keys.push(k)
-      next_key_set[k] = true
+      if !next_key_set.contains(k) {
+        next_key_set[k] = true
+        next_items.push(item)
+        next_keys.push(k)
+      }
     }
-    // Remove keys that are no longer present.
+    // 1. Remove keys no longer present and build surviving_order in current DOM order.
+    let surviving_order : Array[K] = []
+    let surviving_pos : Map[K, Int32] = Map([])
     for old_k in prev_order {
       if !next_key_set.contains(old_k) {
         if mounted.get(old_k) is Some((old_node, old_scope)) {
@@ -1057,35 +1169,66 @@ pub fn[T, K : Eq + Hash] for_each(
           @ui_protocol.emit_remove_node(old_node.id)
           mounted.remove(old_k)
         }
+      } else {
+        surviving_pos[old_k] = surviving_order.length()
+        surviving_order.push(old_k)
       }
     }
-    // Mount new items and reconcile positions for existing items.
-    for idx in 0..<next_items.length() {
-      let item = next_items[idx]
+    // 2. Compute LIS over surviving positions so stationary nodes emit 0 move commands.
+    let n = next_keys.length()
+    let old_positions : Array[Int32] = Array::make(n, -1)
+    for idx in 0..<n {
+      if surviving_pos.get(next_keys[idx]) is Some(pos) {
+        old_positions[idx] = pos
+      }
+    }
+    let in_lis = compute_lis_mask(old_positions)
+    let current_dom : Array[K] = surviving_order.copy()
+    // 3. Reconcile right-to-left: skip LIS nodes; place moved/new nodes immediately before next_keys[idx + 1].
+    for idx = n - 1; idx >= 0; idx = idx - 1 {
+      if in_lis[idx] {
+        continue
+      }
       let k = next_keys[idx]
-      match mounted.get(k) {
-        Some((existing_node, _)) => {
-          let already_in_place = idx < prev_order.length() &&
-            prev_order[idx] == k
-          if !already_in_place {
-            attach_child_to_parent(host_id, existing_node.id, index=idx)
-          }
-        }
+      let item = next_items[idx]
+      let (node, was_existing) = match mounted.get(k) {
+        Some((existing_node, _)) => (existing_node, true)
         None => {
-          let item_path = "\{base_path}/item#\{idx}"
-          let (node, scope) = @ui_reactive.with_instance_path(item_path, fn() {
-            @ui_reactive.with_scope(fn() {
-              match captured_theme {
-                Some(_) =>
-                  @ui_reactive.provide(theme_ctx, captured_theme, fn() {
-                    render(item)
-                  })
-                None => render(item)
-              }
-            })
-          })
-          mounted[k] = (node, scope)
-          attach_child_to_parent(host_id, node.id, index=idx)
+          let item_path = resolve_stable_item_path(
+            base_path, k, key_id, assigned_paths, used_path_counts,
+          )
+          let (new_node, new_scope) = @ui_reactive.with_instance_path(
+            item_path,
+            fn() {
+              @ui_reactive.with_scope(fn() {
+                @ui_reactive.with_context_snapshot(captured_ctx, fn() {
+                  render(item)
+                })
+              })
+            },
+          )
+          mounted[k] = (new_node, new_scope)
+          (new_node, false)
+        }
+      }
+      if was_existing {
+        let old_dom_idx = find_key_index(current_dom, k)
+        if old_dom_idx >= 0 {
+          let _ = current_dom.remove(old_dom_idx)
+        }
+      }
+      if idx == n - 1 {
+        current_dom.push(k)
+        attach_child_to_parent(host_id, node.id, index=-1)
+      } else {
+        let anchor_key = next_keys[idx + 1]
+        let anchor_pos = find_key_index(current_dom, anchor_key)
+        if anchor_pos >= 0 {
+          current_dom.insert(anchor_pos, k)
+          attach_child_to_parent(host_id, node.id, index=anchor_pos)
+        } else {
+          current_dom.push(k)
+          attach_child_to_parent(host_id, node.id, index=-1)
         }
       }
     }
@@ -1097,6 +1240,158 @@ pub fn[T, K : Eq + Hash] for_each(
   @ui_reactive.on_cleanup(fn() {
     mounted.each(fn(_, entry) { entry.1.dispose() })
     mounted.clear()
+    assigned_paths.clear()
+    used_path_counts.clear()
+    prev_order.clear()
+  })
+  { id: host_id, }
+}
+
+///|
+/// Reactive-item variant of `for_each`: each mounted row receives a lazy `Memo[T]` that updates
+/// in place whenever the item for the same key changes, without remounting the row subtree.
+pub fn[T : Eq, K : Eq + Hash] for_each_reactive(
+  items : () -> Array[T],
+  key~ : (T) -> K,
+  render : (K, @ui_reactive.Memo[T]) -> Node,
+  direction~ : @ui_protocol.Direction = @ui_protocol.Direction::Column,
+  gap~ : Float = 0.0,
+  test_id~ : String? = None,
+  key_id~ : ((K) -> String)? = None,
+) -> Node {
+  let host_id = @ui_protocol.alloc_node_id()
+  @ui_protocol.emit_create_node(host_id, @ui_protocol.NodeKind::Box)
+  @ui_protocol.emit_set_layout(host_id, {
+    ..@ui_protocol.LayoutStyle::empty(),
+    direction: Some(direction),
+    gap: Some(gap),
+    padding: Some(@ui_protocol.Edge::all(0.0)),
+    align: Some(@ui_protocol.Align::Start),
+    justify: Some(@ui_protocol.Justify::Start),
+    width: Some(@ui_protocol.Size::Auto),
+    height: Some(@ui_protocol.Size::Auto),
+  })
+  if test_id is Some(tid) {
+    @ui_protocol.emit_set_test_id(host_id, tid)
+  }
+  let base_path = @ui_reactive.current_instance_path()
+  let captured_ctx = @ui_reactive.capture_context_snapshot()
+  let mounted : Map[
+    K,
+    (Node, @ui_reactive.ReactiveScope, @ui_reactive.Signal[T]),
+  ] = Map([])
+  let assigned_paths : Map[K, String] = Map([])
+  let used_path_counts : Map[String, Int32] = Map([])
+  let prev_order : Array[K] = []
+  let _ = @ui_reactive.use_effect(fn() {
+    let raw_items = items()
+    let next_items : Array[T] = []
+    let next_keys : Array[K] = []
+    let next_key_set : Map[K, Bool] = Map([])
+    for item in raw_items {
+      let k = key(item)
+      if !next_key_set.contains(k) {
+        next_key_set[k] = true
+        next_items.push(item)
+        next_keys.push(k)
+      }
+    }
+    let surviving_order : Array[K] = []
+    let surviving_pos : Map[K, Int32] = Map([])
+    for old_k in prev_order {
+      if !next_key_set.contains(old_k) {
+        if mounted.get(old_k) is Some((old_node, old_scope, _)) {
+          old_scope.dispose()
+          @ui_protocol.emit_remove_node(old_node.id)
+          mounted.remove(old_k)
+        }
+      } else {
+        surviving_pos[old_k] = surviving_order.length()
+        surviving_order.push(old_k)
+      }
+    }
+    let n = next_keys.length()
+    // Batch in-place item signal updates for surviving rows.
+    @ui_reactive.batch(fn() {
+      for idx in 0..<n {
+        let k = next_keys[idx]
+        if mounted.get(k) is Some((_, _, item_sig)) {
+          item_sig.set(next_items[idx])
+        }
+      }
+    })
+    let old_positions : Array[Int32] = Array::make(n, -1)
+    for idx in 0..<n {
+      if surviving_pos.get(next_keys[idx]) is Some(pos) {
+        old_positions[idx] = pos
+      }
+    }
+    let in_lis = compute_lis_mask(old_positions)
+    let current_dom : Array[K] = surviving_order.copy()
+    for idx = n - 1; idx >= 0; idx = idx - 1 {
+      if in_lis[idx] {
+        continue
+      }
+      let k = next_keys[idx]
+      let item = next_items[idx]
+      let (node, was_existing) = match mounted.get(k) {
+        Some((existing_node, _, _)) => (existing_node, true)
+        None => {
+          let item_path = resolve_stable_item_path(
+            base_path, k, key_id, assigned_paths, used_path_counts,
+          )
+          let item_sig_ref : Ref[@ui_reactive.Signal[T]?] = Ref(None)
+          let (new_node, new_scope) = @ui_reactive.with_instance_path(
+            item_path,
+            fn() {
+              @ui_reactive.with_scope(fn() {
+                @ui_reactive.with_context_snapshot(captured_ctx, fn() {
+                  let item_sig = @ui_reactive.use_signal(item)
+                  item_sig_ref.val = Some(item_sig)
+                  let item_memo = @ui_reactive.use_memo(fn() { item_sig.get() })
+                  render(k, item_memo)
+                })
+              })
+            },
+          )
+          match item_sig_ref.val {
+            Some(sig) => mounted[k] = (new_node, new_scope, sig)
+            None => ()
+          }
+          (new_node, false)
+        }
+      }
+      if was_existing {
+        let old_dom_idx = find_key_index(current_dom, k)
+        if old_dom_idx >= 0 {
+          let _ = current_dom.remove(old_dom_idx)
+        }
+      }
+      if idx == n - 1 {
+        current_dom.push(k)
+        attach_child_to_parent(host_id, node.id, index=-1)
+      } else {
+        let anchor_key = next_keys[idx + 1]
+        let anchor_pos = find_key_index(current_dom, anchor_key)
+        if anchor_pos >= 0 {
+          current_dom.insert(anchor_pos, k)
+          attach_child_to_parent(host_id, node.id, index=anchor_pos)
+        } else {
+          current_dom.push(k)
+          attach_child_to_parent(host_id, node.id, index=-1)
+        }
+      }
+    }
+    prev_order.clear()
+    for k in next_keys {
+      prev_order.push(k)
+    }
+  })
+  @ui_reactive.on_cleanup(fn() {
+    mounted.each(fn(_, entry) { entry.1.dispose() })
+    mounted.clear()
+    assigned_paths.clear()
+    used_path_counts.clear()
     prev_order.clear()
   })
   { id: host_id, }

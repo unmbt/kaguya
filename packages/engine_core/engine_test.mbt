@@ -2057,3 +2057,243 @@ test "A11y semantic tree flattens Groups, prunes hidden subtrees, diffs incremen
   )
   assert_eq(app.arena().focused_node_id(), None)
 }
+
+///|
+test "two-generation CPU glyph_cache and per-shelf LRU GPU atlas avoid full-clear spikes across 5000 unique glyphs" {
+  let raster_calls : Ref[Int32] = Ref(0)
+  let dummy_alpha = Bytes::make(12 * 12, b'\xFF')
+  @engine_core.set_native_glyph_rasterizer(
+    Some(fn(_cluster, _sz, _w) {
+      raster_calls.val = raster_calls.val + 1
+      Some({
+        width: 12,
+        height: 12,
+        bearing_x: 0,
+        bearing_y: 0,
+        advance: 12.0,
+        alpha: dummy_alpha,
+      })
+    }),
+  )
+  let rot_before = @engine_core.glyph_cache_rotations()
+  // Insert 5000 unique CJK-range characters: two-gen cache rotates smoothly and keeps recent 2048+ warm.
+  for i in 0..<5000 {
+    let ch = (0x4E00 + i).unsafe_to_char().to_string()
+    let _ = @engine_core.lookup_or_rasterize_glyph(
+      ch,
+      14.0,
+      @ui_protocol.FontWeight::Regular,
+    )
+  }
+  assert_true(@engine_core.glyph_cache_rotations() > rot_before)
+  assert_true(@engine_core.glyph_cache_size() >= 2048)
+  // Looking up recently used glyph #4990 hits cache with 0 re-rasterizations!
+  let calls_before = raster_calls.val
+  let recent = (0x4E00 + 4990).unsafe_to_char().to_string()
+  let _ = @engine_core.lookup_or_rasterize_glyph(
+    recent,
+    14.0,
+    @ui_protocol.FontWeight::Regular,
+  )
+  assert_eq(raster_calls.val, calls_before)
+
+  // GPU per-shelf LRU test on a compact 256x256 atlas across multiple frames:
+  // filling > 256x256 unique glyphs over 40 frames evicts cold shelves (0 emergency full resets!).
+  let compiler = @engine_core.GpuSceneCompiler::new(
+    atlas_width=256,
+    atlas_height=256,
+  )
+  let text_style = @ui_protocol.TextStyle::default()
+  for frame in 0..<40 {
+    let sb = StringBuilder()
+    for j in 0..<20 {
+      sb.write_char((0x4E00 + frame * 20 + j).unsafe_to_char())
+    }
+    let ops : Array[@engine_core.DisplayOp] = [
+      @engine_core.DisplayOp::DrawText(
+        x=0.0,
+        y=0.0,
+        content=sb.to_string(),
+        style=text_style,
+        opacity=1.0,
+        scale_x=1.0,
+        scale_y=1.0,
+      ),
+    ]
+    let batch = compiler.compile(300, 100, ops)
+    if frame > 0 {
+      assert_eq(batch.atlas_reset, false)
+    }
+  }
+  assert_true(compiler.glyph_shelf_evictions() > 0)
+  assert_eq(compiler.full_atlas_resets(), 0)
+
+  @engine_core.set_native_glyph_rasterizer(None)
+}
+
+///|
+test "analytic spring matches multi-step trajectory on 250ms jump and GPU damage Ages coalesces to <= 8 scissor rects" {
+  // 1. Analytic spring O(1) exactness: single 200ms step matches 24 x 8.333333ms steps!
+  let make_spring_app = fn() {
+    let app = @engine_core.HeadlessApp::new(width=300, height=200)
+    let root = @ui_protocol.NodeId::new(1U)
+    app.apply_command(
+      @ui_protocol.Command::CreateNode(
+        id=root,
+        kind=@ui_protocol.NodeKind::Box,
+        flags=b'\x00',
+        component_slot_id=0U,
+      ),
+    )
+    app.apply_command(
+      @ui_protocol.Command::SetTransition(
+        id=root,
+        prop_bits=@engine_core.ANIM_BIT_TX,
+        transition=@ui_protocol.Transition::Spring(
+          stiffness=180.0,
+          damping=18.0,
+          mass=1.0,
+        ),
+      ),
+    )
+    app.advance(ms=0.0)
+    app.apply_command(
+      @ui_protocol.Command::SetTransform(id=root, transform={
+        ..@ui_protocol.Transform2D::identity(),
+        tx: 200.0,
+      }),
+    )
+    (app, root)
+  }
+  let (app_one_jump, r1) = make_spring_app()
+  app_one_jump.advance(ms=200.0)
+  let (app_small_steps, r2) = make_spring_app()
+  for _ in 0..<24 {
+    app_small_steps.advance(ms=200.0 / 24.0)
+  }
+  let tx_jump = app_one_jump.arena().transform_of(r1).unwrap().tx
+  let tx_steps = app_small_steps.arena().transform_of(r2).unwrap().tx
+  let diff = (tx_jump - tx_steps).to_double().abs()
+  assert_true(diff < 0.05)
+
+  // 2. GPU Swapchain Damage Ages: local cursor blink emits tiny partial scissor rect; 20 rects coalesce <= 8.
+  let compiler = @engine_core.GpuSceneCompiler::new()
+  let bg = @ui_protocol.Color::hex(0xFFFFFFU)
+  let make_ops = fn(cursor_on : Bool) -> Array[@engine_core.DisplayOp] {
+    let ops : Array[@engine_core.DisplayOp] = [
+      @engine_core.DisplayOp::FillRoundedRect(
+        rect={ x: 20.0, y: 20.0, width: 760.0, height: 560.0, },
+        radius=8.0,
+        color=@ui_protocol.Color::hex(0xF1F5F9U),
+        opacity=1.0,
+      ),
+    ]
+    if cursor_on {
+      ops.push(
+        @engine_core.DisplayOp::FillRoundedRect(
+          rect={ x: 100.0, y: 80.0, width: 2.0, height: 18.0, },
+          radius=0.0,
+          color=@ui_protocol.Color::hex(0x0F172AU),
+          opacity=1.0,
+        ),
+      )
+    }
+    ops
+  }
+  // Frame 1..4 settle initial full-screen history across 3-frame buffer_age.
+  let b1 = compiler.compile(800, 600, make_ops(false), bg~, buffer_age=3)
+  assert_eq(b1.is_full_damage, true)
+  let _ = compiler.compile(800, 600, make_ops(false), bg~, buffer_age=3)
+  let _ = compiler.compile(800, 600, make_ops(false), bg~, buffer_age=3)
+  let b4 = compiler.compile(800, 600, make_ops(false), bg~, buffer_age=3)
+  assert_eq(b4.is_full_damage, false)
+  assert_eq(b4.damage_rects.length(), 0)
+
+  // Blink cursor ON: partial damage with 1 tiny rect!
+  let b5 = compiler.compile(800, 600, make_ops(true), bg~, buffer_age=3)
+  assert_eq(b5.is_full_damage, false)
+  assert_eq(b5.damage_rects.length(), 1)
+  assert_true(b5.damage_rects[0].width <= 12 && b5.damage_rects[0].height <= 26)
+
+  // 20 scattered small dirty rects coalesce strictly to <= 8 disjoint scissor rects!
+  let ops20 : Array[@engine_core.DisplayOp] = []
+  for i in 0..<20 {
+    ops20.push(
+      @engine_core.DisplayOp::FillRoundedRect(
+        rect={
+          x: Float::from_int(i % 5 * 150 + 10),
+          y: Float::from_int(i / 5 * 130 + 10),
+          width: 12.0,
+          height: 12.0,
+        },
+        radius=0.0,
+        color=@ui_protocol.Color::hex(0x2563EBU),
+        opacity=1.0,
+      ),
+    )
+  }
+  let b20 = compiler.compile(800, 600, ops20, bg~, buffer_age=1)
+  assert_true(b20.damage_rects.length() <= @engine_core.MAX_DAMAGE_RECTS)
+
+  // 3. Scroll container defers layout of far-offscreen fixed-size children and materializes on scroll.
+  let sapp = @engine_core.HeadlessApp::new(width=300, height=200)
+  let scroller = @ui_protocol.NodeId::new(1U)
+  sapp.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=scroller,
+      kind=@ui_protocol.NodeKind::Scroll,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  sapp.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=scroller, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      direction: Some(@ui_protocol.Direction::Column),
+      width: Some(@ui_protocol.Size::Px(300.0)),
+      height: Some(@ui_protocol.Size::Px(200.0)),
+    }),
+  )
+  for i in 0..<100 {
+    let row_id = @ui_protocol.NodeId::new((i * 2 + 2).reinterpret_as_uint())
+    let txt_id = @ui_protocol.NodeId::new((i * 2 + 3).reinterpret_as_uint())
+    sapp.apply_command(
+      @ui_protocol.Command::CreateNode(
+        id=row_id,
+        kind=@ui_protocol.NodeKind::Box,
+        flags=b'\x00',
+        component_slot_id=0U,
+      ),
+    )
+    sapp.apply_command(
+      @ui_protocol.Command::SetLayoutStyle(id=row_id, style={
+        ..@ui_protocol.LayoutStyle::empty(),
+        width: Some(@ui_protocol.Size::Px(300.0)),
+        height: Some(@ui_protocol.Size::Px(40.0)),
+      }),
+    )
+    sapp.apply_command(
+      @ui_protocol.Command::CreateNode(
+        id=txt_id,
+        kind=@ui_protocol.NodeKind::Text,
+        flags=b'\x00',
+        component_slot_id=0U,
+      ),
+    )
+    sapp.apply_command(
+      @ui_protocol.Command::SetText(id=txt_id, content="Row \{i}"),
+    )
+    sapp.apply_command(
+      @ui_protocol.Command::InsertChild(parent=row_id, child=txt_id, index=-1),
+    )
+    sapp.apply_command(
+      @ui_protocol.Command::InsertChild(parent=scroller, child=row_id, index=-1),
+    )
+  }
+  sapp.advance()
+  // Only rows within [0, 400px] (approx 11 rows + their text children) are laid out; > 80 rows deferred!
+  assert_true(sapp.stats().nodes_laid_out < 50)
+  // Full-precision Double scroll offset supports 1M+ rows (> 40,000,000 px) with exact fractional precision!
+  sapp.arena().set_scroll_offset_f64(scroller, 0.0, 40_000_012.75)
+  assert_eq(sapp.arena().scroll_offset_f64(scroller), (0.0, 40_000_012.75))
+}

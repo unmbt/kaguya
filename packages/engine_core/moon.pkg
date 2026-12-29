@@ -1,4 +1,5 @@
 import {
   "moonbitlang/core/json",
+  "moonbitlang/core/math",
   "unmbt/kaguya/packages/ui_protocol",
 }

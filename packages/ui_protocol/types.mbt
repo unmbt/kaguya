@@ -165,6 +165,11 @@ pub const A11Y_STATE_LIVE_ASSERTIVE : UInt32 = 1U << 8
 pub const A11Y_STATE_INVALID : UInt32 = 1U << 9
 
 ///|
+/// Marks sensitive text fields (passwords, API keys) whose value must be masked as `[redacted]`
+/// across accessibility snapshots, compact agent trees, and diagnostic logs.
+pub const A11Y_STATE_SECRET : UInt32 = 1U << 10
+
+///|
 /// Unique node identifier across Host and Guest.
 #derive(Eq, Hash, Debug)
 pub(all) struct NodeId {

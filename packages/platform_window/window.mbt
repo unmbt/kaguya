@@ -210,6 +210,15 @@ extern "c" fn c_win_gpu_rgba_atlas_upload(
 ) -> Bool = "kaguya_win_gpu_rgba_atlas_upload"
 
 ///|
+#borrow(win, rects_le)
+extern "c" fn c_win_gpu_set_damage_rects(
+  win : RawWindow,
+  rects_le : Bytes,
+  count : Int32,
+  full_damage : Int32,
+) -> Unit = "kaguya_win_gpu_set_damage_rects"
+
+///|
 #borrow(win, quad_bytes)
 extern "c" fn c_win_gpu_render_quads(
   win : RawWindow,
@@ -424,12 +433,21 @@ pub fn rasterize_glyph_native(
   let bearing_x = read_u32_le_bytes(raw, 8).reinterpret_as_int()
   let bearing_y = read_u32_le_bytes(raw, 12).reinterpret_as_int()
   let advance = read_f32_le_bytes(raw, 16)
-  let expected = 20 + width * height
-  if width < 0 || height < 0 || raw.length() < expected {
+  if width < 0 || height < 0 {
     return None
   }
-  let alpha = if width * height > 0 {
-    raw[20:expected].to_owned()
+  let pixel_count = width * height
+  let expected_gray = 20 + pixel_count
+  let expected_rgba = 20 + pixel_count * 4
+  let payload_len = if pixel_count > 0 && raw.length() >= expected_rgba {
+    pixel_count * 4
+  } else if raw.length() >= expected_gray {
+    pixel_count
+  } else {
+    return None
+  }
+  let alpha = if payload_len > 0 {
+    raw[20:20 + payload_len].to_owned()
   } else {
     Bytes::make(0, b'\x00')
   }
@@ -648,6 +666,34 @@ pub fn NativeWindow::render_and_present(
       }
     }
     if gpu_ok {
+      if batch.is_full_damage {
+        c_win_gpu_set_damage_rects(self.raw, Bytes::make(0, b'\x00'), 0, 1)
+      } else {
+        let dcount = if batch.damage_rects.length() > 8 {
+          8
+        } else {
+          batch.damage_rects.length()
+        }
+        let dbytes = FixedArray::make(dcount * 16, b'\x00')
+        for i in 0..<dcount {
+          let r = batch.damage_rects[i]
+          let vals = [r.x, r.y, r.width, r.height]
+          for k in 0..<4 {
+            let u = vals[k].reinterpret_as_uint()
+            let off = i * 16 + k * 4
+            dbytes[off] = (u & 0xFFU).to_byte()
+            dbytes[off + 1] = ((u >> 8) & 0xFFU).to_byte()
+            dbytes[off + 2] = ((u >> 16) & 0xFFU).to_byte()
+            dbytes[off + 3] = ((u >> 24) & 0xFFU).to_byte()
+          }
+        }
+        c_win_gpu_set_damage_rects(
+          self.raw,
+          Bytes::from_array(dbytes),
+          dcount,
+          0,
+        )
+      }
       let bg_r = Float::from_int(batch.bg.r.to_int()) / (255.0 : Float)
       let bg_g = Float::from_int(batch.bg.g.to_int()) / (255.0 : Float)
       let bg_b = Float::from_int(batch.bg.b.to_int()) / (255.0 : Float)
@@ -1020,7 +1066,7 @@ pub fn NativeWindow::run_loop(
   app : @engine_core.HeadlessApp,
   bg~ : @ui_protocol.Color = @ui_protocol.Color::hex(0xF8FAFCU),
   bg_provider~ : (() -> @ui_protocol.Color)? = None,
-  idle_wait_ms~ : Int32 = 5000,
+  idle_wait_ms~ : Int32 = -1,
   on_external_tasks~ : () -> Bool = fn() { false },
   on_theme_change~ : (Bool) -> Unit = fn(_) {  },
 ) -> Unit {

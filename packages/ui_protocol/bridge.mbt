@@ -8,6 +8,7 @@ priv struct BridgeState {
   mut next_node_id : UInt32
   mut next_handler_id : UInt32
   mut auto_flush_bytes : Int32
+  mut tx_depth : Int32
   writer : CommandWriter
   mut direct_sink : ((Command) -> Unit)?
   mut batch_sink : ((Bytes) -> Int32)?
@@ -27,6 +28,7 @@ let bridge_state : BridgeState = transport_shared_bridge_state({
   next_node_id: 1U,
   next_handler_id: 1U,
   auto_flush_bytes: DEFAULT_AUTO_FLUSH_BYTES,
+  tx_depth: 0,
   writer: CommandWriter::new(),
   direct_sink: None,
   batch_sink: None,
@@ -47,6 +49,7 @@ pub fn reset_bridge() -> Unit {
   bridge_state.next_node_id = 1U
   bridge_state.next_handler_id = 1U
   bridge_state.auto_flush_bytes = DEFAULT_AUTO_FLUSH_BYTES
+  bridge_state.tx_depth = 0
   bridge_state.writer.reset()
   bridge_state.handlers.clear()
   bridge_state.clipboard_text = ""
@@ -219,9 +222,22 @@ pub fn emit_command(cmd : Command) -> Unit {
   match bridge_state.direct_sink {
     Some(sink) => sink(cmd)
     None => {
+      match cmd {
+        Command::BeginTx(..) =>
+          bridge_state.tx_depth = bridge_state.tx_depth + 1
+        Command::CommitTx(..) =>
+          if bridge_state.tx_depth > 0 {
+            bridge_state.tx_depth = bridge_state.tx_depth - 1
+          }
+        _ => ()
+      }
       bridge_state.writer.write_command(cmd)
       if bridge_state.writer.byte_len() >= bridge_state.auto_flush_bytes {
-        let _ = flush_frame()
+        if bridge_state.tx_depth > 0 {
+          let _ = flush_chunk()
+        } else {
+          let _ = flush_frame()
+        }
       }
     }
   }
@@ -374,7 +390,21 @@ pub fn emit_commit_tx(tx_id : UInt32) -> Unit {
 }
 
 ///|
-/// Flush buffered commands to the active batch sink or target transport.
+/// Stage buffered commands onto the host without committing an open transaction yet.
+pub fn flush_chunk() -> Int32 {
+  if bridge_state.writer.command_count() == 0U {
+    return 0
+  }
+  let frame = bridge_state.writer.finish()
+  bridge_state.writer.reset()
+  match bridge_state.batch_sink {
+    Some(sink) => sink(frame)
+    None => transport_submit_chunk(frame)
+  }
+}
+
+///|
+/// Flush buffered commands to the active batch sink or target transport and commit.
 pub fn flush_frame() -> Int32 {
   if bridge_state.writer.command_count() == 0U {
     return 0

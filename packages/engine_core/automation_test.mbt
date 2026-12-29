@@ -374,3 +374,168 @@ test "Minimized offscreen capture fallback and deterministic script + strip PNG 
   assert_eq(strip_fb.width(), 608)
   assert_eq(strip_fb.height(), 120)
 }
+
+///|
+test "AutomationSession keeps monotonic @eN on widget shift, tombstones removed refs, indents hierarchy, and redacts secret fields" {
+  let app = @engine_core.HeadlessApp::new(width=400, height=300)
+  let root = @ui_protocol.NodeId::new(1U)
+  let row1 = @ui_protocol.NodeId::new(2U)
+  let btn_save = @ui_protocol.NodeId::new(3U)
+  let btn_delete = @ui_protocol.NodeId::new(4U)
+  let secret_field = @ui_protocol.NodeId::new(5U)
+
+  for id in [root, row1, btn_save, btn_delete, secret_field] {
+    app.apply_command(
+      @ui_protocol.Command::CreateNode(
+        id~,
+        kind=@ui_protocol.NodeKind::Box,
+        flags=b'\x00',
+        component_slot_id=0U,
+      ),
+    )
+  }
+  app.apply_command(
+    @ui_protocol.Command::SetSemantics(id=row1, props={
+      ..@ui_protocol.A11yProps::empty(),
+      role: Some(@ui_protocol.A11yRole::ListItem),
+      label: Some("Row 1"),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetSemantics(id=btn_save, props={
+      ..@ui_protocol.A11yProps::empty(),
+      role: Some(@ui_protocol.A11yRole::Button),
+      label: Some("Save"),
+      state_bits: Some(@ui_protocol.A11Y_STATE_FOCUSABLE),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetSemantics(id=btn_delete, props={
+      ..@ui_protocol.A11yProps::empty(),
+      role: Some(@ui_protocol.A11yRole::Button),
+      label: Some("Delete"),
+      state_bits: Some(@ui_protocol.A11Y_STATE_FOCUSABLE),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetSemantics(id=secret_field, props={
+      ..@ui_protocol.A11yProps::empty(),
+      role: Some(@ui_protocol.A11yRole::TextInput),
+      label: Some("API Key"),
+      value: Some("sk-live-super-secret-999"),
+      state_bits: Some(
+        @ui_protocol.A11Y_STATE_FOCUSABLE | @ui_protocol.A11Y_STATE_SECRET,
+      ),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=row1, child=btn_save, index=-1),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=row1, child=btn_delete, index=-1),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=row1, index=-1),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=secret_field, index=-1),
+  )
+  app.advance()
+
+  let dispatcher = @engine_core.AutomationDispatcher::new(app)
+  let sess = @engine_core.AutomationSession::new(instance_key="sec:1")
+
+  // 1. Secret field must NEVER leak plaintext in compact snapshot, AccessKit JSON, or tree dump.
+  let tree1 = dispatcher.tree()
+  let full_snap = sess.snapshot(tree1, interactive_only=false)
+  assert_true(!full_snap.contains("sk-live-super-secret-999"))
+  assert_true(full_snap.contains("value=\"[redacted]\""))
+  assert_true(full_snap.contains("[secret]"))
+  // 2-space tree indentation: btn_save and btn_delete are nested under row1 ("Row 1").
+  assert_true(
+    full_snap.contains(
+      "@e1 [listItem] \"Row 1\"\n  @e2 [button] \"Save\"\n  @e3 [button] \"Delete\"",
+    ),
+  )
+  let ak_json = tree1.to_accesskit_json()
+  assert_true(!ak_json.contains("sk-live-super-secret-999"))
+  assert_true(ak_json.contains("\"value\":\"[redacted]\""))
+  assert_true(ak_json.contains("\"secret\":true"))
+  assert_true(!tree1.dump().contains("sk-live-super-secret-999"))
+
+  // 2. Insert a brand-new banner button ABOVE row1: existing @e2 ("Save") and @e3 ("Delete")
+  // MUST keep their exact monotonic refs while the new banner receives @e5!
+  let btn_banner = @ui_protocol.NodeId::new(6U)
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=btn_banner,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetSemantics(id=btn_banner, props={
+      ..@ui_protocol.A11yProps::empty(),
+      role: Some(@ui_protocol.A11yRole::Button),
+      label: Some("Dismiss Banner"),
+      state_bits: Some(@ui_protocol.A11Y_STATE_FOCUSABLE),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=btn_banner, index=0),
+  )
+  app.advance()
+
+  let diff_after_insert = sess.diff_with_current(
+    dispatcher.tree(),
+    interactive_only=false,
+  )
+  assert_true(diff_after_insert.contains("+ @e5 [button] \"Dismiss Banner\""))
+  assert_true(diff_after_insert.contains("=   @e2 [button] \"Save\""))
+  assert_true(diff_after_insert.contains("=   @e3 [button] \"Delete\""))
+
+  // 3. Remove @e3 ("Delete") and insert a replacement button: @e3 enters tombstones (NEVER recycled!),
+  // new button receives @e6, and acting on @e3 is 100% rejected with STALE_REF.
+  app.apply_command(@ui_protocol.Command::RemoveNode(id=btn_delete))
+  let btn_other = @ui_protocol.NodeId::new(7U)
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=btn_other,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetSemantics(id=btn_other, props={
+      ..@ui_protocol.A11yProps::empty(),
+      role: Some(@ui_protocol.A11yRole::Button),
+      label: Some("Archive"),
+      state_bits: Some(@ui_protocol.A11Y_STATE_FOCUSABLE),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=row1, child=btn_other, index=-1),
+  )
+  app.advance()
+
+  let diff_after_replace = sess.diff_with_current(
+    dispatcher.tree(),
+    interactive_only=false,
+  )
+  assert_true(diff_after_replace.contains("-   @e3 [button] \"Delete\""))
+  assert_true(diff_after_replace.contains("+   @e6 [button] \"Archive\""))
+
+  // Clicking tombstoned @e3 MUST fail with STALE_REF even after session JSON round-trip!
+  let persisted = @engine_core.AutomationSession::from_json_string(
+    sess.to_json_string(),
+  ).unwrap()
+  let stale_act = dispatcher.act(
+    @engine_core.AutomationTarget::Ref("@e3"),
+    @engine_core.AutomationAct::Press,
+    session=Some(persisted),
+  )
+  assert_eq(stale_act.ok, false)
+  assert_eq(stale_act.code, "STALE_REF")
+}

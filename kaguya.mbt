@@ -1,9 +1,12 @@
 ///|
 /// Mount a declarative UI root onto a `HeadlessApp` using direct in-process command routing.
+/// Enables `ui_reactive` guardrail diagnostics by default so untracked signal reads in tests surface immediately.
 pub fn mount_headless_direct(
   app : @engine_core.HeadlessApp,
   root : () -> @ui_dsl.Node,
+  diagnostics~ : Bool = true,
 ) -> (@ui_dsl.Node, @ui_reactive.ReactiveScope) {
+  @ui_reactive.set_diagnostics_enabled(diagnostics)
   @ui_protocol.reset_bridge()
   @ui_dsl.reset_dsl_mounts()
   @ui_protocol.clear_batch_sink()
@@ -15,10 +18,13 @@ pub fn mount_headless_direct(
 
 ///|
 /// Mount a declarative UI root onto a `HeadlessApp` using binary batch command transport.
+/// Enables `ui_reactive` guardrail diagnostics by default so untracked signal reads in tests surface immediately.
 pub fn mount_headless_batched(
   app : @engine_core.HeadlessApp,
   root : () -> @ui_dsl.Node,
+  diagnostics~ : Bool = true,
 ) -> (@ui_dsl.Node, @ui_reactive.ReactiveScope) {
+  @ui_reactive.set_diagnostics_enabled(diagnostics)
   @ui_protocol.reset_bridge()
   @ui_dsl.reset_dsl_mounts()
   @ui_protocol.clear_direct_sink()
@@ -50,7 +56,9 @@ pub using @ui_dsl {
   bind_visual_style,
   column,
   component,
+  escape_instance_key,
   for_each,
+  for_each_reactive,
   grid,
   group,
   hot_swap_component,
@@ -73,6 +81,7 @@ pub using @ui_dsl {
 /// Re-export common reactive hooks.
 pub using @ui_reactive {
   type Context,
+  type ContextSnapshot,
   type Effect,
   type Memo,
   type ReactiveDiagnostic,
@@ -81,12 +90,15 @@ pub using @ui_reactive {
   type ReactiveNodeKind,
   type ReactiveNodeSnapshot,
   type ReactiveScope,
+  type Selector,
   type Signal,
   type StateLookup,
   type StateStoreHook,
   batch,
+  capture_context_snapshot,
   clear_reactive_graph,
   create_context,
+  format_diagnostic,
   on_cleanup,
   provide,
   set_diagnostics_enabled,
@@ -98,10 +110,12 @@ pub using @ui_reactive {
   use_effect,
   use_ephemeral,
   use_memo,
+  use_selector,
   use_signal,
   use_signal_json,
   use_signal_keyed,
   use_signal_retained,
+  with_context_snapshot,
   with_instance_path,
 }
 
@@ -136,6 +150,7 @@ pub using @ui_widgets {
   type TextEditSnapshot,
   type TextEditState,
   type TextKeyAction,
+  type VirtualListState,
   accordion,
   badge,
   button,
@@ -153,6 +168,7 @@ pub using @ui_widgets {
   text_area,
   text_input,
   virtual_list,
+  virtual_list_dynamic,
 }
 
 ///|
@@ -171,6 +187,7 @@ pub using @engine_core {
   type AutomationTarget,
   type BoxModelMetrics,
   type CompactSnapshotLine,
+  type DamageRect,
   type DirtyHeatmapEntry,
   type ErrorOverlay,
   type FrameStats,

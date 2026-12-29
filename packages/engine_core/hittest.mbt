@@ -74,8 +74,8 @@ fn NodeArena::collect_hit_overlays(
     })
   }
   let tr = self.transform[slot]
-  let child_ox = base_ox + tr.tx - self.scroll_x[slot]
-  let child_oy = base_oy + tr.ty - self.scroll_y[slot]
+  let child_ox = base_ox + tr.tx - Float::from_double(self.scroll_x[slot])
+  let child_oy = base_oy + tr.ty - Float::from_double(self.scroll_y[slot])
   let mut child = self.first_child[slot]
   while child != -1 {
     self.collect_hit_overlays(child, child_ox, child_oy, out)
@@ -120,8 +120,8 @@ fn NodeArena::hit_test_slot(
     return None
   }
   // Descend into children in reverse paint order (top-most child first).
-  let child_px = adj_x + self.scroll_x[slot]
-  let child_py = adj_y + self.scroll_y[slot]
+  let child_px = adj_x + Float::from_double(self.scroll_x[slot])
+  let child_py = adj_y + Float::from_double(self.scroll_y[slot])
   let mut child = self.last_child[slot]
   while child != -1 {
     if inside ||
@@ -186,8 +186,8 @@ fn NodeArena::hit_test_top_slot_recursive(
   if !inside && self.node_kind[slot] == @ui_protocol.NodeKind::Scroll {
     return None
   }
-  let child_px = adj_x + self.scroll_x[slot]
-  let child_py = adj_y + self.scroll_y[slot]
+  let child_px = adj_x + Float::from_double(self.scroll_x[slot])
+  let child_py = adj_y + Float::from_double(self.scroll_y[slot])
   let mut child = self.last_child[slot]
   while child != -1 {
     if inside ||
@@ -292,8 +292,8 @@ fn NodeArena::hit_test_scroll_recursive(
   if !inside && self.node_kind[slot] == @ui_protocol.NodeKind::Scroll {
     return None
   }
-  let child_px = adj_x + self.scroll_x[slot]
-  let child_py = adj_y + self.scroll_y[slot]
+  let child_px = adj_x + Float::from_double(self.scroll_x[slot])
+  let child_py = adj_y + Float::from_double(self.scroll_y[slot])
   let mut child = self.last_child[slot]
   while child != -1 {
     if inside ||

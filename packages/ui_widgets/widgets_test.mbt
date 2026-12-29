@@ -149,3 +149,33 @@ test "TextEditState multiline navigation preserves preferred column and supports
     @ui_widgets.TextKeyAction::Submit,
   )
 }
+
+///|
+test "VirtualListState handles 1,000,000 rows in Double precision with 0px anchor jump on dynamic row resize" {
+  let state = @ui_widgets.VirtualListState::new(default_height=40.0)
+  let total = 1_000_000
+  assert_eq(state.total_height(total), 40_000_000.0)
+
+  // Scroll deep into row 500,000 with 12.5px sub-row offset (beyond Float 24-bit integer ceiling!).
+  state.set_scroll_y(20_000_012.5)
+  assert_eq(state.scroll_y(), 20_000_012.5)
+  assert_eq(state.anchor(), (500_000, 12.5))
+
+  let (s1, e1, top1, _) = state.visible_window(total, 400.0, overscan=2)
+  assert_eq(s1, 499_998)
+  assert_true(e1 >= 500_010 && e1 <= 500_015)
+  assert_eq(top1, 499_998.0 * 40.0)
+
+  // Dynamically expand row #100 (above anchor 500,000) from 40px -> 160px (+120px):
+  // scroll_y shifts by exact +120.0 while anchor stays pinned at (500_000, 12.5) — 0px visual jump!
+  state.set_item_height(100, 160.0)
+  assert_eq(state.scroll_y(), 20_000_132.5)
+  assert_eq(state.anchor(), (500_000, 12.5))
+  assert_eq(state.item_offset(500_000), 20_000_120.0)
+  assert_eq(state.scroll_y() - state.item_offset(500_000), 12.5)
+
+  // Dynamically resizing row #600,000 (below anchor) leaves scroll_y and anchor untouched!
+  state.set_item_height(600_000, 200.0)
+  assert_eq(state.scroll_y(), 20_000_132.5)
+  assert_eq(state.anchor(), (500_000, 12.5))
+}

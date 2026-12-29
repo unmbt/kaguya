@@ -297,8 +297,9 @@ fn eval_tween_curve(kind : Byte, t : Double) -> Double {
 }
 
 ///|
-/// 4th-order Runge-Kutta spring integrator with sub-stepping for unconditional stability.
-fn rk4_spring_step(
+/// Closed-form damped harmonic oscillator analytic spring solver (O(1) at any `dt_ms`,
+/// preserving exact position and instantaneous velocity continuity across large virtual-clock jumps).
+fn analytic_spring_step(
   x0 : Double,
   v0 : Double,
   target : Double,
@@ -308,33 +309,51 @@ fn rk4_spring_step(
   dt_ms : Double,
 ) -> (Double, Double) {
   let m = if mass < 0.01 { 0.01 } else { mass }
-  let total_s = if dt_ms <= 0.0 { 0.0 } else { dt_ms * 0.001 }
-  if total_s == 0.0 {
+  let k = if stiffness < 0.001 { 0.001 } else { stiffness }
+  let c = if damping < 0.0 { 0.0 } else { damping }
+  let t = if dt_ms <= 0.0 { 0.0 } else { dt_ms * 0.001 }
+  if t == 0.0 {
     return (x0, v0)
   }
-  let max_step = 0.004 // 250 Hz internal sub-step ceiling
-  let mut steps = (total_s / max_step).to_int()
-  if steps < 1 {
-    steps = 1
+  let y0 = x0 - target
+  let omega0 = (k / m).sqrt()
+  let zeta = c / (2.0 * (k * m).sqrt())
+  if zeta < 1.0 - 1.0e-6 {
+    // Underdamped oscillatory solution
+    let omega_d = omega0 * (1.0 - zeta * zeta).sqrt()
+    let decay = @math.exp(-zeta * omega0 * t)
+    let a = y0
+    let b = (v0 + zeta * omega0 * y0) / omega_d
+    let cos_v = @math.cos(omega_d * t)
+    let sin_v = @math.sin(omega_d * t)
+    let y = decay * (a * cos_v + b * sin_v)
+    let v = decay *
+      (
+        (b * omega_d - a * zeta * omega0) * cos_v -
+        (a * omega_d + b * zeta * omega0) * sin_v
+      )
+    (target + y, v)
+  } else if zeta <= 1.0 + 1.0e-6 {
+    // Critically damped solution
+    let decay = @math.exp(-omega0 * t)
+    let a = y0
+    let b = v0 + omega0 * y0
+    let y = decay * (a + b * t)
+    let v = decay * (b - omega0 * (a + b * t))
+    (target + y, v)
+  } else {
+    // Overdamped exponential solution
+    let s = omega0 * (zeta * zeta - 1.0).sqrt()
+    let r1 = -zeta * omega0 + s
+    let r2 = -zeta * omega0 - s
+    let c1 = (v0 - r2 * y0) / (r1 - r2)
+    let c2 = y0 - c1
+    let e1 = @math.exp(r1 * t)
+    let e2 = @math.exp(r2 * t)
+    let y = c1 * e1 + c2 * e2
+    let v = c1 * r1 * e1 + c2 * r2 * e2
+    (target + y, v)
   }
-  let h = total_s / steps.to_double()
-  let mut x = x0
-  let mut v = v0
-  for _ in 0..<steps {
-    let a1 = (-stiffness * (x - target) - damping * v) / m
-    let x2 = x + 0.5 * h * v
-    let v2 = v + 0.5 * h * a1
-    let a2 = (-stiffness * (x2 - target) - damping * v2) / m
-    let x3 = x + 0.5 * h * v2
-    let v3 = v + 0.5 * h * a2
-    let a3 = (-stiffness * (x3 - target) - damping * v3) / m
-    let x4 = x + h * v3
-    let v4 = v + h * a3
-    let a4 = (-stiffness * (x4 - target) - damping * v4) / m
-    x = x + h / 6.0 * (v + 2.0 * v2 + 2.0 * v3 + v4)
-    v = v + h / 6.0 * (a1 + 2.0 * a2 + 2.0 * a3 + a4)
-  }
-  (x, v)
 }
 
 ///|
@@ -659,7 +678,7 @@ pub fn NodeArena::step_animations(self : NodeArena, dt_ms : Double) -> Int32 {
     let mut settled = false
     let mut next_val = tracks.target[tid]
     if curve == CURVE_SPRING {
-      let (nx, nv) = rk4_spring_step(
+      let (nx, nv) = analytic_spring_step(
         tracks.current[tid].to_double(),
         tracks.velocity[tid].to_double(),
         target,

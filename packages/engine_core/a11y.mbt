@@ -125,10 +125,13 @@ fn write_a11y_node_json(sb : StringBuilder, n : A11yNode) -> Unit {
       ",\"instancePath\":\"\{a11y_json_escape(n.instance_path)}\"",
     )
   }
+  let is_secret = (n.state_bits & @ui_protocol.A11Y_STATE_SECRET) != 0U
   if n.label.length() > 0 {
     sb.write_string(",\"name\":\"\{a11y_json_escape(n.label)}\"")
   }
-  if n.value.length() > 0 {
+  if is_secret {
+    sb.write_string(",\"value\":\"[redacted]\",\"secret\":true")
+  } else if n.value.length() > 0 {
     sb.write_string(",\"value\":\"\{a11y_json_escape(n.value)}\"")
   }
   if n.description.length() > 0 {
@@ -317,7 +320,10 @@ pub fn A11yTreeSnapshot::dump(self : A11yTreeSnapshot) -> String {
         if n.label.length() > 0 {
           sb.write_string(" name=\"\{n.label}\"")
         }
-        if n.value.length() > 0 {
+        let is_secret = (n.state_bits & @ui_protocol.A11Y_STATE_SECRET) != 0U
+        if is_secret {
+          sb.write_string(" value=\"[redacted]\" [secret]")
+        } else if n.value.length() > 0 {
           sb.write_string(" value=\"\{n.value}\"")
         }
         if n.focused {

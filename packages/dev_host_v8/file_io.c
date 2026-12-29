@@ -4,11 +4,19 @@
 #include <string.h>
 #include <sys/stat.h>
 #if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
 #include <direct.h>
 #else
 #include <errno.h>
 #include <limits.h>
+#include <pthread.h>
+#include <unistd.h>
+#include <poll.h>
 #include <sys/wait.h>
+#if defined(__linux__)
+#include <sys/inotify.h>
+#endif
 #endif
 #include "moonbit.h"
 
@@ -254,4 +262,246 @@ moonbit_bytes_t kaguya_run_shell_cmd_capture(moonbit_bytes_t cmd_bytes) {
   }
   free(buf);
   return out;
+}
+
+/*
+ * OS-native background file watcher (ReadDirectoryChangesW on Windows, inotify on Linux)
+ * that signals the host window's OS wake handle (SetEvent / eventfd) with zero polling CPU.
+ */
+typedef struct {
+  char dir_path[4096];
+  int64_t wake_handle;
+  volatile int32_t stop_flag;
+  volatile int32_t changed_flag;
+#if defined(_WIN32)
+  HANDLE thread;
+  HANDLE dir_handle;
+  HANDLE stop_event;
+#else
+  pthread_t thread;
+  int inotify_fd;
+  int stop_pipe[2];
+  int started;
+#endif
+} KgyFileWatcher;
+
+static void kgy_watcher_signal_wake(int64_t wake_handle) {
+  if (wake_handle == 0) return;
+#if defined(_WIN32)
+  SetEvent((HANDLE)(uintptr_t)wake_handle);
+#elif defined(__linux__)
+  if (wake_handle >= 0) {
+    uint64_t one = 1;
+    ssize_t ignored = write((int)wake_handle, &one, sizeof(one));
+    (void)ignored;
+  }
+#endif
+}
+
+#if defined(_WIN32)
+static DWORD WINAPI kgy_watcher_win_thread(LPVOID param) {
+  KgyFileWatcher *w = (KgyFileWatcher *)param;
+  int wlen = MultiByteToWideChar(CP_UTF8, 0, w->dir_path, -1, NULL, 0);
+  if (wlen <= 0) return 0;
+  wchar_t *wdir = (wchar_t *)malloc((size_t)wlen * sizeof(wchar_t));
+  if (!wdir) return 0;
+  MultiByteToWideChar(CP_UTF8, 0, w->dir_path, -1, wdir, wlen);
+  HANDLE hdir = CreateFileW(
+    wdir,
+    FILE_LIST_DIRECTORY,
+    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+    NULL,
+    OPEN_EXISTING,
+    FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED,
+    NULL
+  );
+  free(wdir);
+  if (hdir == INVALID_HANDLE_VALUE) return 0;
+  w->dir_handle = hdir;
+
+  OVERLAPPED ov;
+  memset(&ov, 0, sizeof(ov));
+  ov.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+  uint8_t buf[4096];
+  HANDLE waits[2] = { ov.hEvent, w->stop_event };
+
+  while (!w->stop_flag) {
+    ResetEvent(ov.hEvent);
+    DWORD bytes = 0;
+    BOOL ok = ReadDirectoryChangesW(
+      hdir,
+      buf,
+      sizeof(buf),
+      FALSE,
+      FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_SIZE,
+      &bytes,
+      &ov,
+      NULL
+    );
+    if (!ok) break;
+    DWORD wr = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
+    if (wr == WAIT_OBJECT_0) {
+      DWORD transferred = 0;
+      if (GetOverlappedResult(hdir, &ov, &transferred, FALSE) && transferred > 0) {
+        InterlockedExchange(&w->changed_flag, 1);
+        kgy_watcher_signal_wake(w->wake_handle);
+      }
+    } else {
+      CancelIo(hdir);
+      break;
+    }
+  }
+  CloseHandle(ov.hEvent);
+  CloseHandle(hdir);
+  w->dir_handle = NULL;
+  return 0;
+}
+#elif defined(__linux__)
+static void *kgy_watcher_linux_thread(void *param) {
+  KgyFileWatcher *w = (KgyFileWatcher *)param;
+  int ifd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+  if (ifd < 0) return NULL;
+  w->inotify_fd = ifd;
+  int wd = inotify_add_watch(
+    ifd, w->dir_path, IN_CLOSE_WRITE | IN_MODIFY | IN_MOVED_TO | IN_CREATE
+  );
+  if (wd < 0) {
+    close(ifd);
+    w->inotify_fd = -1;
+    return NULL;
+  }
+  struct pollfd pfds[2];
+  pfds[0].fd = ifd;
+  pfds[0].events = POLLIN;
+  pfds[1].fd = w->stop_pipe[0];
+  pfds[1].events = POLLIN;
+  uint8_t buf[4096];
+  while (!w->stop_flag) {
+    pfds[0].revents = 0;
+    pfds[1].revents = 0;
+    int pr = poll(pfds, 2, -1);
+    if (pr <= 0) continue;
+    if (pfds[1].revents & POLLIN) break;
+    if (pfds[0].revents & POLLIN) {
+      ssize_t n = read(ifd, buf, sizeof(buf));
+      if (n > 0) {
+        __sync_lock_test_and_set(&w->changed_flag, 1);
+        kgy_watcher_signal_wake(w->wake_handle);
+      }
+    }
+  }
+  inotify_rm_watch(ifd, wd);
+  close(ifd);
+  w->inotify_fd = -1;
+  return NULL;
+}
+#endif
+
+static void kgy_extract_parent_dir(const char *path, char *out_dir, size_t cap) {
+  size_t len = strlen(path);
+  if (len >= cap) len = cap - 1;
+  memcpy(out_dir, path, len);
+  out_dir[len] = '\0';
+  for (int i = (int)len - 1; i >= 0; i--) {
+    if (out_dir[i] == '/' || out_dir[i] == '\\') {
+      if (i == 0) {
+        out_dir[1] = '\0';
+      } else if (i == 2 && out_dir[1] == ':') {
+        out_dir[3] = '\0';
+      } else {
+        out_dir[i] = '\0';
+      }
+      return;
+    }
+  }
+  out_dir[0] = '.';
+  out_dir[1] = '\0';
+}
+
+MOONBIT_FFI_EXPORT
+int64_t kaguya_watcher_start(moonbit_bytes_t path_bytes, int64_t wake_handle) {
+  int32_t plen = Moonbit_array_length(path_bytes);
+  if (plen <= 0) return 0;
+  KgyFileWatcher *w = (KgyFileWatcher *)calloc(1, sizeof(KgyFileWatcher));
+  if (!w) return 0;
+  char *raw = (char *)malloc((size_t)plen + 1);
+  if (!raw) {
+    free(w);
+    return 0;
+  }
+  memcpy(raw, path_bytes, (size_t)plen);
+  raw[plen] = '\0';
+  kgy_extract_parent_dir(raw, w->dir_path, sizeof(w->dir_path));
+  free(raw);
+  w->wake_handle = wake_handle;
+#if defined(_WIN32)
+  w->stop_event = CreateEventW(NULL, TRUE, FALSE, NULL);
+  w->thread = CreateThread(NULL, 0, kgy_watcher_win_thread, w, 0, NULL);
+  if (!w->thread) {
+    if (w->stop_event) CloseHandle(w->stop_event);
+    free(w);
+    return 0;
+  }
+#elif defined(__linux__)
+  w->inotify_fd = -1;
+  w->stop_pipe[0] = -1;
+  w->stop_pipe[1] = -1;
+  if (pipe(w->stop_pipe) != 0) {
+    free(w);
+    return 0;
+  }
+  if (pthread_create(&w->thread, NULL, kgy_watcher_linux_thread, w) != 0) {
+    close(w->stop_pipe[0]);
+    close(w->stop_pipe[1]);
+    free(w);
+    return 0;
+  }
+  w->started = 1;
+#else
+  free(w);
+  return 0;
+#endif
+  return (int64_t)(uintptr_t)w;
+}
+
+MOONBIT_FFI_EXPORT
+int32_t kaguya_watcher_take_changed(int64_t handle) {
+  if (handle == 0) return 0;
+  KgyFileWatcher *w = (KgyFileWatcher *)(uintptr_t)handle;
+#if defined(_WIN32)
+  return (int32_t)InterlockedExchange(&w->changed_flag, 0);
+#elif defined(__linux__)
+  return (int32_t)__sync_lock_test_and_set(&w->changed_flag, 0);
+#else
+  int32_t prev = w->changed_flag;
+  w->changed_flag = 0;
+  return prev;
+#endif
+}
+
+MOONBIT_FFI_EXPORT
+void kaguya_watcher_stop(int64_t handle) {
+  if (handle == 0) return;
+  KgyFileWatcher *w = (KgyFileWatcher *)(uintptr_t)handle;
+  w->stop_flag = 1;
+#if defined(_WIN32)
+  if (w->stop_event) SetEvent(w->stop_event);
+  if (w->thread) {
+    WaitForSingleObject(w->thread, 1000);
+    CloseHandle(w->thread);
+  }
+  if (w->stop_event) CloseHandle(w->stop_event);
+#elif defined(__linux__)
+  if (w->stop_pipe[1] >= 0) {
+    uint8_t b = 1;
+    ssize_t ignored = write(w->stop_pipe[1], &b, 1);
+    (void)ignored;
+  }
+  if (w->started) {
+    pthread_join(w->thread, NULL);
+  }
+  if (w->stop_pipe[0] >= 0) close(w->stop_pipe[0]);
+  if (w->stop_pipe[1] >= 0) close(w->stop_pipe[1]);
+#endif
+  free(w);
 }

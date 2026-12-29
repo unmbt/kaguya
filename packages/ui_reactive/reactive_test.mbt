@@ -553,3 +553,72 @@ test "reactive dependency graph tracks Signal -> Memo -> Effect edges and cleans
   @ui_reactive.set_graph_tracking_enabled(false)
   @ui_reactive.clear_reactive_graph()
 }
+
+///|
+test "ContextSnapshot captures and restores multiple nested contexts safely" {
+  let ctx_a = @ui_reactive.create_context("default-a")
+  let ctx_b = @ui_reactive.create_context(0)
+
+  let snap_ref : Ref[@ui_reactive.ContextSnapshot?] = Ref(None)
+  @ui_reactive.provide(ctx_a, "outer-a", fn() {
+    @ui_reactive.provide(ctx_b, 42, fn() {
+      @ui_reactive.provide(ctx_a, "inner-a", fn() {
+        snap_ref.val = Some(@ui_reactive.capture_context_snapshot())
+      })
+    })
+  })
+  // Even after top-level ephemeral provide scopes disposed, snapshot preserves exact inner-wins bindings.
+  assert_eq(@ui_reactive.use_context(ctx_a), "default-a")
+  assert_eq(@ui_reactive.use_context(ctx_b), 0)
+
+  let snap = snap_ref.val.unwrap()
+  let trigger = @ui_reactive.use_signal(0)
+  let observed : Array[(String, Int32)] = []
+  let (_, scope) = @ui_reactive.with_scope(fn() {
+    @ui_reactive.with_context_snapshot(snap, fn() {
+      let _ = @ui_reactive.use_effect(fn() {
+        let _ = trigger.get()
+        observed.push(
+          (@ui_reactive.use_context(ctx_a), @ui_reactive.use_context(ctx_b)),
+        )
+      })
+    })
+  })
+  assert_eq(observed, [("inner-a", 42)])
+  trigger.set(1)
+  assert_eq(observed, [("inner-a", 42), ("inner-a", 42)])
+  scope.dispose()
+  assert_eq(@ui_reactive.use_context(ctx_a), "default-a")
+}
+
+///|
+test "Selector[K] wakes O(1) subscribers (only old and new keys) across 100 items" {
+  let selected = @ui_reactive.use_signal(0)
+  let runs : Array[Int32] = Array::make(100, 0)
+  let (_, scope) = @ui_reactive.with_scope(fn() {
+    let sel = @ui_reactive.use_selector(fn() { selected.get() })
+    for i in 0..<100 {
+      let _ = @ui_reactive.use_effect(fn() {
+        let _ = sel.is_selected(i)
+        runs[i] = runs[i] + 1
+      })
+    }
+  })
+  // Initial mount runs each row effect once.
+  for i in 0..<100 {
+    assert_eq(runs[i], 1)
+  }
+  // Switch selection 0 -> 73: ONLY rows 0 and 73 should re-run!
+  @ui_reactive.reset_effect_run_count()
+  selected.set(73)
+  assert_eq(runs[0], 2)
+  assert_eq(runs[73], 2)
+  for i in 0..<100 {
+    if i != 0 && i != 73 {
+      assert_eq(runs[i], 1)
+    }
+  }
+  // Selector watcher + row 0 + row 73 = 3 effects total (O(1), independent of N=100).
+  assert_eq(@ui_reactive.effect_run_count(), 3)
+  scope.dispose()
+}

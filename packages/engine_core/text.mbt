@@ -75,7 +75,8 @@ pub(all) struct TextCacheStats {
 }
 
 ///|
-/// Anti-aliased 8-bit grayscale coverage bitmap for a single rasterized grapheme cluster.
+/// Anti-aliased 8-bit grayscale coverage bitmap (or straight RGBA8 color bitmap for color Emoji)
+/// for a single rasterized grapheme cluster.
 #derive(Eq, Debug)
 pub(all) struct RasterizedGlyph {
   width : Int32
@@ -84,6 +85,121 @@ pub(all) struct RasterizedGlyph {
   bearing_y : Int32
   advance : Float
   alpha : Bytes
+}
+
+///|
+/// Return `true` when this glyph carries a full-color straight RGBA8 bitmap (`4 * width * height` bytes,
+/// e.g. color Emoji routed to the GPU `u_rgba_atlas` Primitive Kind `4`).
+pub fn RasterizedGlyph::is_color(self : RasterizedGlyph) -> Bool {
+  self.width > 0 &&
+  self.height > 0 &&
+  self.alpha.length() >= self.width * self.height * 4
+}
+
+///|
+/// Cached 1-character printable ASCII strings (`0x20..0x7E`) for zero-allocation ASCII shaping.
+let ascii_char_strings : FixedArray[String] = FixedArray::makei(95, fn(i) {
+  (0x20 + i).unsafe_to_char().to_string()
+})
+
+///|
+/// Per-`(font_size_bits, weight)` flat 95-entry printable ASCII advance cache (`< 0.0` = unmeasured).
+let ascii_advance_tables : Map[UInt64, FixedArray[Float]] = Map([])
+
+///|
+fn ascii_table_key(
+  effective_size : Float,
+  weight : @ui_protocol.FontWeight,
+) -> UInt64 {
+  let sb = effective_size.reinterpret_as_uint().to_uint64()
+  let wb = weight.to_u16().to_uint().to_uint64()
+  (sb << 16) | wb
+}
+
+///|
+fn is_pure_printable_ascii(content : String) -> Bool {
+  let len = content.length()
+  for i in 0..<len {
+    let cu = content[i].to_int()
+    if cu < 0x20 || cu > 0x7E {
+      return false
+    }
+  }
+  true
+}
+
+///|
+fn lookup_ascii_advance(
+  table : FixedArray[Float],
+  idx : Int32,
+  effective_size : Float,
+  weight : @ui_protocol.FontWeight,
+  char_w : Float,
+) -> Float {
+  let cached = table[idx]
+  if cached >= (0.0 : Float) {
+    return cached
+  }
+  let ch_str = ascii_char_strings[idx]
+  let adv = match native_cluster_measurer.val {
+    Some(measurer) => measurer(ch_str, effective_size, weight)
+    None => {
+      let s = native_glyph_scale.val
+      match lookup_or_rasterize_glyph(ch_str, effective_size * s, weight) {
+        Some(glyph) => glyph.advance / s
+        None => char_w
+      }
+    }
+  }
+  table[idx] = adv
+  adv
+}
+
+///|
+fn get_or_create_ascii_table(
+  effective_size : Float,
+  weight : @ui_protocol.FontWeight,
+) -> FixedArray[Float] {
+  let k = ascii_table_key(effective_size, weight)
+  match ascii_advance_tables.get(k) {
+    Some(t) => t
+    None => {
+      if ascii_advance_tables.length() >= 64 {
+        ascii_advance_tables.clear()
+      }
+      let t = FixedArray::make(95, (-1.0 : Float))
+      ascii_advance_tables[k] = t
+      t
+    }
+  }
+}
+
+///|
+/// Zero-allocation width measurement fast path for pure printable ASCII strings (`0x20..0x7E`).
+/// Returns `None` if `content` contains non-ASCII, newlines, tabs, or complex scripts.
+pub fn measure_ascii_width_fast(
+  content : String,
+  font_size : Float,
+  weight~ : @ui_protocol.FontWeight = @ui_protocol.FontWeight::Regular,
+) -> Float? {
+  if !is_pure_printable_ascii(content) {
+    return None
+  }
+  let effective_size = if font_size < (6.0 : Float) {
+    (6.0 : Float)
+  } else {
+    font_size
+  }
+  let char_w = effective_size * (0.6 : Float)
+  let table = get_or_create_ascii_table(effective_size, weight)
+  let mut total : Float = 0.0
+  let len = content.length()
+  for i in 0..<len {
+    let idx = content[i].to_int() - 0x20
+    total = total +
+      lookup_ascii_advance(table, idx, effective_size, weight, char_w)
+  }
+  Some(total)
 }
 
 ///|
@@ -100,8 +216,16 @@ let native_glyph_rasterizer : Ref[
 ] = Ref(None)
 
 ///|
-/// Bounded in-memory glyph coverage cache keyed by `(font_size_bits, weight, cluster_text)`.
-let glyph_cache : Map[String, RasterizedGlyph] = Map([])
+/// Two-generation LRU glyph coverage cache keyed by `(font_size_bits, weight, cluster_text)`.
+/// When `hot` reaches `MAX_GLYPH_CACHE_ENTRIES / 2`, `cold` is dropped and `hot` demotes to `cold`
+/// in O(1), preventing full-cache clear frame spikes during large CJK scrolling.
+let glyph_cache_hot : Ref[Map[String, RasterizedGlyph]] = Ref(Map([]))
+
+///|
+let glyph_cache_cold : Ref[Map[String, RasterizedGlyph]] = Ref(Map([]))
+
+///|
+let glyph_cache_rotation_count : Ref[Int32] = Ref(0)
 
 ///|
 /// Active display scale factor used when rasterizing native HiDPI glyphs (`1.0` in Headless).
@@ -109,6 +233,20 @@ let native_glyph_scale : Ref[Float] = Ref(1.0)
 
 ///|
 const MAX_GLYPH_CACHE_ENTRIES : Int32 = 4096
+
+///|
+const GLYPH_CACHE_GEN_LIMIT : Int32 = MAX_GLYPH_CACHE_ENTRIES / 2
+
+///|
+fn rotate_glyph_cache_if_full() -> Unit {
+  if glyph_cache_hot.val.length() >= GLYPH_CACHE_GEN_LIMIT {
+    let old_cold = glyph_cache_cold.val
+    old_cold.clear()
+    glyph_cache_cold.val = glyph_cache_hot.val
+    glyph_cache_hot.val = old_cold
+    glyph_cache_rotation_count.val = glyph_cache_rotation_count.val + 1
+  }
+}
 
 ///|
 /// Set the physical display scale factor used by native glyph rasterization and measurement.
@@ -120,7 +258,10 @@ pub fn set_native_glyph_scale(scale : Float) -> Unit {
   } else {
     scale
   }
-  native_glyph_scale.val = clamped
+  if clamped != native_glyph_scale.val {
+    native_glyph_scale.val = clamped
+    ascii_advance_tables.clear()
+  }
 }
 
 ///|
@@ -129,6 +270,7 @@ pub fn set_native_cluster_measurer(
   measurer : ((String, Float, @ui_protocol.FontWeight) -> Float)?,
 ) -> Unit {
   native_cluster_measurer.val = measurer
+  ascii_advance_tables.clear()
 }
 
 ///|
@@ -149,24 +291,34 @@ pub fn set_native_glyph_rasterizer(
   rasterizer : ((String, Float, @ui_protocol.FontWeight) -> RasterizedGlyph?)?,
 ) -> Unit {
   native_glyph_rasterizer.val = rasterizer
-  glyph_cache.clear()
+  glyph_cache_hot.val.clear()
+  glyph_cache_cold.val.clear()
+  ascii_advance_tables.clear()
   native_glyph_epoch.val = native_glyph_epoch.val + 1
 }
 
 ///|
 /// Clear all cached rasterized glyph bitmaps.
 pub fn clear_glyph_cache() -> Unit {
-  glyph_cache.clear()
+  glyph_cache_hot.val.clear()
+  glyph_cache_cold.val.clear()
+  ascii_advance_tables.clear()
 }
 
 ///|
-/// Current number of cached rasterized glyphs in the engine glyph cache.
+/// Current number of cached rasterized glyphs across hot and cold generations.
 pub fn glyph_cache_size() -> Int32 {
-  glyph_cache.length()
+  glyph_cache_hot.val.length() + glyph_cache_cold.val.length()
 }
 
 ///|
-/// Look up or rasterize a grapheme cluster via the active native glyph rasterizer (cached).
+/// Number of two-generation LRU rotations performed since startup (0 full-cache wipe spikes).
+pub fn glyph_cache_rotations() -> Int32 {
+  glyph_cache_rotation_count.val
+}
+
+///|
+/// Look up or rasterize a grapheme cluster via the active native glyph rasterizer (two-gen LRU).
 pub fn lookup_or_rasterize_glyph(
   cluster : String,
   font_size : Float,
@@ -181,19 +333,22 @@ pub fn lookup_or_rasterize_glyph(
         font_size
       }
       let key = make_shaping_key(cluster, eff, weight)
-      match glyph_cache.get(key) {
-        Some(cached) => Some(cached)
-        None =>
-          match rasterizer(cluster, eff, weight) {
-            Some(glyph) => {
-              if glyph_cache.length() >= MAX_GLYPH_CACHE_ENTRIES {
-                glyph_cache.clear()
-              }
-              glyph_cache[key] = glyph
-              Some(glyph)
-            }
-            None => None
-          }
+      if glyph_cache_hot.val.get(key) is Some(cached) {
+        return Some(cached)
+      }
+      if glyph_cache_cold.val.get(key) is Some(cached) {
+        glyph_cache_cold.val.remove(key)
+        rotate_glyph_cache_if_full()
+        glyph_cache_hot.val[key] = cached
+        return Some(cached)
+      }
+      match rasterizer(cluster, eff, weight) {
+        Some(glyph) => {
+          rotate_glyph_cache_if_full()
+          glyph_cache_hot.val[key] = glyph
+          Some(glyph)
+        }
+        None => None
       }
     }
   }
@@ -282,6 +437,42 @@ pub fn shape_text(
   let char_w = effective_size * (0.6 : Float)
   let wide_w = effective_size * (1.0 : Float)
   let line_h = effective_size * (1.25 : Float)
+
+  // Fast path: pure printable ASCII (0x20..0x7E) skips Char array, BiDi scan, and StringBuilder allocs.
+  if is_pure_printable_ascii(content) {
+    let len = content.length()
+    let table = get_or_create_ascii_table(effective_size, weight)
+    let clusters : Array[ShapedCluster] = Array(capacity=len)
+    let mut total_w : Float = 0.0
+    for i in 0..<len {
+      let cu = content[i].to_int()
+      let idx = cu - 0x20
+      let adv = lookup_ascii_advance(table, idx, effective_size, weight, char_w)
+      let is_ws = cu == 0x20
+      clusters.push({
+        text: ascii_char_strings[idx],
+        char_start: i,
+        char_end: i + 1,
+        advance: adv,
+        is_whitespace: is_ws,
+        is_cjk: false,
+        is_emoji: false,
+        is_rtl: false,
+        mandatory_break: false,
+        allow_break_after: is_ws || cu == 0x2D,
+      })
+      total_w = total_w + adv
+    }
+    return {
+      clusters,
+      line_height: line_h,
+      base_rtl: false,
+      has_bidi: false,
+      natural_width: total_w,
+      natural_height: line_h,
+      total_chars: len,
+    }
+  }
 
   let chars : Array[Char] = []
   for ch in content {
