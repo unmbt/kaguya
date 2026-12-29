@@ -12,6 +12,9 @@ priv struct BridgeState {
   mut direct_sink : ((Command) -> Unit)?
   mut batch_sink : ((Bytes) -> Int32)?
   handlers : Map[UInt32, (EventFrame) -> Unit]
+  mut clipboard_text : String
+  mut clipboard_get_hook : (() -> String)?
+  mut clipboard_set_hook : ((String) -> Unit)?
 }
 
 ///|
@@ -23,6 +26,9 @@ let bridge_state : BridgeState = transport_shared_bridge_state({
   direct_sink: None,
   batch_sink: None,
   handlers: {},
+  clipboard_text: "",
+  clipboard_get_hook: None,
+  clipboard_set_hook: None,
 })
 
 ///|
@@ -33,6 +39,42 @@ pub fn reset_bridge() -> Unit {
   bridge_state.auto_flush_bytes = DEFAULT_AUTO_FLUSH_BYTES
   bridge_state.writer.reset()
   bridge_state.handlers.clear()
+  bridge_state.clipboard_text = ""
+}
+
+///|
+/// Install a platform-native clipboard backend (e.g., Win32 or X11 clipboard).
+pub fn set_clipboard_backend(
+  get_text : () -> String,
+  set_text : (String) -> Unit,
+) -> Unit {
+  bridge_state.clipboard_get_hook = Some(get_text)
+  bridge_state.clipboard_set_hook = Some(set_text)
+}
+
+///|
+/// Restore the built-in deterministic in-memory clipboard (used in Headless / JS / Wasm).
+pub fn clear_clipboard_backend() -> Unit {
+  bridge_state.clipboard_get_hook = None
+  bridge_state.clipboard_set_hook = None
+}
+
+///|
+/// Read plain text from the active clipboard backend (OS clipboard if installed, else in-memory).
+pub fn clipboard_get_text() -> String {
+  match bridge_state.clipboard_get_hook {
+    Some(f) => f()
+    None => bridge_state.clipboard_text
+  }
+}
+
+///|
+/// Write plain text to the active clipboard backend (OS clipboard if installed, else in-memory).
+pub fn clipboard_set_text(text : String) -> Unit {
+  bridge_state.clipboard_text = text
+  if bridge_state.clipboard_set_hook is Some(f) {
+    f(text)
+  }
 }
 
 ///|
@@ -226,6 +268,23 @@ pub fn emit_set_image(
   rgba : Bytes,
 ) -> Unit {
   emit_command(Command::SetImage(id~, image_id~, width~, height~, rgba~))
+}
+
+///|
+/// Emit caret and text selection range for an editable `NodeKind::Text` node.
+pub fn emit_set_text_selection(
+  id : NodeId,
+  caret : Int32,
+  sel_start : Int32,
+  sel_end : Int32,
+) -> Unit {
+  emit_command(Command::SetTextSelection(id~, caret~, sel_start~, sel_end~))
+}
+
+///|
+/// Emit accessibility semantic metadata delta for a retained node.
+pub fn emit_set_semantics(id : NodeId, props : A11yProps) -> Unit {
+  emit_command(Command::SetSemantics(id~, props~))
 }
 
 ///|

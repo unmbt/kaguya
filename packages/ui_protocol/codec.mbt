@@ -413,6 +413,47 @@ pub fn CommandWriter::write_command(
       write_u32_le(self.buf, rgba.length().reinterpret_as_uint())
       self.buf.write_bytesview(rgba[:])
     }
+    SetTextSelection(id~, caret~, sel_start~, sel_end~) => {
+      self.write_cmd_prefix(Opcode::SetTextSelection, b'\x00', id)
+      write_i32_le(self.buf, caret)
+      write_i32_le(self.buf, sel_start)
+      write_i32_le(self.buf, sel_end)
+    }
+    SetSemantics(id~, props~) => {
+      self.write_cmd_prefix(Opcode::SetSemantics, b'\x00', id)
+      let mut mask = 0U
+      if props.role is Some(_) {
+        mask = mask | A11Y_MASK_ROLE
+      }
+      if props.label is Some(_) {
+        mask = mask | A11Y_MASK_LABEL
+      }
+      if props.value is Some(_) {
+        mask = mask | A11Y_MASK_VALUE
+      }
+      if props.description is Some(_) {
+        mask = mask | A11Y_MASK_DESCRIPTION
+      }
+      if props.state_bits is Some(_) {
+        mask = mask | A11Y_MASK_STATE
+      }
+      write_u32_le(self.buf, mask)
+      if props.role is Some(role) {
+        self.buf.write_byte(role.to_byte())
+      }
+      if props.label is Some(label) {
+        write_utf8_u32(self.buf, label)
+      }
+      if props.value is Some(value) {
+        write_utf8_u32(self.buf, value)
+      }
+      if props.description is Some(desc) {
+        write_utf8_u32(self.buf, desc)
+      }
+      if props.state_bits is Some(bits) {
+        write_u32_le(self.buf, bits)
+      }
+    }
     BindEvent(id~, kind~, handler_id~) => {
       self.write_cmd_prefix(Opcode::BindEvent, b'\x00', id)
       self.buf.write_byte(kind.to_byte())
@@ -904,6 +945,47 @@ pub fn decode_batch(
         let rgba = reader.data[reader.cursor:reader.cursor + byte_len].to_owned()
         reader.cursor = reader.cursor + byte_len
         Command::SetImage(id=target_id, image_id~, width~, height~, rgba~)
+      }
+      SetTextSelection => {
+        let caret = reader.read_i32_le()
+        let sel_start = reader.read_i32_le()
+        let sel_end = reader.read_i32_le()
+        Command::SetTextSelection(id=target_id, caret~, sel_start~, sel_end~)
+      }
+      SetSemantics => {
+        let mask = reader.read_u32_le()
+        let role = if (mask & A11Y_MASK_ROLE) != 0U {
+          Some(A11yRole::from_byte(reader.read_u8()))
+        } else {
+          None
+        }
+        let label = if (mask & A11Y_MASK_LABEL) != 0U {
+          Some(reader.read_utf8_u32())
+        } else {
+          None
+        }
+        let value = if (mask & A11Y_MASK_VALUE) != 0U {
+          Some(reader.read_utf8_u32())
+        } else {
+          None
+        }
+        let description = if (mask & A11Y_MASK_DESCRIPTION) != 0U {
+          Some(reader.read_utf8_u32())
+        } else {
+          None
+        }
+        let state_bits = if (mask & A11Y_MASK_STATE) != 0U {
+          Some(reader.read_u32_le())
+        } else {
+          None
+        }
+        Command::SetSemantics(id=target_id, props={
+          role,
+          label,
+          value,
+          description,
+          state_bits,
+        })
       }
       BindEvent => {
         let kind = EventKind::from_byte(reader.read_u8())

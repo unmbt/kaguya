@@ -62,6 +62,9 @@ priv struct ReactiveRuntime {
   diagnostics : Array[ReactiveDiagnostic]
   mut diagnostic_handler : ((ReactiveDiagnostic) -> Unit)?
   mut effect_runs_total : Int32
+  mut graph_tracking_enabled : Bool
+  tracked_signals : Map[UInt32, TrackedSignalEntry]
+  tracked_subs : Map[UInt32, TrackedSubEntry]
 }
 
 ///|
@@ -79,6 +82,9 @@ let runtime : ReactiveRuntime = {
   diagnostics: [],
   diagnostic_handler: None,
   effect_runs_total: 0,
+  graph_tracking_enabled: false,
+  tracked_signals: {},
+  tracked_subs: {},
 }
 
 ///|
@@ -530,25 +536,17 @@ fn new_leaf_source() -> SourceNode {
 ///|
 /// Create a reactive signal initialized with `initial`.
 pub fn[T] use_signal(initial : T) -> Signal[T] {
-  {
-    value: initial,
-    key: None,
-    ephemeral: false,
-    persist: None,
-    source: new_leaf_source(),
-  }
+  let source = new_leaf_source()
+  register_tracked_signal(source, None)
+  { value: initial, key: None, ephemeral: false, persist: None, source, }
 }
 
 ///|
 /// Create a keyed reactive signal bound to a stable slot key.
 pub fn[T] use_signal_keyed(key : String, initial : T) -> Signal[T] {
-  {
-    value: initial,
-    key: Some(key),
-    ephemeral: false,
-    persist: None,
-    source: new_leaf_source(),
-  }
+  let source = new_leaf_source()
+  register_tracked_signal(source, Some(key))
+  { value: initial, key: Some(key), ephemeral: false, persist: None, source, }
 }
 
 ///|
@@ -563,12 +561,14 @@ pub fn[T : StateCodec] use_signal_retained(
   init_hash~ : UInt64 = 0UL,
 ) -> Signal[T] {
   if !has_active_external_store() {
+    let source = new_leaf_source()
+    register_tracked_signal(source, Some(key))
     return {
       value: initial,
       key: Some(key),
       ephemeral: false,
       persist: None,
-      source: new_leaf_source(),
+      source,
     }
   }
   let path = current_instance_path()
@@ -592,6 +592,8 @@ pub fn[T : StateCodec] use_signal_retained(
       initial
     }
   }
+  let source = new_leaf_source()
+  register_tracked_signal(source, Some(key))
   {
     value: restored,
     key: Some(key),
@@ -599,7 +601,7 @@ pub fn[T : StateCodec] use_signal_retained(
     persist: Some(fn(next) {
       external_state_set(path, key, type_tag, next.encode_state())
     }),
-    source: new_leaf_source(),
+    source,
   }
 }
 
@@ -613,12 +615,14 @@ pub fn[T : ToJson + @json.FromJson] use_signal_json(
   init_hash~ : UInt64 = 0UL,
 ) -> Signal[T] {
   if !has_active_external_store() {
+    let source = new_leaf_source()
+    register_tracked_signal(source, Some(key))
     return {
       value: initial,
       key: Some(key),
       ephemeral: false,
       persist: None,
-      source: new_leaf_source(),
+      source,
     }
   }
   let path = current_instance_path()
@@ -652,6 +656,8 @@ pub fn[T : ToJson + @json.FromJson] use_signal_json(
       initial
     }
   }
+  let source = new_leaf_source()
+  register_tracked_signal(source, Some(key))
   {
     value: restored,
     key: Some(key),
@@ -659,20 +665,16 @@ pub fn[T : ToJson + @json.FromJson] use_signal_json(
     persist: Some(fn(next) {
       external_state_set(path, key, full_tag, encode(next))
     }),
-    source: new_leaf_source(),
+    source,
   }
 }
 
 ///|
 /// Create an ephemeral signal explicitly excluded from HMR state persistence.
 pub fn[T] use_ephemeral(init : () -> T) -> Signal[T] {
-  {
-    value: init(),
-    key: None,
-    ephemeral: true,
-    persist: None,
-    source: new_leaf_source(),
-  }
+  let source = new_leaf_source()
+  register_tracked_signal(source, None)
+  { value: init(), key: None, ephemeral: true, persist: None, source, }
 }
 
 ///|
@@ -762,6 +764,7 @@ pub fn Effect::dispose(self : Effect) -> Unit {
     return
   }
   self.sub.disposed = true
+  unregister_tracked_sub(self.sub.id)
   run_sub_cleanups_lifo(self.sub)
   detach_deps(self.sub)
   self.sub.as_source = None
@@ -809,6 +812,7 @@ pub fn use_effect(run : () -> Unit) -> Effect {
     cleanups: [],
   }
   let effect : Effect = { sub, }
+  register_tracked_sub(sub, "effect")
   // Register disposal with enclosing effect run or enclosing ReactiveScope.
   on_cleanup(fn() { effect.dispose() })
   execute(sub)
@@ -886,6 +890,7 @@ pub fn[T : Eq] use_memo(compute : () -> T) -> Memo[T] {
   }
   sub.as_source = Some(source)
   let memo : Memo[T] = { value: value_ref, source, sub, }
+  register_tracked_sub(sub, "memo")
   on_cleanup(fn() { memo.dispose() })
   memo
 }
@@ -932,6 +937,7 @@ pub fn[T] Memo::dispose(self : Memo[T]) -> Unit {
     return
   }
   self.sub.disposed = true
+  unregister_tracked_sub(self.sub.id)
   detach_deps(self.sub)
   self.source.subscribers = []
   self.source.pull = fn(_) { false }

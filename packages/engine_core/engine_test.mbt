@@ -1635,3 +1635,423 @@ test "analytic erf box shadow and ImageRGBA render on CPU and pack cleanly into 
   assert_eq(b2.rgba_atlas_uploads.length(), 0)
   assert_eq(b2.rgba_atlas_image_count, 1)
 }
+
+///|
+test "SetTextSelection renders selection highlight and caret only on editable focused text and anchors IME at caret" {
+  let app = @engine_core.HeadlessApp::new(width=400, height=200)
+  let root = @ui_protocol.NodeId::new(1U)
+  let static_txt = @ui_protocol.NodeId::new(2U)
+  let edit_txt = @ui_protocol.NodeId::new(3U)
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=root,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=root, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      direction: Some(@ui_protocol.Direction::Column),
+      padding: Some(@ui_protocol.Edge::all(10.0)),
+      gap: Some(8.0),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=static_txt,
+      kind=@ui_protocol.NodeKind::Text,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetText(id=static_txt, content="Static Label"),
+  )
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=edit_txt,
+      kind=@ui_protocol.NodeKind::Text,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetText(id=edit_txt, content="Hello World"),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=static_txt, index=-1),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=edit_txt, index=-1),
+  )
+  app.advance()
+
+  // Before SetTextSelection: focusing static_txt produces 0 FillRoundedRect caret/selection ops.
+  app.arena().set_focus(static_txt)
+  let ops_static = app.build_display_list()
+  let mut fill_count_static = 0
+  for op in ops_static {
+    if op is @engine_core.DisplayOp::FillRoundedRect(..) {
+      fill_count_static = fill_count_static + 1
+    }
+  }
+  assert_eq(fill_count_static, 0)
+
+  // Apply SetTextSelection on edit_txt and focus it -> selection highlight + caret are emitted.
+  app.apply_command(
+    @ui_protocol.Command::SetTextSelection(
+      id=edit_txt,
+      caret=5,
+      sel_start=0,
+      sel_end=5,
+    ),
+  )
+  app.arena().set_focus(edit_txt)
+  app.advance()
+  let ops_edit = app.build_display_list()
+  let mut fill_count_edit = 0
+  for op in ops_edit {
+    if op is @engine_core.DisplayOp::FillRoundedRect(..) {
+      fill_count_edit = fill_count_edit + 1
+    }
+  }
+  // 1 selection rect + 1 caret rect = 2 FillRoundedRect ops.
+  assert_eq(fill_count_edit, 2)
+
+  // IME preedit anchors at mid-string caret (offset 5) rather than end of string (offset 11).
+  let comp_mid = app.ime_preedit("ni")
+  assert_true(comp_mid is Some(_))
+  let x_mid = match comp_mid {
+    Some(c) => c.candidate_rect.x
+    None => (0.0 : Float)
+  }
+  app.apply_command(
+    @ui_protocol.Command::SetTextSelection(
+      id=edit_txt,
+      caret=11,
+      sel_start=11,
+      sel_end=11,
+    ),
+  )
+  let comp_end = app.ime_preedit("ni")
+  let x_end = match comp_end {
+    Some(c) => c.candidate_rect.x
+    None => (0.0 : Float)
+  }
+  assert_true(x_mid < x_end)
+}
+
+///|
+test "Kaguya Dev Inspector picks nodes, computes box model, tracks dirty heatmap decay, and renders overlay" {
+  let app = @engine_core.HeadlessApp::new(width=480, height=320)
+  let root = @ui_protocol.NodeId::new(1U)
+  let card = @ui_protocol.NodeId::new(2U)
+  let label = @ui_protocol.NodeId::new(3U)
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=root,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=root, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Fill),
+      height: Some(@ui_protocol.Size::Fill),
+      padding: Some(@ui_protocol.Edge::all(12.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=card,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetTestId(id=card, test_id="inspect-card"),
+  )
+  app.apply_command(
+    @ui_protocol.Command::MarkComponentBoundary(
+      id=card,
+      component_id="Card",
+      instance_path="root/Card#0",
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=card, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Px(200.0)),
+      height: Some(@ui_protocol.Size::Px(100.0)),
+      margin: Some(@ui_protocol.Edge::all(8.0)),
+      padding: Some(@ui_protocol.Edge::symmetric(vertical=6.0, horizontal=10.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetVisualStyle(id=card, style={
+      ..@ui_protocol.VisualStyle::empty(),
+      bg_color: Some(@ui_protocol.Color::hex(0xFFFFFFU)),
+      border_width: Some(2.0),
+      border_color: Some(@ui_protocol.Color::hex(0xCBD5E1U)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=label,
+      kind=@ui_protocol.NodeKind::Text,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetText(id=label, content="Inspector Target"),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=card, child=label, index=-1),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=card, index=-1),
+  )
+  app.advance()
+
+  let fb_plain = app.render_framebuffer()
+  assert_eq(app.toggle_inspector(), true)
+  app.set_inspector_reactive_summary("Reactive: 2S / 1M / 1E | 3 edges")
+
+  // Pick the card (avoiding label corner by clicking near bottom-right of card: x=180, y=90).
+  match app.inspect_pick(180.0, 90.0) {
+    Some(info) => {
+      assert_eq(info.node_id, card)
+      assert_eq(info.test_id, "inspect-card")
+      assert_eq(info.component_id, "Card")
+      assert_eq(info.is_tight_boundary, true)
+      assert_eq(info.box_model.border_width, (2.0 : Float))
+      assert_eq(info.box_model.border_box.width, (200.0 : Float))
+      assert_eq(info.box_model.border_box.height, (100.0 : Float))
+      // Content box subtracts 2px border on each side and 10px/6px padding.
+      assert_eq(info.box_model.content.width, (176.0 : Float))
+      assert_eq(info.box_model.content.height, (84.0 : Float))
+      // Margin box expands by 8px on all 4 sides.
+      assert_eq(info.box_model.margin_box.width, (216.0 : Float))
+      assert_eq(info.box_model.margin_box.height, (116.0 : Float))
+    }
+    None => assert_true(false)
+  }
+
+  // Dirty heatmap tracks freshly dirtied nodes and decays cleanly to 0 across idle frames.
+  assert_true(app.dirty_heatmap_entries().length() > 0)
+  let fb_inspected = app.render_framebuffer()
+  let diff = @engine_core.diff_framebuffer(fb_plain, fb_inspected, tolerance=0)
+  assert_true(diff.different_pixels > 500)
+
+  for _ in 0..<16 {
+    app.advance()
+  }
+  assert_eq(app.dirty_heatmap_entries().length(), 0)
+  assert_eq(@engine_core.format_dirty_mask(@engine_core.DIRTY_NONE), "CLEAN")
+  assert_true(
+    @engine_core.format_dirty_mask(
+      @engine_core.DIRTY_LAYOUT | @engine_core.DIRTY_PAINT,
+    ).contains("LAYOUT|PAINT"),
+  )
+}
+
+///|
+test "A11y semantic tree flattens Groups, prunes hidden subtrees, diffs incrementally, and handles focus/actions" {
+  let app = @engine_core.HeadlessApp::new(width=400, height=300)
+  let root = @ui_protocol.NodeId::new(1U)
+  let grp = @ui_protocol.NodeId::new(2U)
+  let btn_ok = @ui_protocol.NodeId::new(3U)
+  let btn_dis = @ui_protocol.NodeId::new(4U)
+  let hidden_box = @ui_protocol.NodeId::new(5U)
+  let hidden_child = @ui_protocol.NodeId::new(6U)
+  let status_live = @ui_protocol.NodeId::new(7U)
+
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=root,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=grp,
+      kind=@ui_protocol.NodeKind::Group,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=btn_ok,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetSemantics(id=btn_ok, props={
+      ..@ui_protocol.A11yProps::empty(),
+      role: Some(@ui_protocol.A11yRole::Button),
+      label: Some("Submit"),
+      state_bits: Some(@ui_protocol.A11Y_STATE_FOCUSABLE),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::BindEvent(
+      id=btn_ok,
+      kind=@ui_protocol.EventKind::Click,
+      handler_id=@ui_protocol.HandlerId::new(100U),
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=btn_dis,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetSemantics(id=btn_dis, props={
+      ..@ui_protocol.A11yProps::empty(),
+      role: Some(@ui_protocol.A11yRole::Button),
+      label: Some("Locked"),
+      state_bits: Some(
+        @ui_protocol.A11Y_STATE_FOCUSABLE | @ui_protocol.A11Y_STATE_DISABLED,
+      ),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=hidden_box,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetSemantics(id=hidden_box, props={
+      ..@ui_protocol.A11yProps::empty(),
+      state_bits: Some(@ui_protocol.A11Y_STATE_HIDDEN),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=hidden_child,
+      kind=@ui_protocol.NodeKind::Text,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetText(id=hidden_child, content="Secret"),
+  )
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=status_live,
+      kind=@ui_protocol.NodeKind::Text,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetText(id=status_live, content="Ready"),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetSemantics(id=status_live, props={
+      ..@ui_protocol.A11yProps::empty(),
+      role: Some(@ui_protocol.A11yRole::Alert),
+      state_bits: Some(@ui_protocol.A11Y_STATE_LIVE_ASSERTIVE),
+    }),
+  )
+
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=grp, child=btn_ok, index=-1),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(
+      parent=hidden_box,
+      child=hidden_child,
+      index=-1,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=grp, index=-1),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=btn_dis, index=-1),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=hidden_box, index=-1),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=status_live, index=-1),
+  )
+  app.advance()
+
+  let tree = app.a11y_tree()
+  // Group is flattened, hidden_box + hidden_child are pruned -> root, btn_ok, btn_dis, status_live = 4 nodes.
+  assert_eq(tree.nodes.length(), 4)
+  assert_true(tree.find_node(grp) is None)
+  assert_true(tree.find_node(hidden_box) is None)
+  assert_true(tree.find_node(hidden_child) is None)
+  match tree.find_node(root) {
+    Some(r) => {
+      assert_eq(r.role, @ui_protocol.A11yRole::Window)
+      assert_eq(r.children, [btn_ok, btn_dis, status_live])
+    }
+    None => assert_true(false)
+  }
+  let json = tree.to_accesskit_json()
+  assert_true(json.contains("\"role\":\"Window\""))
+  assert_true(json.contains("\"name\":\"Submit\""))
+  assert_true(json.contains("\"live\":\"assertive\""))
+
+  // First flush delivers all 4 nodes + initial live announcement; second flush is empty!
+  let u1 = app.a11y_flush_update()
+  assert_eq(u1.updated_nodes.length(), 4)
+  assert_eq(u1.live_announcements, [("Ready", true)])
+  let u2 = app.a11y_flush_update()
+  assert_eq(u2.is_empty(), true)
+
+  // Updating live region emits only 1 updated node + assertive announcement!
+  app.apply_command(
+    @ui_protocol.Command::SetText(id=status_live, content="Saved!"),
+  )
+  let u3 = app.a11y_flush_update()
+  assert_eq(u3.updated_nodes.length(), 1)
+  assert_eq(u3.updated_nodes[0].id, status_live)
+  assert_eq(u3.live_announcements, [("Saved!", true)])
+
+  // Focus traversal skips disabled button; A11yAction::Click dispatches on enabled and rejects disabled.
+  let clicks : Ref[Int32] = Ref(0)
+  app.set_event_dispatcher(fn(hid, _evt) {
+    if hid.value == 100U {
+      clicks.val = clicks.val + 1
+    }
+  })
+  assert_eq(app.focus_next(), Some(btn_ok))
+  assert_eq(app.focus_next(), Some(btn_ok))
+  assert_eq(
+    app.dispatch_a11y_action(btn_dis, @ui_protocol.A11yAction::Click),
+    false,
+  )
+  assert_eq(
+    app.dispatch_a11y_action(btn_ok, @ui_protocol.A11yAction::Click),
+    true,
+  )
+  assert_eq(clicks.val, 1)
+  assert_eq(
+    app.dispatch_a11y_action(btn_ok, @ui_protocol.A11yAction::Blur),
+    true,
+  )
+  assert_eq(app.arena().focused_node_id(), None)
+}

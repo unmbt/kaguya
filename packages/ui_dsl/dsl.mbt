@@ -12,6 +12,27 @@ pub fn Node::id(self : Node) -> @ui_protocol.NodeId {
 }
 
 ///|
+/// Attach explicit accessibility semantics (`role`, `label`, `value`, `description`, `state_bits`)
+/// to any declarative `Node` and return it for fluent composition.
+pub fn with_semantics(
+  node : Node,
+  role~ : @ui_protocol.A11yRole? = None,
+  label~ : String? = None,
+  value~ : String? = None,
+  description~ : String? = None,
+  state_bits~ : UInt32? = None,
+) -> Node {
+  @ui_protocol.emit_set_semantics(node.id, {
+    role,
+    label,
+    value,
+    description,
+    state_bits,
+  })
+  node
+}
+
+///|
 /// Tracked live component mount anchor enabling O(delta) partial subtree hot-swapping.
 priv struct ComponentMount {
   component_id : String
@@ -661,6 +682,10 @@ pub fn grid(
 pub fn scroll_container(
   width~ : @ui_protocol.Size = @ui_protocol.Size::Fill,
   height~ : @ui_protocol.Size = @ui_protocol.Size::Fill,
+  bg~ : @ui_protocol.Color? = None,
+  radius~ : Float = 0.0,
+  border_width~ : Float? = None,
+  border_color~ : @ui_protocol.Color? = None,
   test_id~ : String? = None,
   children~ : Array[Node] = [],
 ) -> Node {
@@ -672,6 +697,22 @@ pub fn scroll_container(
     width: Some(width),
     height: Some(height),
   })
+  if bg is Some(_) ||
+    radius > 0.0 ||
+    border_width is Some(_) ||
+    border_color is Some(_) {
+    @ui_protocol.emit_set_visual(id, {
+      ..@ui_protocol.VisualStyle::empty(),
+      bg_color: bg,
+      radius: if radius > 0.0 {
+        Some(radius)
+      } else {
+        None
+      },
+      border_width,
+      border_color,
+    })
+  }
   if test_id is Some(tid) {
     @ui_protocol.emit_set_test_id(id, tid)
   }

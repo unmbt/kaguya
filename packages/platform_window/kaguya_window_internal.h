@@ -74,6 +74,19 @@ typedef struct {
 } KgyGpuState;
 
 typedef struct {
+  int32_t initialized;
+  int32_t active_clients;
+  char backend_name[64];
+  int32_t synced_nodes;
+  int32_t update_count;
+  int32_t announcement_count;
+  uint32_t focus_node_id;
+  char *last_update_json;
+  int32_t last_update_json_len;
+  char last_announcement[512];
+} KgyA11yState;
+
+typedef struct {
   int32_t open;
   int32_t headless;
   int32_t width;
@@ -93,6 +106,7 @@ typedef struct {
   int32_t q_tail;
   int32_t q_count;
   KgyGpuState gpu;
+  KgyA11yState a11y;
 #if defined(_WIN32)
   HWND hwnd;
 #elif defined(__linux__)
@@ -117,6 +131,8 @@ const char *kgy_render_backend_id(int32_t backend);
 
 void kgy_gpu_init(KgyNativeWindow *win, int32_t requested_pref);
 void kgy_gpu_shutdown(KgyNativeWindow *win);
+void kgy_a11y_init(KgyNativeWindow *win);
+void kgy_a11y_shutdown(KgyNativeWindow *win);
 void kgy_gpu_resize(KgyNativeWindow *win, int32_t phys_w, int32_t phys_h);
 int32_t kgy_gpu_atlas_reset(KgyNativeWindow *win, int32_t atlas_w, int32_t atlas_h);
 int32_t kgy_gpu_atlas_upload(

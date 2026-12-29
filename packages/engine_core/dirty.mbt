@@ -58,6 +58,10 @@ pub const NODE_FLAG_REMOVED : UInt32 = 1U << 1
 const NODE_FLAG_IN_TIGHT_QUEUE : UInt32 = 1U << 2
 
 ///|
+/// Node flag marking an editable text node with active caret/selection rendering.
+pub const NODE_FLAG_EDITABLE_TEXT : UInt32 = 1U << 3
+
+///|
 /// Native engine-managed interaction state bits (updated in-engine without JS/V8 round-trips).
 pub const INTER_NONE : Byte = b'\x00'
 

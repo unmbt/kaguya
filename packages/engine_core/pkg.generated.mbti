@@ -89,9 +89,13 @@ pub const INTER_NONE : Byte = b'\x00'
 
 pub const INTER_PRESSED : Byte = b'\x02'
 
+pub const NODE_FLAG_EDITABLE_TEXT : UInt32 = 8
+
 pub const NODE_FLAG_REMOVED : UInt32 = 2
 
 pub const NODE_FLAG_TIGHT : UInt32 = 1
+
+pub fn a11y_role_name(@ui_protocol.A11yRole) -> String
 
 pub fn analytic_box_shadow_coverage(Float, Float, Rect, Float, Float) -> Float
 
@@ -99,11 +103,15 @@ pub fn break_shaped_lines(ShapedParagraph, Float?, @ui_protocol.TextAlign) -> La
 
 pub fn clear_glyph_cache() -> Unit
 
+pub fn diff_a11y_trees(A11yTreeSnapshot?, A11yTreeSnapshot) -> A11yTreeUpdate
+
 pub fn diff_framebuffer(Framebuffer, Framebuffer, tolerance? : Int32) -> PixelDiffResult
 
 pub fn encode_png(Framebuffer) -> Bytes
 
 pub fn erf_approx(Float) -> Float
+
+pub fn format_dirty_mask(UInt32) -> String
 
 pub fn glyph_cache_size() -> Int32
 
@@ -132,6 +140,48 @@ pub(all) suberror HeadlessError {
 }
 
 // Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct A11yNode {
+  id : @ui_protocol.NodeId
+  role : @ui_protocol.A11yRole
+  label : String
+  value : String
+  description : String
+  bounds : Rect
+  children : Array[@ui_protocol.NodeId]
+  state_bits : UInt32
+  focused : Bool
+  disabled : Bool
+  read_only : Bool
+  caret : Int32
+  selection_start : Int32
+  selection_end : Int32
+  actions : Array[String]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct A11yTreeSnapshot {
+  root_id : @ui_protocol.NodeId
+  focus_id : @ui_protocol.NodeId?
+  nodes : Array[A11yNode]
+}
+pub fn A11yTreeSnapshot::dump(Self) -> String
+pub fn A11yTreeSnapshot::find_by_label(Self, String) -> A11yNode?
+pub fn A11yTreeSnapshot::find_node(Self, @ui_protocol.NodeId) -> A11yNode?
+pub fn A11yTreeSnapshot::to_accesskit_json(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) struct A11yTreeUpdate {
+  root_id : @ui_protocol.NodeId
+  focus_id : @ui_protocol.NodeId?
+  updated_nodes : Array[A11yNode]
+  removed_ids : Array[@ui_protocol.NodeId]
+  focus_changed : Bool
+  live_announcements : Array[(String, Bool)]
+}
+pub fn A11yTreeUpdate::is_empty(Self) -> Bool
+pub fn A11yTreeUpdate::to_accesskit_json(Self) -> String
+
 pub struct AnimationTrackArena {
   node_slot : Array[Int32]
   node_gen : Array[UInt32]
@@ -154,6 +204,25 @@ pub fn AnimationTrackArena::restore_from(Self, Self) -> Unit
 pub fn AnimationTrackArena::slot_capacity(Self) -> Int32
 pub fn AnimationTrackArena::track_velocity(Self, Int32, Byte) -> Float?
 pub fn AnimationTrackArena::upsert(Self, Int32, UInt32, Byte, Float, Float, @ui_protocol.Transition) -> Bool
+
+#derive(Eq, @debug.Debug)
+pub(all) struct BoxModelMetrics {
+  content : Rect
+  padding_box : Rect
+  border_box : Rect
+  margin_box : Rect
+  padding : @ui_protocol.Edge
+  margin : @ui_protocol.Edge
+  border_width : Float
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct DirtyHeatmapEntry {
+  node_id : @ui_protocol.NodeId
+  heat : Int32
+  dirty_bits : UInt32
+  rect : Rect
+}
 
 #derive(Eq, @debug.Debug)
 pub(all) enum DisplayOp {
@@ -264,8 +333,12 @@ pub struct HeadlessApp {
   mut last_shape_misses : Int32
   mut last_wrap_misses : Int32
   mut error_overlay : ErrorOverlay?
+  mut inspector : InspectorConfig
+  mut last_a11y_tree : A11yTreeSnapshot?
   mut event_dispatcher : (@ui_protocol.HandlerId, @ui_protocol.EventFrame) -> Unit
 }
+pub fn HeadlessApp::a11y_flush_update(Self) -> A11yTreeUpdate
+pub fn HeadlessApp::a11y_tree(Self) -> A11yTreeSnapshot
 pub fn HeadlessApp::active_animation_count(Self) -> Int32
 pub fn HeadlessApp::advance(Self, ms? : Double) -> Unit
 pub fn HeadlessApp::advance_to(Self, Double) -> Unit
@@ -276,13 +349,21 @@ pub fn HeadlessApp::build_display_list(Self) -> Array[DisplayOp]
 pub fn HeadlessApp::catch_up_clock(Self, Double) -> Unit
 pub fn HeadlessApp::click(Self, Float, Float) -> Bool
 pub fn HeadlessApp::click_by_id(Self, String) -> Unit raise HeadlessError
+pub fn HeadlessApp::dirty_heatmap_entries(Self) -> Array[DirtyHeatmapEntry]
+pub fn HeadlessApp::dispatch_a11y_action(Self, @ui_protocol.NodeId, @ui_protocol.A11yAction) -> Bool
 pub fn HeadlessApp::dump_tree(Self) -> String
 pub fn HeadlessApp::error_overlay(Self) -> ErrorOverlay?
+pub fn HeadlessApp::focus_next(Self) -> @ui_protocol.NodeId?
+pub fn HeadlessApp::focus_prev(Self) -> @ui_protocol.NodeId?
 pub fn HeadlessApp::frame_count(Self) -> Int32
 pub fn HeadlessApp::ime_cancel(Self) -> Unit
 pub fn HeadlessApp::ime_commit(Self, String) -> Bool
 pub fn HeadlessApp::ime_composition(Self) -> ImeComposition?
 pub fn HeadlessApp::ime_preedit(Self, String, cursor_start? : Int32, cursor_end? : Int32) -> ImeComposition?
+pub fn HeadlessApp::inspect_hover(Self, Float, Float) -> InspectedNodeInfo?
+pub fn HeadlessApp::inspect_node(Self, @ui_protocol.NodeId) -> InspectedNodeInfo?
+pub fn HeadlessApp::inspect_pick(Self, Float, Float) -> InspectedNodeInfo?
+pub fn HeadlessApp::inspector_config(Self) -> InspectorConfig
 pub fn HeadlessApp::is_minimized(Self) -> Bool
 pub fn HeadlessApp::live_node_count(Self) -> Int32
 pub fn HeadlessApp::new(width? : Int32, height? : Int32, scale_factor? : Double) -> Self
@@ -298,10 +379,14 @@ pub fn HeadlessApp::scale_factor(Self) -> Double
 pub fn HeadlessApp::scroll(Self, Float, Float, Float, Float) -> Bool
 pub fn HeadlessApp::set_error_overlay(Self, ErrorOverlay?) -> Unit
 pub fn HeadlessApp::set_event_dispatcher(Self, (@ui_protocol.HandlerId, @ui_protocol.EventFrame) -> Unit) -> Unit
+pub fn HeadlessApp::set_inspector_config(Self, InspectorConfig) -> Unit
+pub fn HeadlessApp::set_inspector_enabled(Self, Bool) -> Unit
+pub fn HeadlessApp::set_inspector_reactive_summary(Self, String) -> Unit
 pub fn HeadlessApp::set_scale_factor(Self, Double) -> Unit
 pub fn HeadlessApp::settle(Self, max_frames? : Int32, step_ms? : Double) -> Int32
 pub fn HeadlessApp::stats(Self) -> FrameStats
 pub fn HeadlessApp::text_cache_stats(Self) -> TextCacheStats
+pub fn HeadlessApp::toggle_inspector(Self) -> Bool
 pub fn HeadlessApp::type_text(Self, String) -> Bool
 pub fn HeadlessApp::viewport_height(Self) -> Int32
 pub fn HeadlessApp::viewport_width(Self) -> Int32
@@ -334,6 +419,36 @@ pub(all) struct ImeComposition {
 }
 
 #derive(Eq, @debug.Debug)
+pub(all) struct InspectedNodeInfo {
+  node_id : @ui_protocol.NodeId
+  slot : Int32
+  kind : @ui_protocol.NodeKind
+  test_id : String
+  component_id : String
+  instance_path : String
+  box_model : BoxModelMetrics
+  is_tight_boundary : Bool
+  inter_state : Byte
+  last_dirty_bits : UInt32
+  dirty_heat : Int32
+  child_count : Int32
+  text_preview : String
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct InspectorConfig {
+  enabled : Bool
+  show_box_model : Bool
+  show_dirty_heatmap : Bool
+  show_hud : Bool
+  selected_node : @ui_protocol.NodeId?
+  hovered_node : @ui_protocol.NodeId?
+  reactive_summary : String
+}
+pub fn InspectorConfig::active(show_box_model? : Bool, show_dirty_heatmap? : Bool, show_hud? : Bool, selected_node? : @ui_protocol.NodeId?, hovered_node? : @ui_protocol.NodeId?, reactive_summary? : String) -> Self
+pub fn InspectorConfig::default() -> Self
+
+#derive(Eq, @debug.Debug)
 pub(all) struct LaidOutText {
   lines : Array[TextLine]
   total_width : Float
@@ -348,6 +463,7 @@ pub struct NodeArena {
   id_to_slot : Map[UInt32, Int32]
   test_id_to_slot : Map[String, Int32]
   image_data : Map[Int32, ImagePayload]
+  a11y_props : Map[Int32, @ui_protocol.A11yProps]
   slot_to_id : Array[UInt32]
   generations : Array[UInt32]
   alive : Array[Bool]
@@ -359,6 +475,8 @@ pub struct NodeArena {
   node_kind : Array[@ui_protocol.NodeKind]
   dirty_self : Array[UInt32]
   dirty_subtree : Array[UInt32]
+  last_dirty_bits : Array[UInt32]
+  dirty_heat : Array[Int32]
   node_flags : Array[UInt32]
   inter_state : Array[Byte]
   layout_style : Array[@ui_protocol.LayoutStyle]
@@ -395,24 +513,32 @@ pub fn NodeArena::active_animation_count(Self) -> Int32
 pub fn NodeArena::animation_track_capacity(Self) -> Int32
 pub fn NodeArena::animation_velocity_of(Self, @ui_protocol.NodeId, Byte) -> Float?
 pub fn NodeArena::apply_command(Self, @ui_protocol.Command) -> Unit
-pub fn NodeArena::build_display_list(Self, Float, Float, overlay? : ErrorOverlay?) -> Array[DisplayOp]
+pub fn NodeArena::box_model_of(Self, @ui_protocol.NodeId) -> BoxModelMetrics?
+pub fn NodeArena::build_a11y_tree(Self) -> A11yTreeSnapshot
+pub fn NodeArena::build_display_list(Self, Float, Float, overlay? : ErrorOverlay?, inspector? : InspectorConfig?, stats? : FrameStats) -> Array[DisplayOp]
 pub fn NodeArena::capture_transient_snapshot(Self) -> TransientSnapshot
 pub fn NodeArena::clear(Self) -> Unit
+pub fn NodeArena::clear_focus(Self) -> Unit
 pub fn NodeArena::clear_ime_composition(Self) -> Unit
 pub fn NodeArena::clone_snapshot(Self) -> Self
 pub fn NodeArena::compute_layout(Self, Float, Float) -> Unit
 pub fn NodeArena::compute_tight_layouts(Self) -> Int32
 pub fn NodeArena::create_node(Self, @ui_protocol.NodeId, @ui_protocol.NodeKind) -> Int32
+pub fn NodeArena::decay_dirty_heatmap(Self) -> Unit
 pub fn NodeArena::deferred_retirement_count(Self) -> Int32
+pub fn NodeArena::dirty_heatmap_entries(Self) -> Array[DirtyHeatmapEntry]
 pub fn NodeArena::dump_tree(Self) -> String
 pub fn NodeArena::flush_dirty_tree(Self, mask? : UInt32) -> FrameStats
 pub fn NodeArena::flush_retired(Self) -> Int32
+pub fn NodeArena::focusable_node_ids(Self) -> Array[@ui_protocol.NodeId]
 pub fn NodeArena::focused_node_id(Self) -> @ui_protocol.NodeId?
 pub fn NodeArena::hit_test(Self, Float, Float, @ui_protocol.EventKind) -> HitResult?
 pub fn NodeArena::hit_test_scroll_slot(Self, Float, Float) -> Int32?
 pub fn NodeArena::hit_test_top_slot(Self, Float, Float) -> Int32?
 pub fn NodeArena::ime_composition(Self) -> ImeComposition?
 pub fn NodeArena::insert_child(Self, @ui_protocol.NodeId, @ui_protocol.NodeId, Int32) -> Unit
+pub fn NodeArena::inspect_node(Self, @ui_protocol.NodeId) -> InspectedNodeInfo?
+pub fn NodeArena::inspect_pick(Self, Float, Float) -> InspectedNodeInfo?
 pub fn NodeArena::inter_state_of(Self, @ui_protocol.NodeId) -> Byte
 pub fn NodeArena::is_tight_boundary(Self, @ui_protocol.NodeId) -> Bool
 pub fn NodeArena::layout_rect_of(Self, @ui_protocol.NodeId) -> Rect?
@@ -429,8 +555,10 @@ pub fn NodeArena::restore_from(Self, Self) -> Unit
 pub fn NodeArena::restore_transient_snapshot(Self, TransientSnapshot) -> Unit
 pub fn NodeArena::retire_node(Self, @ui_protocol.NodeId) -> Unit
 pub fn NodeArena::scroll_offset(Self, @ui_protocol.NodeId) -> (Float, Float)
+pub fn NodeArena::semantics_of(Self, @ui_protocol.NodeId) -> @ui_protocol.A11yProps?
 pub fn NodeArena::set_focus(Self, @ui_protocol.NodeId) -> Unit
 pub fn NodeArena::set_scroll_offset(Self, @ui_protocol.NodeId, Float, Float) -> Unit
+pub fn NodeArena::set_semantics(Self, @ui_protocol.NodeId, @ui_protocol.A11yProps) -> Unit
 pub fn NodeArena::set_text_selection(Self, @ui_protocol.NodeId, Int32, Int32, Int32) -> Unit
 pub fn NodeArena::slot_by_test_id(Self, String) -> Int32?
 pub fn NodeArena::slot_capacity(Self) -> Int32

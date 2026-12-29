@@ -71,6 +71,18 @@ pub(all) struct RendererInfo {
 }
 
 ///|
+/// Runtime diagnostics describing the active OS accessibility bridge state.
+#derive(Eq, Debug)
+pub(all) struct A11yBridgeInfo {
+  backend_name : String
+  active_clients : Bool
+  synced_nodes : Int32
+  update_count : Int32
+  announcement_count : Int32
+  last_announcement : String
+}
+
+///|
 /// Configuration for creating a cross-platform native interactive window shell.
 #derive(Eq, Debug)
 pub(all) struct WindowConfig {
@@ -294,6 +306,59 @@ extern "c" fn c_rasterize_glyph_native(
 ) -> Bytes = "kaguya_text_rasterize_glyph_native"
 
 ///|
+#borrow(utf8)
+extern "c" fn c_clipboard_set_utf8(utf8 : Bytes) -> Bool = "kaguya_clipboard_set_utf8"
+
+///|
+extern "c" fn c_clipboard_get_utf8() -> Bytes = "kaguya_clipboard_get_utf8"
+
+///|
+#borrow(win, json_utf8)
+extern "c" fn c_win_a11y_push_update(
+  win : RawWindow,
+  json_utf8 : Bytes,
+  total_nodes : Int32,
+  focus_node_id : UInt32,
+  focus_changed : Bool,
+) -> Bool = "kaguya_win_a11y_push_update"
+
+///|
+#borrow(win, msg_utf8)
+extern "c" fn c_win_a11y_announce(
+  win : RawWindow,
+  msg_utf8 : Bytes,
+  assertive : Bool,
+) -> Unit = "kaguya_win_a11y_announce"
+
+///|
+#borrow(win)
+extern "c" fn c_win_a11y_backend_name(win : RawWindow) -> Bytes = "kaguya_win_a11y_backend_name"
+
+///|
+#borrow(win)
+extern "c" fn c_win_a11y_active_clients(win : RawWindow) -> Bool = "kaguya_win_a11y_active_clients"
+
+///|
+#borrow(win)
+extern "c" fn c_win_a11y_synced_nodes(win : RawWindow) -> Int32 = "kaguya_win_a11y_synced_nodes"
+
+///|
+#borrow(win)
+extern "c" fn c_win_a11y_update_count(win : RawWindow) -> Int32 = "kaguya_win_a11y_update_count"
+
+///|
+#borrow(win)
+extern "c" fn c_win_a11y_announcement_count(win : RawWindow) -> Int32 = "kaguya_win_a11y_announcement_count"
+
+///|
+#borrow(win)
+extern "c" fn c_win_a11y_last_announcement(win : RawWindow) -> Bytes = "kaguya_win_a11y_last_announcement"
+
+///|
+#borrow(win)
+extern "c" fn c_win_a11y_last_json(win : RawWindow) -> Bytes = "kaguya_win_a11y_last_json"
+
+///|
 /// Return the active native OS window & text/IME backend identifier
 /// (`"win32-gdi-imm32"`, `"macos-cocoa-coretext"`, or `"linux-x11-freetype"`).
 pub fn platform_backend_name() -> String {
@@ -381,6 +446,37 @@ pub fn install_native_text_measurer() -> Unit {
 /// Restore the deterministic cross-platform text measurer inside `@engine_core`.
 pub fn clear_native_text_measurer() -> Unit {
   @engine_core.set_native_cluster_measurer(None)
+}
+
+///|
+/// Read plain UTF-8 text from the OS native clipboard (falls back to static buffer when headless).
+pub fn clipboard_get_native() -> String {
+  let raw = c_clipboard_get_utf8()
+  if raw.length() == 0 {
+    ""
+  } else {
+    @utf8.decode_lossy(raw[:])
+  }
+}
+
+///|
+/// Write plain UTF-8 text to the OS native clipboard.
+pub fn clipboard_set_native(text : String) -> Unit {
+  let _ = c_clipboard_set_utf8(@utf8.encode(text))
+}
+
+///|
+/// Connect `@ui_protocol`'s clipboard hooks to the OS native clipboard backend.
+pub fn install_native_clipboard() -> Unit {
+  @ui_protocol.set_clipboard_backend(fn() { clipboard_get_native() }, fn(text) {
+    clipboard_set_native(text)
+  })
+}
+
+///|
+/// Disconnect the OS native clipboard backend (restoring deterministic in-memory clipboard).
+pub fn clear_native_clipboard() -> Unit {
+  @ui_protocol.clear_clipboard_backend()
 }
 
 ///|
@@ -642,6 +738,73 @@ pub fn NativeWindow::set_ime_candidate_rect(
 }
 
 ///|
+/// Push an incremental accessibility semantic tree delta from `app` to the OS native
+/// accessibility bridge (Windows UIA / Linux AT-SPI / Headless mirror) and trigger any
+/// pending live-region screen reader announcements.
+pub fn NativeWindow::sync_a11y(
+  self : NativeWindow,
+  app : @engine_core.HeadlessApp,
+) -> @engine_core.A11yTreeUpdate {
+  let update = app.a11y_flush_update()
+  if !update.is_empty() {
+    let focus_id = match update.focus_id {
+      Some(fid) => fid.value
+      None => 0U
+    }
+    let total_nodes = app.a11y_tree().nodes.length()
+    let json_bytes = @utf8.encode(update.to_accesskit_json())
+    let _ = c_win_a11y_push_update(
+      self.raw,
+      json_bytes,
+      total_nodes,
+      focus_id,
+      update.focus_changed,
+    )
+    for entry in update.live_announcements {
+      let (msg, assertive) = entry
+      self.a11y_announce(msg, assertive~)
+    }
+  }
+  update
+}
+
+///|
+/// Query runtime diagnostics for the window's native accessibility bridge.
+pub fn NativeWindow::a11y_info(self : NativeWindow) -> A11yBridgeInfo {
+  {
+    backend_name: @utf8.decode_lossy(c_win_a11y_backend_name(self.raw)[:]),
+    active_clients: c_win_a11y_active_clients(self.raw),
+    synced_nodes: c_win_a11y_synced_nodes(self.raw),
+    update_count: c_win_a11y_update_count(self.raw),
+    announcement_count: c_win_a11y_announcement_count(self.raw),
+    last_announcement: @utf8.decode_lossy(
+      c_win_a11y_last_announcement(self.raw)[:],
+    ),
+  }
+}
+
+///|
+/// Emit an explicit screen reader live-region announcement through the native A11y bridge.
+pub fn NativeWindow::a11y_announce(
+  self : NativeWindow,
+  message : String,
+  assertive~ : Bool = false,
+) -> Unit {
+  c_win_a11y_announce(self.raw, @utf8.encode(message), assertive)
+}
+
+///|
+/// Return the latest AccessKit-compatible incremental update JSON synced to the native A11y bridge.
+pub fn NativeWindow::a11y_last_json(self : NativeWindow) -> String {
+  let raw = c_win_a11y_last_json(self.raw)
+  if raw.length() == 0 {
+    ""
+  } else {
+    @utf8.decode_lossy(raw[:])
+  }
+}
+
+///|
 /// Inject a synthetic `WindowEvent` into the native window event queue (useful for deterministic tests).
 pub fn NativeWindow::inject_event(
   self : NativeWindow,
@@ -782,15 +945,24 @@ pub fn NativeWindow::run_loop(
           had_event = true
           app.resize(width, height)
         }
-        Some(WindowEvent::PointerDown(x~, y~, ..)) => {
+        Some(WindowEvent::PointerDown(x~, y~, modifiers~)) => {
           had_event = true
           self.last_pointer_x = x
           self.last_pointer_y = y
-          let _ = app.click(x, y)
+          if app.inspector_config().enabled &&
+            (modifiers.to_int() & @ui_protocol.KEY_MOD_ALT.to_int()) != 0 {
+            let _ = app.inspect_pick(x, y)
+          } else {
+            let _ = app.click(x, y)
+          }
         }
         Some(WindowEvent::PointerMove(x~, y~, ..)) => {
           self.last_pointer_x = x
           self.last_pointer_y = y
+          if app.inspector_config().enabled {
+            had_event = true
+            let _ = app.inspect_hover(x, y)
+          }
         }
         Some(WindowEvent::Scroll(dx~, dy~, ..)) => {
           had_event = true
@@ -798,7 +970,18 @@ pub fn NativeWindow::run_loop(
         }
         Some(WindowEvent::KeyDown(key_code~, modifiers~)) => {
           had_event = true
-          let _ = app.press_key(key_code, modifiers~)
+          if key_code == @ui_protocol.KEY_F12 {
+            let _ = app.toggle_inspector()
+          } else {
+            let handled = app.press_key(key_code, modifiers~)
+            if !handled && key_code == @ui_protocol.KEY_TAB {
+              if (modifiers.to_int() & @ui_protocol.KEY_MOD_SHIFT.to_int()) != 0 {
+                let _ = app.focus_prev()
+              } else {
+                let _ = app.focus_next()
+              }
+            }
+          }
         }
         Some(WindowEvent::TextInput(content~)) => {
           had_event = true
@@ -830,6 +1013,7 @@ pub fn NativeWindow::run_loop(
       if app.ime_composition() is Some(comp) {
         self.set_ime_candidate_rect(comp.candidate_rect)
       }
+      let _ = self.sync_a11y(app)
       let _ = self.render_and_present(app, bg~)
     }
   }
@@ -857,21 +1041,39 @@ pub fn NativeWindow::pump_frame(
         keep_running = false
       }
       Some(WindowEvent::Resize(width~, height~)) => app.resize(width, height)
-      Some(WindowEvent::PointerDown(x~, y~, ..)) => {
+      Some(WindowEvent::PointerDown(x~, y~, modifiers~)) => {
         self.last_pointer_x = x
         self.last_pointer_y = y
-        let _ = app.click(x, y)
+        if app.inspector_config().enabled &&
+          (modifiers.to_int() & @ui_protocol.KEY_MOD_ALT.to_int()) != 0 {
+          let _ = app.inspect_pick(x, y)
+        } else {
+          let _ = app.click(x, y)
+        }
       }
       Some(WindowEvent::PointerMove(x~, y~, ..)) => {
         self.last_pointer_x = x
         self.last_pointer_y = y
+        if app.inspector_config().enabled {
+          let _ = app.inspect_hover(x, y)
+        }
       }
       Some(WindowEvent::Scroll(dx~, dy~, ..)) => {
         let _ = app.scroll(self.last_pointer_x, self.last_pointer_y, dx, dy)
       }
-      Some(WindowEvent::KeyDown(key_code~, modifiers~)) => {
-        let _ = app.press_key(key_code, modifiers~)
-      }
+      Some(WindowEvent::KeyDown(key_code~, modifiers~)) =>
+        if key_code == @ui_protocol.KEY_F12 {
+          let _ = app.toggle_inspector()
+        } else {
+          let handled = app.press_key(key_code, modifiers~)
+          if !handled && key_code == @ui_protocol.KEY_TAB {
+            if (modifiers.to_int() & @ui_protocol.KEY_MOD_SHIFT.to_int()) != 0 {
+              let _ = app.focus_prev()
+            } else {
+              let _ = app.focus_next()
+            }
+          }
+        }
       Some(WindowEvent::TextInput(content~)) => {
         let _ = app.type_text(content)
       }
@@ -893,6 +1095,7 @@ pub fn NativeWindow::pump_frame(
   if app.ime_composition() is Some(comp) {
     self.set_ime_candidate_rect(comp.candidate_rect)
   }
+  let _ = self.sync_a11y(app)
   let _ = self.render_and_present(app, bg~)
   true
 }

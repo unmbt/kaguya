@@ -52,6 +52,7 @@ pub using @ui_dsl {
   show,
   text,
   text_dyn,
+  with_semantics,
 }
 
 ///|
@@ -61,15 +62,22 @@ pub using @ui_reactive {
   type Effect,
   type Memo,
   type ReactiveDiagnostic,
+  type ReactiveEdgeSnapshot,
+  type ReactiveGraphSnapshot,
+  type ReactiveNodeKind,
+  type ReactiveNodeSnapshot,
   type ReactiveScope,
   type Signal,
   type StateLookup,
   type StateStoreHook,
   batch,
+  clear_reactive_graph,
   create_context,
   on_cleanup,
   provide,
   set_diagnostics_enabled,
+  set_graph_tracking_enabled,
+  snapshot_reactive_graph,
   take_diagnostics,
   untracked,
   use_context,
@@ -86,6 +94,9 @@ pub using @ui_reactive {
 ///|
 /// Re-export common protocol style types.
 pub using @ui_protocol {
+  type A11yAction,
+  type A11yProps,
+  type A11yRole,
   type Align,
   type BoxShadow,
   type Color,
@@ -104,8 +115,12 @@ pub using @ui_protocol {
 /// Re-export standard widgets.
 pub using @ui_widgets {
   type ButtonVariant,
+  type TextEditSnapshot,
+  type TextEditState,
+  type TextKeyAction,
   button,
   scroll_view,
+  text_area,
   text_input,
   virtual_list,
 }
@@ -113,18 +128,28 @@ pub using @ui_widgets {
 ///|
 /// Re-export headless test host and offscreen rendering primitives.
 pub using @engine_core {
+  type A11yNode,
+  type A11yTreeSnapshot,
+  type A11yTreeUpdate,
+  type BoxModelMetrics,
+  type DirtyHeatmapEntry,
   type ErrorOverlay,
   type FrameStats,
   type Framebuffer,
   type HeadlessApp,
   type HeadlessError,
   type ImeComposition,
+  type InspectedNodeInfo,
+  type InspectorConfig,
   type LaidOutText,
   type NodeArena,
   type PixelDiffResult,
   type Rect,
   type ShapedParagraph,
   type TextCacheStats,
+  a11y_role_name,
+  diff_a11y_trees,
   diff_framebuffer,
   encode_png,
+  format_dirty_mask,
 }

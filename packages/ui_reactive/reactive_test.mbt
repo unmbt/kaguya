@@ -509,3 +509,47 @@ test "use_signal_retained preserves mutated state when init_hash matches and res
 
   @ui_reactive.clear_state_store_hook()
 }
+
+///|
+test "reactive dependency graph tracks Signal -> Memo -> Effect edges and cleans up on dispose" {
+  @ui_reactive.clear_reactive_graph()
+  @ui_reactive.set_graph_tracking_enabled(true)
+
+  let ((sig_a, sig_b, doubled), scope) = @ui_reactive.with_instance_path(
+    "root/calc#0",
+    fn() {
+      @ui_reactive.with_scope(fn() {
+        let a = @ui_reactive.use_signal_keyed("a", 2)
+        let b = @ui_reactive.use_signal_keyed("b", 3)
+        let sum = @ui_reactive.use_memo(fn() { a.get() + b.get() })
+        let _ = @ui_reactive.use_effect(fn() { let _ = sum.get() })
+        (a, b, sum)
+      })
+    },
+  )
+
+  let snap1 = @ui_reactive.snapshot_reactive_graph()
+  // 2 Signals + 1 Memo + 1 Effect = 4 nodes; a->sum, b->sum, sum->effect = 3 edges.
+  assert_eq(snap1.nodes.length(), 4)
+  assert_eq(snap1.edges.length(), 3)
+  assert_true(snap1.summary().contains("2S / 1M / 1E"))
+  assert_true(snap1.summary().contains("3 edges"))
+  let dot = snap1.to_dot()
+  assert_true(dot.contains("digraph KaguyaReactive"))
+  assert_true(dot.contains(" -> "))
+  let dump = snap1.dump()
+  assert_true(dump.contains("root/calc#0"))
+
+  sig_a.set(10)
+  assert_eq(doubled.get(), 13)
+  let _ = sig_b.peek()
+
+  // Disposing scope removes tracked signals, memos, and effects cleanly (0 leaks).
+  scope.dispose()
+  let snap2 = @ui_reactive.snapshot_reactive_graph()
+  assert_eq(snap2.nodes.length(), 0)
+  assert_eq(snap2.edges.length(), 0)
+
+  @ui_reactive.set_graph_tracking_enabled(false)
+  @ui_reactive.clear_reactive_graph()
+}

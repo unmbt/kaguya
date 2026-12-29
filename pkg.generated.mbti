@@ -11,9 +11,13 @@ import {
 }
 
 // Values
+pub fn a11y_role_name(@ui_protocol.A11yRole) -> String
+
 pub fn batch(() -> Unit) -> Unit
 
 pub fn button(String, variant? : @ui_widgets.ButtonVariant, disabled? : Bool, test_id? : String?, on_click? : () -> Unit) -> @ui_dsl.Node
+
+pub fn clear_reactive_graph() -> Unit
 
 pub fn column(gap? : Float, padding? : @ui_protocol.Edge, align? : @ui_protocol.Align, justify? : @ui_protocol.Justify, width? : @ui_protocol.Size, height? : @ui_protocol.Size, flex_grow? : Float?, flex_shrink? : Float?, flex_wrap? : @ui_protocol.FlexWrap?, cross_gap? : Float?, margin? : @ui_protocol.Edge?, align_self? : @ui_protocol.Align?, min_width? : @ui_protocol.Size?, max_width? : @ui_protocol.Size?, min_height? : @ui_protocol.Size?, max_height? : @ui_protocol.Size?, grid_column_span? : UInt16?, grid_row_span? : UInt16?, bg? : @ui_protocol.Color?, radius? : Float, opacity? : Float?, border_width? : Float?, border_color? : @ui_protocol.Color?, shadow? : @ui_protocol.BoxShadow?, animate? : @ui_protocol.Transition, test_id? : String?, children? : Array[@ui_dsl.Node]) -> @ui_dsl.Node
 
@@ -21,11 +25,15 @@ pub fn component(String, () -> @ui_dsl.Node, instance_path? : String) -> @ui_dsl
 
 pub fn[T] create_context(T) -> @ui_reactive.Context[T]
 
+pub fn diff_a11y_trees(@engine_core.A11yTreeSnapshot?, @engine_core.A11yTreeSnapshot) -> @engine_core.A11yTreeUpdate
+
 pub fn diff_framebuffer(@engine_core.Framebuffer, @engine_core.Framebuffer, tolerance? : Int32) -> @engine_core.PixelDiffResult
 
 pub fn encode_png(@engine_core.Framebuffer) -> Bytes
 
 pub fn[T, K : Eq + Hash] for_each(() -> Array[T], key~ : (T) -> K, (T) -> @ui_dsl.Node, direction? : @ui_protocol.Direction, gap? : Float, test_id? : String?) -> @ui_dsl.Node
+
+pub fn format_dirty_mask(UInt32) -> String
 
 pub fn grid(columns? : Array[@ui_protocol.GridTrack], rows? : Array[@ui_protocol.GridTrack]?, gap? : Float, row_gap? : Float?, padding? : @ui_protocol.Edge, align? : @ui_protocol.Align, justify? : @ui_protocol.Justify, width? : @ui_protocol.Size, height? : @ui_protocol.Size, margin? : @ui_protocol.Edge?, bg? : @ui_protocol.Color?, radius? : Float, opacity? : Float?, border_width? : Float?, border_color? : @ui_protocol.Color?, shadow? : @ui_protocol.BoxShadow?, animate? : @ui_protocol.Transition, test_id? : String?, children? : Array[@ui_dsl.Node]) -> @ui_dsl.Node
 
@@ -51,15 +59,21 @@ pub fn scroll_view(width? : @ui_protocol.Size, height? : @ui_protocol.Size, test
 
 pub fn set_diagnostics_enabled(Bool) -> Unit
 
+pub fn set_graph_tracking_enabled(Bool) -> Unit
+
 pub fn show(() -> Bool, fallback? : () -> @ui_dsl.Node, () -> @ui_dsl.Node) -> @ui_dsl.Node
+
+pub fn snapshot_reactive_graph() -> @ui_reactive.ReactiveGraphSnapshot
 
 pub fn take_diagnostics() -> Array[@ui_reactive.ReactiveDiagnostic]
 
 pub fn text(String, size? : Float, weight? : @ui_protocol.FontWeight, color? : @ui_protocol.Color, align? : @ui_protocol.TextAlign, test_id? : String?) -> @ui_dsl.Node
 
+pub fn text_area(@ui_reactive.Signal[String], placeholder? : String, disabled? : Bool, read_only? : Bool, width? : @ui_protocol.Size, height? : @ui_protocol.Size, font_size? : Float, test_id? : String?, on_submit? : (String) -> Unit) -> @ui_dsl.Node
+
 pub fn text_dyn(() -> String, size? : Float, weight? : @ui_protocol.FontWeight, color? : @ui_protocol.Color, align? : @ui_protocol.TextAlign, test_id? : String?) -> @ui_dsl.Node
 
-pub fn text_input(@ui_reactive.Signal[String], placeholder? : String, disabled? : Bool, width? : @ui_protocol.Size, test_id? : String?, on_submit? : (String) -> Unit) -> @ui_dsl.Node
+pub fn text_input(@ui_reactive.Signal[String], placeholder? : String, disabled? : Bool, read_only? : Bool, width? : @ui_protocol.Size, test_id? : String?, on_submit? : (String) -> Unit) -> @ui_dsl.Node
 
 pub fn[T] untracked(() -> T) -> T
 
@@ -83,12 +97,28 @@ pub fn virtual_list(() -> Int32, item_height~ : Float, viewport_height~ : Float,
 
 pub fn[T] with_instance_path(String, () -> T) -> T
 
+pub fn with_semantics(@ui_dsl.Node, role? : @ui_protocol.A11yRole?, label? : String?, value? : String?, description? : String?, state_bits? : UInt32?) -> @ui_dsl.Node
+
 // Errors
 
 // Types and methods
 
 // Type aliases
+pub using @ui_protocol {type A11yAction}
+
+pub using @engine_core {type A11yNode}
+
+pub using @ui_protocol {type A11yProps}
+
+pub using @ui_protocol {type A11yRole}
+
+pub using @engine_core {type A11yTreeSnapshot}
+
+pub using @engine_core {type A11yTreeUpdate}
+
 pub using @ui_protocol {type Align}
+
+pub using @engine_core {type BoxModelMetrics}
 
 pub using @ui_protocol {type BoxShadow}
 
@@ -99,6 +129,8 @@ pub using @ui_protocol {type Color}
 pub using @ui_reactive {type Context}
 
 pub using @ui_protocol {type Direction}
+
+pub using @engine_core {type DirtyHeatmapEntry}
 
 pub using @ui_protocol {type DisplayMode}
 
@@ -124,6 +156,10 @@ pub using @engine_core {type HeadlessError}
 
 pub using @engine_core {type ImeComposition}
 
+pub using @engine_core {type InspectedNodeInfo}
+
+pub using @engine_core {type InspectorConfig}
+
 pub using @ui_protocol {type Justify}
 
 pub using @engine_core {type LaidOutText}
@@ -137,6 +173,14 @@ pub using @engine_core {type NodeArena}
 pub using @engine_core {type PixelDiffResult}
 
 pub using @ui_reactive {type ReactiveDiagnostic}
+
+pub using @ui_reactive {type ReactiveEdgeSnapshot}
+
+pub using @ui_reactive {type ReactiveGraphSnapshot}
+
+pub using @ui_reactive {type ReactiveNodeKind}
+
+pub using @ui_reactive {type ReactiveNodeSnapshot}
 
 pub using @ui_reactive {type ReactiveScope}
 
@@ -153,6 +197,12 @@ pub using @ui_reactive {type StateLookup}
 pub using @ui_reactive {type StateStoreHook}
 
 pub using @engine_core {type TextCacheStats}
+
+pub using @ui_widgets {type TextEditSnapshot}
+
+pub using @ui_widgets {type TextEditState}
+
+pub using @ui_widgets {type TextKeyAction}
 
 pub using @ui_protocol {type Transition}
 

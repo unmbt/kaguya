@@ -421,3 +421,78 @@ test "NodeKind::Group and Transition::spring_duration round-trip cleanly" {
     ),
   )
 }
+
+///|
+test "SetTextSelection binary roundtrip and pluggable clipboard hooks" {
+  let writer = @ui_protocol.CommandWriter::new()
+  let tid = @ui_protocol.NodeId::new(77U)
+  writer.write_command(
+    @ui_protocol.Command::SetTextSelection(
+      id=tid,
+      caret=9,
+      sel_start=3,
+      sel_end=9,
+    ),
+  )
+  let (_, cmds) = @ui_protocol.decode_batch(writer.finish())
+  assert_eq(cmds.length(), 1)
+  assert_eq(
+    cmds[0],
+    @ui_protocol.Command::SetTextSelection(
+      id=tid,
+      caret=9,
+      sel_start=3,
+      sel_end=9,
+    ),
+  )
+
+  @ui_protocol.reset_bridge()
+  assert_eq(@ui_protocol.clipboard_get_text(), "")
+  @ui_protocol.clipboard_set_text("Kaguya 辉夜")
+  assert_eq(@ui_protocol.clipboard_get_text(), "Kaguya 辉夜")
+
+  let custom : Ref[String] = Ref("host-init")
+  @ui_protocol.set_clipboard_backend(fn() { custom.val }, fn(s) {
+    custom.val = "wrapped:" + s
+  })
+  assert_eq(@ui_protocol.clipboard_get_text(), "host-init")
+  @ui_protocol.clipboard_set_text("abc")
+  assert_eq(@ui_protocol.clipboard_get_text(), "wrapped:abc")
+  @ui_protocol.clear_clipboard_backend()
+}
+
+///|
+test "SetSemantics binary roundtrip encodes full and delta A11y properties" {
+  let writer = @ui_protocol.CommandWriter::new()
+  let n1 = @ui_protocol.NodeId::new(10U)
+  let n2 = @ui_protocol.NodeId::new(11U)
+  let full_props : @ui_protocol.A11yProps = {
+    role: Some(@ui_protocol.A11yRole::TextInput),
+    label: Some("Username"),
+    value: Some("kaguya"),
+    description: Some("Enter your handle"),
+    state_bits: Some(
+      @ui_protocol.A11Y_STATE_FOCUSABLE | @ui_protocol.A11Y_STATE_LIVE_POLITE,
+    ),
+  }
+  let delta_props : @ui_protocol.A11yProps = {
+    ..@ui_protocol.A11yProps::empty(),
+    value: Some("kaguya_2026"),
+  }
+  writer.write_command(
+    @ui_protocol.Command::SetSemantics(id=n1, props=full_props),
+  )
+  writer.write_command(
+    @ui_protocol.Command::SetSemantics(id=n2, props=delta_props),
+  )
+  let (_, cmds) = @ui_protocol.decode_batch(writer.finish())
+  assert_eq(cmds.length(), 2)
+  assert_eq(
+    cmds[0],
+    @ui_protocol.Command::SetSemantics(id=n1, props=full_props),
+  )
+  assert_eq(
+    cmds[1],
+    @ui_protocol.Command::SetSemantics(id=n2, props=delta_props),
+  )
+}

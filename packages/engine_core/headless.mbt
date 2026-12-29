@@ -21,6 +21,8 @@ pub struct HeadlessApp {
   mut last_shape_misses : Int32
   mut last_wrap_misses : Int32
   mut error_overlay : ErrorOverlay?
+  mut inspector : InspectorConfig
+  mut last_a11y_tree : A11yTreeSnapshot?
   mut event_dispatcher : (@ui_protocol.HandlerId, @ui_protocol.EventFrame) -> Unit
 }
 
@@ -53,6 +55,8 @@ pub fn HeadlessApp::new(
     last_shape_misses: 0,
     last_wrap_misses: 0,
     error_overlay: None,
+    inspector: InspectorConfig::default(),
+    last_a11y_tree: None,
     event_dispatcher: fn(hid, evt) {
       let _ = @ui_protocol.dispatch_event(hid, evt)
     },
@@ -193,6 +197,291 @@ pub fn HeadlessApp::error_overlay(self : HeadlessApp) -> ErrorOverlay? {
 }
 
 ///|
+/// Replace the active Kaguya Dev Inspector configuration.
+pub fn HeadlessApp::set_inspector_config(
+  self : HeadlessApp,
+  config : InspectorConfig,
+) -> Unit {
+  self.inspector = config
+}
+
+///|
+/// Return the current Kaguya Dev Inspector configuration.
+pub fn HeadlessApp::inspector_config(self : HeadlessApp) -> InspectorConfig {
+  self.inspector
+}
+
+///|
+/// Enable or disable the built-in Kaguya Dev Inspector overlay.
+pub fn HeadlessApp::set_inspector_enabled(
+  self : HeadlessApp,
+  enabled : Bool,
+) -> Unit {
+  self.inspector = { ..self.inspector, enabled, }
+}
+
+///|
+/// Toggle the built-in Kaguya Dev Inspector overlay and return its new enabled state.
+pub fn HeadlessApp::toggle_inspector(self : HeadlessApp) -> Bool {
+  let next = !self.inspector.enabled
+  self.inspector = { ..self.inspector, enabled: next, }
+  next
+}
+
+///|
+/// Update the reactive dependency graph summary line displayed inside the Dev Inspector HUD.
+pub fn HeadlessApp::set_inspector_reactive_summary(
+  self : HeadlessApp,
+  summary : String,
+) -> Unit {
+  self.inspector = { ..self.inspector, reactive_summary: summary, }
+}
+
+///|
+/// Pick the topmost visible node at viewport point `(x, y)`, select it in the Dev Inspector,
+/// and return its full `InspectedNodeInfo`.
+pub fn HeadlessApp::inspect_pick(
+  self : HeadlessApp,
+  x : Float,
+  y : Float,
+) -> InspectedNodeInfo? {
+  let info = self.arena.inspect_pick(x, y)
+  self.inspector = {
+    ..self.inspector,
+    selected_node: info.map(fn(i) { i.node_id }),
+  }
+  info
+}
+
+///|
+/// Update the Dev Inspector hover target at viewport point `(x, y)`.
+pub fn HeadlessApp::inspect_hover(
+  self : HeadlessApp,
+  x : Float,
+  y : Float,
+) -> InspectedNodeInfo? {
+  let info = self.arena.inspect_pick(x, y)
+  self.inspector = {
+    ..self.inspector,
+    hovered_node: info.map(fn(i) { i.node_id }),
+  }
+  info
+}
+
+///|
+/// Inspect a retained node directly by protocol `NodeId`.
+pub fn HeadlessApp::inspect_node(
+  self : HeadlessApp,
+  id : @ui_protocol.NodeId,
+) -> InspectedNodeInfo? {
+  self.arena.inspect_node(id)
+}
+
+///|
+/// Return all currently hot (recently dirtied) retained nodes for Dev Inspector heatmap diagnostics.
+pub fn HeadlessApp::dirty_heatmap_entries(
+  self : HeadlessApp,
+) -> Array[DirtyHeatmapEntry] {
+  self.arena.dirty_heatmap_entries()
+}
+
+///|
+/// Build a full deterministic accessibility semantic tree snapshot for the current retained UI.
+pub fn HeadlessApp::a11y_tree(self : HeadlessApp) -> A11yTreeSnapshot {
+  self.arena.build_a11y_tree()
+}
+
+///|
+/// Compute and cache an incremental accessibility tree diff since the previous flush
+/// (suitable for pushing minimal deltas to Windows UIA, Linux AT-SPI, or AccessKit adapters).
+pub fn HeadlessApp::a11y_flush_update(self : HeadlessApp) -> A11yTreeUpdate {
+  let next = self.arena.build_a11y_tree()
+  let update = diff_a11y_trees(self.last_a11y_tree, next)
+  self.last_a11y_tree = Some(next)
+  update
+}
+
+///|
+/// Move keyboard focus to the next focusable accessibility node (`Tab` traversal).
+pub fn HeadlessApp::focus_next(self : HeadlessApp) -> @ui_protocol.NodeId? {
+  let ids = self.arena.focusable_node_ids()
+  if ids.length() == 0 {
+    return None
+  }
+  let next_id = match self.arena.focused_node_id() {
+    None => ids[0]
+    Some(cur) => {
+      let mut found = -1
+      for i in 0..<ids.length() {
+        if ids[i] == cur {
+          found = i
+          break
+        }
+      }
+      if found < 0 || found + 1 >= ids.length() {
+        ids[0]
+      } else {
+        ids[found + 1]
+      }
+    }
+  }
+  self.arena.set_focus(next_id)
+  Some(next_id)
+}
+
+///|
+/// Move keyboard focus to the previous focusable accessibility node (`Shift+Tab` traversal).
+pub fn HeadlessApp::focus_prev(self : HeadlessApp) -> @ui_protocol.NodeId? {
+  let ids = self.arena.focusable_node_ids()
+  if ids.length() == 0 {
+    return None
+  }
+  let prev_id = match self.arena.focused_node_id() {
+    None => ids[ids.length() - 1]
+    Some(cur) => {
+      let mut found = -1
+      for i in 0..<ids.length() {
+        if ids[i] == cur {
+          found = i
+          break
+        }
+      }
+      if found <= 0 {
+        ids[ids.length() - 1]
+      } else {
+        ids[found - 1]
+      }
+    }
+  }
+  self.arena.set_focus(prev_id)
+  Some(prev_id)
+}
+
+///|
+/// Dispatch an assistive technology `A11yAction` onto the target retained node,
+/// honoring `A11Y_STATE_DISABLED` and `A11Y_STATE_READ_ONLY` semantics.
+pub fn HeadlessApp::dispatch_a11y_action(
+  self : HeadlessApp,
+  id : @ui_protocol.NodeId,
+  action : @ui_protocol.A11yAction,
+) -> Bool {
+  let slot = match self.arena.slot_of(id) {
+    Some(s) => s
+    None => return false
+  }
+  let bits = self.arena.slot_a11y_state_bits(slot)
+  let disabled = (bits & @ui_protocol.A11Y_STATE_DISABLED) != 0U ||
+    (self.arena.inter_state[slot].to_int() & INTER_DISABLED.to_int()) != 0
+  let read_only = (bits & @ui_protocol.A11Y_STATE_READ_ONLY) != 0U
+  match action {
+    @ui_protocol.A11yAction::Focus => {
+      if disabled {
+        return false
+      }
+      self.arena.set_focus(id)
+      true
+    }
+    @ui_protocol.A11yAction::Blur =>
+      if self.arena.focused_slot == slot {
+        self.arena.clear_focus()
+        true
+      } else {
+        false
+      }
+    @ui_protocol.A11yAction::Click => {
+      if disabled {
+        return false
+      }
+      self.arena.set_focus(id)
+      match
+        self.arena.event_handlers[slot].get(
+          @ui_protocol.EventKind::Click.to_byte(),
+        ) {
+        Some(hid) => {
+          let r = self.arena.slot_screen_rect(slot)
+          let cx = r.x + r.width * (0.5 : Float)
+          let cy = r.y + r.height * (0.5 : Float)
+          let evt = @ui_protocol.EventFrame::Pointer(
+            kind=@ui_protocol.EventKind::Click,
+            x=cx,
+            y=cy,
+            local_x=r.width * (0.5 : Float),
+            local_y=r.height * (0.5 : Float),
+            button=b'\x00',
+            modifiers=b'\x00',
+          )
+          (self.event_dispatcher)(@ui_protocol.HandlerId::new(hid), evt)
+          true
+        }
+        None => false
+      }
+    }
+    @ui_protocol.A11yAction::SetValue(value~) => {
+      if disabled || read_only {
+        return false
+      }
+      self.arena.set_focus(id)
+      let _ = self.press_key(
+        @ui_protocol.KEY_A,
+        modifiers=@ui_protocol.KEY_MOD_CTRL,
+      )
+      if value.length() == 0 {
+        self.press_key(@ui_protocol.KEY_BACKSPACE)
+      } else {
+        self.type_text(value)
+      }
+    }
+    @ui_protocol.A11yAction::SetTextSelection(anchor~, focus~) => {
+      let tslot = self.arena.find_editable_text_descendant(slot)
+      if tslot < 0 {
+        return false
+      }
+      let tid = @ui_protocol.NodeId::new(self.arena.slot_to_id[tslot])
+      let lo = if anchor <= focus { anchor } else { focus }
+      let hi = if anchor <= focus { focus } else { anchor }
+      self.arena.set_text_selection(tid, focus, lo, hi)
+      true
+    }
+    @ui_protocol.A11yAction::ScrollUp => {
+      let r = self.arena.slot_screen_rect(slot)
+      self.scroll(
+        r.x + r.width * (0.5 : Float),
+        r.y + r.height * (0.5 : Float),
+        0.0,
+        -64.0,
+      )
+    }
+    @ui_protocol.A11yAction::ScrollDown => {
+      let r = self.arena.slot_screen_rect(slot)
+      self.scroll(
+        r.x + r.width * (0.5 : Float),
+        r.y + r.height * (0.5 : Float),
+        0.0,
+        64.0,
+      )
+    }
+    @ui_protocol.A11yAction::ScrollIntoView => {
+      let target_rect = self.arena.layout_rect[slot]
+      let mut anc = self.arena.parent[slot]
+      while anc != -1 && self.arena.alive[anc] {
+        if self.arena.node_kind[anc] == @ui_protocol.NodeKind::Scroll {
+          let sr = self.arena.layout_rect[anc]
+          let next_y = max_f32((0.0 : Float), target_rect.y - sr.y)
+          self.arena.scroll_y[anc] = next_y
+          self.arena.mark_dirty(
+            anc,
+            DIRTY_SCROLL | DIRTY_TRANSFORM | DIRTY_HIT_TEST | DIRTY_PAINT,
+          )
+          return true
+        }
+        anc = self.arena.parent[anc]
+      }
+      false
+    }
+  }
+}
+
+///|
 /// Apply a single decoded command directly onto the retained arena.
 pub fn HeadlessApp::apply_command(
   self : HeadlessApp,
@@ -269,6 +558,9 @@ pub fn HeadlessApp::advance(self : HeadlessApp, ms~ : Double = 16.666) -> Unit {
     pre_root_dirty == DIRTY_NONE &&
     self.arena.tight_dirty.length() == 0 &&
     self.arena.retired.length() == 0 {
+    if self.inspector.enabled {
+      self.arena.decay_dirty_heatmap()
+    }
     let stats = FrameStats::empty()
     stats.skipped_subtrees = if self.arena.root_slot != -1 { 1 } else { 0 }
     stats.total_applied_commands = self.applied_commands
@@ -307,6 +599,9 @@ pub fn HeadlessApp::advance(self : HeadlessApp, ms~ : Double = 16.666) -> Unit {
   stats.total_applied_commands = self.applied_commands
   self.last_stats = stats
   let _ = self.arena.flush_retired()
+  if self.inspector.enabled {
+    self.arena.decay_dirty_heatmap()
+  }
 }
 
 ///|
@@ -543,14 +838,25 @@ pub fn HeadlessApp::ime_preedit(
   if slot < 0 || !self.arena.alive[slot] {
     return None
   }
-  // Locate the text node representing the focused input (either self or first Text child).
+  // Locate the text node representing the focused input (either self or first Text descendant).
   let mut text_slot = slot
   if self.arena.node_kind[slot] != @ui_protocol.NodeKind::Text {
     let mut c = self.arena.first_child[slot]
-    while c != -1 {
+    let mut found = false
+    while c != -1 && !found {
       if self.arena.node_kind[c] == @ui_protocol.NodeKind::Text {
         text_slot = c
-        break
+        found = true
+      } else {
+        let mut gc = self.arena.first_child[c]
+        while gc != -1 {
+          if self.arena.node_kind[gc] == @ui_protocol.NodeKind::Text {
+            text_slot = gc
+            found = true
+            break
+          }
+          gc = self.arena.next_sibling[gc]
+        }
       }
       c = self.arena.next_sibling[c]
     }
@@ -558,31 +864,64 @@ pub fn HeadlessApp::ime_preedit(
   let rect = self.arena.layout_rect[text_slot]
   let content = self.arena.text_content[text_slot]
   let tstyle = self.arena.text_style[text_slot]
-  let max_w : Float? = if rect.width > (0.0 : Float) {
-    Some(rect.width)
+  let parent_slot = self.arena.parent[text_slot]
+  let container_w = if parent_slot >= 0 && self.arena.alive[parent_slot] {
+    let pw = self.arena.layout_rect[parent_slot].width
+    if pw > rect.width {
+      pw
+    } else {
+      rect.width
+    }
+  } else {
+    rect.width
+  }
+  let max_w : Float? = if container_w > (0.0 : Float) {
+    Some(container_w)
   } else {
     None
   }
-  let laid = self.arena.text_cache.get_or_layout(
-    content + preedit,
-    tstyle,
-    max_w,
-  )
-  let base_chars = {
-    let mut n = 0
-    for _ in content {
-      n = n + 1
-    }
-    n
+  let content_chars : Array[Char] = []
+  for ch in content {
+    content_chars.push(ch)
   }
+  let total_base = content_chars.length()
+  let insert_at = if (
+      self.arena.node_flags[text_slot] & NODE_FLAG_EDITABLE_TEXT
+    ) !=
+    0U {
+    let cpos = self.arena.caret_pos[text_slot]
+    if cpos < 0 {
+      0
+    } else if cpos > total_base {
+      total_base
+    } else {
+      cpos
+    }
+  } else {
+    total_base
+  }
+  let merged = if insert_at == total_base {
+    content + preedit
+  } else {
+    let sb = StringBuilder(capacity=content.length() + preedit.length())
+    for i in 0..<insert_at {
+      sb.write_char(content_chars[i])
+    }
+    sb.write_string(preedit)
+    for i in insert_at..<total_base {
+      sb.write_char(content_chars[i])
+    }
+    sb.to_string()
+  }
+  let laid = self.arena.text_cache.get_or_layout(merged, tstyle, max_w)
   let caret_offset = if cursor_end > 0 {
-    base_chars + cursor_end
+    insert_at + cursor_end
   } else {
     let mut p_len = 0
     for _ in preedit {
       p_len = p_len + 1
     }
-    base_chars + p_len
+    insert_at + p_len
   }
   let local_caret = laid.caret_rect(caret_offset)
   let candidate_rect : Rect = {
@@ -704,10 +1043,17 @@ pub fn HeadlessApp::scroll(
 ///|
 /// Build the current flat backend-agnostic `DisplayList` (suitable for GPU 2D or CPU backends).
 pub fn HeadlessApp::build_display_list(self : HeadlessApp) -> Array[DisplayOp] {
+  let insp : InspectorConfig? = if self.inspector.enabled {
+    Some(self.inspector)
+  } else {
+    None
+  }
   self.arena.build_display_list(
     Float::from_int(self.width),
     Float::from_int(self.height),
     overlay=self.error_overlay,
+    inspector=insp,
+    stats=self.last_stats,
   )
 }
 

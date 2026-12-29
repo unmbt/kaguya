@@ -106,6 +106,53 @@ pub const VISUAL_MASK_BORDER_COLOR : UInt32 = 1U << 4
 pub const VISUAL_MASK_SHADOW : UInt32 = 1U << 5
 
 ///|
+/// Accessibility semantics delta bitmask flags.
+pub const A11Y_MASK_ROLE : UInt32 = 1U << 0
+
+///|
+pub const A11Y_MASK_LABEL : UInt32 = 1U << 1
+
+///|
+pub const A11Y_MASK_VALUE : UInt32 = 1U << 2
+
+///|
+pub const A11Y_MASK_DESCRIPTION : UInt32 = 1U << 3
+
+///|
+pub const A11Y_MASK_STATE : UInt32 = 1U << 4
+
+///|
+/// Accessibility semantic state flags (`A11yProps.state_bits`).
+pub const A11Y_STATE_NONE : UInt32 = 0U
+
+///|
+pub const A11Y_STATE_FOCUSABLE : UInt32 = 1U << 0
+
+///|
+pub const A11Y_STATE_DISABLED : UInt32 = 1U << 1
+
+///|
+pub const A11Y_STATE_CHECKED : UInt32 = 1U << 2
+
+///|
+pub const A11Y_STATE_EXPANDED : UInt32 = 1U << 3
+
+///|
+pub const A11Y_STATE_SELECTED : UInt32 = 1U << 4
+
+///|
+pub const A11Y_STATE_READ_ONLY : UInt32 = 1U << 5
+
+///|
+pub const A11Y_STATE_HIDDEN : UInt32 = 1U << 6
+
+///|
+pub const A11Y_STATE_LIVE_POLITE : UInt32 = 1U << 7
+
+///|
+pub const A11Y_STATE_LIVE_ASSERTIVE : UInt32 = 1U << 8
+
+///|
 /// Unique node identifier across Host and Guest.
 #derive(Eq, Hash, Debug)
 pub(all) struct NodeId {
@@ -177,6 +224,74 @@ pub fn NodeKind::from_byte(tag : Byte) -> NodeKind raise ProtocolError {
 }
 
 ///|
+/// Keyboard modifier bitmask constants shared across OS windows, protocol events, and widgets.
+pub const KEY_MOD_SHIFT : Byte = b'\x01'
+
+///|
+pub const KEY_MOD_CTRL : Byte = b'\x02'
+
+///|
+pub const KEY_MOD_ALT : Byte = b'\x04'
+
+///|
+pub const KEY_MOD_META : Byte = b'\x08'
+
+///|
+/// Cross-platform virtual key code constants aligned with Win32 VK and Linux X11 mapping.
+pub const KEY_BACKSPACE : UInt32 = 8U
+
+///|
+pub const KEY_TAB : UInt32 = 9U
+
+///|
+pub const KEY_ENTER : UInt32 = 13U
+
+///|
+pub const KEY_ESCAPE : UInt32 = 27U
+
+///|
+pub const KEY_END : UInt32 = 35U
+
+///|
+pub const KEY_HOME : UInt32 = 36U
+
+///|
+pub const KEY_LEFT : UInt32 = 37U
+
+///|
+pub const KEY_UP : UInt32 = 38U
+
+///|
+pub const KEY_RIGHT : UInt32 = 39U
+
+///|
+pub const KEY_DOWN : UInt32 = 40U
+
+///|
+pub const KEY_DELETE : UInt32 = 46U
+
+///|
+pub const KEY_A : UInt32 = 65U
+
+///|
+pub const KEY_C : UInt32 = 67U
+
+///|
+pub const KEY_V : UInt32 = 86U
+
+///|
+pub const KEY_X : UInt32 = 88U
+
+///|
+pub const KEY_Y : UInt32 = 89U
+
+///|
+pub const KEY_Z : UInt32 = 90U
+
+///|
+pub const KEY_F12 : UInt32 = 123U
+
+///|
 /// Binary command opcodes.
 #derive(Eq, Debug)
 pub(all) enum Opcode {
@@ -191,6 +306,8 @@ pub(all) enum Opcode {
   SetText
   SetTextStyle
   SetImage
+  SetTextSelection
+  SetSemantics
   BindEvent
   MarkComponentBoundary
   SetTestId
@@ -213,6 +330,8 @@ pub fn Opcode::to_byte(self : Opcode) -> Byte {
     SetText => b'\x20'
     SetTextStyle => b'\x21'
     SetImage => b'\x22'
+    SetTextSelection => b'\x23'
+    SetSemantics => b'\x24'
     BindEvent => b'\x30'
     MarkComponentBoundary => b'\x40'
     SetTestId => b'\x41'
@@ -236,6 +355,8 @@ pub fn Opcode::from_byte(byte : Byte) -> Opcode raise ProtocolError {
     b'\x20' => SetText
     b'\x21' => SetTextStyle
     b'\x22' => SetImage
+    b'\x23' => SetTextSelection
+    b'\x24' => SetSemantics
     b'\x30' => BindEvent
     b'\x40' => MarkComponentBoundary
     b'\x41' => SetTestId
@@ -818,6 +939,109 @@ pub fn TextStyle::default() -> TextStyle {
 }
 
 ///|
+/// Semantic accessibility role aligned with AccessKit, Windows UI Automation, and Linux AT-SPI.
+#derive(Eq, Debug)
+pub(all) enum A11yRole {
+  Window
+  GenericContainer
+  Group
+  Button
+  Text
+  TextInput
+  MultilineTextInput
+  ScrollView
+  List
+  ListItem
+  Image
+  Heading
+  CheckBox
+  Switch
+  Link
+  Dialog
+  Alert
+}
+
+///|
+/// Encode semantic accessibility role to a single wire byte.
+pub fn A11yRole::to_byte(self : A11yRole) -> Byte {
+  match self {
+    Window => b'\x00'
+    GenericContainer => b'\x01'
+    Group => b'\x02'
+    Button => b'\x03'
+    Text => b'\x04'
+    TextInput => b'\x05'
+    MultilineTextInput => b'\x06'
+    ScrollView => b'\x07'
+    List => b'\x08'
+    ListItem => b'\x09'
+    Image => b'\x0A'
+    Heading => b'\x0B'
+    CheckBox => b'\x0C'
+    Switch => b'\x0D'
+    Link => b'\x0E'
+    Dialog => b'\x0F'
+    Alert => b'\x10'
+  }
+}
+
+///|
+/// Decode semantic accessibility role from a single wire byte.
+pub fn A11yRole::from_byte(tag : Byte) -> A11yRole raise ProtocolError {
+  match tag {
+    b'\x00' => Window
+    b'\x01' => GenericContainer
+    b'\x02' => Group
+    b'\x03' => Button
+    b'\x04' => Text
+    b'\x05' => TextInput
+    b'\x06' => MultilineTextInput
+    b'\x07' => ScrollView
+    b'\x08' => List
+    b'\x09' => ListItem
+    b'\x0A' => Image
+    b'\x0B' => Heading
+    b'\x0C' => CheckBox
+    b'\x0D' => Switch
+    b'\x0E' => Link
+    b'\x0F' => Dialog
+    b'\x10' => Alert
+    _ => raise ProtocolError::InvalidEnumTag(kind="A11yRole", tag=tag.to_int())
+  }
+}
+
+///|
+/// Accessibility semantics delta payload attached to retained nodes.
+#derive(Eq, Debug)
+pub(all) struct A11yProps {
+  role : A11yRole?
+  label : String?
+  value : String?
+  description : String?
+  state_bits : UInt32?
+}
+
+///|
+/// Construct an empty accessibility semantics delta.
+pub fn A11yProps::empty() -> A11yProps {
+  { role: None, label: None, value: None, description: None, state_bits: None, }
+}
+
+///|
+/// Assistive technology action dispatched from OS accessibility bridges or tests into the engine.
+#derive(Eq, Debug)
+pub(all) enum A11yAction {
+  Click
+  Focus
+  Blur
+  SetValue(value~ : String)
+  SetTextSelection(anchor~ : Int32, focus~ : Int32)
+  ScrollIntoView
+  ScrollUp
+  ScrollDown
+}
+
+///|
 /// Host-to-Guest event kinds.
 #derive(Eq, Debug)
 pub(all) enum EventKind {
@@ -927,6 +1151,13 @@ pub(all) enum Command {
     height~ : Int32,
     rgba~ : Bytes,
   )
+  SetTextSelection(
+    id~ : NodeId,
+    caret~ : Int32,
+    sel_start~ : Int32,
+    sel_end~ : Int32,
+  )
+  SetSemantics(id~ : NodeId, props~ : A11yProps)
   BindEvent(id~ : NodeId, kind~ : EventKind, handler_id~ : HandlerId)
   MarkComponentBoundary(
     id~ : NodeId,

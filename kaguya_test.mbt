@@ -189,3 +189,217 @@ test "virtual_list handles 100000 rows in O(viewport) mounted nodes and updates 
   scope.dispose()
   @ui_protocol.clear_direct_sink()
 }
+
+///|
+test "end-to-end text_input and multiline text_area support selection, clipboard, undo/redo, and HMR snapshot" {
+  let app = @kaguya.HeadlessApp::new(width=520, height=360)
+  let single_val = @kaguya.use_signal("Hello")
+  let multi_val = @kaguya.use_signal("Line 1")
+  let submitted_single : Ref[String] = Ref("")
+  let submitted_multi : Ref[String] = Ref("")
+
+  let (_, scope) = @kaguya.mount_headless_batched(app, fn() {
+    @kaguya.column(padding=@kaguya.Edge::all(12.0), gap=12.0, children=[
+      @kaguya.text_input(single_val, test_id=Some("single-in"), on_submit=fn(
+        s,
+      ) {
+        submitted_single.val = s
+      }),
+      @kaguya.text_area(
+        multi_val,
+        height=@kaguya.Size::Px(120.0),
+        test_id=Some("multi-in"),
+        on_submit=fn(s) { submitted_multi.val = s },
+      ),
+    ])
+  })
+
+  // 1. Single-line text_input: click, type, select all, copy, paste twice, undo, submit.
+  app.click_by_id("single-in")
+  assert_true(app.type_text(" Kaguya"))
+  let _ = @ui_protocol.flush_frame()
+  app.advance()
+  assert_eq(single_val.peek(), "Hello Kaguya")
+
+  assert_true(
+    app.press_key(@ui_protocol.KEY_A, modifiers=@ui_protocol.KEY_MOD_CTRL),
+  )
+  assert_true(
+    app.press_key(@ui_protocol.KEY_C, modifiers=@ui_protocol.KEY_MOD_CTRL),
+  )
+  assert_true(app.press_key(@ui_protocol.KEY_END))
+  assert_true(app.type_text("!"))
+  let _ = @ui_protocol.flush_frame()
+  assert_eq(single_val.peek(), "Hello Kaguya!")
+  assert_true(
+    app.press_key(@ui_protocol.KEY_Z, modifiers=@ui_protocol.KEY_MOD_CTRL),
+  )
+  let _ = @ui_protocol.flush_frame()
+  assert_eq(single_val.peek(), "Hello Kaguya")
+  assert_true(app.press_key(@ui_protocol.KEY_ENTER))
+  assert_eq(submitted_single.val, "Hello Kaguya")
+
+  // 2. Multiline text_area: click, Enter newline, paste clipboard, Ctrl+Enter submit.
+  app.click_by_id("multi-in")
+  assert_true(app.press_key(@ui_protocol.KEY_ENTER))
+  assert_true(
+    app.press_key(@ui_protocol.KEY_V, modifiers=@ui_protocol.KEY_MOD_CTRL),
+  )
+  let _ = @ui_protocol.flush_frame()
+  app.advance()
+  assert_eq(multi_val.peek(), "Line 1\nHello Kaguya")
+  assert_true(
+    app.press_key(@ui_protocol.KEY_ENTER, modifiers=@ui_protocol.KEY_MOD_CTRL),
+  )
+  assert_eq(submitted_multi.val, "Line 1\nHello Kaguya")
+
+  scope.dispose()
+  @ui_protocol.clear_batch_sink()
+}
+
+///|
+test "end-to-end Kaguya Dev Inspector integrates reactive dependency graph and visual overlay" {
+  @kaguya.clear_reactive_graph()
+  @kaguya.set_graph_tracking_enabled(true)
+  let app = @kaguya.HeadlessApp::new(width=480, height=300)
+  let count = @kaguya.use_signal(1)
+  let (_, scope) = @kaguya.mount_headless_direct(app, fn() {
+    let doubled = @kaguya.use_memo(fn() { count.get() * 2 })
+    @kaguya.column(
+      padding=@kaguya.Edge::all(16.0),
+      gap=8.0,
+      test_id=Some("insp-root"),
+      children=[
+        @kaguya.text_dyn(
+          fn() { "Val: \{doubled.get()}" },
+          test_id=Some("insp-label"),
+        ),
+        @kaguya.button("+1", test_id=Some("insp-btn"), on_click=fn() {
+          count.update(fn(v) { v + 1 })
+        }),
+      ],
+    )
+  })
+
+  let graph = @kaguya.snapshot_reactive_graph()
+  assert_true(graph.nodes.length() >= 3)
+  assert_true(graph.edges.length() >= 2)
+
+  app.set_inspector_enabled(true)
+  app.set_inspector_reactive_summary(graph.summary())
+  match app.query_rect("insp-btn") {
+    Some(r) => {
+      let picked = app.inspect_pick(
+        r.x + r.width * (0.5 : Float),
+        r.y + r.height * (0.5 : Float),
+      )
+      assert_true(picked is Some(_))
+    }
+    None => assert_true(false)
+  }
+
+  let png = app.render_png_bytes()
+  assert_true(png.length() > 100)
+  assert_eq(png[0], b'\x89')
+  assert_eq(png[1], b'P')
+
+  scope.dispose()
+  @kaguya.set_graph_tracking_enabled(false)
+  @kaguya.clear_reactive_graph()
+  @ui_protocol.clear_direct_sink()
+}
+
+///|
+test "end-to-end A11y semantics across widgets, assistive actions, and Tab focus traversal" {
+  let app = @kaguya.HeadlessApp::new(width=480, height=360)
+  let clicks = @kaguya.use_signal(0)
+  let name = @kaguya.use_signal("")
+  let notes = @kaguya.use_signal("initial")
+
+  let (_, scope) = @kaguya.mount_headless_batched(app, fn() {
+    @kaguya.column(padding=@kaguya.Edge::all(12.0), gap=8.0, children=[
+      @kaguya.with_semantics(
+        @kaguya.text("Settings", size=18.0),
+        role=Some(@kaguya.A11yRole::Heading),
+      ),
+      @kaguya.text_input(
+        name,
+        placeholder="Your name",
+        test_id=Some("a11y-name"),
+      ),
+      @kaguya.text_area(
+        notes,
+        placeholder="Notes",
+        height=@kaguya.Size::Px(80.0),
+        test_id=Some("a11y-notes"),
+      ),
+      @kaguya.button("Save", test_id=Some("a11y-save"), on_click=fn() {
+        clicks.update(fn(v) { v + 1 })
+      }),
+      @kaguya.button("Disabled", disabled=true, test_id=Some("a11y-disabled")),
+    ])
+  })
+
+  let tree0 = app.a11y_tree()
+  assert_true(tree0.find_by_label("Settings") is Some(_))
+  assert_true(tree0.dump().contains("Heading#"))
+  assert_true(tree0.dump().contains("TextInput#"))
+  assert_true(tree0.dump().contains("MultilineTextInput#"))
+  assert_true(tree0.dump().contains("Button#"))
+  assert_true(tree0.dump().contains("[disabled]"))
+
+  let name_id = match app.arena().node_id_by_test_id("a11y-name") {
+    Some(id) => id
+    None => @ui_protocol.NodeId::invalid()
+  }
+  let notes_id = match app.arena().node_id_by_test_id("a11y-notes") {
+    Some(id) => id
+    None => @ui_protocol.NodeId::invalid()
+  }
+  let save_id = match app.arena().node_id_by_test_id("a11y-save") {
+    Some(id) => id
+    None => @ui_protocol.NodeId::invalid()
+  }
+
+  // Tab focus traversal cycles name -> notes -> save -> name (skipping disabled button).
+  assert_eq(app.focus_next(), Some(name_id))
+  assert_eq(app.focus_next(), Some(notes_id))
+  assert_eq(app.focus_next(), Some(save_id))
+  assert_eq(app.focus_next(), Some(name_id))
+  assert_eq(app.focus_prev(), Some(save_id))
+
+  // Assistive SetValue updates text_input signal & synced A11y value; Click triggers button!
+  assert_true(
+    app.dispatch_a11y_action(
+      name_id,
+      @kaguya.A11yAction::SetValue(value="Accessible 辉夜"),
+    ),
+  )
+  let _ = @ui_protocol.flush_frame()
+  app.advance()
+  assert_eq(name.peek(), "Accessible 辉夜")
+
+  assert_true(
+    app.dispatch_a11y_action(
+      name_id,
+      @kaguya.A11yAction::SetTextSelection(anchor=0, focus=10),
+    ),
+  )
+  let tree1 = app.a11y_tree()
+  match tree1.find_node(name_id) {
+    Some(n) => {
+      assert_eq(n.value, "Accessible 辉夜")
+      assert_eq(n.caret, 10)
+      assert_eq(n.selection_start, 0)
+      assert_eq(n.selection_end, 10)
+    }
+    None => assert_true(false)
+  }
+
+  assert_true(app.dispatch_a11y_action(save_id, @kaguya.A11yAction::Click))
+  let _ = @ui_protocol.flush_frame()
+  assert_eq(clicks.peek(), 1)
+
+  scope.dispose()
+  @ui_protocol.clear_batch_sink()
+}

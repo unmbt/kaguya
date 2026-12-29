@@ -1,0 +1,532 @@
+///|
+/// Computed CSS-style box model geometry for an inspected retained node.
+#derive(Eq, Debug)
+pub(all) struct BoxModelMetrics {
+  content : Rect
+  padding_box : Rect
+  border_box : Rect
+  margin_box : Rect
+  padding : @ui_protocol.Edge
+  margin : @ui_protocol.Edge
+  border_width : Float
+}
+
+///|
+/// Rich inspection snapshot of a single retained node for Kaguya Dev Inspector.
+#derive(Eq, Debug)
+pub(all) struct InspectedNodeInfo {
+  node_id : @ui_protocol.NodeId
+  slot : Int32
+  kind : @ui_protocol.NodeKind
+  test_id : String
+  component_id : String
+  instance_path : String
+  box_model : BoxModelMetrics
+  is_tight_boundary : Bool
+  inter_state : Byte
+  last_dirty_bits : UInt32
+  dirty_heat : Int32
+  child_count : Int32
+  text_preview : String
+}
+
+///|
+/// Single entry in the per-frame dirty invalidation heatmap.
+#derive(Eq, Debug)
+pub(all) struct DirtyHeatmapEntry {
+  node_id : @ui_protocol.NodeId
+  heat : Int32
+  dirty_bits : UInt32
+  rect : Rect
+}
+
+///|
+/// Runtime configuration for the built-in Kaguya Dev Inspector overlay.
+#derive(Eq, Debug)
+pub(all) struct InspectorConfig {
+  enabled : Bool
+  show_box_model : Bool
+  show_dirty_heatmap : Bool
+  show_hud : Bool
+  selected_node : @ui_protocol.NodeId?
+  hovered_node : @ui_protocol.NodeId?
+  reactive_summary : String
+}
+
+///|
+/// Default disabled Dev Inspector configuration (zero visual overhead).
+pub fn InspectorConfig::default() -> InspectorConfig {
+  {
+    enabled: false,
+    show_box_model: true,
+    show_dirty_heatmap: true,
+    show_hud: true,
+    selected_node: None,
+    hovered_node: None,
+    reactive_summary: "",
+  }
+}
+
+///|
+/// Convenience constructor for an active Dev Inspector configuration.
+pub fn InspectorConfig::active(
+  show_box_model~ : Bool = true,
+  show_dirty_heatmap~ : Bool = true,
+  show_hud~ : Bool = true,
+  selected_node~ : @ui_protocol.NodeId? = None,
+  hovered_node~ : @ui_protocol.NodeId? = None,
+  reactive_summary~ : String = "",
+) -> InspectorConfig {
+  {
+    enabled: true,
+    show_box_model,
+    show_dirty_heatmap,
+    show_hud,
+    selected_node,
+    hovered_node,
+    reactive_summary,
+  }
+}
+
+///|
+/// Format a `DIRTY_*` bitmask into a human-readable pipe-delimited label.
+pub fn format_dirty_mask(mask : UInt32) -> String {
+  if mask == DIRTY_NONE {
+    return "CLEAN"
+  }
+  let parts : Array[String] = []
+  if (mask & DIRTY_LAYOUT) != DIRTY_NONE {
+    parts.push("LAYOUT")
+  }
+  if (mask & DIRTY_TEXT) != DIRTY_NONE {
+    parts.push("TEXT")
+  }
+  if (mask & DIRTY_TEXT_WRAP) != DIRTY_NONE {
+    parts.push("WRAP")
+  }
+  if (mask & DIRTY_PAINT) != DIRTY_NONE {
+    parts.push("PAINT")
+  }
+  if (mask & DIRTY_TRANSFORM) != DIRTY_NONE {
+    parts.push("XFORM")
+  }
+  if (mask & DIRTY_SCROLL) != DIRTY_NONE {
+    parts.push("SCROLL")
+  }
+  if (mask & DIRTY_ANIMATION) != DIRTY_NONE {
+    parts.push("ANIM")
+  }
+  if (mask & DIRTY_HIT_TEST) != DIRTY_NONE {
+    parts.push("HIT")
+  }
+  let sb = StringBuilder(capacity=48)
+  for i in 0..<parts.length() {
+    if i > 0 {
+      sb.write_char('|')
+    }
+    sb.write_string(parts[i])
+  }
+  sb.to_string()
+}
+
+///|
+fn NodeArena::slot_screen_rect(self : NodeArena, slot : Int32) -> Rect {
+  let r = self.layout_rect[slot]
+  let mut ox : Float = self.transform[slot].tx
+  let mut oy : Float = self.transform[slot].ty
+  let mut cur = self.parent[slot]
+  while cur != -1 && self.alive[cur] {
+    ox = ox + self.transform[cur].tx - self.scroll_x[cur]
+    oy = oy + self.transform[cur].ty - self.scroll_y[cur]
+    cur = self.parent[cur]
+  }
+  { x: r.x + ox, y: r.y + oy, width: r.width, height: r.height, }
+}
+
+///|
+fn NodeArena::box_model_for_slot(
+  self : NodeArena,
+  slot : Int32,
+) -> BoxModelMetrics {
+  let border_box = self.slot_screen_rect(slot)
+  let lstyle = self.layout_style[slot]
+  let vstyle = self.visual_style[slot]
+  let padding = match lstyle.padding {
+    Some(p) => p
+    None => @ui_protocol.Edge::all(0.0)
+  }
+  let margin = match lstyle.margin {
+    Some(m) => m
+    None => @ui_protocol.Edge::all(0.0)
+  }
+  let bw = match vstyle.border_width {
+    Some(w) => if w > (0.0 : Float) { w } else { (0.0 : Float) }
+    None => (0.0 : Float)
+  }
+  let pad_x = border_box.x + bw
+  let pad_y = border_box.y + bw
+  let pad_w = max_f32((0.0 : Float), border_box.width - bw * (2.0 : Float))
+  let pad_h = max_f32((0.0 : Float), border_box.height - bw * (2.0 : Float))
+  let padding_box : Rect = { x: pad_x, y: pad_y, width: pad_w, height: pad_h, }
+  let content_x = pad_x + padding.left
+  let content_y = pad_y + padding.top
+  let content_w = max_f32((0.0 : Float), pad_w - padding.left - padding.right)
+  let content_h = max_f32((0.0 : Float), pad_h - padding.top - padding.bottom)
+  let content : Rect = {
+    x: content_x,
+    y: content_y,
+    width: content_w,
+    height: content_h,
+  }
+  let margin_box : Rect = {
+    x: border_box.x - margin.left,
+    y: border_box.y - margin.top,
+    width: border_box.width + margin.left + margin.right,
+    height: border_box.height + margin.top + margin.bottom,
+  }
+  {
+    content,
+    padding_box,
+    border_box,
+    margin_box,
+    padding,
+    margin,
+    border_width: bw,
+  }
+}
+
+///|
+/// Compute the box model geometry (`margin` / `border` / `padding` / `content`) for `id`.
+pub fn NodeArena::box_model_of(
+  self : NodeArena,
+  id : @ui_protocol.NodeId,
+) -> BoxModelMetrics? {
+  self.slot_of(id).map(fn(slot) { self.box_model_for_slot(slot) })
+}
+
+///|
+fn NodeArena::inspect_slot(self : NodeArena, slot : Int32) -> InspectedNodeInfo {
+  let mut child_count = 0
+  let mut c = self.first_child[slot]
+  while c != -1 {
+    child_count = child_count + 1
+    c = self.next_sibling[c]
+  }
+  let raw_text = self.text_content[slot]
+  let text_preview = if raw_text.length() > 32 {
+    raw_text[:32].to_owned() + "..."
+  } else {
+    raw_text
+  }
+  {
+    node_id: @ui_protocol.NodeId::new(self.slot_to_id[slot]),
+    slot,
+    kind: self.node_kind[slot],
+    test_id: self.test_id[slot],
+    component_id: self.component_id[slot],
+    instance_path: self.instance_path[slot],
+    box_model: self.box_model_for_slot(slot),
+    is_tight_boundary: (self.node_flags[slot] & NODE_FLAG_TIGHT) != 0U,
+    inter_state: self.inter_state[slot],
+    last_dirty_bits: self.last_dirty_bits[slot],
+    dirty_heat: self.dirty_heat[slot],
+    child_count,
+    text_preview,
+  }
+}
+
+///|
+/// Inspect a retained node by protocol `NodeId`.
+pub fn NodeArena::inspect_node(
+  self : NodeArena,
+  id : @ui_protocol.NodeId,
+) -> InspectedNodeInfo? {
+  self.slot_of(id).map(fn(slot) { self.inspect_slot(slot) })
+}
+
+///|
+/// Pick and inspect the topmost visible retained node covering viewport point `(x, y)`.
+pub fn NodeArena::inspect_pick(
+  self : NodeArena,
+  x : Float,
+  y : Float,
+) -> InspectedNodeInfo? {
+  self.hit_test_top_slot(x, y).map(fn(slot) { self.inspect_slot(slot) })
+}
+
+///|
+/// Return all currently hot (recently dirtied) retained nodes for dirty-bit heatmap visualization.
+pub fn NodeArena::dirty_heatmap_entries(
+  self : NodeArena,
+) -> Array[DirtyHeatmapEntry] {
+  let out : Array[DirtyHeatmapEntry] = []
+  for slot in 0..<self.alive.length() {
+    if !self.alive[slot] {
+      continue
+    }
+    let heat = self.dirty_heat[slot]
+    if heat <= 0 || self.node_kind[slot] == @ui_protocol.NodeKind::Group {
+      continue
+    }
+    out.push({
+      node_id: @ui_protocol.NodeId::new(self.slot_to_id[slot]),
+      heat,
+      dirty_bits: self.last_dirty_bits[slot],
+      rect: self.slot_screen_rect(slot),
+    })
+  }
+  out
+}
+
+///|
+fn NodeArena::emit_inspector_overlay(
+  self : NodeArena,
+  viewport_width : Float,
+  viewport_height : Float,
+  cfg : InspectorConfig,
+  stats : FrameStats,
+  ops : Array[DisplayOp],
+) -> Unit {
+  if !cfg.enabled {
+    return
+  }
+  // 1. Dirty-bit invalidation heatmap across recently modified nodes.
+  if cfg.show_dirty_heatmap {
+    let entries = self.dirty_heatmap_entries()
+    for entry in entries {
+      if entry.rect.width <= (0.0 : Float) || entry.rect.height <= (0.0 : Float) {
+        continue
+      }
+      let intensity = clamp_f32(
+        Float::from_int(entry.heat) / (12.0 : Float),
+        0.1,
+        1.0,
+      )
+      let is_layout = (entry.dirty_bits & (DIRTY_LAYOUT | DIRTY_TEXT)) !=
+        DIRTY_NONE
+      let tint = if is_layout {
+        @ui_protocol.Color::rgba(239, 68, 68, 0.24 * intensity.to_double())
+      } else {
+        @ui_protocol.Color::rgba(245, 158, 11, 0.22 * intensity.to_double())
+      }
+      let border = if is_layout {
+        @ui_protocol.Color::rgba(239, 68, 68, 0.85 * intensity.to_double())
+      } else {
+        @ui_protocol.Color::rgba(245, 158, 11, 0.85 * intensity.to_double())
+      }
+      ops.push(
+        DisplayOp::FillRoundedRect(
+          rect=entry.rect,
+          radius=2.0,
+          color=tint,
+          opacity=1.0,
+        ),
+      )
+      ops.push(
+        DisplayOp::StrokeRoundedRect(
+          rect=entry.rect,
+          radius=2.0,
+          width=1.0,
+          color=border,
+          opacity=1.0,
+        ),
+      )
+    }
+  }
+
+  // 2. Subtle hover highlight outline.
+  if cfg.show_box_model && cfg.hovered_node is Some(hid) {
+    if cfg.selected_node != Some(hid) {
+      if self.slot_of(hid) is Some(slot) {
+        let r = self.slot_screen_rect(slot)
+        if r.width > (0.0 : Float) && r.height > (0.0 : Float) {
+          ops.push(
+            DisplayOp::StrokeRoundedRect(
+              rect=r,
+              radius=2.0,
+              width=1.5,
+              color=@ui_protocol.Color::rgba(14, 165, 233, 0.85),
+              opacity=1.0,
+            ),
+          )
+        }
+      }
+    }
+  }
+
+  // 3. Selected node 4-layer box model overlay (margin -> border -> padding -> content).
+  let selected_info : InspectedNodeInfo? = match cfg.selected_node {
+    Some(sid) => self.inspect_node(sid)
+    None => None
+  }
+  if cfg.show_box_model && selected_info is Some(info) {
+    let bm = info.box_model
+    if bm.margin.top > (0.0 : Float) ||
+      bm.margin.right > (0.0 : Float) ||
+      bm.margin.bottom > (0.0 : Float) ||
+      bm.margin.left > (0.0 : Float) {
+      ops.push(
+        DisplayOp::FillRoundedRect(
+          rect=bm.margin_box,
+          radius=0.0,
+          color=@ui_protocol.Color::rgba(249, 115, 22, 0.22),
+          opacity=1.0,
+        ),
+      )
+    }
+    if bm.border_width > (0.0 : Float) {
+      ops.push(
+        DisplayOp::FillRoundedRect(
+          rect=bm.border_box,
+          radius=0.0,
+          color=@ui_protocol.Color::rgba(234, 179, 8, 0.26),
+          opacity=1.0,
+        ),
+      )
+    }
+    if bm.padding.top > (0.0 : Float) ||
+      bm.padding.right > (0.0 : Float) ||
+      bm.padding.bottom > (0.0 : Float) ||
+      bm.padding.left > (0.0 : Float) {
+      ops.push(
+        DisplayOp::FillRoundedRect(
+          rect=bm.padding_box,
+          radius=0.0,
+          color=@ui_protocol.Color::rgba(34, 197, 94, 0.24),
+          opacity=1.0,
+        ),
+      )
+    }
+    ops.push(
+      DisplayOp::FillRoundedRect(
+        rect=bm.content,
+        radius=0.0,
+        color=@ui_protocol.Color::rgba(59, 130, 246, 0.28),
+        opacity=1.0,
+      ),
+    )
+    ops.push(
+      DisplayOp::StrokeRoundedRect(
+        rect=bm.border_box,
+        radius=0.0,
+        width=1.5,
+        color=@ui_protocol.Color::hex(0x2563EBU),
+        opacity=1.0,
+      ),
+    )
+  }
+
+  // 4. Compact Dev Inspector HUD in the bottom-right corner.
+  if cfg.show_hud {
+    let hud_w = min_f32(
+      (340.0 : Float),
+      max_f32((180.0 : Float), viewport_width - (16.0 : Float)),
+    )
+    let hud_h : Float = if cfg.reactive_summary.length() > 0 {
+      116.0
+    } else {
+      96.0
+    }
+    let hud_x = max_f32((8.0 : Float), viewport_width - hud_w - (8.0 : Float))
+    let hud_y = max_f32((8.0 : Float), viewport_height - hud_h - (8.0 : Float))
+    let hud_rect : Rect = { x: hud_x, y: hud_y, width: hud_w, height: hud_h, }
+    ops.push(
+      DisplayOp::FillRoundedRect(
+        rect=hud_rect,
+        radius=8.0,
+        color=@ui_protocol.Color::rgba(15, 23, 42, 0.9),
+        opacity=1.0,
+      ),
+    )
+    ops.push(
+      DisplayOp::StrokeRoundedRect(
+        rect=hud_rect,
+        radius=8.0,
+        width=1.0,
+        color=@ui_protocol.Color::hex(0x38BDF8U),
+        opacity=1.0,
+      ),
+    )
+    let title_style : @ui_protocol.TextStyle = {
+      font_size: 11.0,
+      weight: @ui_protocol.FontWeight::Bold,
+      color: @ui_protocol.Color::hex(0x38BDF8U),
+      align: @ui_protocol.TextAlign::Left,
+    }
+    let line_style : @ui_protocol.TextStyle = {
+      font_size: 10.0,
+      weight: @ui_protocol.FontWeight::Regular,
+      color: @ui_protocol.Color::hex(0xE2E8F0U),
+      align: @ui_protocol.TextAlign::Left,
+    }
+    ops.push(
+      DisplayOp::DrawText(
+        x=hud_x + (10.0 : Float),
+        y=hud_y + (8.0 : Float),
+        content="KAGUYA DEV INSPECTOR",
+        style=title_style,
+        opacity=1.0,
+      ),
+    )
+    let node_line = match selected_info {
+      Some(info) => {
+        let tid = if info.test_id.length() > 0 {
+          " @\{info.test_id}"
+        } else {
+          ""
+        }
+        let tight = if info.is_tight_boundary { " [TIGHT]" } else { "" }
+        "\{kind_label(info.kind)}#\{info.node_id.value}\{tid}\{tight}"
+      }
+      None => "Nodes: \{self.live_count} (Alt+Click to pick)"
+    }
+    ops.push(
+      DisplayOp::DrawText(
+        x=hud_x + (10.0 : Float),
+        y=hud_y + (28.0 : Float),
+        content=node_line,
+        style=line_style,
+        opacity=1.0,
+      ),
+    )
+    let box_line = match selected_info {
+      Some(info) => {
+        let r = info.box_model.border_box
+        let dmask = format_dirty_mask(info.last_dirty_bits)
+        "Box: \{r.x.to_int()},\{r.y.to_int()} \{r.width.to_int()}x\{r.height.to_int()} | Dirty: \{dmask}"
+      }
+      None =>
+        "Frame: laid=\{stats.nodes_laid_out} vis=\{stats.visited_nodes} skip=\{stats.skipped_subtrees}"
+    }
+    ops.push(
+      DisplayOp::DrawText(
+        x=hud_x + (10.0 : Float),
+        y=hud_y + (48.0 : Float),
+        content=box_line,
+        style=line_style,
+        opacity=1.0,
+      ),
+    )
+    let stats_line = "Frame: laid=\{stats.nodes_laid_out} vis=\{stats.visited_nodes} anim=\{stats.active_animations}"
+    ops.push(
+      DisplayOp::DrawText(
+        x=hud_x + (10.0 : Float),
+        y=hud_y + (68.0 : Float),
+        content=stats_line,
+        style=line_style,
+        opacity=1.0,
+      ),
+    )
+    if cfg.reactive_summary.length() > 0 {
+      ops.push(
+        DisplayOp::DrawText(
+          x=hud_x + (10.0 : Float),
+          y=hud_y + (88.0 : Float),
+          content=cfg.reactive_summary,
+          style=line_style,
+          opacity=1.0,
+        ),
+      )
+    }
+  }
+}

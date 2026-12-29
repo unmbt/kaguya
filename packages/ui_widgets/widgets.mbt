@@ -43,6 +43,18 @@ pub fn button(
       ),
     ],
   )
+  let btn_state = @ui_protocol.A11Y_STATE_FOCUSABLE |
+    (if disabled {
+      @ui_protocol.A11Y_STATE_DISABLED
+    } else {
+      @ui_protocol.A11Y_STATE_NONE
+    })
+  @ui_protocol.emit_set_semantics(node.id(), {
+    ..@ui_protocol.A11yProps::empty(),
+    role: Some(@ui_protocol.A11yRole::Button),
+    label: Some(label),
+    state_bits: Some(btn_state),
+  })
   if !disabled {
     let handler_id = @ui_protocol.register_handler(fn(evt) {
       match evt {
@@ -63,14 +75,49 @@ pub fn button(
 
 ///|
 /// Single-line controlled text input widget bound to a reactive `Signal[String]`.
+/// Supports caret navigation, Shift/Ctrl selection, clipboard Copy/Cut/Paste,
+/// Undo/Redo history, and IME composition.
 pub fn text_input(
   value : @ui_reactive.Signal[String],
   placeholder~ : String = "",
   disabled~ : Bool = false,
+  read_only~ : Bool = false,
   width~ : @ui_protocol.Size = @ui_protocol.Size::Px(240.0),
   test_id~ : String? = None,
   on_submit~ : (String) -> Unit = fn(_) {  },
 ) -> @ui_dsl.Node {
+  let editor = TextEditState::new(initial=value.peek(), multiline=false)
+  let font_size : Float = 14.0
+  let container_id : Ref[@ui_protocol.NodeId?] = Ref(None)
+  let text_node = @ui_dsl.text_dyn(
+    fn() {
+      let cur = value.get()
+      editor.sync_external(cur)
+      if container_id.val is Some(cid) {
+        @ui_protocol.emit_set_semantics(cid, {
+          ..@ui_protocol.A11yProps::empty(),
+          value: Some(cur),
+        })
+      }
+      if cur.length() == 0 {
+        placeholder
+      } else {
+        cur
+      }
+    },
+    size=font_size,
+    color=@ui_dsl.theme_text_primary(),
+  )
+  let sync_selection = fn() {
+    let (sel_lo, sel_hi) = editor.selection_range()
+    @ui_protocol.emit_set_text_selection(
+      text_node.id(),
+      editor.caret(),
+      sel_lo,
+      sel_hi,
+    )
+  }
+  sync_selection()
   let node = @ui_dsl.row(
     padding=@ui_protocol.Edge::symmetric(vertical=8.0, horizontal=12.0),
     align=@ui_protocol.Align::Center,
@@ -80,40 +127,208 @@ pub fn text_input(
     border_width=Some(1.0),
     border_color=Some(@ui_dsl.theme_border()),
     test_id~,
-    children=[
-      @ui_dsl.text_dyn(
-        fn() {
-          let cur = value.get()
-          if cur.length() == 0 {
-            placeholder
-          } else {
-            cur
-          }
-        },
-        size=14.0,
-        color=@ui_dsl.theme_text_primary(),
-      ),
-    ],
+    children=[text_node],
   )
+  container_id.val = Some(node.id())
+  let mut input_state = @ui_protocol.A11Y_STATE_FOCUSABLE
+  if disabled {
+    input_state = input_state | @ui_protocol.A11Y_STATE_DISABLED
+  }
+  if read_only {
+    input_state = input_state | @ui_protocol.A11Y_STATE_READ_ONLY
+  }
+  @ui_protocol.emit_set_semantics(node.id(), {
+    role: Some(@ui_protocol.A11yRole::TextInput),
+    label: Some(placeholder),
+    value: Some(value.peek()),
+    description: None,
+    state_bits: Some(input_state),
+  })
   if !disabled {
     let input_handler = @ui_protocol.register_handler(fn(evt) {
+      editor.sync_external(value.peek())
       match evt {
         @ui_protocol.EventFrame::Text(content~, ..) =>
-          value.set(value.peek() + content)
+          if !read_only && editor.insert_text(content) {
+            value.set(editor.text())
+            sync_selection()
+          }
         @ui_protocol.EventFrame::Key(
           kind=@ui_protocol.EventKind::KeyDown,
           key_code~,
+          modifiers~,
           ..
         ) =>
-          if key_code == 13U {
-            on_submit(value.peek())
-          } else if key_code == 8U {
-            let cur = value.peek()
-            if cur.length() > 0 {
-              let view = cur[:cur.length() - 1]
-              value.set(view.to_owned())
+          match editor.handle_key(key_code, modifiers, read_only~) {
+            TextKeyAction::TextChanged => {
+              value.set(editor.text())
+              sync_selection()
             }
+            TextKeyAction::CursorMoved => sync_selection()
+            TextKeyAction::Submit => on_submit(editor.text())
+            TextKeyAction::Ignored => ()
           }
+        @ui_protocol.EventFrame::Pointer(
+          kind=@ui_protocol.EventKind::Click,
+          local_x~,
+          local_y~,
+          modifiers~,
+          ..
+        ) => {
+          let shift = (modifiers.to_int() & @ui_protocol.KEY_MOD_SHIFT.to_int()) !=
+            0
+          let pos = editor.hit_test_approx(
+            local_x, local_y, font_size, 12.0, 8.0,
+          )
+          editor.set_caret(pos, select=shift)
+          sync_selection()
+        }
+        _ => ()
+      }
+    })
+    @ui_protocol.emit_bind_event(
+      node.id(),
+      @ui_protocol.EventKind::TextInput,
+      input_handler,
+    )
+    @ui_protocol.emit_bind_event(
+      node.id(),
+      @ui_protocol.EventKind::ImeCommit,
+      input_handler,
+    )
+    @ui_protocol.emit_bind_event(
+      node.id(),
+      @ui_protocol.EventKind::KeyDown,
+      input_handler,
+    )
+    @ui_protocol.emit_bind_event(
+      node.id(),
+      @ui_protocol.EventKind::Click,
+      input_handler,
+    )
+    @ui_reactive.on_cleanup(fn() {
+      @ui_protocol.unregister_handler(input_handler)
+    })
+  }
+  node
+}
+
+///|
+/// Multiline controlled text editor widget bound to a reactive `Signal[String]`.
+/// Supports multiline editing (`Enter` newline, `Tab` indent, `Ctrl+Enter` submit),
+/// Up/Down column-preserving navigation, selection, clipboard Copy/Cut/Paste,
+/// Undo/Redo history, scrollable viewport, and IME composition.
+pub fn text_area(
+  value : @ui_reactive.Signal[String],
+  placeholder~ : String = "",
+  disabled~ : Bool = false,
+  read_only~ : Bool = false,
+  width~ : @ui_protocol.Size = @ui_protocol.Size::Fill,
+  height~ : @ui_protocol.Size = @ui_protocol.Size::Px(140.0),
+  font_size~ : Float = 14.0,
+  test_id~ : String? = None,
+  on_submit~ : (String) -> Unit = fn(_) {  },
+) -> @ui_dsl.Node {
+  let editor = TextEditState::new(initial=value.peek(), multiline=true)
+  let container_id : Ref[@ui_protocol.NodeId?] = Ref(None)
+  let text_node = @ui_dsl.text_dyn(
+    fn() {
+      let cur = value.get()
+      editor.sync_external(cur)
+      if container_id.val is Some(cid) {
+        @ui_protocol.emit_set_semantics(cid, {
+          ..@ui_protocol.A11yProps::empty(),
+          value: Some(cur),
+        })
+      }
+      if cur.length() == 0 {
+        placeholder
+      } else {
+        cur
+      }
+    },
+    size=font_size,
+    color=@ui_dsl.theme_text_primary(),
+  )
+  let sync_selection = fn() {
+    let (sel_lo, sel_hi) = editor.selection_range()
+    @ui_protocol.emit_set_text_selection(
+      text_node.id(),
+      editor.caret(),
+      sel_lo,
+      sel_hi,
+    )
+  }
+  sync_selection()
+  let inner = @ui_dsl.column(
+    padding=@ui_protocol.Edge::symmetric(vertical=8.0, horizontal=12.0),
+    width=@ui_protocol.Size::Fill,
+    children=[text_node],
+  )
+  let node = @ui_dsl.scroll_container(
+    width~,
+    height~,
+    bg=Some(@ui_protocol.Color::hex(0xFFFFFFU)),
+    radius=6.0,
+    border_width=Some(1.0),
+    border_color=Some(@ui_dsl.theme_border()),
+    test_id~,
+    children=[inner],
+  )
+  container_id.val = Some(node.id())
+  let mut area_state = @ui_protocol.A11Y_STATE_FOCUSABLE
+  if disabled {
+    area_state = area_state | @ui_protocol.A11Y_STATE_DISABLED
+  }
+  if read_only {
+    area_state = area_state | @ui_protocol.A11Y_STATE_READ_ONLY
+  }
+  @ui_protocol.emit_set_semantics(node.id(), {
+    role: Some(@ui_protocol.A11yRole::MultilineTextInput),
+    label: Some(placeholder),
+    value: Some(value.peek()),
+    description: None,
+    state_bits: Some(area_state),
+  })
+  if !disabled {
+    let input_handler = @ui_protocol.register_handler(fn(evt) {
+      editor.sync_external(value.peek())
+      match evt {
+        @ui_protocol.EventFrame::Text(content~, ..) =>
+          if !read_only && editor.insert_text(content) {
+            value.set(editor.text())
+            sync_selection()
+          }
+        @ui_protocol.EventFrame::Key(
+          kind=@ui_protocol.EventKind::KeyDown,
+          key_code~,
+          modifiers~,
+          ..
+        ) =>
+          match editor.handle_key(key_code, modifiers, read_only~) {
+            TextKeyAction::TextChanged => {
+              value.set(editor.text())
+              sync_selection()
+            }
+            TextKeyAction::CursorMoved => sync_selection()
+            TextKeyAction::Submit => on_submit(editor.text())
+            TextKeyAction::Ignored => ()
+          }
+        @ui_protocol.EventFrame::Pointer(
+          kind=@ui_protocol.EventKind::Click,
+          local_x~,
+          local_y~,
+          modifiers~,
+          ..
+        ) => {
+          let shift = (modifiers.to_int() & @ui_protocol.KEY_MOD_SHIFT.to_int()) !=
+            0
+          let pos = editor.hit_test_approx(
+            local_x, local_y, font_size, 12.0, 8.0,
+          )
+          editor.set_caret(pos, select=shift)
+          sync_selection()
+        }
         _ => ()
       }
     })
@@ -236,11 +451,16 @@ pub fn virtual_list(
     fn() { visible_indices.get() },
     key=fn(idx) { idx },
     fn(idx) {
-      @ui_dsl.row(
+      let row_node = @ui_dsl.row(
         width=@ui_protocol.Size::Fill,
         height=@ui_protocol.Size::Px(row_h),
         children=[render_item(idx)],
       )
+      @ui_protocol.emit_set_semantics(row_node.id(), {
+        ..@ui_protocol.A11yProps::empty(),
+        role: Some(@ui_protocol.A11yRole::ListItem),
+      })
+      row_node
     },
   )
 
@@ -250,6 +470,10 @@ pub fn virtual_list(
     test_id~,
     children=[top_spacer, list_body, bottom_spacer],
   )
+  @ui_protocol.emit_set_semantics(scroller.id(), {
+    ..@ui_protocol.A11yProps::empty(),
+    role: Some(@ui_protocol.A11yRole::List),
+  })
 
   let scroll_handler = @ui_protocol.register_handler(fn(evt) {
     match evt {

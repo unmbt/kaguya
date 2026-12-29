@@ -1019,6 +1019,97 @@ fn NodeArena::emit_display_slot(
     _ => ()
   }
   if self.node_kind[slot] == @ui_protocol.NodeKind::Text {
+    let is_editable = (self.node_flags[slot] & NODE_FLAG_EDITABLE_TEXT) != 0U
+    let focused = is_editable && self.is_slot_focus_active(slot)
+    let raw_s = self.selection_start[slot]
+    let raw_e = self.selection_end[slot]
+    let has_sel = is_editable && raw_s != raw_e
+    let laid_opt : LaidOutText? = if has_sel || focused {
+      let max_w : Float? = match self.layout_style[slot].width {
+        Some(@ui_protocol.Size::Px(_)) | Some(@ui_protocol.Size::Fill) =>
+          if draw_rect.width > (0.0 : Float) {
+            Some(draw_rect.width)
+          } else {
+            None
+          }
+        _ => None
+      }
+      Some(
+        self.text_cache.get_or_layout(
+          self.text_content[slot],
+          self.text_style[slot],
+          max_w,
+        ),
+      )
+    } else {
+      None
+    }
+    if has_sel && laid_opt is Some(laid) {
+      let sel_lo = if raw_s < raw_e { raw_s } else { raw_e }
+      let sel_hi = if raw_s > raw_e { raw_s } else { raw_e }
+      let sel_color = @ui_protocol.Color::rgba(79, 70, 229, 0.28)
+      for line in laid.lines {
+        if sel_hi <= line.logical_start || sel_lo > line.logical_end {
+          continue
+        }
+        let line_lo = if sel_lo > line.logical_start {
+          sel_lo
+        } else {
+          line.logical_start
+        }
+        let line_hi = if sel_hi < line.logical_end {
+          sel_hi
+        } else {
+          line.logical_end
+        }
+        let mut x0 = line.x_offset
+        let mut x1 = line.x_offset
+        let mut cursor_x = line.x_offset
+        let mut found_x0 = line_lo <= line.logical_start
+        let mut found_x1 = false
+        for cl in line.clusters {
+          if !found_x0 && cl.char_start >= line_lo {
+            x0 = cursor_x
+            found_x0 = true
+          }
+          let next_x = cursor_x + cl.advance
+          if cl.char_end <= line_hi {
+            x1 = next_x
+            found_x1 = true
+          } else if cl.char_start < line_hi {
+            x1 = next_x
+            found_x1 = true
+          }
+          cursor_x = next_x
+        }
+        if !found_x0 {
+          x0 = cursor_x
+        }
+        if !found_x1 {
+          x1 = if sel_hi > line.logical_end {
+            cursor_x + (6.0 : Float)
+          } else {
+            x0
+          }
+        }
+        let seg_w = x1 - x0
+        if seg_w > (0.0 : Float) {
+          ops.push(
+            DisplayOp::FillRoundedRect(
+              rect={
+                x: draw_rect.x + x0,
+                y: draw_rect.y + line.y_offset,
+                width: seg_w,
+                height: line.height,
+              },
+              radius=2.0,
+              color=sel_color,
+              opacity~,
+            ),
+          )
+        }
+      }
+    }
     ops.push(
       DisplayOp::DrawText(
         x=draw_rect.x,
@@ -1028,6 +1119,22 @@ fn NodeArena::emit_display_slot(
         opacity~,
       ),
     )
+    if focused && laid_opt is Some(laid) {
+      let c_rect = laid.caret_rect(self.caret_pos[slot])
+      ops.push(
+        DisplayOp::FillRoundedRect(
+          rect={
+            x: draw_rect.x + c_rect.x,
+            y: draw_rect.y + c_rect.y,
+            width: 1.5,
+            height: c_rect.height,
+          },
+          radius=0.0,
+          color=@ui_protocol.Color::hex(0x4F46E5U),
+          opacity~,
+        ),
+      )
+    }
   }
   let is_scroll = self.node_kind[slot] == @ui_protocol.NodeKind::Scroll
   if is_scroll {
@@ -1046,16 +1153,24 @@ fn NodeArena::emit_display_slot(
 }
 
 ///|
-/// Build a flat backend-agnostic `DisplayList` from the retained arena and optional `ErrorOverlay`.
+/// Build a flat backend-agnostic `DisplayList` from the retained arena, optional Dev Inspector,
+/// and optional `ErrorOverlay`.
 pub fn NodeArena::build_display_list(
   self : NodeArena,
   viewport_width : Float,
   viewport_height : Float,
   overlay~ : ErrorOverlay? = None,
+  inspector~ : InspectorConfig? = None,
+  stats~ : FrameStats = FrameStats::empty(),
 ) -> Array[DisplayOp] {
   let ops : Array[DisplayOp] = []
   if self.root_slot != -1 {
     self.emit_display_slot(self.root_slot, 0.0, 0.0, 1.0, ops)
+  }
+  if inspector is Some(cfg) && cfg.enabled {
+    self.emit_inspector_overlay(
+      viewport_width, viewport_height, cfg, stats, ops,
+    )
   }
   if self.ime_composition is Some(comp) && comp.preedit.length() > 0 {
     let caret = comp.candidate_rect

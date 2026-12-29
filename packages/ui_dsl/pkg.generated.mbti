@@ -35,7 +35,7 @@ pub fn reset_dsl_mounts() -> Unit
 
 pub fn row(gap? : Float, padding? : @ui_protocol.Edge, align? : @ui_protocol.Align, justify? : @ui_protocol.Justify, width? : @ui_protocol.Size, height? : @ui_protocol.Size, flex_grow? : Float?, flex_shrink? : Float?, flex_wrap? : @ui_protocol.FlexWrap?, cross_gap? : Float?, margin? : @ui_protocol.Edge?, align_self? : @ui_protocol.Align?, min_width? : @ui_protocol.Size?, max_width? : @ui_protocol.Size?, min_height? : @ui_protocol.Size?, max_height? : @ui_protocol.Size?, grid_column_span? : UInt16?, grid_row_span? : UInt16?, bg? : @ui_protocol.Color?, radius? : Float, opacity? : Float?, border_width? : Float?, border_color? : @ui_protocol.Color?, shadow? : @ui_protocol.BoxShadow?, animate? : @ui_protocol.Transition, test_id? : String?, children? : Array[Node]) -> Node
 
-pub fn scroll_container(width? : @ui_protocol.Size, height? : @ui_protocol.Size, test_id? : String?, children? : Array[Node]) -> Node
+pub fn scroll_container(width? : @ui_protocol.Size, height? : @ui_protocol.Size, bg? : @ui_protocol.Color?, radius? : Float, border_width? : Float?, border_color? : @ui_protocol.Color?, test_id? : String?, children? : Array[Node]) -> Node
 
 pub fn show(() -> Bool, fallback? : () -> Node, () -> Node) -> Node
 
@@ -54,6 +54,8 @@ pub fn theme_surface_secondary() -> @ui_protocol.Color
 pub fn theme_text_muted() -> @ui_protocol.Color
 
 pub fn theme_text_primary() -> @ui_protocol.Color
+
+pub fn with_semantics(Node, role? : @ui_protocol.A11yRole?, label? : String?, value? : String?, description? : String?, state_bits? : UInt32?) -> Node
 
 // Errors
 

@@ -19,6 +19,8 @@ pub fn active_store_backend() -> String
 
 pub fn batch(() -> Unit) -> Unit
 
+pub fn clear_reactive_graph() -> Unit
+
 pub fn clear_state_store_hook() -> Unit
 
 pub fn[T] create_context(T) -> Context[T]
@@ -47,6 +49,8 @@ pub fn external_state_set(String, String, String, Bytes) -> Unit
 
 pub fn is_diagnostics_enabled() -> Bool
 
+pub fn is_graph_tracking_enabled() -> Bool
+
 pub fn on_cleanup(() -> Unit) -> Unit
 
 pub fn[T, R] provide(Context[T], T, () -> R) -> R
@@ -57,7 +61,11 @@ pub fn set_diagnostic_handler(((ReactiveDiagnostic) -> Unit)?) -> Unit
 
 pub fn set_diagnostics_enabled(Bool) -> Unit
 
+pub fn set_graph_tracking_enabled(Bool) -> Unit
+
 pub fn set_state_store_hook(StateStoreHook) -> Unit
+
+pub fn snapshot_reactive_graph() -> ReactiveGraphSnapshot
 
 pub fn take_diagnostics() -> Array[ReactiveDiagnostic]
 
@@ -102,6 +110,41 @@ pub(all) enum ReactiveDiagnostic {
   UntrackedRead(instance_path~ : String, slot_key~ : String?)
   DisposedMemoRead(memo_id~ : UInt32)
   EffectCycleDetected(effect_id~ : UInt32, passes~ : Int32)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ReactiveEdgeSnapshot {
+  from_id : UInt32
+  to_id : UInt32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ReactiveGraphSnapshot {
+  nodes : Array[ReactiveNodeSnapshot]
+  edges : Array[ReactiveEdgeSnapshot]
+  total_effect_runs : Int32
+}
+pub fn ReactiveGraphSnapshot::dump(Self) -> String
+pub fn ReactiveGraphSnapshot::summary(Self) -> String
+pub fn ReactiveGraphSnapshot::to_dot(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ReactiveNodeKind {
+  Signal
+  Memo
+  Effect
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ReactiveNodeSnapshot {
+  id : UInt32
+  kind : ReactiveNodeKind
+  label : String
+  instance_path : String
+  version : UInt64
+  subscriber_count : Int32
+  dep_count : Int32
+  disposed : Bool
 }
 
 pub struct ReactiveScope {

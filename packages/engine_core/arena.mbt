@@ -84,6 +84,7 @@ pub struct NodeArena {
   id_to_slot : Map[UInt32, Int32]
   test_id_to_slot : Map[String, Int32]
   image_data : Map[Int32, ImagePayload]
+  a11y_props : Map[Int32, @ui_protocol.A11yProps]
   slot_to_id : Array[UInt32]
   generations : Array[UInt32]
   alive : Array[Bool]
@@ -95,6 +96,8 @@ pub struct NodeArena {
   node_kind : Array[@ui_protocol.NodeKind]
   dirty_self : Array[UInt32]
   dirty_subtree : Array[UInt32]
+  last_dirty_bits : Array[UInt32]
+  dirty_heat : Array[Int32]
   node_flags : Array[UInt32]
   inter_state : Array[Byte]
   layout_style : Array[@ui_protocol.LayoutStyle]
@@ -135,6 +138,7 @@ pub fn NodeArena::new() -> NodeArena {
     id_to_slot: Map([]),
     test_id_to_slot: Map([]),
     image_data: Map([]),
+    a11y_props: Map([]),
     slot_to_id: [],
     generations: [],
     alive: [],
@@ -146,6 +150,8 @@ pub fn NodeArena::new() -> NodeArena {
     node_kind: [],
     dirty_self: [],
     dirty_subtree: [],
+    last_dirty_bits: [],
+    dirty_heat: [],
     node_flags: [],
     inter_state: [],
     layout_style: [],
@@ -189,6 +195,8 @@ pub fn NodeArena::clone_snapshot(self : NodeArena) -> NodeArena {
   self.test_id_to_slot.each(fn(k, v) { test_id_to_slot[k] = v })
   let image_data : Map[Int32, ImagePayload] = Map([])
   self.image_data.each(fn(k, v) { image_data[k] = v })
+  let a11y_props : Map[Int32, @ui_protocol.A11yProps] = Map([])
+  self.a11y_props.each(fn(k, v) { a11y_props[k] = v })
   let event_handlers : Array[Map[Byte, UInt32]] = []
   for m in self.event_handlers {
     let copied : Map[Byte, UInt32] = Map([])
@@ -199,6 +207,7 @@ pub fn NodeArena::clone_snapshot(self : NodeArena) -> NodeArena {
     id_to_slot,
     test_id_to_slot,
     image_data,
+    a11y_props,
     slot_to_id: self.slot_to_id.copy(),
     generations: self.generations.copy(),
     alive: self.alive.copy(),
@@ -210,6 +219,8 @@ pub fn NodeArena::clone_snapshot(self : NodeArena) -> NodeArena {
     node_kind: self.node_kind.copy(),
     dirty_self: self.dirty_self.copy(),
     dirty_subtree: self.dirty_subtree.copy(),
+    last_dirty_bits: self.last_dirty_bits.copy(),
+    dirty_heat: self.dirty_heat.copy(),
     node_flags: self.node_flags.copy(),
     inter_state: self.inter_state.copy(),
     layout_style: self.layout_style.copy(),
@@ -253,6 +264,8 @@ pub fn NodeArena::restore_from(self : NodeArena, snap : NodeArena) -> Unit {
   snap.test_id_to_slot.each(fn(k, v) { self.test_id_to_slot[k] = v })
   self.image_data.clear()
   snap.image_data.each(fn(k, v) { self.image_data[k] = v })
+  self.a11y_props.clear()
+  snap.a11y_props.each(fn(k, v) { self.a11y_props[k] = v })
   self.slot_to_id.clear()
   for v in snap.slot_to_id {
     self.slot_to_id.push(v)
@@ -296,6 +309,14 @@ pub fn NodeArena::restore_from(self : NodeArena, snap : NodeArena) -> Unit {
   self.dirty_subtree.clear()
   for v in snap.dirty_subtree {
     self.dirty_subtree.push(v)
+  }
+  self.last_dirty_bits.clear()
+  for v in snap.last_dirty_bits {
+    self.last_dirty_bits.push(v)
+  }
+  self.dirty_heat.clear()
+  for v in snap.dirty_heat {
+    self.dirty_heat.push(v)
   }
   self.node_flags.clear()
   for v in snap.node_flags {
@@ -487,6 +508,67 @@ pub fn NodeArena::clear_ime_composition(self : NodeArena) -> Unit {
 }
 
 ///|
+/// Clear keyboard focus from any currently focused node.
+pub fn NodeArena::clear_focus(self : NodeArena) -> Unit {
+  self.clear_ime_composition()
+  if self.focused_slot >= 0 && self.alive[self.focused_slot] {
+    self.set_inter_state_mask(self.focused_slot, INTER_FOCUSED, false)
+  }
+  self.focused_slot = -1
+}
+
+///|
+/// Merge accessibility semantic metadata delta onto `id`.
+pub fn NodeArena::set_semantics(
+  self : NodeArena,
+  id : @ui_protocol.NodeId,
+  props : @ui_protocol.A11yProps,
+) -> Unit {
+  if self.slot_of(id) is Some(slot) {
+    let cur = match self.a11y_props.get(slot) {
+      Some(existing) => existing
+      None => @ui_protocol.A11yProps::empty()
+    }
+    let merged : @ui_protocol.A11yProps = {
+      role: match props.role {
+        Some(_) => props.role
+        None => cur.role
+      },
+      label: match props.label {
+        Some(_) => props.label
+        None => cur.label
+      },
+      value: match props.value {
+        Some(_) => props.value
+        None => cur.value
+      },
+      description: match props.description {
+        Some(_) => props.description
+        None => cur.description
+      },
+      state_bits: match props.state_bits {
+        Some(_) => props.state_bits
+        None => cur.state_bits
+      },
+    }
+    self.a11y_props[slot] = merged
+    if merged.state_bits is Some(bits) {
+      let disabled = (bits & @ui_protocol.A11Y_STATE_DISABLED) != 0U
+      self.set_inter_state_mask(slot, INTER_DISABLED, disabled)
+    }
+  }
+}
+
+///|
+/// Read the retained accessibility semantic metadata attached to `id`, if any.
+pub fn NodeArena::semantics_of(
+  self : NodeArena,
+  id : @ui_protocol.NodeId,
+) -> @ui_protocol.A11yProps? {
+  self.slot_of(id).bind(fn(slot) { self.a11y_props.get(slot) })
+}
+
+///|
 /// Set keyboard focus to the specified node identifier, updating native `INTER_FOCUSED` bits.
 pub fn NodeArena::set_focus(self : NodeArena, id : @ui_protocol.NodeId) -> Unit {
   self.clear_ime_composition()
@@ -562,7 +644,45 @@ pub fn NodeArena::set_text_selection(
     self.caret_pos[slot] = caret
     self.selection_start[slot] = selection_start
     self.selection_end[slot] = selection_end
+    if caret >= 0 || selection_start != selection_end {
+      self.node_flags[slot] = self.node_flags[slot] | NODE_FLAG_EDITABLE_TEXT
+    } else {
+      self.node_flags[slot] = self.node_flags[slot] &
+        NODE_FLAG_EDITABLE_TEXT.lnot()
+    }
     self.mark_dirty(slot, DIRTY_PAINT)
+  }
+}
+
+///|
+/// Return true when `slot` or an immediate ancestor container (`<= 3` hops) currently holds focus.
+fn NodeArena::is_slot_focus_active(self : NodeArena, slot : Int32) -> Bool {
+  if self.focused_slot < 0 {
+    return false
+  }
+  let mut cur = slot
+  let mut hops = 0
+  while cur != -1 && hops <= 3 {
+    if cur == self.focused_slot {
+      return true
+    }
+    cur = self.parent[cur]
+    hops = hops + 1
+  }
+  false
+}
+
+///|
+/// Decay dirty heatmap intensities by one step per frame for Dev Inspector visualization.
+pub fn NodeArena::decay_dirty_heatmap(self : NodeArena) -> Unit {
+  for slot in 0..<self.dirty_heat.length() {
+    let h = self.dirty_heat[slot]
+    if h > 1 {
+      self.dirty_heat[slot] = h - 1
+    } else if h == 1 {
+      self.dirty_heat[slot] = 0
+      self.last_dirty_bits[slot] = DIRTY_NONE
+    }
   }
 }
 
@@ -772,6 +892,8 @@ pub fn NodeArena::create_node(
       self.node_kind[reused] = kind
       self.dirty_self[reused] = DIRTY_LAYOUT | DIRTY_PAINT
       self.dirty_subtree[reused] = DIRTY_NONE
+      self.last_dirty_bits[reused] = DIRTY_LAYOUT | DIRTY_PAINT
+      self.dirty_heat[reused] = 4
       self.node_flags[reused] = 0U
       self.inter_state[reused] = INTER_NONE
       self.layout_style[reused] = @ui_protocol.LayoutStyle::empty()
@@ -787,6 +909,7 @@ pub fn NodeArena::create_node(
       self.test_id[reused] = ""
       self.event_handlers[reused].clear()
       self.image_data.remove(reused)
+      self.a11y_props.remove(reused)
       self.scroll_x[reused] = 0.0
       self.scroll_y[reused] = 0.0
       self.layout_rect[reused] = Rect::zero()
@@ -807,6 +930,8 @@ pub fn NodeArena::create_node(
       self.node_kind.push(kind)
       self.dirty_self.push(DIRTY_LAYOUT | DIRTY_PAINT)
       self.dirty_subtree.push(DIRTY_NONE)
+      self.last_dirty_bits.push(DIRTY_LAYOUT | DIRTY_PAINT)
+      self.dirty_heat.push(4)
       self.node_flags.push(0U)
       self.inter_state.push(INTER_NONE)
       self.layout_style.push(@ui_protocol.LayoutStyle::empty())
@@ -850,6 +975,14 @@ pub fn NodeArena::mark_dirty(
     return
   }
   self.dirty_self[slot] = self.dirty_self[slot] | flags
+  self.last_dirty_bits[slot] = self.last_dirty_bits[slot] | flags
+  let heat_boost = if (flags & (DIRTY_LAYOUT | DIRTY_TEXT)) != DIRTY_NONE {
+    6
+  } else {
+    3
+  }
+  let next_heat = self.dirty_heat[slot] + heat_boost
+  self.dirty_heat[slot] = if next_heat > 12 { 12 } else { next_heat }
   let layout_mask = DIRTY_LAYOUT | DIRTY_TEXT | DIRTY_TEXT_WRAP
   let mut up_flags = flags
   // If this tight boundary itself receives a child/internal layout dirty mark (not its own size change),
@@ -1067,6 +1200,8 @@ fn NodeArena::recycle_subtree(self : NodeArena, slot : Int32) -> Unit {
   self.next_sibling[slot] = -1
   self.dirty_self[slot] = DIRTY_NONE
   self.dirty_subtree[slot] = DIRTY_NONE
+  self.last_dirty_bits[slot] = DIRTY_NONE
+  self.dirty_heat[slot] = 0
   self.node_flags[slot] = 0U
   self.inter_state[slot] = INTER_NONE
   self.caret_pos[slot] = 0
@@ -1075,6 +1210,7 @@ fn NodeArena::recycle_subtree(self : NodeArena, slot : Int32) -> Unit {
   self.test_id[slot] = ""
   self.event_handlers[slot].clear()
   self.image_data.remove(slot)
+  self.a11y_props.remove(slot)
   self.scroll_x[slot] = 0.0
   self.scroll_y[slot] = 0.0
   self.transition_bits[slot] = 0U
@@ -1155,6 +1291,8 @@ pub fn NodeArena::flush_retired(self : NodeArena) -> Int32 {
   for slot in self.retired {
     self.dirty_self[slot] = DIRTY_NONE
     self.dirty_subtree[slot] = DIRTY_NONE
+    self.last_dirty_bits[slot] = DIRTY_NONE
+    self.dirty_heat[slot] = 0
     self.node_flags[slot] = 0U
     self.inter_state[slot] = INTER_NONE
     self.caret_pos[slot] = 0
@@ -1163,6 +1301,7 @@ pub fn NodeArena::flush_retired(self : NodeArena) -> Int32 {
     self.test_id[slot] = ""
     self.event_handlers[slot].clear()
     self.image_data.remove(slot)
+    self.a11y_props.remove(slot)
     self.scroll_x[slot] = 0.0
     self.scroll_y[slot] = 0.0
     self.transition_bits[slot] = 0U
@@ -1723,6 +1862,9 @@ pub fn NodeArena::apply_command(
         self.image_data[slot] = { image_id, width, height, rgba, }
         self.mark_dirty(slot, DIRTY_LAYOUT | DIRTY_PAINT)
       }
+    SetTextSelection(id~, caret~, sel_start~, sel_end~) =>
+      self.set_text_selection(id, caret, sel_start, sel_end)
+    SetSemantics(id~, props~) => self.set_semantics(id, props)
     BindEvent(id~, kind~, handler_id~) =>
       if self.slot_of(id) is Some(slot) {
         if handler_id.value == 0U {

@@ -1,0 +1,640 @@
+///|
+/// Immutable accessibility node synthesized from the retained `NodeArena`.
+/// Aligns with AccessKit, Windows UI Automation (UIA), and Linux AT-SPI semantics.
+#derive(Eq, Debug)
+pub(all) struct A11yNode {
+  id : @ui_protocol.NodeId
+  role : @ui_protocol.A11yRole
+  label : String
+  value : String
+  description : String
+  bounds : Rect
+  children : Array[@ui_protocol.NodeId]
+  state_bits : UInt32
+  focused : Bool
+  disabled : Bool
+  read_only : Bool
+  caret : Int32
+  selection_start : Int32
+  selection_end : Int32
+  actions : Array[String]
+}
+
+///|
+/// Full semantic accessibility tree snapshot rooted at the active window container.
+#derive(Eq, Debug)
+pub(all) struct A11yTreeSnapshot {
+  root_id : @ui_protocol.NodeId
+  focus_id : @ui_protocol.NodeId?
+  nodes : Array[A11yNode]
+}
+
+///|
+/// Incremental delta between two `A11yTreeSnapshot`s, ready for OS bridges (UIA / AT-SPI / AccessKit).
+#derive(Eq, Debug)
+pub(all) struct A11yTreeUpdate {
+  root_id : @ui_protocol.NodeId
+  focus_id : @ui_protocol.NodeId?
+  updated_nodes : Array[A11yNode]
+  removed_ids : Array[@ui_protocol.NodeId]
+  focus_changed : Bool
+  /// Live-region screen reader announcements `(message, is_assertive)`.
+  live_announcements : Array[(String, Bool)]
+}
+
+///|
+/// Return true when an incremental `A11yTreeUpdate` contains no changes.
+pub fn A11yTreeUpdate::is_empty(self : A11yTreeUpdate) -> Bool {
+  self.updated_nodes.length() == 0 &&
+  self.removed_ids.length() == 0 &&
+  !self.focus_changed &&
+  self.live_announcements.length() == 0
+}
+
+///|
+/// Convert an `A11yRole` into its canonical AccessKit / ARIA role identifier.
+pub fn a11y_role_name(role : @ui_protocol.A11yRole) -> String {
+  match role {
+    Window => "Window"
+    GenericContainer => "GenericContainer"
+    Group => "Group"
+    Button => "Button"
+    Text => "Label"
+    TextInput => "TextInput"
+    MultilineTextInput => "MultilineTextInput"
+    ScrollView => "ScrollView"
+    List => "List"
+    ListItem => "ListItem"
+    Image => "Image"
+    Heading => "Heading"
+    CheckBox => "CheckBox"
+    Switch => "Switch"
+    Link => "Link"
+    Dialog => "Dialog"
+    Alert => "Alert"
+  }
+}
+
+///|
+fn a11y_json_escape(s : String) -> String {
+  let sb = StringBuilder(capacity=s.length() + 4)
+  for ch in s {
+    match ch {
+      '"' => sb.write_string("\\\"")
+      '\\' => sb.write_string("\\\\")
+      '\n' => sb.write_string("\\n")
+      '\r' => sb.write_string("\\r")
+      '\t' => sb.write_string("\\t")
+      _ => sb.write_char(ch)
+    }
+  }
+  sb.to_string()
+}
+
+///|
+fn write_a11y_node_json(sb : StringBuilder, n : A11yNode) -> Unit {
+  sb.write_string(
+    "{\"id\":\{n.id.value},\"role\":\"\{a11y_role_name(n.role)}\"",
+  )
+  if n.label.length() > 0 {
+    sb.write_string(",\"name\":\"\{a11y_json_escape(n.label)}\"")
+  }
+  if n.value.length() > 0 {
+    sb.write_string(",\"value\":\"\{a11y_json_escape(n.value)}\"")
+  }
+  if n.description.length() > 0 {
+    sb.write_string(",\"description\":\"\{a11y_json_escape(n.description)}\"")
+  }
+  let x0 = n.bounds.x.to_double()
+  let y0 = n.bounds.y.to_double()
+  let x1 = (n.bounds.x + n.bounds.width).to_double()
+  let y1 = (n.bounds.y + n.bounds.height).to_double()
+  sb.write_string(
+    ",\"bounds\":{\"x0\":\{x0},\"y0\":\{y0},\"x1\":\{x1},\"y1\":\{y1}}",
+  )
+  if n.disabled {
+    sb.write_string(",\"disabled\":true")
+  }
+  if n.read_only {
+    sb.write_string(",\"readOnly\":true")
+  }
+  if (n.state_bits & @ui_protocol.A11Y_STATE_CHECKED) != 0U {
+    sb.write_string(",\"toggled\":\"true\"")
+  }
+  if (n.state_bits & @ui_protocol.A11Y_STATE_LIVE_ASSERTIVE) != 0U {
+    sb.write_string(",\"live\":\"assertive\"")
+  } else if (n.state_bits & @ui_protocol.A11Y_STATE_LIVE_POLITE) != 0U {
+    sb.write_string(",\"live\":\"polite\"")
+  }
+  if n.role == @ui_protocol.A11yRole::TextInput ||
+    n.role == @ui_protocol.A11yRole::MultilineTextInput {
+    sb.write_string(
+      ",\"textSelection\":{\"caret\":\{n.caret},\"start\":\{n.selection_start},\"end\":\{n.selection_end}}",
+    )
+  }
+  if n.children.length() > 0 {
+    sb.write_string(",\"children\":[")
+    for i in 0..<n.children.length() {
+      if i > 0 {
+        sb.write_char(',')
+      }
+      sb.write_string("\{n.children[i].value}")
+    }
+    sb.write_char(']')
+  }
+  if n.actions.length() > 0 {
+    sb.write_string(",\"actions\":[")
+    for i in 0..<n.actions.length() {
+      if i > 0 {
+        sb.write_char(',')
+      }
+      sb.write_string("\"\{n.actions[i]}\"")
+    }
+    sb.write_char(']')
+  }
+  sb.write_char('}')
+}
+
+///|
+/// Serialize the full `A11yTreeSnapshot` into AccessKit-compatible `TreeUpdate` JSON.
+pub fn A11yTreeSnapshot::to_accesskit_json(self : A11yTreeSnapshot) -> String {
+  let sb = StringBuilder(capacity=512)
+  sb.write_string("{\"nodes\":[")
+  for i in 0..<self.nodes.length() {
+    if i > 0 {
+      sb.write_char(',')
+    }
+    write_a11y_node_json(sb, self.nodes[i])
+  }
+  sb.write_string("],\"tree\":{\"root\":\{self.root_id.value}},\"focus\":")
+  match self.focus_id {
+    Some(fid) => sb.write_string("\{fid.value}")
+    None => sb.write_string("null")
+  }
+  sb.write_char('}')
+  sb.to_string()
+}
+
+///|
+/// Serialize an incremental `A11yTreeUpdate` into AccessKit-compatible `TreeUpdate` JSON.
+pub fn A11yTreeUpdate::to_accesskit_json(self : A11yTreeUpdate) -> String {
+  let sb = StringBuilder(capacity=256)
+  sb.write_string("{\"nodes\":[")
+  for i in 0..<self.updated_nodes.length() {
+    if i > 0 {
+      sb.write_char(',')
+    }
+    write_a11y_node_json(sb, self.updated_nodes[i])
+  }
+  sb.write_string("],\"removed\":[")
+  for i in 0..<self.removed_ids.length() {
+    if i > 0 {
+      sb.write_char(',')
+    }
+    sb.write_string("\{self.removed_ids[i].value}")
+  }
+  sb.write_string("],\"tree\":{\"root\":\{self.root_id.value}},\"focus\":")
+  match self.focus_id {
+    Some(fid) => sb.write_string("\{fid.value}")
+    None => sb.write_string("null")
+  }
+  sb.write_char('}')
+  sb.to_string()
+}
+
+///|
+/// Look up an `A11yNode` by protocol `NodeId`.
+pub fn A11yTreeSnapshot::find_node(
+  self : A11yTreeSnapshot,
+  id : @ui_protocol.NodeId,
+) -> A11yNode? {
+  for n in self.nodes {
+    if n.id == id {
+      return Some(n)
+    }
+  }
+  None
+}
+
+///|
+/// Look up the first `A11yNode` matching `label`.
+pub fn A11yTreeSnapshot::find_by_label(
+  self : A11yTreeSnapshot,
+  label : String,
+) -> A11yNode? {
+  for n in self.nodes {
+    if n.label == label {
+      return Some(n)
+    }
+  }
+  None
+}
+
+///|
+/// Format the semantic accessibility tree as a deterministic indented snapshot string.
+pub fn A11yTreeSnapshot::dump(self : A11yTreeSnapshot) -> String {
+  if self.nodes.length() == 0 {
+    return "<empty-a11y>"
+  }
+  let by_id : Map[UInt32, A11yNode] = Map([])
+  for n in self.nodes {
+    by_id[n.id.value] = n
+  }
+  let sb = StringBuilder(capacity=256)
+  fn visit(id : @ui_protocol.NodeId, depth : Int32) -> Unit {
+    match by_id.get(id.value) {
+      None => ()
+      Some(n) => {
+        for _ in 0..<depth {
+          sb.write_string("  ")
+        }
+        sb.write_string(a11y_role_name(n.role))
+        sb.write_string("#\{n.id.value}")
+        if n.label.length() > 0 {
+          sb.write_string(" name=\"\{n.label}\"")
+        }
+        if n.value.length() > 0 {
+          sb.write_string(" value=\"\{n.value}\"")
+        }
+        if n.focused {
+          sb.write_string(" [focused]")
+        }
+        if n.disabled {
+          sb.write_string(" [disabled]")
+        }
+        if n.read_only {
+          sb.write_string(" [readonly]")
+        }
+        sb.write_char('\n')
+        for cid in n.children {
+          visit(cid, depth + 1)
+        }
+      }
+    }
+  }
+  visit(self.root_id, 0)
+  sb.to_string()
+}
+
+///|
+fn NodeArena::slot_a11y_state_bits(self : NodeArena, slot : Int32) -> UInt32 {
+  match self.a11y_props.get(slot) {
+    Some(p) =>
+      match p.state_bits {
+        Some(b) => b
+        None => @ui_protocol.A11Y_STATE_NONE
+      }
+    None => @ui_protocol.A11Y_STATE_NONE
+  }
+}
+
+///|
+fn NodeArena::slot_a11y_hidden(self : NodeArena, slot : Int32) -> Bool {
+  (self.slot_a11y_state_bits(slot) & @ui_protocol.A11Y_STATE_HIDDEN) != 0U
+}
+
+///|
+fn NodeArena::resolve_slot_a11y_role(
+  self : NodeArena,
+  slot : Int32,
+  is_root : Bool,
+) -> @ui_protocol.A11yRole {
+  if self.a11y_props.get(slot) is Some(p) && p.role is Some(r) {
+    return r
+  }
+  if is_root {
+    return @ui_protocol.A11yRole::Window
+  }
+  match self.node_kind[slot] {
+    @ui_protocol.NodeKind::Text => @ui_protocol.A11yRole::Text
+    @ui_protocol.NodeKind::Image => @ui_protocol.A11yRole::Image
+    @ui_protocol.NodeKind::Scroll => @ui_protocol.A11yRole::ScrollView
+    @ui_protocol.NodeKind::Group => @ui_protocol.A11yRole::Group
+    _ =>
+      if self.event_handlers[slot].contains(
+          @ui_protocol.EventKind::Click.to_byte(),
+        ) {
+        @ui_protocol.A11yRole::Button
+      } else {
+        @ui_protocol.A11yRole::GenericContainer
+      }
+  }
+}
+
+///|
+fn NodeArena::find_editable_text_descendant(
+  self : NodeArena,
+  slot : Int32,
+) -> Int32 {
+  if self.node_kind[slot] == @ui_protocol.NodeKind::Text {
+    return slot
+  }
+  let mut c = self.first_child[slot]
+  while c != -1 {
+    if self.alive[c] {
+      if self.node_kind[c] == @ui_protocol.NodeKind::Text {
+        return c
+      }
+      let nested = self.find_editable_text_descendant(c)
+      if nested != -1 {
+        return nested
+      }
+    }
+    c = self.next_sibling[c]
+  }
+  -1
+}
+
+///|
+fn NodeArena::collect_a11y_children(
+  self : NodeArena,
+  slot : Int32,
+  out_child_ids : Array[@ui_protocol.NodeId],
+  out_nodes : Array[A11yNode],
+) -> Unit {
+  let mut child = self.first_child[slot]
+  while child != -1 {
+    if self.alive[child] && !self.slot_a11y_hidden(child) {
+      if self.node_kind[child] == @ui_protocol.NodeKind::Group {
+        // Transparent Group flattens children directly into the semantic parent.
+        self.collect_a11y_children(child, out_child_ids, out_nodes)
+      } else {
+        out_child_ids.push(@ui_protocol.NodeId::new(self.slot_to_id[child]))
+        self.emit_a11y_slot(child, false, out_nodes)
+      }
+    }
+    child = self.next_sibling[child]
+  }
+}
+
+///|
+fn NodeArena::emit_a11y_slot(
+  self : NodeArena,
+  slot : Int32,
+  is_root : Bool,
+  out_nodes : Array[A11yNode],
+) -> Unit {
+  if slot < 0 || !self.alive[slot] || self.slot_a11y_hidden(slot) {
+    return
+  }
+  let props = self.a11y_props.get(slot)
+  let role = self.resolve_slot_a11y_role(slot, is_root)
+  let state_bits = self.slot_a11y_state_bits(slot)
+  let disabled = (state_bits & @ui_protocol.A11Y_STATE_DISABLED) != 0U ||
+    (self.inter_state[slot].to_int() & INTER_DISABLED.to_int()) != 0
+  let read_only = (state_bits & @ui_protocol.A11Y_STATE_READ_ONLY) != 0U
+  let focused = self.focused_slot == slot
+  let label = match props {
+    Some(p) =>
+      match p.label {
+        Some(l) => l
+        None =>
+          if self.node_kind[slot] == @ui_protocol.NodeKind::Text {
+            self.text_content[slot]
+          } else {
+            ""
+          }
+      }
+    None =>
+      if self.node_kind[slot] == @ui_protocol.NodeKind::Text {
+        self.text_content[slot]
+      } else {
+        ""
+      }
+  }
+  let value = match props {
+    Some(p) =>
+      match p.value {
+        Some(v) => v
+        None => ""
+      }
+    None => ""
+  }
+  let description = match props {
+    Some(p) =>
+      match p.description {
+        Some(d) => d
+        None => ""
+      }
+    None => ""
+  }
+  let (caret, sel_s, sel_e) = if role == @ui_protocol.A11yRole::TextInput ||
+    role == @ui_protocol.A11yRole::MultilineTextInput {
+    let tslot = self.find_editable_text_descendant(slot)
+    if tslot >= 0 {
+      (
+        self.caret_pos[tslot],
+        self.selection_start[tslot],
+        self.selection_end[tslot],
+      )
+    } else {
+      (
+        self.caret_pos[slot],
+        self.selection_start[slot],
+        self.selection_end[slot],
+      )
+    }
+  } else {
+    (self.caret_pos[slot], self.selection_start[slot], self.selection_end[slot])
+  }
+  let actions : Array[String] = []
+  let has_click = self.event_handlers[slot].contains(
+    @ui_protocol.EventKind::Click.to_byte(),
+  )
+  let focusable = (state_bits & @ui_protocol.A11Y_STATE_FOCUSABLE) != 0U ||
+    has_click ||
+    role == @ui_protocol.A11yRole::TextInput ||
+    role == @ui_protocol.A11yRole::MultilineTextInput
+  if !disabled && focusable {
+    actions.push("focus")
+  }
+  if !disabled && has_click {
+    actions.push("click")
+  }
+  if !disabled &&
+    !read_only &&
+    (
+      role == @ui_protocol.A11yRole::TextInput ||
+      role == @ui_protocol.A11yRole::MultilineTextInput
+    ) {
+    actions.push("set_value")
+    actions.push("set_text_selection")
+  }
+  if self.node_kind[slot] == @ui_protocol.NodeKind::Scroll {
+    actions.push("scroll_up")
+    actions.push("scroll_down")
+  }
+  let child_ids : Array[@ui_protocol.NodeId] = []
+  let my_idx = out_nodes.length()
+  // Reserve slot in pre-order before recursing so parent always precedes children.
+  out_nodes.push({
+    id: @ui_protocol.NodeId::new(self.slot_to_id[slot]),
+    role,
+    label,
+    value,
+    description,
+    bounds: self.slot_screen_rect(slot),
+    children: child_ids,
+    state_bits,
+    focused,
+    disabled,
+    read_only,
+    caret,
+    selection_start: sel_s,
+    selection_end: sel_e,
+    actions,
+  })
+  self.collect_a11y_children(slot, child_ids, out_nodes)
+  out_nodes[my_idx] = { ..out_nodes[my_idx], children: child_ids, }
+}
+
+///|
+/// Build a complete deterministic accessibility semantic tree snapshot from the retained arena.
+pub fn NodeArena::build_a11y_tree(self : NodeArena) -> A11yTreeSnapshot {
+  if self.root_slot == -1 || !self.alive[self.root_slot] {
+    return {
+      root_id: @ui_protocol.NodeId::invalid(),
+      focus_id: None,
+      nodes: [],
+    }
+  }
+  let nodes : Array[A11yNode] = []
+  self.emit_a11y_slot(self.root_slot, true, nodes)
+  let root_id = @ui_protocol.NodeId::new(self.slot_to_id[self.root_slot])
+  let focus_id = self.focused_node_id()
+  { root_id, focus_id, nodes, }
+}
+
+///|
+/// Return all live, visible, non-disabled focusable node IDs in document pre-order
+/// for keyboard accessibility (`Tab` / `Shift+Tab`) traversal.
+pub fn NodeArena::focusable_node_ids(
+  self : NodeArena,
+) -> Array[@ui_protocol.NodeId] {
+  let out : Array[@ui_protocol.NodeId] = []
+  if self.root_slot == -1 || !self.alive[self.root_slot] {
+    return out
+  }
+  fn walk(slot : Int32) -> Unit {
+    if slot < 0 || !self.alive[slot] || self.slot_a11y_hidden(slot) {
+      return
+    }
+    let bits = self.slot_a11y_state_bits(slot)
+    let disabled = (bits & @ui_protocol.A11Y_STATE_DISABLED) != 0U ||
+      (self.inter_state[slot].to_int() & INTER_DISABLED.to_int()) != 0
+    let role = self.resolve_slot_a11y_role(slot, slot == self.root_slot)
+    let has_click = self.event_handlers[slot].contains(
+      @ui_protocol.EventKind::Click.to_byte(),
+    )
+    let focusable = !disabled &&
+      (
+        (bits & @ui_protocol.A11Y_STATE_FOCUSABLE) != 0U ||
+        has_click ||
+        role == @ui_protocol.A11yRole::TextInput ||
+        role == @ui_protocol.A11yRole::MultilineTextInput
+      )
+    if focusable {
+      out.push(@ui_protocol.NodeId::new(self.slot_to_id[slot]))
+    }
+    let mut c = self.first_child[slot]
+    while c != -1 {
+      walk(c)
+      c = self.next_sibling[c]
+    }
+  }
+  walk(self.root_slot)
+  out
+}
+
+///|
+/// Compute an incremental `A11yTreeUpdate` diff between `prev` and `next` snapshots,
+/// including live-region screen reader announcements.
+pub fn diff_a11y_trees(
+  prev : A11yTreeSnapshot?,
+  next : A11yTreeSnapshot,
+) -> A11yTreeUpdate {
+  let updated_nodes : Array[A11yNode] = []
+  let removed_ids : Array[@ui_protocol.NodeId] = []
+  let live_announcements : Array[(String, Bool)] = []
+  match prev {
+    None => {
+      for n in next.nodes {
+        updated_nodes.push(n)
+        let assertive = (n.state_bits & @ui_protocol.A11Y_STATE_LIVE_ASSERTIVE) !=
+          0U
+        let polite = (n.state_bits & @ui_protocol.A11Y_STATE_LIVE_POLITE) != 0U
+        if assertive || polite {
+          let msg = if n.value.length() > 0 { n.value } else { n.label }
+          if msg.length() > 0 {
+            live_announcements.push((msg, assertive))
+          }
+        }
+      }
+      {
+        root_id: next.root_id,
+        focus_id: next.focus_id,
+        updated_nodes,
+        removed_ids,
+        focus_changed: next.focus_id is Some(_),
+        live_announcements,
+      }
+    }
+    Some(old) => {
+      let prev_map : Map[UInt32, A11yNode] = Map([])
+      for n in old.nodes {
+        prev_map[n.id.value] = n
+      }
+      let next_ids : Map[UInt32, Bool] = Map([])
+      for n in next.nodes {
+        next_ids[n.id.value] = true
+        match prev_map.get(n.id.value) {
+          Some(old_n) =>
+            if old_n != n {
+              updated_nodes.push(n)
+              let assertive = (
+                  n.state_bits & @ui_protocol.A11Y_STATE_LIVE_ASSERTIVE
+                ) !=
+                0U
+              let polite = (n.state_bits & @ui_protocol.A11Y_STATE_LIVE_POLITE) !=
+                0U
+              if (assertive || polite) &&
+                (old_n.label != n.label || old_n.value != n.value) {
+                let msg = if n.value.length() > 0 { n.value } else { n.label }
+                if msg.length() > 0 {
+                  live_announcements.push((msg, assertive))
+                }
+              }
+            }
+          None => {
+            updated_nodes.push(n)
+            let assertive = (
+                n.state_bits & @ui_protocol.A11Y_STATE_LIVE_ASSERTIVE
+              ) !=
+              0U
+            let polite = (n.state_bits & @ui_protocol.A11Y_STATE_LIVE_POLITE) !=
+              0U
+            if assertive || polite {
+              let msg = if n.value.length() > 0 { n.value } else { n.label }
+              if msg.length() > 0 {
+                live_announcements.push((msg, assertive))
+              }
+            }
+          }
+        }
+      }
+      for n in old.nodes {
+        if !next_ids.contains(n.id.value) {
+          removed_ids.push(n.id)
+        }
+      }
+      {
+        root_id: next.root_id,
+        focus_id: next.focus_id,
+        updated_nodes,
+        removed_ids,
+        focus_changed: old.focus_id != next.focus_id,
+        live_announcements,
+      }
+    }
+  }
+}

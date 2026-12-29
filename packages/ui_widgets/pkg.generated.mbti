@@ -13,7 +13,9 @@ pub fn button(String, variant? : ButtonVariant, disabled? : Bool, test_id? : Str
 
 pub fn scroll_view(width? : @ui_protocol.Size, height? : @ui_protocol.Size, test_id? : String?, children? : Array[@ui_dsl.Node]) -> @ui_dsl.Node
 
-pub fn text_input(@ui_reactive.Signal[String], placeholder? : String, disabled? : Bool, width? : @ui_protocol.Size, test_id? : String?, on_submit? : (String) -> Unit) -> @ui_dsl.Node
+pub fn text_area(@ui_reactive.Signal[String], placeholder? : String, disabled? : Bool, read_only? : Bool, width? : @ui_protocol.Size, height? : @ui_protocol.Size, font_size? : Float, test_id? : String?, on_submit? : (String) -> Unit) -> @ui_dsl.Node
+
+pub fn text_input(@ui_reactive.Signal[String], placeholder? : String, disabled? : Bool, read_only? : Bool, width? : @ui_protocol.Size, test_id? : String?, on_submit? : (String) -> Unit) -> @ui_dsl.Node
 
 pub fn virtual_list(() -> Int32, item_height~ : Float, viewport_height~ : Float, width? : @ui_protocol.Size, overscan? : Int32, test_id? : String?, (Int32) -> @ui_dsl.Node) -> @ui_dsl.Node
 
@@ -26,6 +28,62 @@ pub(all) enum ButtonVariant {
   Secondary
   Ghost
   Danger
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct TextEditSnapshot {
+  text : String
+  caret : Int32
+  anchor : Int32
+}
+
+pub struct TextEditState {
+  mut text : String
+  mut caret : Int32
+  mut anchor : Int32
+  undo_stack : Array[TextEditSnapshot]
+  redo_stack : Array[TextEditSnapshot]
+  max_history : Int32
+  multiline : Bool
+  mut preferred_col : Int32
+}
+pub fn TextEditState::anchor(Self) -> Int32
+pub fn TextEditState::backspace(Self, word? : Bool) -> Bool
+pub fn TextEditState::can_redo(Self) -> Bool
+pub fn TextEditState::can_undo(Self) -> Bool
+pub fn TextEditState::caret(Self) -> Int32
+pub fn TextEditState::copy(Self) -> String
+pub fn TextEditState::cut(Self) -> String
+pub fn TextEditState::delete_forward(Self, word? : Bool) -> Bool
+pub fn TextEditState::handle_key(Self, UInt32, Byte, read_only? : Bool) -> TextKeyAction
+pub fn TextEditState::has_selection(Self) -> Bool
+pub fn TextEditState::hit_test_approx(Self, Float, Float, Float, Float, Float) -> Int32
+pub fn TextEditState::insert_text(Self, String) -> Bool
+pub fn TextEditState::line_col(Self) -> (Int32, Int32)
+pub fn TextEditState::line_count(Self) -> Int32
+pub fn TextEditState::move_down(Self, select? : Bool) -> Unit
+pub fn TextEditState::move_end(Self, select? : Bool, doc? : Bool) -> Unit
+pub fn TextEditState::move_home(Self, select? : Bool, doc? : Bool) -> Unit
+pub fn TextEditState::move_left(Self, select? : Bool, word? : Bool) -> Unit
+pub fn TextEditState::move_right(Self, select? : Bool, word? : Bool) -> Unit
+pub fn TextEditState::move_up(Self, select? : Bool) -> Unit
+pub fn TextEditState::new(initial? : String, multiline? : Bool, max_history? : Int32) -> Self
+pub fn TextEditState::paste(Self) -> Bool
+pub fn TextEditState::redo(Self) -> Bool
+pub fn TextEditState::select_all(Self) -> Unit
+pub fn TextEditState::selected_text(Self) -> String
+pub fn TextEditState::selection_range(Self) -> (Int32, Int32)
+pub fn TextEditState::set_caret(Self, Int32, select? : Bool) -> Unit
+pub fn TextEditState::sync_external(Self, String) -> Unit
+pub fn TextEditState::text(Self) -> String
+pub fn TextEditState::undo(Self) -> Bool
+
+#derive(Eq, @debug.Debug)
+pub(all) enum TextKeyAction {
+  Ignored
+  CursorMoved
+  TextChanged
+  Submit
 }
 
 // Type aliases

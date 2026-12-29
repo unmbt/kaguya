@@ -259,3 +259,187 @@ test "renderer auto-detection, explicit CpuSoftware preference, and mid-flight f
   assert_eq(win_cpu.present_count(), 2)
   win_cpu.close()
 }
+
+///|
+test "native clipboard hook roundtrips UTF-8 text and F12/Alt+Click drive Dev Inspector" {
+  @platform_window.install_native_clipboard()
+  @ui_protocol.clipboard_set_text("Kaguya 剪贴板测试 123")
+  assert_eq(@ui_protocol.clipboard_get_text(), "Kaguya 剪贴板测试 123")
+  @platform_window.clear_native_clipboard()
+
+  let app = @engine_core.HeadlessApp::new(width=320, height=200)
+  let root = @ui_protocol.NodeId::new(1U)
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=root,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=root, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Px(120.0)),
+      height: Some(@ui_protocol.Size::Px(60.0)),
+    }),
+  )
+  app.advance()
+
+  let win = @platform_window.NativeWindow::create(
+    config=@platform_window.WindowConfig::default(
+      title="Inspector Pump Test",
+      width=320,
+      height=200,
+      headless=true,
+    ),
+  )
+  assert_eq(app.inspector_config().enabled, false)
+  win.inject_event(
+    @platform_window.WindowEvent::KeyDown(
+      key_code=@ui_protocol.KEY_F12,
+      modifiers=b'\x00',
+    ),
+  )
+  win.inject_event(
+    @platform_window.WindowEvent::PointerDown(
+      x=40.0,
+      y=20.0,
+      modifiers=@ui_protocol.KEY_MOD_ALT,
+    ),
+  )
+  assert_eq(win.pump_frame(app), true)
+  assert_eq(app.inspector_config().enabled, true)
+  assert_eq(app.inspector_config().selected_node, Some(root))
+  win.close()
+}
+
+///|
+test "native window A11y bridge syncs incremental AccessKit JSON, live announcements, and Tab focus" {
+  let app = @engine_core.HeadlessApp::new(width=320, height=200)
+  let root = @ui_protocol.NodeId::new(1U)
+  let btn1 = @ui_protocol.NodeId::new(2U)
+  let btn2 = @ui_protocol.NodeId::new(3U)
+  let alert = @ui_protocol.NodeId::new(4U)
+
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=root,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=btn1,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetSemantics(id=btn1, props={
+      ..@ui_protocol.A11yProps::empty(),
+      role: Some(@ui_protocol.A11yRole::Button),
+      label: Some("First"),
+      state_bits: Some(@ui_protocol.A11Y_STATE_FOCUSABLE),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=btn2,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetSemantics(id=btn2, props={
+      ..@ui_protocol.A11yProps::empty(),
+      role: Some(@ui_protocol.A11yRole::Button),
+      label: Some("Second"),
+      state_bits: Some(@ui_protocol.A11Y_STATE_FOCUSABLE),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=alert,
+      kind=@ui_protocol.NodeKind::Text,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetText(id=alert, content="Connected"),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetSemantics(id=alert, props={
+      ..@ui_protocol.A11yProps::empty(),
+      role: Some(@ui_protocol.A11yRole::Alert),
+      state_bits: Some(@ui_protocol.A11Y_STATE_LIVE_POLITE),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=btn1, index=-1),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=btn2, index=-1),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=alert, index=-1),
+  )
+  app.advance()
+
+  let win = @platform_window.NativeWindow::create(
+    config=@platform_window.WindowConfig::default(
+      title="A11y Bridge Test",
+      width=320,
+      height=200,
+      headless=true,
+    ),
+  )
+  // Initial pump syncs tree + polite live announcement.
+  assert_eq(win.pump_frame(app), true)
+  let info1 = win.a11y_info()
+  assert_eq(info1.backend_name, "headless-a11y")
+  assert_eq(info1.synced_nodes, 4)
+  assert_eq(info1.update_count, 1)
+  assert_eq(info1.announcement_count, 1)
+  assert_eq(info1.last_announcement, "Connected")
+  assert_true(win.a11y_last_json().contains("\"name\":\"First\""))
+
+  // Clean steady frame skips redundant bridge push (update_count remains 1).
+  assert_eq(win.pump_frame(app), true)
+  assert_eq(win.a11y_info().update_count, 1)
+
+  // Tab key advances focus to btn1, second Tab advances to btn2, Shift+Tab returns to btn1.
+  win.inject_event(
+    @platform_window.WindowEvent::KeyDown(
+      key_code=@ui_protocol.KEY_TAB,
+      modifiers=b'\x00',
+    ),
+  )
+  assert_eq(win.pump_frame(app), true)
+  assert_eq(app.arena().focused_node_id(), Some(btn1))
+  assert_eq(win.a11y_info().update_count, 2)
+
+  win.inject_event(
+    @platform_window.WindowEvent::KeyDown(
+      key_code=@ui_protocol.KEY_TAB,
+      modifiers=b'\x00',
+    ),
+  )
+  assert_eq(win.pump_frame(app), true)
+  assert_eq(app.arena().focused_node_id(), Some(btn2))
+
+  win.inject_event(
+    @platform_window.WindowEvent::KeyDown(
+      key_code=@ui_protocol.KEY_TAB,
+      modifiers=@ui_protocol.KEY_MOD_SHIFT,
+    ),
+  )
+  assert_eq(win.pump_frame(app), true)
+  assert_eq(app.arena().focused_node_id(), Some(btn1))
+  win.close()
+}

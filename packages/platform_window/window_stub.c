@@ -647,10 +647,13 @@ static uint32_t kgy_x11_keysym_to_vk(KgyKeySym ks) {
     case 0xFF0D:
     case 0xFF8D: return 13U;  /* Return / KP_Enter */
     case 0xFF1B: return 27U;  /* Escape */
+    case 0xFF50: return 36U;  /* Home */
     case 0xFF51: return 37U;  /* Left */
     case 0xFF52: return 38U;  /* Up */
     case 0xFF53: return 39U;  /* Right */
     case 0xFF54: return 40U;  /* Down */
+    case 0xFF57: return 35U;  /* End */
+    case 0xFFC9: return 123U; /* F12 */
     case 0xFFFF: return 46U;  /* Delete */
     default:
       if (ks >= 'a' && ks <= 'z') return (uint32_t)(ks - 'a' + 'A');
@@ -827,6 +830,7 @@ static void kgy_x11_pump_events(KgyNativeWindow *win) {
 
 static void kgy_win_cleanup(KgyNativeWindow *win) {
   if (!win) return;
+  kgy_a11y_shutdown(win);
   kgy_gpu_shutdown(win);
   for (int32_t i = 0; i < KGY_EVT_QUEUE_CAP; i++) {
     kgy_event_clear(&win->queue[i]);
@@ -1122,6 +1126,7 @@ KgyNativeWindow *kaguya_win_create(
   (void)title_utf8;
 #endif
   kgy_gpu_init(win, render_pref);
+  kgy_a11y_init(win);
   return win;
 }
 
@@ -2150,4 +2155,83 @@ moonbit_bytes_t kaguya_text_rasterize_glyph_native(
   (void)weight;
   return moonbit_make_bytes(0, 0);
 #endif
+}
+
+/* Zero-leak static fallback clipboard buffer (used when OS clipboard is unavailable/headless). */
+#define KGY_CLIP_FALLBACK_CAP 65536
+static char g_kgy_clip_fallback[KGY_CLIP_FALLBACK_CAP];
+static int32_t g_kgy_clip_fallback_len = 0;
+
+static void kgy_clip_store_fallback(const char *src, int32_t len) {
+  if (!src || len <= 0) {
+    g_kgy_clip_fallback_len = 0;
+    g_kgy_clip_fallback[0] = '\0';
+    return;
+  }
+  int32_t clamped = len >= KGY_CLIP_FALLBACK_CAP ? (KGY_CLIP_FALLBACK_CAP - 1) : len;
+  memcpy(g_kgy_clip_fallback, src, (size_t)clamped);
+  g_kgy_clip_fallback[clamped] = '\0';
+  g_kgy_clip_fallback_len = clamped;
+}
+
+MOONBIT_FFI_EXPORT int32_t kaguya_clipboard_set_utf8(moonbit_bytes_t utf8) {
+  int32_t len = (int32_t)Moonbit_array_length(utf8);
+  kgy_clip_store_fallback((const char *)utf8, len);
+#if defined(_WIN32)
+  if (OpenClipboard(NULL)) {
+    EmptyClipboard();
+    int wlen = len > 0
+      ? MultiByteToWideChar(CP_UTF8, 0, (const char *)utf8, len, NULL, 0)
+      : 0;
+    HGLOBAL hmem = GlobalAlloc(GMEM_MOVEABLE, (size_t)(wlen + 1) * sizeof(wchar_t));
+    if (hmem) {
+      wchar_t *dst = (wchar_t *)GlobalLock(hmem);
+      if (dst) {
+        if (wlen > 0) {
+          MultiByteToWideChar(CP_UTF8, 0, (const char *)utf8, len, dst, wlen);
+        }
+        dst[wlen] = L'\0';
+        GlobalUnlock(hmem);
+        if (!SetClipboardData(CF_UNICODETEXT, hmem)) {
+          GlobalFree(hmem);
+        }
+      } else {
+        GlobalFree(hmem);
+      }
+    }
+    CloseClipboard();
+    return 1;
+  }
+#endif
+  return 1;
+}
+
+MOONBIT_FFI_EXPORT moonbit_bytes_t kaguya_clipboard_get_utf8(void) {
+#if defined(_WIN32)
+  if (OpenClipboard(NULL)) {
+    HANDLE hdata = GetClipboardData(CF_UNICODETEXT);
+    if (hdata) {
+      const wchar_t *wstr = (const wchar_t *)GlobalLock(hdata);
+      if (wstr) {
+        int wlen = (int)wcslen(wstr);
+        int utf8_len = wlen > 0
+          ? WideCharToMultiByte(CP_UTF8, 0, wstr, wlen, NULL, 0, NULL, NULL)
+          : 0;
+        moonbit_bytes_t out = moonbit_make_bytes(utf8_len, 0);
+        if (utf8_len > 0) {
+          WideCharToMultiByte(CP_UTF8, 0, wstr, wlen, (char *)out, utf8_len, NULL, NULL);
+        }
+        GlobalUnlock(hdata);
+        CloseClipboard();
+        return out;
+      }
+    }
+    CloseClipboard();
+  }
+#endif
+  moonbit_bytes_t out = moonbit_make_bytes(g_kgy_clip_fallback_len, 0);
+  if (g_kgy_clip_fallback_len > 0) {
+    memcpy((char *)out, g_kgy_clip_fallback, (size_t)g_kgy_clip_fallback_len);
+  }
+  return out;
 }

@@ -9,5 +9,5 @@ pkgtype(kind: "library")
 supported_targets = "native"
 
 options(
-  "native-stub": [ "window_stub.c", "gpu_backend.c" ],
+  "native-stub": [ "window_stub.c", "gpu_backend.c", "a11y_bridge.c" ],
 )
