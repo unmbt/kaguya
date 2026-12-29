@@ -26,11 +26,18 @@ jobs:
       - name: Run Metal offscreen, CoreText, autoreleasepool, and Cocoa NSWindow tests (ASan)
         run: |
           mkdir -p /tmp/macos-snaps
-          MOON_CC="clang -fsanitize=address -fno-omit-frame-pointer -g" \
+          cat <<'EOF' > /tmp/kaguya-macos-asan-cc
+          #!/usr/bin/env bash
+          exec clang -fsanitize=address -fno-omit-frame-pointer -g "$@"
+          EOF
+          chmod +x /tmp/kaguya-macos-asan-cc
+          MOON_CC=/tmp/kaguya-macos-asan-cc \
+          MOON_AR="$(which ar)" \
+          MOONBIT_ALLOCATOR=system \
           ASAN_OPTIONS="detect_leaks=0" \
           KAGUYA_MACOS_SNAP_DIR=/tmp/macos-snaps \
           KAGUYA_TEST_MACOS_WINDOW=1 \
-          moon test --target native -v packages/platform_window
+          moon test --target native -v --target-dir _build-asan packages/platform_window
 
       - name: Run full native test suite on macOS
         run: |
