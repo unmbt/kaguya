@@ -312,3 +312,93 @@ test "scaled container text preserves layout font size without glyph atlas churn
     assert_eq(batch.atlas_uploads.length(), 0)
   }
 }
+
+///|
+test "ErrorOverlay action bar hit-tests CopyAiContext, RewindHealthyFrame, and Dismiss" {
+  let app = @engine_core.HeadlessApp::new(width=800, height=600)
+  let overlay : @engine_core.ErrorOverlay = {
+    title: "HMR Compile Error",
+    message: "Unbound identifier `foo`",
+    location: "app.mbt:12:5",
+    details: "Check imports",
+  }
+  assert_true(overlay.format_ai_context().contains("HMR Compile Error"))
+  assert_true(overlay.format_ai_context().contains("app.mbt:12:5"))
+
+  let fired : Array[@engine_core.ErrorOverlayAction] = []
+  app.set_error_overlay(Some(overlay))
+  app.set_error_overlay_action_handler(Some(fn(act, _) { fired.push(act) }))
+
+  let rects = @engine_core.error_overlay_action_rects(800.0, 600.0)
+  assert_eq(rects.length(), 3)
+  let (_, copy_r) = rects[0]
+  let (_, rewind_r) = rects[1]
+  let (_, dismiss_r) = rects[2]
+
+  assert_eq(
+    app.hit_test_error_overlay(copy_r.x + 8.0, copy_r.y + 8.0),
+    Some(@engine_core.ErrorOverlayAction::CopyAiContext),
+  )
+  assert_eq(
+    app.hit_test_error_overlay(rewind_r.x + 8.0, rewind_r.y + 8.0),
+    Some(@engine_core.ErrorOverlayAction::RewindHealthyFrame),
+  )
+  assert_true(app.error_overlay() is Some(_))
+  assert_eq(
+    app.hit_test_error_overlay(dismiss_r.x + 8.0, dismiss_r.y + 8.0),
+    Some(@engine_core.ErrorOverlayAction::Dismiss),
+  )
+  // Dismiss automatically clears the overlay.
+  assert_true(app.error_overlay() is None)
+  assert_eq(fired.length(), 3)
+
+  // Keyboard shortcuts work identically when re-shown.
+  app.set_error_overlay(Some(overlay))
+  assert_eq(
+    app.handle_error_overlay_key(@ui_protocol.KEY_ESCAPE),
+    Some(@engine_core.ErrorOverlayAction::Dismiss),
+  )
+  assert_true(app.error_overlay() is None)
+}
+
+///|
+test "Dev Inspector HUD renders causal signal panel and 60-frame Rewind scrubber with hit-testing" {
+  let app = @engine_core.HeadlessApp::new(width=800, height=600)
+  assert_true(app.toggle_inspector())
+  app.set_inspector_reactive_summary("Reactive: 2S / 1M / 3E")
+  app.set_inspector_signals([
+    {
+      path: "root/counter#0",
+      key: "count",
+      value_preview: "42",
+      source_loc: "app.mbt:18",
+      effects_ran: 2,
+    },
+  ])
+  app.set_inspector_rewind({
+    total_frames: 60,
+    active_index: 59,
+    frame_label: "click @inc",
+  })
+  let ops = app.build_display_list()
+  let mut saw_causal = false
+  let mut saw_rewind = false
+  for op in ops {
+    if op is @engine_core.DisplayOp::DrawText(content~, ..) {
+      if content.contains("count=42") {
+        saw_causal = true
+      }
+      if content.contains("Rewind 60/60") {
+        saw_rewind = true
+      }
+    }
+  }
+  assert_true(saw_causal)
+  assert_true(saw_rewind)
+
+  // Clicking near the left end of the rewind scrubber jumps back near frame 0.
+  let scrub_hit = app.inspector_hit_test_rewind(450.0, 578.0)
+  assert_true(scrub_hit is Some(_))
+  assert_true(scrub_hit.unwrap() <= 5)
+  assert_eq(app.inspector_config().rewind.active_index, scrub_hit.unwrap())
+}

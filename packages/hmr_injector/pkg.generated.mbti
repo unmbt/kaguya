@@ -10,6 +10,12 @@ pub fn count_lines(String) -> Int32
 
 pub fn inject_hmr_source(String, String, js_shared_slots? : Bool) -> InjectResult
 
+pub fn vet_diagnostics_to_json(Array[VetDiagnostic]) -> String
+
+pub fn vet_package_manifest(String, String, is_dev_package? : Bool) -> Array[VetDiagnostic]
+
+pub fn vet_source(String, String) -> Array[VetDiagnostic]
+
 // Errors
 
 // Types and methods
@@ -32,6 +38,24 @@ pub(all) struct InjectedComponent {
   slot_keys : Array[String]
   start_line : Int32
   end_line : Int32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct VetDiagnostic {
+  code : String
+  severity : VetSeverity
+  file : String
+  line : Int32
+  col : Int32
+  message : String
+  fix_hint : String
+}
+pub fn VetDiagnostic::format(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) enum VetSeverity {
+  Error
+  Warning
 }
 
 // Type aliases

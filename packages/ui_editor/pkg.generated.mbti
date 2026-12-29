@@ -1,0 +1,73 @@
+// Generated file, DON'T EDIT IT
+package "unmbt/kaguya/packages/ui_editor"
+
+import {
+  "moonbitlang/core/debug",
+  "unmbt/kaguya/packages/ui_dsl",
+  "unmbt/kaguya/packages/ui_protocol",
+}
+
+// Values
+pub fn code_editor(CodeEditorState, width? : @ui_protocol.Size, height? : @ui_protocol.Size, show_line_numbers? : Bool, label? : String, test_id? : String) -> @ui_dsl.Node
+
+pub fn highlight_line(SyntaxLanguage, String) -> Array[SyntaxSpan]
+
+// Errors
+
+// Types and methods
+type CodeEditorState
+pub fn CodeEditorState::add_cursor(Self, Int32) -> Unit
+pub fn CodeEditorState::backspace_at_cursors(Self) -> Unit
+pub fn CodeEditorState::commit_preedit(Self, String) -> Unit
+pub fn CodeEditorState::cursors(Self) -> Array[EditorCursor]
+pub fn CodeEditorState::highlighted_lines(Self) -> Array[Array[SyntaxSpan]]
+pub fn CodeEditorState::insert_at_cursors(Self, String) -> Unit
+pub fn CodeEditorState::new(initial? : String, language? : SyntaxLanguage) -> Self
+pub fn CodeEditorState::redo(Self) -> Bool
+pub fn CodeEditorState::set_cursors(Self, Array[Int32]) -> Unit
+pub fn CodeEditorState::set_preedit(Self, String) -> Unit
+pub fn CodeEditorState::text(Self) -> String
+pub fn CodeEditorState::undo(Self) -> Bool
+
+#derive(Eq, @debug.Debug)
+pub(all) struct EditorCursor {
+  caret : Int32
+  anchor : Int32
+}
+
+type PieceTable
+pub fn PieceTable::delete(Self, Int32, Int32) -> Unit
+pub fn PieceTable::insert(Self, Int32, String) -> Unit
+pub fn PieceTable::len(Self) -> Int32
+pub fn PieceTable::lines(Self) -> Array[String]
+pub fn PieceTable::new(initial? : String) -> Self
+pub fn PieceTable::piece_count(Self) -> Int32
+pub fn PieceTable::text(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) enum SyntaxLanguage {
+  Plain
+  MoonBit
+  Json
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct SyntaxSpan {
+  kind : SyntaxTokenKind
+  text : String
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum SyntaxTokenKind {
+  Plain
+  Keyword
+  TypeName
+  StringLit
+  NumberLit
+  Comment
+  Punct
+}
+
+// Type aliases
+
+// Traits

@@ -59,6 +59,71 @@ pub(all) struct AutomationActionResult {
 }
 
 ///|
+/// Return an LLM-friendly self-healing `fix_hint` for failed or confirmation-gated automation results.
+pub fn AutomationActionResult::fix_hint(
+  self : AutomationActionResult,
+) -> String {
+  if self.ok {
+    return ""
+  }
+  match self.code {
+    "STALE_REF" =>
+      "Run snapshot again to obtain fresh monotonic @eN refs, or address the control by stable key=<test_id>."
+    "NOT_FOUND" =>
+      "Inspect the current UI tree with snapshot (or snapshot --all) to verify the control is mounted and its test_id/label matches."
+    "CONFIRM_REQUIRED" =>
+      match self.confirm_token {
+        Some(tok) =>
+          "Ask the user to approve this destructive action, then re-invoke with confirm_token='\{tok}'."
+        None =>
+          "Ask the user to approve this destructive action and supply the returned confirm_token."
+      }
+    "ACTION_REJECTED" =>
+      "Verify the target control is enabled, not read-only, and supports the requested action (e.g. set_value only applies to editable inputs)."
+    "NO_SESSION" =>
+      "Pass an active AutomationSession (or use key=<test_id> instead of @eN) so short references can be resolved."
+    _ =>
+      "Check the error message and inspect the current snapshot/diagnostics before retrying."
+  }
+}
+
+///|
+/// Registry of external native/hybrid snapshot providers (e.g. `platform_shell` modal file dialogs,
+/// system tray menus, or `ui_webview` states) surfaced at the top of `AutomationSession::snapshot`
+/// so external AI agents never hit blind spots outside the retained `NodeArena`.
+let external_snapshot_providers : Map[String, () -> Array[String]] = Map([])
+
+///|
+/// Register a named external snapshot provider emitting lines such as
+/// `@modal [file_dialog] mode=open filters=[...] status=WAITING_FOR_USER_FILE_PICK`.
+pub fn register_external_snapshot_provider(
+  key : String,
+  provider : () -> Array[String],
+) -> Unit {
+  external_snapshot_providers[key] = provider
+}
+
+///|
+/// Remove a previously registered external snapshot provider.
+pub fn unregister_external_snapshot_provider(key : String) -> Unit {
+  external_snapshot_providers.remove(key)
+}
+
+///|
+/// Collect all currently active external snapshot lines from registered providers.
+pub fn collect_external_snapshot_lines() -> Array[String] {
+  let out : Array[String] = []
+  external_snapshot_providers.each(fn(_k, provider) {
+    for line in provider() {
+      if line.length() > 0 {
+        out.push(line)
+      }
+    }
+  })
+  out
+}
+
+///|
 /// Post-Settle receipt returned by `act_and_settle` / `ui_act(..., settle=true)` (ADR-012):
 /// bundles the compact semantic diff, Live Region announcements emitted during settle,
 /// and pending async task count so agents never fall back to blind `sleep` polling.
@@ -468,10 +533,46 @@ fn format_compact_node_body(n : A11yNode) -> String {
 }
 
 ///|
+fn AutomationSession::resolve_scope_root(
+  self : AutomationSession,
+  tree : A11yTreeSnapshot,
+  scope : String,
+) -> @ui_protocol.NodeId? {
+  let trimmed = scope.trim(char_set=" \t").to_owned()
+  if trimmed.length() == 0 {
+    return None
+  }
+  if trimmed.has_prefix("@e") {
+    match self.refs.get(trimmed) {
+      Some(entry) => return Some(entry.node_id)
+      None => return None
+    }
+  }
+  let target_key = if trimmed.has_prefix("key=") {
+    trimmed[4:].to_owned()
+  } else {
+    trimmed
+  }
+  for n in tree.nodes {
+    if n.test_id == target_key {
+      return Some(n.id)
+    }
+  }
+  for n in tree.nodes {
+    if n.label == target_key {
+      return Some(n.id)
+    }
+  }
+  None
+}
+
+///|
 fn AutomationSession::build_compact_lines(
   self : AutomationSession,
   tree : A11yTreeSnapshot,
   interactive_only : Bool,
+  scope~ : String? = None,
+  max_depth~ : Int32? = None,
 ) -> Array[CompactSnapshotLine] {
   // 1. Index live nodes and retire unmounted refs into tombstones (never recycled).
   let by_id : Map[UInt32, A11yNode] = Map([])
@@ -494,7 +595,7 @@ fn AutomationSession::build_compact_lines(
     self.tombstones[ref_id] = true
   }
 
-  // 2. DFS traversal from tree.root_id with 2-space emitted-ancestor indentation.
+  // 2. DFS traversal from tree.root_id (or scoped subtree root) with 2-space emitted-ancestor indentation.
   let lines : Array[CompactSnapshotLine] = []
   let visited : Map[UInt32, Bool] = Map([])
 
@@ -557,12 +658,18 @@ fn AutomationSession::build_compact_lines(
     if visited.contains(id.value) {
       return
     }
+    if max_depth is Some(limit) && limit >= 0 && depth > limit {
+      return
+    }
     visited[id.value] = true
     match by_id.get(id.value) {
       None => ()
       Some(n) => {
         let emitted = emit_node(n, depth)
         let child_depth = if emitted { depth + 1 } else { depth }
+        if max_depth is Some(limit) && limit >= 0 && child_depth > limit {
+          return
+        }
         for cid in n.children {
           visit(cid, child_depth)
         }
@@ -570,12 +677,24 @@ fn AutomationSession::build_compact_lines(
     }
   }
 
-  if by_id.contains(tree.root_id.value) {
-    visit(tree.root_id, 0)
-  }
-  for n in tree.nodes {
-    if !visited.contains(n.id.value) {
-      visit(n.id, 0)
+  match scope {
+    Some(scope_str) if scope_str.trim(char_set=" \t").length() > 0 =>
+      match self.resolve_scope_root(tree, scope_str) {
+        Some(scope_root) =>
+          if by_id.contains(scope_root.value) {
+            visit(scope_root, 0)
+          }
+        None => ()
+      }
+    _ => {
+      if by_id.contains(tree.root_id.value) {
+        visit(tree.root_id, 0)
+      }
+      for n in tree.nodes {
+        if !visited.contains(n.id.value) {
+          visit(n.id, 0)
+        }
+      }
     }
   }
   lines
@@ -584,22 +703,50 @@ fn AutomationSession::build_compact_lines(
 ///|
 /// Generate a compact single-line-per-element snapshot (`@e1 [button] "Add" key=todo-add`),
 /// preserving monotonic `@eN` bindings for live nodes and updating the baseline snapshot.
+/// Optional `scope` (`@eN`, `key=<test_id>`, or `<test_id>`) prunes output to a single subtree,
+/// and `max_depth` caps hierarchy depth for high-density views.
+/// Active native overlays registered via `register_external_snapshot_provider` (e.g. `platform_shell`
+/// modal file dialogs and trays) are surfaced at the top so agents never hit native blind spots.
 pub fn AutomationSession::snapshot(
   self : AutomationSession,
   tree : A11yTreeSnapshot,
   interactive_only~ : Bool = true,
+  scope~ : String? = None,
+  max_depth~ : Int32? = None,
 ) -> String {
-  let lines = self.build_compact_lines(tree, interactive_only)
-  self.last_lines = lines
-  if lines.length() == 0 {
-    return "(no matching elements)"
+  let ext_lines = collect_external_snapshot_lines()
+  let lines = self.build_compact_lines(
+    tree,
+    interactive_only,
+    scope~,
+    max_depth~,
+  )
+  if scope is None && max_depth is None {
+    self.last_lines = lines
   }
-  let sb = StringBuilder(capacity=lines.length() * 48)
+  if lines.length() == 0 && ext_lines.length() == 0 {
+    return match scope {
+      Some(s) if s.length() > 0 => "(no matching elements in scope '\{s}')"
+      _ => "(no matching elements)"
+    }
+  }
+  let sb = StringBuilder(capacity=(ext_lines.length() + lines.length()) * 48)
+  let mut wrote = false
+  for ext in ext_lines {
+    if scope is None || ext.has_prefix("@modal") {
+      if wrote {
+        sb.write_char('\n')
+      }
+      sb.write_string(ext)
+      wrote = true
+    }
+  }
   for i in 0..<lines.length() {
-    if i > 0 {
+    if wrote {
       sb.write_char('\n')
     }
     sb.write_string(lines[i].rendered)
+    wrote = true
   }
   sb.to_string()
 }

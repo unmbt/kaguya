@@ -2,6 +2,7 @@
 package "unmbt/kaguya/packages/ui_mcp/native"
 
 import {
+  "moonbitlang/core/debug",
   "unmbt/kaguya/packages/engine_core",
   "unmbt/kaguya/packages/local_ipc",
   "unmbt/kaguya/packages/platform_window",
@@ -11,13 +12,24 @@ import {
 }
 
 // Values
-pub fn maybe_run_stdio_proxy(@ui_mcp.Server, args? : Array[String]?, policy? : @ui_mcp.ProxyLaunchPolicy, headless_app? : (() -> @ui_dsl.Node)?, headless_width? : Int32, headless_height? : Int32) -> Bool
+pub fn handle_cli_or_run(server~ : @ui_mcp.Server, app~ : () -> @ui_dsl.Node, title? : String, width? : Int32, height? : Int32, args? : Array[String]?, policy? : @ui_mcp.ProxyLaunchPolicy, background_auto_launch? : Bool, renderer? : @platform_window.RenderBackendPreference, bg? : @ui_protocol.Color, idle_wait_ms? : Int32, on_foreground? : () -> Unit, on_ready? : (@platform_window.NativeWindow, @engine_core.HeadlessApp, McpWindowHost) -> Unit) -> Unit
+
+pub fn maybe_run_stdio_proxy(@ui_mcp.Server, args? : Array[String]?, policy? : @ui_mcp.ProxyLaunchPolicy, background_auto_launch? : Bool, headless_app? : (() -> @ui_dsl.Node)?, headless_width? : Int32, headless_height? : Int32) -> Bool
+
+pub fn parse_cli_launch_mode(Array[String]) -> CliLaunchMode
 
 pub fn run_window_with_mcp(server~ : @ui_mcp.Server, app~ : () -> @ui_dsl.Node, title? : String, width? : Int32, height? : Int32, headless? : Bool, renderer? : @platform_window.RenderBackendPreference, bg? : @ui_protocol.Color, idle_wait_ms? : Int32, on_ready? : (@platform_window.NativeWindow, @engine_core.HeadlessApp, McpWindowHost) -> Unit) -> Unit
 
 // Errors
 
 // Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum CliLaunchMode {
+  Gui
+  Background
+  McpStdio
+}
+
 pub struct McpProxyRouter {
   app_id : String
   version : String

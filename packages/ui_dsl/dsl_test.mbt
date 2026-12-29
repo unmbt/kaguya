@@ -334,3 +334,96 @@ test "Style::of merges with zero-value overrides, folds static props with 0 Effe
   dyn_scope.dispose()
   @ui_protocol.clear_direct_sink()
 }
+
+///|
+fn srgb_channel_to_linear(c : Byte) -> Double {
+  let v = c.to_int().to_double() / 255.0
+  if v <= 0.03928 {
+    v / 12.92
+  } else {
+    let base = (v + 0.055) / 1.055
+    // Accurate x^2.4 approximation via exp/ln or iterative power:
+    // Using exact x^2.4 = pow(base, 2.4)
+    @math.pow(base, 2.4)
+  }
+}
+
+///|
+fn wcag_contrast_ratio(
+  fg : @ui_protocol.Color,
+  bg : @ui_protocol.Color,
+) -> Double {
+  let l1 = 0.2126 * srgb_channel_to_linear(fg.r) +
+    0.7152 * srgb_channel_to_linear(fg.g) +
+    0.0722 * srgb_channel_to_linear(fg.b)
+  let l2 = 0.2126 * srgb_channel_to_linear(bg.r) +
+    0.7152 * srgb_channel_to_linear(bg.g) +
+    0.0722 * srgb_channel_to_linear(bg.b)
+  let hi = if l1 >= l2 { l1 } else { l2 }
+  let lo = if l1 < l2 { l1 } else { l2 }
+  (hi + 0.05) / (lo + 0.05)
+}
+
+///|
+test "ThemeTokens light and dark pass WCAG AA contrast and expose spacing/font scales" {
+  let light = @ui_dsl.ThemeTokens::light()
+  let dark = @ui_dsl.ThemeTokens::dark()
+  for t in [light, dark] {
+    assert_true(wcag_contrast_ratio(t.text_primary, t.bg_canvas) >= 4.5)
+    assert_true(wcag_contrast_ratio(t.text_primary, t.bg_surface) >= 4.5)
+    assert_true(wcag_contrast_ratio(t.text_secondary, t.bg_surface) >= 4.5)
+    assert_true(wcag_contrast_ratio(t.text_muted, t.bg_surface) >= 4.5)
+    assert_true(wcag_contrast_ratio(t.text_on_accent, t.accent_primary) >= 4.5)
+    assert_true(wcag_contrast_ratio(t.text_on_accent, t.danger) >= 4.5)
+    assert_true(t.space_xs < t.space_sm && t.space_sm < t.space_md)
+    assert_true(t.space_md < t.space_lg && t.space_lg < t.space_xl)
+    assert_true(t.font_xs < t.font_sm && t.font_sm < t.font_md)
+    assert_true(t.font_md < t.font_lg && t.font_lg < t.font_xl)
+  }
+}
+
+///|
+test "when() conditional style and Style presets (card, row_between, stack_sm) react cleanly" {
+  @ui_protocol.reset_bridge()
+  let cmds : Array[@ui_protocol.Command] = []
+  @ui_protocol.set_direct_sink(fn(c) { cmds.push(c) })
+
+  let active = @ui_reactive.use_signal(false)
+  let active_s = @ui_dsl.Style::of([
+    @ui_dsl.bg(@ui_protocol.Color::hex(0x4F46E5U)),
+    @ui_dsl.radius(12.0),
+  ])
+  let idle_s = @ui_dsl.Style::of([
+    @ui_dsl.bg(@ui_protocol.Color::hex(0xE2E8F0U)),
+    @ui_dsl.radius(6.0),
+  ])
+  let style = @ui_dsl.Style::of([
+    @ui_dsl.pad(10.0),
+    @ui_dsl.when(fn() { active.get() }, active_s, fallback=idle_s),
+    @ui_dsl.animate(@ui_protocol.Transition::snappy()),
+  ])
+  let (_, scope) = @ui_reactive.with_scope(fn() {
+    let _ = @ui_dsl.column(style=@ui_dsl.Style::card(elevated=true), children=[
+      @ui_dsl.row(style=@ui_dsl.Style::row_between(), children=[
+        @ui_dsl.column(style=@ui_dsl.Style::stack_sm(), children=[]),
+      ]),
+      @ui_dsl.row(style~, children=[]),
+    ])
+  })
+  cmds.clear()
+  active.set(true)
+  let mut matched = false
+  for c in cmds {
+    match c {
+      @ui_protocol.Command::SetVisualStyle(style=vs, ..) =>
+        if vs.bg_color == Some(@ui_protocol.Color::hex(0x4F46E5U)) &&
+          vs.radius == Some((12.0 : Float)) {
+          matched = true
+        }
+      _ => ()
+    }
+  }
+  assert_true(matched)
+  scope.dispose()
+  @ui_protocol.clear_direct_sink()
+}

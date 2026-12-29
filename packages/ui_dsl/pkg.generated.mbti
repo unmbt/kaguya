@@ -184,6 +184,8 @@ pub fn w(Float) -> StyleProp
 
 pub fn w_fill() -> StyleProp
 
+pub fn when(() -> Bool, Style, fallback? : Style) -> StyleProp
+
 pub fn width(@ui_protocol.Size) -> StyleProp
 
 pub fn with_semantics(Node, role? : @ui_protocol.A11yRole, label? : String, value? : String, description? : String, state_bits? : UInt32) -> Node
@@ -200,12 +202,16 @@ pub struct Node {
 pub fn Node::id(Self) -> @ui_protocol.NodeId
 
 type Style
+pub fn Style::card(elevated? : Bool) -> Self
 pub fn Style::concat(Self, Self) -> Self
 pub fn Style::empty() -> Self
 pub fn Style::has_dynamic(Self) -> Bool
 pub fn Style::length(Self) -> Int32
 pub fn Style::merge(Self, Array[StyleProp]) -> Self
 pub fn Style::of(Array[StyleProp]) -> Self
+pub fn Style::row_between(gap_px? : Float) -> Self
+pub fn Style::stack_md() -> Self
+pub fn Style::stack_sm() -> Self
 pub fn Style::static_layout(Self) -> @ui_protocol.LayoutStyle
 pub fn Style::static_transition(Self) -> @ui_protocol.Transition?
 pub fn Style::static_visual(Self) -> @ui_protocol.VisualStyle
@@ -254,6 +260,7 @@ pub enum StyleProp {
   VisualDyn(() -> @ui_protocol.VisualStyle)
   LayoutDyn(() -> @ui_protocol.LayoutStyle)
   TransformDyn(() -> @ui_protocol.Transform2D)
+  Conditional(() -> Bool, Style, Style)
 }
 
 #derive(Eq, @debug.Debug)
@@ -278,6 +285,8 @@ pub(all) struct ThemeTokens {
   bg_surface_secondary : @ui_protocol.Color
   bg_backdrop : @ui_protocol.Color
   border : @ui_protocol.Color
+  border_subtle : @ui_protocol.Color
+  border_strong : @ui_protocol.Color
   border_focus : @ui_protocol.Color
   text_primary : @ui_protocol.Color
   text_secondary : @ui_protocol.Color
@@ -291,6 +300,16 @@ pub(all) struct ThemeTokens {
   radius_sm : Float
   radius_md : Float
   radius_lg : Float
+  space_xs : Float
+  space_sm : Float
+  space_md : Float
+  space_lg : Float
+  space_xl : Float
+  font_xs : Float
+  font_sm : Float
+  font_md : Float
+  font_lg : Float
+  font_xl : Float
 }
 pub fn ThemeTokens::dark() -> Self
 pub fn ThemeTokens::light() -> Self

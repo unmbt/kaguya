@@ -1,6 +1,7 @@
 import {
   "moonbitlang/core/encoding/utf8",
   "moonbitlang/core/json",
+  "unmbt/kaguya/packages/engine_core",
 }
 
 pkgtype(kind: "library")

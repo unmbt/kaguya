@@ -319,5 +319,29 @@ test "Phase 10 fail-closed McpWindowHost::check_request_auth rejects malformed J
   let ok_batch = "[{\"jsonrpc\":\"2.0\",\"id\":1,\"_auth_token\":\"\{ro_tok}\",\"method\":\"ping\"},{\"jsonrpc\":\"2.0\",\"id\":2,\"_auth_token\":\"\{ctrl_tok}\",\"method\":\"tools/call\",\"params\":{\"name\":\"inc\"}}]"
   assert_eq(host.check_request_auth(ok_batch), None)
 
+  // 8. Phase 12: prompts/list and prompts/get are authorized with ReadOnly token.
+  let ro_prompts = "{\"jsonrpc\":\"2.0\",\"id\":3,\"_auth_token\":\"\{ro_tok}\",\"method\":\"prompts/list\"}"
+  assert_eq(host.check_request_auth(ro_prompts), None)
+
   host.stop()
+}
+
+///|
+test "Phase 12 parse_cli_launch_mode supports myapp mcp shorthand, --mcp-stdio, and --background" {
+  assert_eq(
+    @native.parse_cli_launch_mode(["myapp"]),
+    @native.CliLaunchMode::Gui,
+  )
+  assert_eq(
+    @native.parse_cli_launch_mode(["myapp", "--background"]),
+    @native.CliLaunchMode::Background,
+  )
+  assert_eq(
+    @native.parse_cli_launch_mode(["myapp", "mcp"]),
+    @native.CliLaunchMode::McpStdio,
+  )
+  assert_eq(
+    @native.parse_cli_launch_mode(["myapp", "--mcp-stdio", "--background"]),
+    @native.CliLaunchMode::McpStdio,
+  )
 }

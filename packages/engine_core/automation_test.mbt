@@ -867,3 +867,136 @@ test "Destructive two-phase confirmation, Post-Settle Live Region receipt, expor
   @ui_protocol.clear_clipboard_backend()
   app.set_event_dispatcher(fn(_, _) { () })
 }
+
+///|
+test "phase12: scoped snapshot, max_depth, fix_hint, and visual diff bbox" {
+  let app = @engine_core.HeadlessApp::new(width=400, height=300)
+  let root = @ui_protocol.NodeId::new(1U)
+  let sidebar = @ui_protocol.NodeId::new(2U)
+  let main_panel = @ui_protocol.NodeId::new(3U)
+  let side_btn = @ui_protocol.NodeId::new(4U)
+  let main_btn = @ui_protocol.NodeId::new(5U)
+  for id in [root, sidebar, main_panel, side_btn, main_btn] {
+    app.apply_command(
+      @ui_protocol.Command::CreateNode(
+        id~,
+        kind=@ui_protocol.NodeKind::Box,
+        flags=b'\x00',
+        component_slot_id=0U,
+      ),
+    )
+  }
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=root, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Px(400.0)),
+      height: Some(@ui_protocol.Size::Px(300.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetTestId(id=sidebar, test_id="sidebar-panel"),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetTestId(id=main_panel, test_id="main-panel"),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetTestId(id=side_btn, test_id="side-btn"),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetSemantics(id=side_btn, props={
+      ..@ui_protocol.A11yProps::empty(),
+      role: Some(@ui_protocol.A11yRole::Button),
+      label: Some("Settings"),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetTestId(id=main_btn, test_id="main-btn"),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetSemantics(id=main_btn, props={
+      ..@ui_protocol.A11yProps::empty(),
+      role: Some(@ui_protocol.A11yRole::Button),
+      label: Some("Save"),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=sidebar, index=-1),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=main_panel, index=-1),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=sidebar, child=side_btn, index=-1),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(
+      parent=main_panel,
+      child=main_btn,
+      index=-1,
+    ),
+  )
+  app.advance()
+
+  let dispatcher = @engine_core.AutomationDispatcher::new(app)
+  let sess = @engine_core.AutomationSession::new()
+  let full_snap = sess.snapshot(dispatcher.tree(), interactive_only=false)
+  assert_true(full_snap.contains("key=side-btn"))
+  assert_true(full_snap.contains("key=main-btn"))
+
+  // Scoped snapshot by key=sidebar-panel must include side-btn and exclude main-btn!
+  let scoped = sess.snapshot(
+    dispatcher.tree(),
+    interactive_only=false,
+    scope=Some("key=sidebar-panel"),
+  )
+  assert_true(scoped.contains("key=side-btn"))
+  assert_eq(scoped.contains("key=main-btn"), false)
+
+  // max_depth=0 caps output to top level of scoped root
+  let shallow = sess.snapshot(
+    dispatcher.tree(),
+    interactive_only=false,
+    scope=Some("key=sidebar-panel"),
+    max_depth=Some(0),
+  )
+  assert_true(shallow.contains("key=sidebar-panel"))
+  assert_eq(shallow.contains("key=side-btn"), false)
+
+  // Action error fix_hint
+  let missing = dispatcher.act(
+    @engine_core.AutomationTarget::TestId("does-not-exist"),
+    @engine_core.AutomationAct::Press,
+    session=Some(sess),
+  )
+  assert_eq(missing.ok, false)
+  assert_true(missing.fix_hint().contains("snapshot"))
+
+  // Visual diff bbox & ratio
+  let fb_a = @engine_core.rasterize_display_list(
+    40,
+    30,
+    [],
+    bg=@ui_protocol.Color::rgb(255, 255, 255),
+  )
+  let fb_b = @engine_core.rasterize_display_list(
+    40,
+    30,
+    [
+      @engine_core.DisplayOp::FillRoundedRect(
+        rect={ x: 10.0, y: 8.0, width: 12.0, height: 6.0, },
+        radius=0.0,
+        color=@ui_protocol.Color::rgb(37, 99, 235),
+        opacity=1.0,
+      ),
+    ],
+    bg=@ui_protocol.Color::rgb(255, 255, 255),
+  )
+  let vdiff = @engine_core.diff_framebuffer_visual(fb_a, fb_b, tolerance=2)
+  assert_eq(vdiff.different_pixels, 72)
+  assert_true(vdiff.change_ratio > 0.05 && vdiff.change_ratio < 0.07)
+  let bbox = vdiff.changed_bbox.unwrap()
+  assert_eq(bbox.x, (10.0 : Float))
+  assert_eq(bbox.y, (8.0 : Float))
+  assert_eq(bbox.width, (12.0 : Float))
+  assert_eq(bbox.height, (6.0 : Float))
+}

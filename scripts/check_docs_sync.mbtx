@@ -97,7 +97,9 @@ async fn collect_markdown_files(
 fn main {
   let cwd = @env.current_dir().unwrap_or(".")
   let md_files : Array[String] = []
-  for top in ["README.md", "AGENTS.md", "skills/kaguya/SKILL.md"] {
+  for top in [
+    "README.md", "AGENTS.md", "skills/kaguya/SKILL.md", "skills/kaguya-design/SKILL.md",
+  ] {
     let p = join_path(cwd, top)
     if @fs.exists(p) {
       md_files.push(p)
@@ -136,6 +138,20 @@ fn main {
     }
   }
   println("[check_docs_sync] SKILL.md <-> kaguya_ctl skill sync: OK")
+
+  // 1b. Check design skill & generated llms.txt / llms-full.txt exist and are non-empty
+  for req_doc in [
+    "skills/kaguya-design/SKILL.md", "docs/llms.txt", "docs/llms-full.txt",
+  ] {
+    let rp = join_path(cwd, req_doc)
+    if !@fs.exists(rp) || @fs.read_text(rp).length() < 100 {
+      println(
+        "[check_docs_sync] ERROR: missing or empty \{req_doc} (run `moonx scripts/gen_llms_docs.mbtx`)",
+      )
+      abort("missing required LLM doc")
+    }
+  }
+  println("[check_docs_sync] kaguya-design/SKILL.md + docs/llms*.txt: OK")
 
   // 2. Extract and type-check all compilable ```mbt code blocks
   let all_blocks : Array[(String, String)] = []
@@ -211,7 +227,7 @@ fn main {
     combined.write_char('\n')
   }
   combined.write_string(
-    "///|\npub fn _keep_doc_blocks_referenced(mcp : @ui_mcp.Server) -> Array[@ui_dsl.Node] {\n  [readme_doc_counter(), agents_doc_counter_card(), skill_doc_safe_panel(mcp)]\n}\n",
+    "///|\npub fn _keep_doc_blocks_referenced(mcp : @ui_mcp.Server) -> Array[@ui_dsl.Node] {\n  let metric = @ui_reactive.use_signal(0)\n  [readme_doc_counter(), agents_doc_counter_card(), skill_doc_safe_panel(mcp), design_skill_metric_card(\"Demo\", metric)]\n}\n",
   )
   @fs.write_text(join_path(pkg_dir, "docs_blocks.mbt"), combined.to_string())
 

@@ -3,6 +3,10 @@ import {
   "unmbt/kaguya/packages/ui_reactive",
 }
 
+import {
+  "moonbitlang/core/math",
+} for "test"
+
 options(
   targets: {
     "hmr_runtime_js.mbt": [ "js" ],

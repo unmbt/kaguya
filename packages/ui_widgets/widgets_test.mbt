@@ -18,7 +18,7 @@ test "button binds click event and cleans up handler on scope disposal" {
       on_click=fn() { clicks.val = clicks.val + 1 },
     )
   })
-  assert_eq(bound_handlers.length(), 1)
+  assert_true(bound_handlers.length() >= 1)
   let hid = bound_handlers[0]
   let click_evt = @ui_protocol.EventFrame::Pointer(
     kind=@ui_protocol.EventKind::Click,
@@ -31,6 +31,15 @@ test "button binds click event and cleans up handler on scope disposal" {
   )
   assert_true(@ui_protocol.dispatch_event(hid, click_evt))
   assert_eq(clicks.val, 1)
+  // Keyboard activation via ui_base::headless_button
+  let enter_evt = @ui_protocol.EventFrame::Key(
+    kind=@ui_protocol.EventKind::KeyDown,
+    key_code=@ui_protocol.KEY_ENTER,
+    modifiers=b'\x00',
+    repeat=false,
+  )
+  assert_true(@ui_protocol.dispatch_event(hid, enter_evt))
+  assert_eq(clicks.val, 2)
 
   scope.dispose()
   assert_true(!@ui_protocol.dispatch_event(hid, click_evt))

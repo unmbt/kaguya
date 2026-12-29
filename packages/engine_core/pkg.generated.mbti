@@ -140,15 +140,23 @@ pub fn clear_custom_animators() -> Unit
 
 pub fn clear_glyph_cache() -> Unit
 
+pub fn collect_external_snapshot_lines() -> Array[String]
+
 pub fn custom_animator_count() -> Int32
+
+pub fn deterministic_ascii_advance_upm(Char) -> Int32
 
 pub fn diff_a11y_trees(A11yTreeSnapshot?, A11yTreeSnapshot) -> A11yTreeUpdate
 
 pub fn diff_framebuffer(Framebuffer, Framebuffer, tolerance? : Int32) -> PixelDiffResult
 
+pub fn diff_framebuffer_visual(Framebuffer, Framebuffer, tolerance? : Int32) -> VisualDiffResult
+
 pub fn encode_png(Framebuffer) -> Bytes
 
 pub fn erf_approx(Float) -> Float
+
+pub fn error_overlay_action_rects(Float, Float) -> Array[(ErrorOverlayAction, Rect)]
 
 pub fn format_causal_frame_trace(CausalFrameTrace) -> String
 
@@ -160,17 +168,29 @@ pub fn glyph_cache_size() -> Int32
 
 pub fn glyph_rasterize_count() -> Int32
 
+pub fn inspector_hit_test_rewind_bar(Float, Float, InspectorConfig, Float, Float) -> Int32?
+
+pub fn inspector_hit_test_signal_row(Float, Float, InspectorConfig, Float, Float) -> InspectorSignalEntry?
+
+pub fn install_deterministic_headless_font() -> Unit
+
 pub fn lookup_or_rasterize_glyph(String, Float, @ui_protocol.FontWeight) -> RasterizedGlyph?
 
 pub fn measure_ascii_width_fast(String, Float, weight? : @ui_protocol.FontWeight) -> Float?
+
+pub fn measure_deterministic_cluster(String, Float, @ui_protocol.FontWeight) -> Float
 
 pub fn measure_text_intrinsic(String, Float) -> (Float, Float)
 
 pub fn native_glyph_rasterizer_epoch() -> Int32
 
+pub fn rasterize_deterministic_glyph(String, Float, @ui_protocol.FontWeight) -> RasterizedGlyph?
+
 pub fn rasterize_display_list(Int32, Int32, Array[DisplayOp], bg? : @ui_protocol.Color, scale_factor? : Double) -> Framebuffer
 
 pub fn register_custom_animator(@ui_protocol.NodeId, (Double, Int32, Int32) -> CustomFrameOutput?) -> Unit
+
+pub fn register_external_snapshot_provider(String, () -> Array[String]) -> Unit
 
 pub fn set_native_cluster_measurer(((String, Float, @ui_protocol.FontWeight) -> Float)?) -> Unit
 
@@ -184,7 +204,11 @@ pub fn snap_rect_to_physical(Rect, Float) -> Rect
 
 pub fn stitch_horizontal_strip(Array[Framebuffer], gap? : Int32, bg? : @ui_protocol.Color) -> Framebuffer
 
+pub fn uninstall_deterministic_headless_font() -> Unit
+
 pub fn unregister_custom_animator(@ui_protocol.NodeId) -> Unit
+
+pub fn unregister_external_snapshot_provider(String) -> Unit
 
 pub fn wake_custom_animator(@ui_protocol.NodeId) -> Unit
 
@@ -299,6 +323,7 @@ pub(all) struct AutomationActionResult {
   confirm_token : String?
   matched_indices : Array[Int32]
 }
+pub fn AutomationActionResult::fix_hint(Self) -> String
 
 pub struct AutomationDispatcher {
   app : HeadlessApp
@@ -375,7 +400,7 @@ pub fn AutomationSession::record_step(Self, RecordedAutomationStep) -> Unit
 pub fn AutomationSession::recorded_steps(Self) -> Array[RecordedAutomationStep]
 pub fn AutomationSession::ref_count(Self) -> Int32
 pub fn AutomationSession::resolve_ref(Self, NodeArena, String) -> Result[@ui_protocol.NodeId, String]
-pub fn AutomationSession::snapshot(Self, A11yTreeSnapshot, interactive_only? : Bool) -> String
+pub fn AutomationSession::snapshot(Self, A11yTreeSnapshot, interactive_only? : Bool, scope? : String?, max_depth? : Int32?) -> String
 pub fn AutomationSession::to_json_string(Self) -> String
 
 #derive(Eq, @debug.Debug)
@@ -481,6 +506,14 @@ pub(all) struct ErrorOverlay {
   location : String
   details : String
 }
+pub fn ErrorOverlay::format_ai_context(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ErrorOverlayAction {
+  CopyAiContext
+  RewindHealthyFrame
+  Dismiss
+}
 
 #derive(Eq, @debug.Debug)
 pub(all) struct FrameStats {
@@ -579,6 +612,7 @@ pub struct HeadlessApp {
   mut last_wrap_misses : Int32
   mut last_glyph_rasterizes : Int32
   mut error_overlay : ErrorOverlay?
+  mut error_overlay_handler : ((ErrorOverlayAction, ErrorOverlay) -> Unit)?
   mut inspector : InspectorConfig
   mut last_a11y_tree : A11yTreeSnapshot?
   mut pending_tasks : Int32
@@ -613,6 +647,8 @@ pub fn HeadlessApp::error_overlay(Self) -> ErrorOverlay?
 pub fn HeadlessApp::focus_next(Self) -> @ui_protocol.NodeId?
 pub fn HeadlessApp::focus_prev(Self) -> @ui_protocol.NodeId?
 pub fn HeadlessApp::frame_count(Self) -> Int32
+pub fn HeadlessApp::handle_error_overlay_key(Self, UInt32) -> ErrorOverlayAction?
+pub fn HeadlessApp::hit_test_error_overlay(Self, Float, Float) -> ErrorOverlayAction?
 pub fn HeadlessApp::ime_cancel(Self) -> Unit
 pub fn HeadlessApp::ime_commit(Self, String) -> Bool
 pub fn HeadlessApp::ime_composition(Self) -> ImeComposition?
@@ -622,6 +658,8 @@ pub fn HeadlessApp::inspect_node(Self, @ui_protocol.NodeId) -> InspectedNodeInfo
 pub fn HeadlessApp::inspect_pick(Self, Float, Float) -> InspectedNodeInfo?
 pub fn HeadlessApp::inspector_config(Self) -> InspectorConfig
 pub fn HeadlessApp::inspector_export_style(Self, id? : @ui_protocol.NodeId) -> String?
+pub fn HeadlessApp::inspector_hit_test_rewind(Self, Float, Float) -> Int32?
+pub fn HeadlessApp::inspector_hit_test_signal(Self, Float, Float) -> InspectorSignalEntry?
 pub fn HeadlessApp::inspector_tweak_style(Self, id? : @ui_protocol.NodeId, gap? : Float, padding? : @ui_protocol.Edge, radius? : Float, bg_color? : @ui_protocol.Color, border_width? : Float, border_color? : @ui_protocol.Color, opacity? : Float) -> Bool
 pub fn HeadlessApp::is_idle(Self) -> Bool
 pub fn HeadlessApp::is_minimized(Self) -> Bool
@@ -641,10 +679,13 @@ pub fn HeadlessApp::resize(Self, Int32, Int32) -> Unit
 pub fn HeadlessApp::scale_factor(Self) -> Double
 pub fn HeadlessApp::scroll(Self, Float, Float, Float, Float) -> Bool
 pub fn HeadlessApp::set_error_overlay(Self, ErrorOverlay?) -> Unit
+pub fn HeadlessApp::set_error_overlay_action_handler(Self, ((ErrorOverlayAction, ErrorOverlay) -> Unit)?) -> Unit
 pub fn HeadlessApp::set_event_dispatcher(Self, (@ui_protocol.HandlerId, @ui_protocol.EventFrame) -> Unit) -> Unit
 pub fn HeadlessApp::set_inspector_config(Self, InspectorConfig) -> Unit
 pub fn HeadlessApp::set_inspector_enabled(Self, Bool) -> Unit
 pub fn HeadlessApp::set_inspector_reactive_summary(Self, String) -> Unit
+pub fn HeadlessApp::set_inspector_rewind(Self, RewindScrubberState) -> Unit
+pub fn HeadlessApp::set_inspector_signals(Self, Array[InspectorSignalEntry]) -> Unit
 pub fn HeadlessApp::set_scale_factor(Self, Double) -> Unit
 pub fn HeadlessApp::settle(Self, max_frames? : Int32, step_ms? : Double) -> Int32
 pub fn HeadlessApp::stats(Self) -> FrameStats
@@ -732,12 +773,24 @@ pub(all) struct InspectorConfig {
   show_box_model : Bool
   show_dirty_heatmap : Bool
   show_hud : Bool
+  show_causal_panel : Bool
   selected_node : @ui_protocol.NodeId?
   hovered_node : @ui_protocol.NodeId?
   reactive_summary : String
+  signal_entries : Array[InspectorSignalEntry]
+  rewind : RewindScrubberState
 }
-pub fn InspectorConfig::active(show_box_model? : Bool, show_dirty_heatmap? : Bool, show_hud? : Bool, selected_node? : @ui_protocol.NodeId?, hovered_node? : @ui_protocol.NodeId?, reactive_summary? : String) -> Self
+pub fn InspectorConfig::active(show_box_model? : Bool, show_dirty_heatmap? : Bool, show_hud? : Bool, show_causal_panel? : Bool, selected_node? : @ui_protocol.NodeId?, hovered_node? : @ui_protocol.NodeId?, reactive_summary? : String, signal_entries? : Array[InspectorSignalEntry], rewind? : RewindScrubberState) -> Self
 pub fn InspectorConfig::default() -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct InspectorSignalEntry {
+  path : String
+  key : String
+  value_preview : String
+  source_loc : String
+  effects_ran : Int32
+}
 
 #derive(Eq, @debug.Debug)
 pub(all) struct LaidOutText {
@@ -759,6 +812,7 @@ pub(all) struct LayoutAuditIssue {
   component_id : String
   instance_path : String
   message : String
+  fix_hint : String
   bounds : Rect
   contrast_ratio : Double?
 }
@@ -959,6 +1013,14 @@ pub(all) struct Rect {
 pub fn Rect::contains(Self, Float, Float) -> Bool
 pub fn Rect::zero() -> Self
 
+#derive(Eq, @debug.Debug)
+pub(all) struct RewindScrubberState {
+  total_frames : Int32
+  active_index : Int32
+  frame_label : String
+}
+pub fn RewindScrubberState::empty() -> Self
+
 pub struct ScriptRunReport {
   ok : Bool
   steps_executed : Int32
@@ -1036,6 +1098,16 @@ pub(all) struct TransientSnapshot {
   scroll_offsets : Map[String, (Double, Double)]
   text_selections : Map[String, (Int32, Int32, Int32)]
   ime_composition : ImeComposition?
+}
+
+pub struct VisualDiffResult {
+  different_pixels : Int32
+  total_pixels : Int32
+  change_ratio : Double
+  max_channel_delta : Int32
+  dimension_mismatch : Bool
+  changed_bbox : Rect?
+  highlight : Framebuffer
 }
 
 // Type aliases

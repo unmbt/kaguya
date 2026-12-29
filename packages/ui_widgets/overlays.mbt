@@ -18,7 +18,7 @@ pub fn TabItem::new(
 
 ///|
 /// Tabbed navigation container (`A11yRole::TabList` + `A11yRole::Tab` + reactive panels)
-/// supporting pointer selection and `ArrowLeft`/`ArrowRight` keyboard switching.
+/// supporting pointer selection and `ArrowLeft`/`ArrowRight`/`Home`/`End` keyboard switching.
 pub fn tabs(
   active : @ui_reactive.Signal[String],
   items : Array[TabItem],
@@ -26,162 +26,105 @@ pub fn tabs(
   on_change~ : (String) -> Unit = fn(_) {  },
 ) -> @ui_dsl.Node {
   let t0 = @ui_dsl.use_theme_peek()
-  let select_idx = fn(idx : Int32) {
-    if idx >= 0 && idx < items.length() {
-      let id = items[idx].id
-      active.set(id)
-      on_change(id)
-    }
+  let specs : Array[@ui_base.HeadlessTabSpec] = Array(capacity=items.length())
+  let content_by_id : Map[String, () -> @ui_dsl.Node] = Map([])
+  for item in items {
+    specs.push({ id: item.id, label: item.label, })
+    content_by_id[item.id] = item.content
   }
-  let tab_buttons : Array[@ui_dsl.Node] = []
-  let panels : Array[@ui_dsl.Node] = []
-  let n = items.length()
-  for idx in 0..<n {
-    let item = items[idx]
-    let tid = item.id
-    let lbl = @ui_dsl.text(
-      item.label,
-      size=14.0,
-      weight=@ui_protocol.FontWeight::Medium,
-      color=if active.peek() == tid {
-        t0.text_on_accent
-      } else {
-        t0.text_secondary
-      },
-      animate=@ui_dsl.theme_transition(),
-    )
-    @ui_dsl.bind_text_style(lbl, fn() {
-      let t = @ui_dsl.use_theme()
-      let is_sel = active.get() == tid
-      {
-        font_size: 14.0,
-        weight: if is_sel {
-          @ui_protocol.FontWeight::SemiBold
+  @ui_base.headless_tabs(
+    active~,
+    specs,
+    on_change~,
+    test_id?,
+    render_tab=fn(spec, is_selected) {
+      let tid = spec.id
+      let lbl = @ui_dsl.text(
+        spec.label,
+        size=t0.font_md,
+        weight=@ui_protocol.FontWeight::Medium,
+        color=if active.peek() == tid {
+          t0.text_on_accent
         } else {
-          @ui_protocol.FontWeight::Medium
+          t0.text_secondary
         },
-        color: if is_sel {
-          t.text_on_accent
-        } else {
-          t.text_secondary
-        },
-        align: @ui_protocol.TextAlign::Center,
-      }
-    })
-    let tab_tid = match test_id {
-      Some(prefix) => Some("\{prefix}-tab-\{tid}")
-      None => None
-    }
-    let tab_btn = @ui_dsl.row(
-      padding=@ui_protocol.Edge::symmetric(vertical=7.0, horizontal=14.0),
-      align=@ui_protocol.Align::Center,
-      justify=@ui_protocol.Justify::Center,
-      bg=if active.peek() == tid {
-        t0.accent_primary
-      } else {
-        t0.bg_surface_secondary
-      },
-      radius=t0.radius_sm,
-      animate=@ui_dsl.theme_transition(),
-      test_id?=tab_tid,
-      children=[lbl],
-    )
-    @ui_dsl.bind_visual_style(tab_btn, fn() {
-      let t = @ui_dsl.use_theme()
-      let is_sel = active.get() == tid
-      {
-        ..@ui_protocol.VisualStyle::empty(),
-        bg_color: Some(
-          if is_sel {
-            t.accent_primary
+        animate=@ui_dsl.theme_transition(),
+      )
+      @ui_dsl.bind_text_style(lbl, fn() {
+        let t = @ui_dsl.use_theme()
+        let sel = is_selected()
+        {
+          font_size: t.font_md,
+          weight: if sel {
+            @ui_protocol.FontWeight::SemiBold
           } else {
-            t.bg_surface_secondary
+            @ui_protocol.FontWeight::Medium
           },
-        ),
-        radius: Some(t.radius_sm),
-      }
-    })
-    let _ = @ui_reactive.use_effect(fn() {
-      let is_sel = active.get() == tid
-      let mut bits = @ui_protocol.A11Y_STATE_FOCUSABLE
-      if is_sel {
-        bits = bits | @ui_protocol.A11Y_STATE_SELECTED
-      }
-      @ui_protocol.emit_set_semantics(tab_btn.id(), {
-        role: Some(@ui_protocol.A11yRole::Tab),
-        label: Some(item.label),
-        value: Some(tid),
-        description: None,
-        state_bits: Some(bits),
+          color: if sel {
+            t.text_on_accent
+          } else {
+            t.text_secondary
+          },
+          align: @ui_protocol.TextAlign::Center,
+        }
       })
-    })
-    let handler = @ui_protocol.register_handler(fn(evt) {
-      match evt {
-        @ui_protocol.EventFrame::Pointer(kind=@ui_protocol.EventKind::Click, ..) =>
-          select_idx(idx)
-        @ui_protocol.EventFrame::Key(
-          kind=@ui_protocol.EventKind::KeyDown,
-          key_code~,
-          ..
-        ) =>
-          if key_code == @ui_protocol.KEY_ENTER ||
-            key_code == @ui_protocol.KEY_SPACE {
-            select_idx(idx)
-          } else if key_code == @ui_protocol.KEY_RIGHT {
-            select_idx((idx + 1) % n)
-          } else if key_code == @ui_protocol.KEY_LEFT {
-            select_idx((idx + n - 1) % n)
-          }
-        _ => ()
+      let tab_tid = match test_id {
+        Some(prefix) => Some("\{prefix}-tab-\{tid}")
+        None => None
       }
-    })
-    @ui_protocol.emit_bind_event(
-      tab_btn.id(),
-      @ui_protocol.EventKind::Click,
-      handler,
-    )
-    @ui_protocol.emit_bind_event(
-      tab_btn.id(),
-      @ui_protocol.EventKind::KeyDown,
-      handler,
-    )
-    @ui_reactive.on_cleanup(fn() { @ui_protocol.unregister_handler(handler) })
-    tab_buttons.push(tab_btn)
-    panels.push(
-      @ui_dsl.show(fn() { active.get() == tid }, fn() {
-        let panel_box = @ui_dsl.column(width=@ui_protocol.Size::Fill, children=[
-          (item.content)(),
-        ])
-        @ui_dsl.animate_enter(
-          panel_box,
-          from_opacity=0.0,
-          from_ty=5.0,
-          transition=@ui_protocol.Transition::spring_duration(
-            duration_s=0.18,
-            bounce=0.0,
+      let tab_btn = @ui_dsl.row(
+        padding=@ui_protocol.Edge::symmetric(vertical=7.0, horizontal=14.0),
+        align=@ui_protocol.Align::Center,
+        justify=@ui_protocol.Justify::Center,
+        bg=if active.peek() == tid {
+          t0.accent_primary
+        } else {
+          t0.bg_surface_secondary
+        },
+        radius=t0.radius_sm,
+        animate=@ui_dsl.theme_transition(),
+        test_id?=tab_tid,
+        children=[lbl],
+      )
+      @ui_dsl.bind_visual_style(tab_btn, fn() {
+        let t = @ui_dsl.use_theme()
+        let sel = is_selected()
+        {
+          ..@ui_protocol.VisualStyle::empty(),
+          bg_color: Some(
+            if sel {
+              t.accent_primary
+            } else {
+              t.bg_surface_secondary
+            },
           ),
-        )
-        panel_box
-      }),
-    )
-  }
-  let bar = @ui_dsl.row(
-    gap=6.0,
-    align=@ui_protocol.Align::Center,
-    children=tab_buttons,
+          radius: Some(t.radius_sm),
+        }
+      })
+      tab_btn
+    },
+    render_list=fn(tab_nodes) {
+      @ui_dsl.row(gap=6.0, align=@ui_protocol.Align::Center, children=tab_nodes)
+    },
+    render_panel=fn(tid) {
+      let body = match content_by_id.get(tid) {
+        Some(render_fn) => render_fn()
+        None => @ui_dsl.column(children=[])
+      }
+      let panel_box = @ui_dsl.column(
+        width=@ui_protocol.Size::Fill,
+        padding=@ui_protocol.Edge::only(top=10.0),
+        children=[body],
+      )
+      @ui_dsl.animate_enter(
+        panel_box,
+        from_opacity=0.0,
+        from_ty=5.0,
+        transition=@ui_protocol.Transition::snappy(),
+      )
+      panel_box
+    },
   )
-  @ui_protocol.emit_set_semantics(bar.id(), {
-    ..@ui_protocol.A11yProps::empty(),
-    role: Some(@ui_protocol.A11yRole::TabList),
-  })
-  let panel_host = @ui_dsl.column(
-    width=@ui_protocol.Size::Fill,
-    padding=@ui_protocol.Edge::only(top=10.0),
-    children=panels,
-  )
-  @ui_dsl.column(width=@ui_protocol.Size::Fill, test_id?, children=[
-    bar, panel_host,
-  ])
 }
 
 ///|

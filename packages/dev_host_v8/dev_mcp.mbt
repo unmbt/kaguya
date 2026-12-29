@@ -47,9 +47,10 @@ fn dev_mcp_dispatch_ipc(
 
 ///|
 /// Build a Dev-mode `@ui_mcp.Server` backed directly by the unified `DevAutomationServer`
-/// (zero duplicate protocol!), exposing all 5 Build-Loop Dev tools (`dev_get_diagnostics`,
-/// `dev_audit_layout`, `dev_trace_reactivity`, `dev_capture_strip`, `dev_export_wbtest`)
-/// alongside `dev_snapshot`, `dev_act`, `dev_state`, and `dev_hmr_status`.
+/// (zero duplicate protocol!), exposing all 13 full-loop Dev MCP tools:
+/// `dev_get_diagnostics`, `dev_audit_layout`, `dev_trace_reactivity`, `dev_capture_strip`,
+/// `dev_export_wbtest`, `dev_snapshot`, `dev_act`, `dev_state`, `dev_hmr_status`,
+/// `dev_query_api`, `dev_vet_and_build`, `dev_matrix_audit`, and `dev_diff_visual`.
 pub fn DevAutomationServer::handle_dev_mcp_jsonrpc(
   self : DevAutomationServer,
   host : DevHostRuntime,
@@ -162,10 +163,15 @@ pub fn DevAutomationServer::handle_dev_mcp_jsonrpc(
   )
   mcp.tool(
     "dev_snapshot",
-    description="Inspect compact semantic UI tree with monotonic @eN refs and 2-space hierarchy indentation",
+    description="Inspect compact semantic UI tree with monotonic @eN refs, 2-space hierarchy indentation, and optional scope/depth pruning",
     schema=@ui_mcp.obj([
       ("session_id", @ui_mcp.str()),
       ("interactive", @ui_mcp.bool()),
+      (
+        "scope",
+        @ui_mcp.str(description="Optional subtree root (@eN or key=<test_id>)"),
+      ),
+      ("depth", @ui_mcp.int(description="Optional maximum hierarchy depth")),
     ]),
     fn(args) {
       let p : Map[String, Json] = Map([])
@@ -174,6 +180,12 @@ pub fn DevAutomationServer::handle_dev_mcp_jsonrpc(
       }
       if args.opt_bool("interactive") is Some(b) {
         p["interactive"] = Json::boolean(b)
+      }
+      if args.opt_string("scope") is Some(sc) {
+        p["scope"] = Json::string(sc)
+      }
+      if args.opt_int("depth") is Some(d) {
+        p["depth"] = Json::number(d.to_double())
       }
       dev_mcp_dispatch_ipc(
         self, host, "snapshot", p, renderer_info_json, on_reload,
@@ -226,6 +238,124 @@ pub fn DevAutomationServer::handle_dev_mcp_jsonrpc(
         Map([]),
         renderer_info_json,
         on_reload,
+      )
+    },
+  )
+  mcp.tool(
+    "dev_query_api",
+    description="Query exact MoonBit .mbti API signatures across Kaguya workspace packages and detect Skill/dependency version drift",
+    schema=@ui_mcp.obj([
+      (
+        "query",
+        @ui_mcp.str(description="Keyword or symbol substring to search"),
+      ),
+      (
+        "package",
+        @ui_mcp.str(
+          description="Optional package filter (e.g. ui_dsl, ui_widgets)",
+        ),
+      ),
+      (
+        "workspace_root",
+        @ui_mcp.str(description="Optional workspace root path"),
+      ),
+      (
+        "limit",
+        @ui_mcp.int(description="Maximum matching signatures to return"),
+      ),
+    ]),
+    fn(args) {
+      let p : Map[String, Json] = Map([])
+      if args.opt_string("query") is Some(q) {
+        p["query"] = Json::string(q)
+      }
+      if args.opt_string("package") is Some(pkg) {
+        p["package"] = Json::string(pkg)
+      }
+      if args.opt_string("workspace_root") is Some(wr) {
+        p["workspace_root"] = Json::string(wr)
+      }
+      if args.opt_int("limit") is Some(lim) {
+        p["limit"] = Json::number(lim.to_double())
+      }
+      dev_mcp_dispatch_ipc(
+        self, host, "dev_query_api", p, renderer_info_json, on_reload,
+      )
+    },
+  )
+  mcp.tool(
+    "dev_vet_and_build",
+    description="Run static kaguya vet lint rules (KGY001..KGY004) and optional incremental HMR shadow build, returning structured JSON diagnostics with fix hints",
+    schema=@ui_mcp.obj([
+      ("path", @ui_mcp.str(description="File or package directory path to vet")),
+      ("source", @ui_mcp.str(description="Optional inline .mbt source to vet")),
+      (
+        "reload",
+        @ui_mcp.bool(description="Whether to trigger incremental HMR reload"),
+      ),
+    ]),
+    fn(args) {
+      let p : Map[String, Json] = Map([])
+      if args.opt_string("path") is Some(pt) {
+        p["path"] = Json::string(pt)
+      }
+      if args.opt_string("source") is Some(src) {
+        p["source"] = Json::string(src)
+      }
+      if args.opt_bool("reload") is Some(r) {
+        p["reload"] = Json::boolean(r)
+      }
+      dev_mcp_dispatch_ipc(
+        self, host, "dev_vet_and_build", p, renderer_info_json, on_reload,
+      )
+    },
+  )
+  mcp.tool(
+    "dev_matrix_audit",
+    description="Run non-destructive audit_layout across a matrix of viewports (800x600, 1280x800, 1440x900) x Light/Dark themes x 1.0x/2.0x DPI scales",
+    schema=@ui_mcp.obj([]),
+    fn(args) {
+      let p : Map[String, Json] = Map([])
+      args.raw().each(fn(k, v) { p[k] = v })
+      dev_mcp_dispatch_ipc(
+        self, host, "dev_matrix_audit", p, renderer_info_json, on_reload,
+      )
+    },
+  )
+  mcp.tool(
+    "dev_diff_visual",
+    description="Compare current offscreen framebuffer against a baseline RewindBuffer frame using diff_framebuffer_visual, returning changed pixel ratio, tight bounding box, and optional diff overlay PNG",
+    schema=@ui_mcp.obj([
+      (
+        "baseline_frame",
+        @ui_mcp.int(
+          description="Optional RewindBuffer frame_index to compare against",
+        ),
+      ),
+      (
+        "tolerance",
+        @ui_mcp.int(description="Per-channel RGBA tolerance (default 2)"),
+      ),
+      (
+        "path",
+        @ui_mcp.str(
+          description="Optional output path for highlighted visual diff PNG",
+        ),
+      ),
+    ]),
+    fn(args) {
+      let p : Map[String, Json] = Map([])
+      if args.opt_int("baseline_frame") is Some(bf) {
+        p["baseline_frame"] = Json::number(bf.to_double())
+      }
+      if args.opt_int("tolerance") is Some(t) {
+        p["tolerance"] = Json::number(t.to_double())
+      }
+      if args.opt_string("path") is Some(pt) {
+        p["path"] = Json::string(pt)
+      }
+      dev_mcp_dispatch_ipc(
+        self, host, "dev_diff_visual", p, renderer_info_json, on_reload,
       )
     },
   )

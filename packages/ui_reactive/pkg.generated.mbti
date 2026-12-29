@@ -25,6 +25,8 @@ pub fn clear_reactive_graph() -> Unit
 
 pub fn clear_state_store_hook() -> Unit
 
+pub fn[T] create_channel(on_message? : (T) -> Unit) -> UiChannel[T]
+
 pub fn[T] create_context(T) -> Context[T]
 
 pub fn current_instance_path() -> String
@@ -34,6 +36,12 @@ pub fn decode_state_get_request(Bytes) -> (String, String, String)?
 pub fn decode_state_remove_request(Bytes) -> (String, String)?
 
 pub fn decode_state_set_request(Bytes) -> (String, String, String, Bytes)?
+
+pub fn diagnostic_code(ReactiveDiagnostic) -> String
+
+pub fn diagnostic_fix_hint(ReactiveDiagnostic) -> String
+
+pub fn drain_ui_tasks() -> Int32
 
 pub fn effect_run_count() -> Int32
 
@@ -49,13 +57,21 @@ pub fn external_state_remove(String, String) -> Unit
 
 pub fn external_state_set(String, String, String, Bytes) -> Unit
 
+pub fn finish_scope_exit(ReactiveScope) -> Unit
+
 pub fn format_diagnostic(ReactiveDiagnostic) -> String
+
+pub fn has_pending_ui_tasks() -> Bool
 
 pub fn is_diagnostics_enabled() -> Bool
 
 pub fn is_graph_tracking_enabled() -> Bool
 
+pub fn is_scope_exiting(ReactiveScope) -> Bool
+
 pub fn is_trace_enabled() -> Bool
+
+pub fn mark_scope_exiting(ReactiveScope) -> Unit
 
 pub fn on_cleanup(() -> Unit) -> Unit
 
@@ -65,7 +81,11 @@ pub fn peek_trace_events() -> Array[SignalMutationEvent]
 
 pub fn[T, R] provide(Context[T], T, () -> R) -> R
 
+pub fn[K : Eq + Hash, T : Eq] reconcile_array(KeyedStore[K, T], Array[T]) -> ReconcileStats
+
 pub fn reset_effect_run_count() -> Unit
+
+pub fn schedule_on_ui(() -> Unit) -> Unit
 
 pub fn set_diagnostic_handler(((ReactiveDiagnostic) -> Unit)?) -> Unit
 
@@ -77,6 +97,8 @@ pub fn set_state_store_hook(StateStoreHook) -> Unit
 
 pub fn set_trace_enabled(Bool) -> Unit
 
+pub fn set_ui_wake_hook((() -> Unit)?) -> Unit
+
 pub fn snapshot_reactive_graph() -> ReactiveGraphSnapshot
 
 pub fn take_diagnostics() -> Array[ReactiveDiagnostic]
@@ -84,6 +106,8 @@ pub fn take_diagnostics() -> Array[ReactiveDiagnostic]
 pub fn take_trace_events() -> Array[SignalMutationEvent]
 
 pub fn[T] untracked(() -> T) -> T
+
+pub fn[T] use_channel(on_message? : (T) -> Unit) -> UiChannel[T]
 
 pub fn[T] use_context(Context[T]) -> T
 
@@ -121,6 +145,19 @@ type ContextSnapshot
 type Effect
 pub fn Effect::dispose(Self) -> Unit
 
+pub struct KeyedStore[K, T] {
+  key_fn : (T) -> K
+  order : Signal[Array[K]]
+  entries : Map[K, Signal[T]]
+}
+pub fn[K : Eq + Hash, T] KeyedStore::get_signal(Self[K, T], K) -> Signal[T]?
+pub fn[K : Eq + Hash, T] KeyedStore::items(Self[K, T]) -> Array[(K, Signal[T])]
+pub fn[K, T] KeyedStore::keys(Self[K, T]) -> Array[K]
+pub fn[K, T] KeyedStore::keys_peek(Self[K, T]) -> Array[K]
+pub fn[K, T] KeyedStore::len(Self[K, T]) -> Int32
+pub fn[K : Eq + Hash, T] KeyedStore::new(key~ : (T) -> K, initial? : Array[T]) -> Self[K, T]
+pub fn[K : Eq + Hash, T : Eq] KeyedStore::reconcile(Self[K, T], Array[T]) -> ReconcileStats
+
 type Memo[T]
 pub fn[T] Memo::dispose(Self[T]) -> Unit
 pub fn[T] Memo::get(Self[T]) -> T
@@ -132,6 +169,7 @@ pub(all) enum ReactiveDiagnostic {
   UntrackedRead(instance_path~ : String, slot_key~ : String?)
   DisposedMemoRead(memo_id~ : UInt32)
   EffectCycleDetected(effect_id~ : UInt32, passes~ : Int32)
+  DisposedDepended(source_id~ : UInt32, subscriber_id~ : UInt32, instance_path~ : String)
 }
 
 #derive(Eq, @debug.Debug)
@@ -180,6 +218,15 @@ pub struct ReactiveScope {
 pub fn ReactiveScope::dispose(Self) -> Unit
 pub fn ReactiveScope::new() -> Self
 
+#derive(Eq, @debug.Debug)
+pub(all) struct ReconcileStats {
+  added : Int32
+  updated : Int32
+  unchanged : Int32
+  removed : Int32
+  reordered : Bool
+}
+
 type Selector[K]
 pub fn[K] Selector::dispose(Self[K]) -> Unit
 pub fn[K : Eq + Hash] Selector::is_selected(Self[K], K) -> Bool
@@ -217,6 +264,19 @@ pub(all) struct StateStoreHook {
   set : (String, String, String, Bytes) -> Unit
   remove : (String, String) -> Unit
 }
+
+pub struct UiChannel[T] {
+  mut buffer : Array[T]
+  mut closed : Bool
+  mut drain_scheduled : Bool
+  on_message : ((T) -> Unit)?
+}
+pub fn[T] UiChannel::close(Self[T]) -> Unit
+pub fn[T] UiChannel::drain(Self[T]) -> Array[T]
+pub fn[T] UiChannel::is_closed(Self[T]) -> Bool
+pub fn[T] UiChannel::pending_count(Self[T]) -> Int32
+pub fn[T] UiChannel::send(Self[T], T) -> Bool
+pub fn[T] UiChannel::try_recv(Self[T]) -> T?
 
 // Type aliases
 

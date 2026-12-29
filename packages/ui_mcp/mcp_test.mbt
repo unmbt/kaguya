@@ -239,3 +239,143 @@ test "Tier 1 destructive business tool enforces two-phase confirmation and one-t
   assert_eq(deleted.val, 1)
   assert_true(resp3.contains("CONFIRM_REQUIRED"))
 }
+
+///|
+test "phase12: MCP prompts/list & prompts/get, use_mcp_prompt lifecycle, and Source-Filtered Undo batch journal" {
+  let mcp = @ui_mcp.Server::new(name="kaguya-tasks", version="1.0.0")
+  let notifications : Array[String] = []
+  mcp.set_notification_hook(fn(line) { notifications.push(line) })
+
+  // 1. Scoped prompt mount -> prompts/list & prompts/get -> auto-unregister on dispose
+  let (_, prompt_scope) = @ui_reactive.with_scope(fn() {
+    @ui_mcp.provide_mcp_server(mcp, fn() {
+      let _ = @ui_mcp.use_mcp_prompt(
+        "triage_inbox",
+        description="Organize inbox items for the week",
+        arguments=[
+          @ui_mcp.PromptArg::new(
+            "focus",
+            description="Priority focus area",
+            required=true,
+          ),
+        ],
+        fn(args) {
+          let focus = args.get("focus").unwrap_or("general")
+          [
+            @ui_mcp.PromptMessage::user(
+              "Review inbox tasks focusing on \{focus} and group by priority.",
+            ),
+          ]
+        },
+      )
+    })
+  })
+  assert_true(
+    notifications.any(fn(n) { n.contains("notifications/prompts/list_changed") }),
+  )
+  let init_resp = mcp
+    .handle_jsonrpc_line(
+      "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}",
+    )
+    .unwrap_or("")
+  assert_true(init_resp.contains("\"prompts\""))
+  let plist = mcp
+    .handle_jsonrpc_line(
+      "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"prompts/list\"}",
+    )
+    .unwrap_or("")
+  assert_true(plist.contains("triage_inbox"))
+  let pget = mcp
+    .handle_jsonrpc_line(
+      "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"prompts/get\",\"params\":{\"name\":\"triage_inbox\",\"arguments\":{\"focus\":\"release\"}}}",
+    )
+    .unwrap_or("")
+  assert_true(pget.contains("focusing on release"))
+  let pmissing = mcp
+    .handle_jsonrpc_line(
+      "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"prompts/get\",\"params\":{\"name\":\"triage_inbox\",\"arguments\":{}}}",
+    )
+    .unwrap_or("")
+  assert_true(pmissing.contains("missing required argument"))
+  prompt_scope.dispose()
+  let plist_after = mcp
+    .handle_jsonrpc_line(
+      "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"prompts/list\"}",
+    )
+    .unwrap_or("")
+  assert_eq(plist_after.contains("triage_inbox"), false)
+
+  // 2. Three-tier trust model: use_mcp_undoable_tool + session-isolated batch + Source-Filtered Undo
+  let items : Array[String] = []
+  let (_, tool_scope) = @ui_reactive.with_scope(fn() {
+    @ui_mcp.provide_mcp_server(mcp, fn() {
+      let _ = @ui_mcp.use_mcp_undoable_tool(
+        "add_task",
+        description="Add a task item",
+        schema=@ui_mcp.obj([("title", @ui_mcp.str(required=true))]),
+        fn(args) { "Add '" + args.opt_string("title").unwrap_or("") + "'" },
+        fn(args) raise @ui_mcp.ToolError {
+          let t = args.require_string("title")
+          items.push(t)
+          let idx = items.length() - 1
+          (
+            @ui_mcp.text("added:\{t}"),
+            fn() {
+              if idx >= 0 && idx < items.length() {
+                let _ = items.remove(idx)
+              }
+            },
+          )
+        },
+      )
+    })
+  })
+
+  // Agent A opens a batch and adds 2 tasks
+  let _ = mcp.handle_jsonrpc_line(
+    "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/call\",\"params\":{\"name\":\"mcp_begin_batch\",\"arguments\":{\"actor_session_id\":\"agent-a\",\"label\":\"cleanup\"}}}",
+  )
+  let _ = mcp.handle_jsonrpc_line(
+    "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"tools/call\",\"params\":{\"actor_session_id\":\"agent-a\",\"name\":\"add_task\",\"arguments\":{\"title\":\"A1\"}}}",
+  )
+  let _ = mcp.handle_jsonrpc_line(
+    "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"tools/call\",\"params\":{\"actor_session_id\":\"agent-a\",\"name\":\"add_task\",\"arguments\":{\"title\":\"A2\"}}}",
+  )
+  let preview = mcp
+    .handle_jsonrpc_line(
+      "{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"tools/call\",\"params\":{\"name\":\"mcp_preview_batch\",\"arguments\":{\"actor_session_id\":\"agent-a\"}}}",
+    )
+    .unwrap_or("")
+  assert_true(preview.contains("A1"))
+  assert_true(preview.contains("A2"))
+  let _ = mcp.handle_jsonrpc_line(
+    "{\"jsonrpc\":\"2.0\",\"id\":14,\"method\":\"tools/call\",\"params\":{\"name\":\"mcp_commit_batch\",\"arguments\":{\"actor_session_id\":\"agent-a\"}}}",
+  )
+
+  // Agent B adds an independent task B1
+  let _ = mcp.handle_jsonrpc_line(
+    "{\"jsonrpc\":\"2.0\",\"id\":15,\"method\":\"tools/call\",\"params\":{\"actor_session_id\":\"agent-b\",\"name\":\"add_task\",\"arguments\":{\"title\":\"B1\"}}}",
+  )
+  assert_eq(items, ["A1", "A2", "B1"])
+
+  // Source-Filtered Undo for agent-a rolls back ONLY A2 & A1 while preserving B1!
+  let undo_a = mcp
+    .handle_jsonrpc_line(
+      "{\"jsonrpc\":\"2.0\",\"id\":16,\"method\":\"tools/call\",\"params\":{\"name\":\"mcp_undo_last\",\"arguments\":{\"actor_session_id\":\"agent-a\"}}}",
+    )
+    .unwrap_or("")
+  assert_true(undo_a.contains("undone_count"))
+  assert_eq(items, ["B1"])
+
+  // ReadOnly governance mode blocks mutating tools while allowing preview/read
+  mcp.set_access_level(@ui_mcp.McpAccessLevel::ReadOnly)
+  let blocked_ro = mcp
+    .handle_jsonrpc_line(
+      "{\"jsonrpc\":\"2.0\",\"id\":17,\"method\":\"tools/call\",\"params\":{\"name\":\"add_task\",\"arguments\":{\"title\":\"Nope\"}}}",
+    )
+    .unwrap_or("")
+  assert_true(blocked_ro.contains("READ_ONLY"))
+  assert_eq(items, ["B1"])
+
+  tool_scope.dispose()
+}

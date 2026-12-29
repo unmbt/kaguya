@@ -156,7 +156,9 @@ fn parse_ctl_args(args : Array[String]) -> CtlOpts {
         arg == "--deltas" ||
         arg == "--name" ||
         arg == "--mount" ||
-        arg == "--limit"
+        arg == "--limit" ||
+        arg == "--scope" ||
+        arg == "--depth"
       ) &&
       i + 1 < args.length() {
       opts.flags[arg] = args[i + 1]
@@ -316,17 +318,19 @@ fn print_skill_doc() -> Unit {
     #|1. Discover & bind live `kaguya_dev` instance (never guesses across >= 2 instances):
     #|   `kaguya_ctl list`
     #|   `kaguya_ctl use <instance_id|pid>`
-    #|2. Inspect compact semantic tree (`@eN [role] "label" key=<test_id>`):
+    #|2. Inspect compact semantic tree (`@eN [role] "label" key=<test_id>`), with optional subtree pruning:
     #|   `kaguya_ctl snapshot -i`
+    #|   `kaguya_ctl snapshot --scope @e3 --depth 2`
     #|3. Act with automatic Post-Settle receipt (diff + Live Region announcements + `pending_tasks`):
     #|   `kaguya_ctl fill @e1 "测试中文" --ime --settle`
     #|   `kaguya_ctl press @e2 --settle`
     #|   `kaguya_ctl act @e3 scroll_to_index --index 5000 --settle`
-    #|4. Diagnose compiler, HMR, and reactive errors (`UntrackedRead`, `DisposedMemoRead`):
+    #|4. Static lint & runtime diagnostics (`KGY001..KGY004`, `UntrackedRead`, `DisposedDepended`):
+    #|   `kaguya vet`
     #|   `kaguya_ctl diagnostics`
     #|   `kaguya_ctl errors`
     #|   `kaguya_ctl hmr-wait`
-    #|5. Audit layout & WCAG contrast automatically (text clipping, 0px collapse, overlay occlusion, contrast):
+    #|5. Audit layout & WCAG contrast automatically (text clipping, 0px collapse, overlay occlusion, contrast + `fix_hint`):
     #|   `kaguya_ctl audit`
     #|6. Trace causal frame commits (`file.mbt:line -> effects -> layout/glyphs`) and Signal state:
     #|   `kaguya_ctl trace --limit 10`
@@ -335,8 +339,9 @@ fn print_skill_doc() -> Unit {
     #|   `kaguya_ctl screenshot check.png`
     #|   `kaguya_ctl strip anim.png --deltas 0,32,64,128`
     #|   `kaguya_ctl export-wbtest --name todo_flow --mount "todo_app()"`
-    #|8. Connect any MCP coding client directly to the Dev MCP Server over stdio:
+    #|8. Connect any MCP coding client directly to the 13-tool Dev MCP Server over stdio:
     #|   `kaguya_ctl mcp-stdio`
+    #|   Tools: dev_query_api, dev_vet_and_build, dev_get_diagnostics, dev_audit_layout, dev_matrix_audit, dev_diff_visual, dev_trace_reactivity, dev_capture_strip, dev_export_wbtest, dev_snapshot, dev_act, dev_state, dev_hmr_status.
     #|
     #|## Safety & Operate Loop Rules
     #|- `@eN` refs are monotonic and bound to `(NodeId, Generation)`; unmounted refs enter tombstones and return `STALE_REF`.
@@ -570,6 +575,13 @@ fn main {
       params["session_id"] = Json::string(opts.session)
       let interactive = !opts.bool_flags.contains("--all")
       params["interactive"] = Json::boolean(interactive)
+      if opts.flags.get("--scope") is Some(sc) {
+        params["scope"] = Json::string(sc)
+      }
+      if opts.flags.get("--depth") is Some(ds) &&
+        parse_double_opt(ds) is Some(d) {
+        params["depth"] = Json::number(d)
+      }
       match rpc("snapshot", params) {
         Ok(res) =>
           if opts.raw_json {

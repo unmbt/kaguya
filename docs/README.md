@@ -16,7 +16,7 @@
 8. [公开 MoonBit API 契约](spec/moonbit-api-contract.md)：`ui_reactive`、`ui_dsl`、`ui_widgets`、`HeadlessApp` 与主题 Token 的 `declare` 级公开签名规范。
 9. [分阶段路线图与验收门禁](spec/roadmap-and-acceptance.md)：Phase 0 ~ Phase 6 交付切片与 Phase 7 ~ Phase 9 演进路线、HMR 延迟/零泄漏门禁、Headless 截图回归、Agent 自动化/MCP、浮层/主题/组件套件、可选 SVG/Lottie/`canvas` 与稳态帧零分配基准。
 10. [Phase 7–9 架构审计与演进规划](spec/phase7-evolution-and-hardening.md)：基于 `0ce3afd` 基线的源码核验勘误清单、跨框架能力取舍矩阵、DX 降噪方案与 AI-Native 双闭环演进规范（已落地）。
-11. [Phase 10–12 架构优化、DX 跃升与 AI 原生演进方案](spec/phase10-evolution-and-ai-native-roadmap.md)：基于 `30e5e71` 核验后的 P0 安全与跨平台无障碍补齐、HMR 动态依赖镜像、无头 `ui_base` / `kaguya vet`、Dev MCP 13 工具闭环与 `ui_mcp` 可撤销事务栈规划（Phase 10 `Implemented` / Phase 11–12 `Proposed`）。
+11. [Phase 10–12 架构优化、DX 跃升与 AI 原生演进方案](spec/phase10-evolution-and-ai-native-roadmap.md)：基于 `30e5e71` 核验后的 P0 安全与跨平台无障碍补齐、HMR 动态依赖镜像、无头 `ui_base` / `kaguya vet`、Dev MCP 13 工具闭环、`ui_mcp` 可撤销事务栈与 `ui_dynamic` GenUI 沙箱（Phase 10–12 `Implemented`）。
 12. [架构决策记录（ADR）](decisions/README.md)：关键架构选型与不可变约束（ADR-001 ~ ADR-010 已落地，ADR-011 ~ ADR-013 `Proposed`）。
 
 ## 文档目录结构
@@ -36,7 +36,9 @@ docs/
 │   ├── moonbit-api-contract.md                            # 高层公开 MoonBit API 契约（Signal / DSL / Widgets / Headless）
 │   ├── roadmap-and-acceptance.md                          # Phase 0 ~ Phase 9 路线图、里程碑与验收门禁
 │   ├── phase7-evolution-and-hardening.md                  # Phase 7 ~ Phase 9 架构审计勘误、DX 优化与 AI-Native 演进规范
-│   └── phase10-evolution-and-ai-native-roadmap.md         # [Proposed] Phase 10 ~ Phase 12 架构优化、DX 跃升与 AI 原生演进方案
+│   └── phase10-evolution-and-ai-native-roadmap.md         # [Phase 10-12 Implemented] Phase 10 ~ Phase 12 演进方案
+├── llms.txt                                               # 自动生成的 LLM 紧凑包索引
+├── llms-full.txt                                          # 自动生成的全量 .mbti 精确 API 签名参考
 └── decisions/
     ├── README.md                                          # ADR 索引
     ├── 001-dual-mode-host-guest-architecture.md           # 双模式 Host/Guest 架构：Release 原生 AOT + Dev mbt-v8 HMR

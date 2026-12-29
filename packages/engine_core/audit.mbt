@@ -30,6 +30,7 @@ pub(all) struct LayoutAuditIssue {
   component_id : String
   instance_path : String
   message : String
+  fix_hint : String
   bounds : Rect
   contrast_ratio : Double?
 }
@@ -51,6 +52,9 @@ pub fn LayoutAuditIssue::to_json(self : LayoutAuditIssue) -> Json {
     m["instance_path"] = Json::string(self.instance_path)
   }
   m["message"] = Json::string(self.message)
+  if self.fix_hint.length() > 0 {
+    m["fix_hint"] = Json::string(self.fix_hint)
+  }
   let b : Map[String, Json] = Map([])
   b["x"] = Json::number(self.bounds.x.to_double())
   b["y"] = Json::number(self.bounds.y.to_double())
@@ -315,6 +319,7 @@ pub fn NodeArena::audit_layout(
         tid.length() > 0
       if has_meaningful_content &&
         (screen.width <= (0.0 : Float) || screen.height <= (0.0 : Float)) {
+        let key_note = if tid.length() > 0 { " (key=\{tid})" } else { "" }
         issues.push({
           kind: LayoutAuditIssueKind::ZeroSizeCollapse,
           severity: "error",
@@ -323,6 +328,7 @@ pub fn NodeArena::audit_layout(
           component_id: comp_id,
           instance_path: inst_path,
           message: "Node #\{nid.value} collapsed to \{screen.width}x\{screen.height}px",
+          fix_hint: "Node #\{nid.value}\{key_note} collapsed to \{screen.width}x\{screen.height}px; add explicit min_width/min_height, flex_grow(1.0), or w_fill()/h_fill() on it or its parent container.",
           bounds: screen,
           contrast_ratio: None,
         })
@@ -384,6 +390,7 @@ pub fn NodeArena::audit_layout(
         }
       }
       if clipped {
+        let key_note = if tid.length() > 0 { " (key=\{tid})" } else { "" }
         issues.push({
           kind: LayoutAuditIssueKind::TextClipped,
           severity: "warning",
@@ -392,6 +399,7 @@ pub fn NodeArena::audit_layout(
           component_id: comp_id,
           instance_path: inst_path,
           message: clip_reason,
+          fix_hint: "Node #\{nid.value}\{key_note} has clipped text (shaped natural width \{shaped.natural_width}px); replace fixed w(...)/h(...) on its container with min_width(...), w_fill(), flex_grow(1.0), or wrap inside scroll_container.",
           bounds: screen,
           contrast_ratio: None,
         })
@@ -403,6 +411,7 @@ pub fn NodeArena::audit_layout(
       let ratio = wcag_contrast_ratio(eff_fg, eff_bg)
       let min_ratio = if tstyle.font_size >= (18.0 : Float) { 3.0 } else { 4.5 }
       if ratio < min_ratio {
+        let key_note = if tid.length() > 0 { " (key=\{tid})" } else { "" }
         issues.push({
           kind: LayoutAuditIssueKind::LowContrast,
           severity: "warning",
@@ -411,6 +420,7 @@ pub fn NodeArena::audit_layout(
           component_id: comp_id,
           instance_path: inst_path,
           message: "text '\{content}' contrast ratio \{ratio} is below WCAG AA minimum \{min_ratio}",
+          fix_hint: "Node #\{nid.value}\{key_note} has contrast \{ratio} (< \{min_ratio} WCAG AA); use ThemeTokens semantic pairs such as use_theme().text_primary on bg_surface or text_on_accent on accent_primary.",
           bounds: screen,
           contrast_ratio: Some(ratio),
         })
@@ -451,6 +461,11 @@ pub fn NodeArena::audit_layout(
         let nid = @ui_protocol.NodeId::new(self.slot_to_id[target.slot])
         let cover_id = self.slot_to_id[cover.slot]
         let (comp_id, inst_path) = self.nearest_component_meta(target.slot)
+        let key_note = if self.test_id[target.slot].length() > 0 {
+          " (key=\{self.test_id[target.slot]})"
+        } else {
+          ""
+        }
         issues.push({
           kind: LayoutAuditIssueKind::OverlayOcclusion,
           severity: "warning",
@@ -459,6 +474,7 @@ pub fn NodeArena::audit_layout(
           component_id: comp_id,
           instance_path: inst_path,
           message: "interactive node #\{nid.value} is occluded by node #\{cover_id} (z=\{cover.z_index})",
+          fix_hint: "Interactive node #\{nid.value}\{key_note} is covered by node #\{cover_id} (z=\{cover.z_index}); raise its z_index, adjust sibling flow layout, or dismiss/reposition the covering overlay.",
           bounds: target.rect,
           contrast_ratio: None,
         })

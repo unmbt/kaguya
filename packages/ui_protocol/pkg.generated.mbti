@@ -655,6 +655,8 @@ pub(all) enum Transition {
   Spring(stiffness~ : Float, damping~ : Float, mass~ : Float)
   Tween(duration_ms~ : Float, easing~ : Easing)
 }
+pub fn Transition::smooth() -> Self
+pub fn Transition::snappy() -> Self
 pub fn Transition::spring(stiffness? : Float, damping? : Float, mass? : Float) -> Self
 pub fn Transition::spring_duration(duration_s? : Float, bounce? : Float) -> Self
 

@@ -410,6 +410,51 @@ test "Phase 9 Dev MCP Server exposes dev_get_diagnostics, dev_audit_layout, dev_
   assert_true(exp_resp.contains("HeadlessApp::new"))
   assert_true(exp_resp.contains("go-btn"))
 
+  // 6. Phase 12: verify all 4 new Dev MCP tools (13 total): dev_query_api, dev_vet_and_build, dev_matrix_audit, dev_diff_visual
+  assert_true(list_resp.contains("\"dev_query_api\""))
+  assert_true(list_resp.contains("\"dev_vet_and_build\""))
+  assert_true(list_resp.contains("\"dev_matrix_audit\""))
+  assert_true(list_resp.contains("\"dev_diff_visual\""))
+
+  let query_resp = srv
+    .handle_dev_mcp_jsonrpc(
+      host, "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{\"name\":\"dev_query_api\",\"arguments\":{\"query\":\"text_dyn\",\"package\":\"ui_dsl\"}}}",
+    )
+    .unwrap_or("")
+  assert_true(query_resp.contains("text_dyn"))
+
+  let vet_resp = srv
+    .handle_dev_mcp_jsonrpc(
+      host, "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{\"name\":\"dev_vet_and_build\",\"arguments\":{\"path\":\"bad.mbt\",\"source\":\"/// @component\\nfn bad() -> @ui_dsl.Node {\\n  let v = count.get()\\n  @ui_dsl.text(v)\\n}\"}}} ",
+    )
+    .unwrap_or("")
+  assert_true(vet_resp.contains("KGY001"))
+
+  let matrix_resp = srv
+    .handle_dev_mcp_jsonrpc(
+      host, "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/call\",\"params\":{\"name\":\"dev_matrix_audit\",\"arguments\":{\"viewports\":[{\"width\":400,\"height\":300}],\"scales\":[1.0],\"themes\":[\"light\",\"dark\"]}}}",
+    )
+    .unwrap_or("")
+  assert_true(matrix_resp.contains("total_cells"))
+  assert_true(matrix_resp.contains("zero_size_collapse"))
+
+  srv.record_frame(app)
+  app.apply_command(
+    @ui_protocol.Command::SetVisualStyle(id=btn, style={
+      ..@ui_protocol.VisualStyle::empty(),
+      bg_color: Some(@ui_protocol.Color::rgb(37, 99, 235)),
+    }),
+  )
+  app.advance()
+  srv.record_frame(app)
+  let diff_resp = srv
+    .handle_dev_mcp_jsonrpc(
+      host, "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"tools/call\",\"params\":{\"name\":\"dev_diff_visual\",\"arguments\":{}}}",
+    )
+    .unwrap_or("")
+  assert_true(diff_resp.contains("different_pixels"))
+  assert_true(diff_resp.contains("changed_bbox"))
+
   srv.stop()
   host.dispose()
 }

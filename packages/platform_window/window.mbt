@@ -1393,15 +1393,20 @@ pub fn NativeWindow::run_loop(
   app.set_scale_factor(self.scale_factor())
   app.advance(ms=0.0)
   let _ = self.render_and_present(app, bg=resolve_bg())
+  @ui_reactive.set_ui_wake_hook(Some(fn() { self.wake() }))
   while self.is_open() {
-    let wait_ms = if app.active_animation_count() > 0 {
+    let wait_ms = if app.active_animation_count() > 0 ||
+      @ui_reactive.has_pending_ui_tasks() {
       8
     } else {
       idle_wait_ms
     }
     self.wait_events(timeout_ms=wait_ms)
     let mut keep_running = true
-    let mut had_event = on_external_tasks()
+    let mut had_event = @ui_reactive.drain_ui_tasks() > 0
+    if on_external_tasks() {
+      had_event = true
+    }
     let cur_scale = self.scale_factor()
     if cur_scale != app.scale_factor() {
       app.set_scale_factor(cur_scale)
@@ -1422,7 +1427,16 @@ pub fn NativeWindow::run_loop(
           had_event = true
           self.last_pointer_x = x
           self.last_pointer_y = y
-          if app.inspector_config().enabled &&
+          if app.error_overlay() is Some(err) {
+            if app.hit_test_error_overlay(x, y) is Some(act) {
+              if act == @engine_core.ErrorOverlayAction::CopyAiContext {
+                clipboard_set_native(err.format_ai_context())
+              }
+            }
+          } else if app.inspector_config().enabled &&
+            app.inspector_hit_test_rewind(x, y) is Some(_) {
+            ()
+          } else if app.inspector_config().enabled &&
             (modifiers.to_int() & @ui_protocol.KEY_MOD_ALT.to_int()) != 0 {
             let _ = app.inspect_pick(x, y)
           } else {
@@ -1456,7 +1470,22 @@ pub fn NativeWindow::run_loop(
         }
         Some(WindowEvent::KeyDown(key_code~, modifiers~)) => {
           had_event = true
-          if key_code == @ui_protocol.KEY_F12 {
+          let mods_i = modifiers.to_int()
+          let is_inspector_shortcut = key_code == @ui_protocol.KEY_F12 ||
+            (
+              key_code == 73U &&
+              (mods_i & @ui_protocol.KEY_MOD_SHIFT.to_int()) != 0 &&
+              (
+                (mods_i & @ui_protocol.KEY_MOD_CTRL.to_int()) != 0 ||
+                (mods_i & @ui_protocol.KEY_MOD_META.to_int()) != 0
+              )
+            )
+          if app.error_overlay() is Some(err) &&
+            app.handle_error_overlay_key(key_code) is Some(act) {
+            if act == @engine_core.ErrorOverlayAction::CopyAiContext {
+              clipboard_set_native(err.format_ai_context())
+            }
+          } else if is_inspector_shortcut {
             let _ = app.toggle_inspector()
           } else if handle_inspector_tweak_key(app, key_code, modifiers) {
             ()
@@ -1512,6 +1541,7 @@ pub fn NativeWindow::run_loop(
       let _ = self.render_and_present(app, bg=resolve_bg())
     }
   }
+  @ui_reactive.set_ui_wake_hook(None)
 }
 
 ///|
@@ -1597,6 +1627,7 @@ pub fn NativeWindow::pump_frame(
   if !keep_running {
     return false
   }
+  let _ = @ui_reactive.drain_ui_tasks()
   let _ = self.drain_a11y_actions(app)
   app.advance(ms=dt_ms)
   if app.ime_composition() is Some(comp) {

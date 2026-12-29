@@ -14,6 +14,10 @@ extern "c" fn c_stderr_write_line(line : Bytes) -> Unit = "kaguya_mcp_stderr_wri
 extern "c" fn c_spawn_detached(exe : Bytes) -> Int32 = "kaguya_mcp_spawn_detached"
 
 ///|
+#borrow(exe, arg)
+extern "c" fn c_spawn_detached_arg(exe : Bytes, arg : Bytes) -> Int32 = "kaguya_mcp_spawn_detached_arg"
+
+///|
 extern "c" fn c_sleep_ms(ms : Int32) -> Unit = "kaguya_mcp_sleep_ms"
 
 ///|
@@ -144,14 +148,21 @@ fn required_scope_for_mcp_line(
     | "resources/read"
     | "resources/subscribe"
     | "resources/unsubscribe"
+    | "prompts/list"
+    | "prompts/get"
     | "notifications/initialized"
     | "notifications/cancelled" => @local_ipc.IpcTokenScope::ReadOnly
     "tools/call" =>
       match root.get("params") {
         Some(Json::Object(p)) =>
           match p.get("name") {
-            Some(Json::String("ui_snapshot" | "ui_screenshot")) =>
-              @local_ipc.IpcTokenScope::ReadOnly
+            Some(
+              Json::String(
+                "ui_snapshot"
+                | "ui_screenshot"
+                | "mcp_preview_batch",
+              ),
+            ) => @local_ipc.IpcTokenScope::ReadOnly
             _ => @local_ipc.IpcTokenScope::Control
           }
         _ => @local_ipc.IpcTokenScope::Control
@@ -568,6 +579,9 @@ pub fn McpProxyRouter::handle_jsonrpc_line(
       let res_caps : Map[String, Json] = Map([])
       res_caps["subscribe"] = Json::boolean(true)
       caps["resources"] = Json::object(res_caps)
+      let prompt_caps : Map[String, Json] = Map([])
+      prompt_caps["listChanged"] = Json::boolean(true)
+      caps["prompts"] = Json::object(prompt_caps)
       let info : Map[String, Json] = Map([])
       info["name"] = Json::string(self.app_id)
       info["version"] = Json::string(self.version)
@@ -744,15 +758,52 @@ pub fn McpProxyRouter::try_recv_notification(
 }
 
 ///|
+/// Parsed CLI launch mode for single-binary Kaguya Release applications (`handle_cli_or_run`).
+#derive(Eq, Debug)
+pub(all) enum CliLaunchMode {
+  /// Standard interactive desktop GUI window.
+  Gui
+  /// Silent background/tray-ready startup (`--background`): registers IPC & waits without stealing focus
+  /// until `show_app` or a `CONFIRM_REQUIRED` approval requests foreground presentation.
+  Background
+  /// Single-binary MCP stdio server / proxy (`myapp mcp` or `myapp --mcp-stdio`).
+  McpStdio
+}
+
+///|
+/// Inspect CLI arguments to determine whether the binary should start as `Gui`, `Background`, or `McpStdio`.
+pub fn parse_cli_launch_mode(argv : Array[String]) -> CliLaunchMode {
+  if argv.length() >= 2 && argv[1] == "mcp" {
+    return CliLaunchMode::McpStdio
+  }
+  let mut background = false
+  for i in 1..<argv.length() {
+    let a = argv[i]
+    if a == "--mcp-stdio" {
+      return CliLaunchMode::McpStdio
+    } else if a == "--background" {
+      background = true
+    }
+  }
+  if background {
+    CliLaunchMode::Background
+  } else {
+    CliLaunchMode::Gui
+  }
+}
+
+///|
 /// Single-binary dual-role entry hook for Release applications:
-/// - When launched normally (without `--mcp-stdio`), returns `false` immediately so GUI startup proceeds.
-/// - When launched as `my_app --mcp-stdio [...]`, takes over as a thin zero-window, zero-GPU JSON-RPC 2.0
+/// - Supports both `my_app mcp [...]` subcommand shorthand and legacy `my_app --mcp-stdio [...]`.
+/// - When launched normally (without `mcp` / `--mcp-stdio`), returns `false` immediately so GUI startup proceeds.
+/// - When launched in MCP stdio mode, takes over as a thin zero-window, zero-GPU JSON-RPC 2.0
 ///   `stdio` proxy (supporting `ConnectExisting`, `AutoLaunch`, or `--headless` local `HeadlessApp`),
 ///   then returns `true` so `main` exits cleanly without creating a GUI window.
 pub fn maybe_run_stdio_proxy(
   server : @ui_mcp.Server,
   args~ : Array[String]? = None,
   policy~ : @ui_mcp.ProxyLaunchPolicy = @ui_mcp.ProxyLaunchPolicy::ConnectExisting,
+  background_auto_launch~ : Bool = false,
   headless_app~ : (() -> @ui_dsl.Node)? = None,
   headless_width~ : Int32 = 800,
   headless_height~ : Int32 = 600,
@@ -764,6 +815,7 @@ pub fn maybe_run_stdio_proxy(
   let mut is_mcp_stdio = false
   let mut force_headless = policy == @ui_mcp.ProxyLaunchPolicy::Headless
   let mut auto_launch = policy == @ui_mcp.ProxyLaunchPolicy::AutoLaunch
+  let mut spawn_bg = background_auto_launch
   let mut sel_pid : Int32? = None
   let mut sel_instance : String? = None
   let mut sel_endpoint : String? = None
@@ -774,6 +826,10 @@ pub fn maybe_run_stdio_proxy(
   }
 
   let mut i = 1
+  if argv.length() >= 2 && argv[1] == "mcp" {
+    is_mcp_stdio = true
+    i = 2
+  }
   while i < argv.length() {
     let a = argv[i]
     if a == "--mcp-stdio" {
@@ -784,6 +840,9 @@ pub fn maybe_run_stdio_proxy(
       i = i + 1
     } else if a == "--auto-launch" {
       auto_launch = true
+      i = i + 1
+    } else if a == "--background" {
+      spawn_bg = true
       i = i + 1
     } else if a == "--pid" && i + 1 < argv.length() {
       sel_pid = parse_i32_opt(argv[i + 1])
@@ -845,10 +904,18 @@ pub fn maybe_run_stdio_proxy(
   if auto_launch &&
     @local_ipc.list_live_instances(app_id=Some(server.name())).length() == 0 &&
     argv.length() > 0 {
-    c_stderr_write_line(
-      @utf8.encode("[kaguya-mcp] no live instance found; auto-launching GUI..."),
-    )
-    if c_spawn_detached(@utf8.encode(argv[0])) != 0 {
+    let launch_note = if spawn_bg {
+      "[kaguya-mcp] no live instance found; auto-launching in --background mode..."
+    } else {
+      "[kaguya-mcp] no live instance found; auto-launching GUI..."
+    }
+    c_stderr_write_line(@utf8.encode(launch_note))
+    let spawned = if spawn_bg {
+      c_spawn_detached_arg(@utf8.encode(argv[0]), @utf8.encode("--background"))
+    } else {
+      c_spawn_detached(@utf8.encode(argv[0]))
+    }
+    if spawned != 0 {
       for _ in 0..<40 {
         c_sleep_ms(100)
         if @local_ipc.list_live_instances(app_id=Some(server.name())).length() >
@@ -887,4 +954,81 @@ pub fn maybe_run_stdio_proxy(
   }
   router.close()
   true
+}
+
+///|
+/// Unified one-line Release CLI + GUI bootstrap for AI-operable Kaguya desktop apps:
+/// - `myapp mcp` (or `myapp --mcp-stdio`) runs as a zero-window MCP stdio proxy (auto-launching in
+///   `--background` mode by default when `policy=AutoLaunch` and `background_auto_launch=true`).
+/// - `myapp --background` starts in silent hidden/headless-ready mode without stealing desktop focus;
+///   registers a built-in `show_app` tool and automatically surfaces on `show_app` or `CONFIRM_REQUIRED`.
+/// - `myapp` (normal launch) opens the native GUI window wired to `McpWindowHost`.
+pub fn handle_cli_or_run(
+  server~ : @ui_mcp.Server,
+  app~ : () -> @ui_dsl.Node,
+  title~ : String = "Kaguya",
+  width~ : Int32 = 800,
+  height~ : Int32 = 600,
+  args~ : Array[String]? = None,
+  policy~ : @ui_mcp.ProxyLaunchPolicy = @ui_mcp.ProxyLaunchPolicy::AutoLaunch,
+  background_auto_launch~ : Bool = true,
+  renderer~ : @platform_window.RenderBackendPreference = @platform_window.RenderBackendPreference::Auto,
+  bg~ : @ui_protocol.Color = @ui_protocol.Color::hex(0xF8FAFCU),
+  idle_wait_ms~ : Int32 = -1,
+  on_foreground~ : () -> Unit = fn() { () },
+  on_ready~ : (
+    @platform_window.NativeWindow,
+    @engine_core.HeadlessApp,
+    McpWindowHost,
+  ) -> Unit = fn(_w, _e, _h) { () },
+) -> Unit {
+  if maybe_run_stdio_proxy(
+      server,
+      args~,
+      policy~,
+      background_auto_launch~,
+      headless_app=Some(app),
+      headless_width=width,
+      headless_height=height,
+    ) {
+    return
+  }
+  let argv = match args {
+    Some(a) => a
+    None => @env.args()
+  }
+  let is_bg = parse_cli_launch_mode(argv) == CliLaunchMode::Background
+  let fg_requested : Ref[Bool] = Ref(!is_bg)
+  server.set_foreground_hook(fn() {
+    fg_requested.val = true
+    on_foreground()
+  })
+  if !server.has_tool("show_app") {
+    server.tool(
+      "show_app",
+      description="Bring the application window to the foreground (exits silent --background mode)",
+      schema=@ui_mcp.obj([]),
+      fn(_args) {
+        server.request_foreground()
+        @ui_mcp.text("foreground_requested")
+      },
+    )
+  }
+  run_window_with_mcp(
+    server~,
+    app~,
+    title~,
+    width~,
+    height~,
+    headless=is_bg,
+    renderer~,
+    bg~,
+    idle_wait_ms~,
+    on_ready=fn(win, engine, host) {
+      if is_bg {
+        engine.resize(0, 0)
+      }
+      on_ready(win, engine, host)
+    },
+  )
 }

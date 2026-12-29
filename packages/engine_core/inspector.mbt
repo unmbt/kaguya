@@ -41,6 +41,32 @@ pub(all) struct DirtyHeatmapEntry {
 }
 
 ///|
+/// Live signal & causal trace row shown in the Dev Inspector HUD panel.
+#derive(Eq, Debug)
+pub(all) struct InspectorSignalEntry {
+  path : String
+  key : String
+  value_preview : String
+  source_loc : String
+  effects_ran : Int32
+}
+
+///|
+/// 60-frame `RewindBuffer` scrubber state rendered inside the Dev Inspector HUD.
+#derive(Eq, Debug)
+pub(all) struct RewindScrubberState {
+  total_frames : Int32
+  active_index : Int32
+  frame_label : String
+}
+
+///|
+/// Empty default rewind scrubber state (hidden when `total_frames == 0`).
+pub fn RewindScrubberState::empty() -> RewindScrubberState {
+  { total_frames: 0, active_index: -1, frame_label: "", }
+}
+
+///|
 /// Runtime configuration for the built-in Kaguya Dev Inspector overlay.
 #derive(Eq, Debug)
 pub(all) struct InspectorConfig {
@@ -48,9 +74,12 @@ pub(all) struct InspectorConfig {
   show_box_model : Bool
   show_dirty_heatmap : Bool
   show_hud : Bool
+  show_causal_panel : Bool
   selected_node : @ui_protocol.NodeId?
   hovered_node : @ui_protocol.NodeId?
   reactive_summary : String
+  signal_entries : Array[InspectorSignalEntry]
+  rewind : RewindScrubberState
 }
 
 ///|
@@ -61,9 +90,12 @@ pub fn InspectorConfig::default() -> InspectorConfig {
     show_box_model: true,
     show_dirty_heatmap: true,
     show_hud: true,
+    show_causal_panel: true,
     selected_node: None,
     hovered_node: None,
     reactive_summary: "",
+    signal_entries: [],
+    rewind: RewindScrubberState::empty(),
   }
 }
 
@@ -73,18 +105,24 @@ pub fn InspectorConfig::active(
   show_box_model~ : Bool = true,
   show_dirty_heatmap~ : Bool = true,
   show_hud~ : Bool = true,
+  show_causal_panel~ : Bool = true,
   selected_node~ : @ui_protocol.NodeId? = None,
   hovered_node~ : @ui_protocol.NodeId? = None,
   reactive_summary~ : String = "",
+  signal_entries~ : Array[InspectorSignalEntry] = [],
+  rewind~ : RewindScrubberState = RewindScrubberState::empty(),
 ) -> InspectorConfig {
   {
     enabled: true,
     show_box_model,
     show_dirty_heatmap,
     show_hud,
+    show_causal_panel,
     selected_node,
     hovered_node,
     reactive_summary,
+    signal_entries,
+    rewind,
   }
 }
 
@@ -613,127 +651,371 @@ fn NodeArena::emit_inspector_overlay(
     )
   }
 
-  // 4. Compact Dev Inspector HUD in the bottom-right corner.
+  // 4. Interactive Dev Inspector HUD (box model, causal signals, 60-frame Rewind scrubber).
   if cfg.show_hud {
-    let hud_w = min_f32(
-      (340.0 : Float),
-      max_f32((180.0 : Float), viewport_width - (16.0 : Float)),
+    self.emit_inspector_hud(
+      viewport_width, viewport_height, cfg, stats, selected_info, ops,
     )
-    let hud_h : Float = if cfg.reactive_summary.length() > 0 {
-      116.0
+  }
+}
+
+///|
+fn inspector_hud_layout(
+  viewport_width : Float,
+  viewport_height : Float,
+  cfg : InspectorConfig,
+) -> (Rect, Array[(InspectorSignalEntry, Rect)], Rect?) {
+  let hud_w = min_f32(
+    (360.0 : Float),
+    max_f32((200.0 : Float), viewport_width - (16.0 : Float)),
+  )
+  let base_h : Float = if cfg.reactive_summary.length() > 0 {
+    112.0
+  } else {
+    94.0
+  }
+  let shown_signals = if cfg.show_causal_panel {
+    let n = cfg.signal_entries.length()
+    if n > 4 {
+      4
     } else {
-      96.0
+      n
     }
-    let hud_x = max_f32((8.0 : Float), viewport_width - hud_w - (8.0 : Float))
-    let hud_y = max_f32((8.0 : Float), viewport_height - hud_h - (8.0 : Float))
-    let hud_rect : Rect = { x: hud_x, y: hud_y, width: hud_w, height: hud_h, }
-    ops.push(
-      DisplayOp::FillRoundedRect(
-        rect=hud_rect,
-        radius=8.0,
-        color=@ui_protocol.Color::rgba(15, 23, 42, 0.9),
-        opacity=1.0,
-      ),
-    )
-    ops.push(
-      DisplayOp::StrokeRoundedRect(
-        rect=hud_rect,
-        radius=8.0,
-        width=1.0,
-        color=@ui_protocol.Color::hex(0x38BDF8U),
-        opacity=1.0,
-      ),
-    )
-    let title_style : @ui_protocol.TextStyle = {
-      font_size: 11.0,
-      weight: @ui_protocol.FontWeight::Bold,
-      color: @ui_protocol.Color::hex(0x38BDF8U),
-      align: @ui_protocol.TextAlign::Left,
+  } else {
+    0
+  }
+  let sig_block_h : Float = if shown_signals > 0 {
+    (18.0 : Float) + Float::from_int(shown_signals) * (18.0 : Float)
+  } else {
+    0.0
+  }
+  let rewind_h : Float = if cfg.rewind.total_frames > 0 { 36.0 } else { 0.0 }
+  let hud_h = base_h + sig_block_h + rewind_h
+  let hud_x = max_f32((8.0 : Float), viewport_width - hud_w - (8.0 : Float))
+  let hud_y = max_f32((8.0 : Float), viewport_height - hud_h - (8.0 : Float))
+  let hud_rect : Rect = { x: hud_x, y: hud_y, width: hud_w, height: hud_h, }
+
+  let sig_rects : Array[(InspectorSignalEntry, Rect)] = []
+  let mut cursor_y = hud_y + base_h
+  if shown_signals > 0 {
+    cursor_y = cursor_y + (16.0 : Float)
+    for i in 0..<shown_signals {
+      let entry = cfg.signal_entries[i]
+      sig_rects.push(
+        (
+          entry,
+          {
+            x: hud_x + (10.0 : Float),
+            y: cursor_y,
+            width: hud_w - (20.0 : Float),
+            height: 16.0,
+          },
+        ),
+      )
+      cursor_y = cursor_y + (18.0 : Float)
     }
-    let line_style : @ui_protocol.TextStyle = {
-      font_size: 10.0,
-      weight: @ui_protocol.FontWeight::Regular,
-      color: @ui_protocol.Color::hex(0xE2E8F0U),
-      align: @ui_protocol.TextAlign::Left,
+  }
+  let rewind_bar : Rect? = if cfg.rewind.total_frames > 0 {
+    Some({
+      x: hud_x + (10.0 : Float),
+      y: hud_y + hud_h - (18.0 : Float),
+      width: hud_w - (20.0 : Float),
+      height: 10.0,
+    })
+  } else {
+    None
+  }
+  (hud_rect, sig_rects, rewind_bar)
+}
+
+///|
+fn point_in_rect(x : Float, y : Float, r : Rect) -> Bool {
+  x >= r.x && x <= r.x + r.width && y >= r.y && y <= r.y + r.height
+}
+
+///|
+/// Hit-test the Dev Inspector HUD `RewindBuffer` scrubber bar at `(x, y)`, returning
+/// the selected historical frame index in `[0, total_frames - 1]` if hit.
+pub fn inspector_hit_test_rewind_bar(
+  viewport_width : Float,
+  viewport_height : Float,
+  cfg : InspectorConfig,
+  x : Float,
+  y : Float,
+) -> Int32? {
+  if !cfg.enabled || !cfg.show_hud || cfg.rewind.total_frames <= 0 {
+    return None
+  }
+  let (_, _, rewind_bar) = inspector_hud_layout(
+    viewport_width, viewport_height, cfg,
+  )
+  match rewind_bar {
+    Some(bar) => {
+      // Allow comfortable vertical hit tolerance around the 10px scrubber track.
+      let hit_box : Rect = {
+        x: bar.x,
+        y: bar.y - (6.0 : Float),
+        width: bar.width,
+        height: bar.height + (12.0 : Float),
+      }
+      if !point_in_rect(x, y, hit_box) || bar.width <= (0.0 : Float) {
+        return None
+      }
+      let ratio = (x - bar.x) / bar.width
+      let clamped = if ratio < (0.0 : Float) {
+        (0.0 : Float)
+      } else if ratio > (1.0 : Float) {
+        (1.0 : Float)
+      } else {
+        ratio
+      }
+      let max_idx = cfg.rewind.total_frames - 1
+      let idx = (clamped * Float::from_int(max_idx) + (0.5 : Float)).to_int()
+      Some(if idx < 0 { 0 } else if idx > max_idx { max_idx } else { idx })
     }
+    None => None
+  }
+}
+
+///|
+/// Hit-test a live signal row in the Dev Inspector HUD causal panel at `(x, y)`.
+pub fn inspector_hit_test_signal_row(
+  viewport_width : Float,
+  viewport_height : Float,
+  cfg : InspectorConfig,
+  x : Float,
+  y : Float,
+) -> InspectorSignalEntry? {
+  if !cfg.enabled || !cfg.show_hud || !cfg.show_causal_panel {
+    return None
+  }
+  let (_, sig_rects, _) = inspector_hud_layout(
+    viewport_width, viewport_height, cfg,
+  )
+  for pair in sig_rects {
+    let (entry, r) = pair
+    if point_in_rect(x, y, r) {
+      return Some(entry)
+    }
+  }
+  None
+}
+
+///|
+fn NodeArena::emit_inspector_hud(
+  self : NodeArena,
+  viewport_width : Float,
+  viewport_height : Float,
+  cfg : InspectorConfig,
+  stats : FrameStats,
+  selected_info : InspectedNodeInfo?,
+  ops : Array[DisplayOp],
+) -> Unit {
+  let (hud_rect, sig_rects, rewind_bar) = inspector_hud_layout(
+    viewport_width, viewport_height, cfg,
+  )
+  let hud_x = hud_rect.x
+  let hud_y = hud_rect.y
+  ops.push(
+    DisplayOp::FillRoundedRect(
+      rect=hud_rect,
+      radius=8.0,
+      color=@ui_protocol.Color::rgba(15, 23, 42, 0.92),
+      opacity=1.0,
+    ),
+  )
+  ops.push(
+    DisplayOp::StrokeRoundedRect(
+      rect=hud_rect,
+      radius=8.0,
+      width=1.0,
+      color=@ui_protocol.Color::hex(0x38BDF8U),
+      opacity=1.0,
+    ),
+  )
+  let title_style : @ui_protocol.TextStyle = {
+    font_size: 11.0,
+    weight: @ui_protocol.FontWeight::Bold,
+    color: @ui_protocol.Color::hex(0x38BDF8U),
+    align: @ui_protocol.TextAlign::Left,
+  }
+  let line_style : @ui_protocol.TextStyle = {
+    font_size: 10.0,
+    weight: @ui_protocol.FontWeight::Regular,
+    color: @ui_protocol.Color::hex(0xE2E8F0U),
+    align: @ui_protocol.TextAlign::Left,
+  }
+  let muted_style : @ui_protocol.TextStyle = {
+    font_size: 9.5,
+    weight: @ui_protocol.FontWeight::Regular,
+    color: @ui_protocol.Color::hex(0x94A3B8U),
+    align: @ui_protocol.TextAlign::Left,
+  }
+  ops.push(
+    DisplayOp::DrawText(
+      x=hud_x + (10.0 : Float),
+      y=hud_y + (8.0 : Float),
+      content="KAGUYA DEV INSPECTOR (F12 / Ctrl+Shift+I)",
+      style=title_style,
+      opacity=1.0,
+      scale_x=1.0,
+      scale_y=1.0,
+    ),
+  )
+  let node_line = match selected_info {
+    Some(info) => {
+      let tid = if info.test_id.length() > 0 { " @\{info.test_id}" } else { "" }
+      let tight = if info.is_tight_boundary { " [TIGHT]" } else { "" }
+      "\{kind_label(info.kind)}#\{info.node_id.value}\{tid}\{tight}"
+    }
+    None => "Nodes: \{self.live_count} (Alt+Click to pick)"
+  }
+  ops.push(
+    DisplayOp::DrawText(
+      x=hud_x + (10.0 : Float),
+      y=hud_y + (28.0 : Float),
+      content=node_line,
+      style=line_style,
+      opacity=1.0,
+      scale_x=1.0,
+      scale_y=1.0,
+    ),
+  )
+  let box_line = match selected_info {
+    Some(info) => {
+      let r = info.box_model.border_box
+      let dmask = format_dirty_mask(info.last_dirty_bits)
+      "Box: \{r.x.to_int()},\{r.y.to_int()} \{r.width.to_int()}x\{r.height.to_int()} | Dirty: \{dmask}"
+    }
+    None =>
+      "Frame: laid=\{stats.nodes_laid_out} vis=\{stats.visited_nodes} skip=\{stats.skipped_subtrees}"
+  }
+  ops.push(
+    DisplayOp::DrawText(
+      x=hud_x + (10.0 : Float),
+      y=hud_y + (48.0 : Float),
+      content=box_line,
+      style=line_style,
+      opacity=1.0,
+      scale_x=1.0,
+      scale_y=1.0,
+    ),
+  )
+  let stats_line = "Frame: laid=\{stats.nodes_laid_out} vis=\{stats.visited_nodes} anim=\{stats.active_animations}"
+  ops.push(
+    DisplayOp::DrawText(
+      x=hud_x + (10.0 : Float),
+      y=hud_y + (68.0 : Float),
+      content=stats_line,
+      style=line_style,
+      opacity=1.0,
+      scale_x=1.0,
+      scale_y=1.0,
+    ),
+  )
+  if cfg.reactive_summary.length() > 0 {
     ops.push(
       DisplayOp::DrawText(
         x=hud_x + (10.0 : Float),
-        y=hud_y + (8.0 : Float),
-        content="KAGUYA DEV INSPECTOR",
+        y=hud_y + (88.0 : Float),
+        content=cfg.reactive_summary,
+        style=line_style,
+        opacity=1.0,
+        scale_x=1.0,
+        scale_y=1.0,
+      ),
+    )
+  }
+  // Live Signal & Causal Graph panel rows.
+  if sig_rects.length() > 0 {
+    let (_, first_r) = sig_rects[0]
+    ops.push(
+      DisplayOp::DrawText(
+        x=hud_x + (10.0 : Float),
+        y=first_r.y - (14.0 : Float),
+        content="SIGNALS & CAUSAL GRAPH",
         style=title_style,
         opacity=1.0,
         scale_x=1.0,
         scale_y=1.0,
       ),
     )
-    let node_line = match selected_info {
-      Some(info) => {
-        let tid = if info.test_id.length() > 0 {
-          " @\{info.test_id}"
-        } else {
-          ""
-        }
-        let tight = if info.is_tight_boundary { " [TIGHT]" } else { "" }
-        "\{kind_label(info.kind)}#\{info.node_id.value}\{tid}\{tight}"
+    for pair in sig_rects {
+      let (entry, r) = pair
+      ops.push(
+        DisplayOp::FillRoundedRect(
+          rect=r,
+          radius=3.0,
+          color=@ui_protocol.Color::rgba(30, 41, 59, 0.85),
+          opacity=1.0,
+        ),
+      )
+      let loc = if entry.source_loc.length() > 0 {
+        " @\{entry.source_loc}"
+      } else {
+        ""
       }
-      None => "Nodes: \{self.live_count} (Alt+Click to pick)"
-    }
-    ops.push(
-      DisplayOp::DrawText(
-        x=hud_x + (10.0 : Float),
-        y=hud_y + (28.0 : Float),
-        content=node_line,
-        style=line_style,
-        opacity=1.0,
-        scale_x=1.0,
-        scale_y=1.0,
-      ),
-    )
-    let box_line = match selected_info {
-      Some(info) => {
-        let r = info.box_model.border_box
-        let dmask = format_dirty_mask(info.last_dirty_bits)
-        "Box: \{r.x.to_int()},\{r.y.to_int()} \{r.width.to_int()}x\{r.height.to_int()} | Dirty: \{dmask}"
-      }
-      None =>
-        "Frame: laid=\{stats.nodes_laid_out} vis=\{stats.visited_nodes} skip=\{stats.skipped_subtrees}"
-    }
-    ops.push(
-      DisplayOp::DrawText(
-        x=hud_x + (10.0 : Float),
-        y=hud_y + (48.0 : Float),
-        content=box_line,
-        style=line_style,
-        opacity=1.0,
-        scale_x=1.0,
-        scale_y=1.0,
-      ),
-    )
-    let stats_line = "Frame: laid=\{stats.nodes_laid_out} vis=\{stats.visited_nodes} anim=\{stats.active_animations}"
-    ops.push(
-      DisplayOp::DrawText(
-        x=hud_x + (10.0 : Float),
-        y=hud_y + (68.0 : Float),
-        content=stats_line,
-        style=line_style,
-        opacity=1.0,
-        scale_x=1.0,
-        scale_y=1.0,
-      ),
-    )
-    if cfg.reactive_summary.length() > 0 {
+      let txt = "\{entry.key}=\{entry.value_preview}\{loc} -> \{entry.effects_ran}eff"
       ops.push(
         DisplayOp::DrawText(
-          x=hud_x + (10.0 : Float),
-          y=hud_y + (88.0 : Float),
-          content=cfg.reactive_summary,
-          style=line_style,
+          x=r.x + (4.0 : Float),
+          y=r.y + (2.0 : Float),
+          content=txt,
+          style=muted_style,
           opacity=1.0,
           scale_x=1.0,
           scale_y=1.0,
         ),
       )
     }
+  }
+  // 60-frame RewindBuffer time-travel scrubber bar.
+  if rewind_bar is Some(bar) {
+    let total = cfg.rewind.total_frames
+    let cur = if cfg.rewind.active_index < 0 {
+      total - 1
+    } else if cfg.rewind.active_index >= total {
+      total - 1
+    } else {
+      cfg.rewind.active_index
+    }
+    let lbl = if cfg.rewind.frame_label.length() > 0 {
+      "Rewind \{cur + 1}/\{total} (\{cfg.rewind.frame_label})"
+    } else {
+      "Rewind \{cur + 1}/\{total}"
+    }
+    ops.push(
+      DisplayOp::DrawText(
+        x=bar.x,
+        y=bar.y - (14.0 : Float),
+        content=lbl,
+        style=muted_style,
+        opacity=1.0,
+        scale_x=1.0,
+        scale_y=1.0,
+      ),
+    )
+    ops.push(
+      DisplayOp::FillRoundedRect(
+        rect=bar,
+        radius=4.0,
+        color=@ui_protocol.Color::hex(0x334155U),
+        opacity=1.0,
+      ),
+    )
+    let frac : Float = if total <= 1 {
+      1.0
+    } else {
+      Float::from_int(cur) / Float::from_int(total - 1)
+    }
+    let fill_w = max_f32((6.0 : Float), bar.width * frac)
+    ops.push(
+      DisplayOp::FillRoundedRect(
+        rect={ x: bar.x, y: bar.y, width: fill_w, height: bar.height, },
+        radius=4.0,
+        color=@ui_protocol.Color::hex(0x38BDF8U),
+        opacity=1.0,
+      ),
+    )
   }
 }

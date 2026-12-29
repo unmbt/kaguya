@@ -77,39 +77,14 @@ pub fn button(
       }
     })
   }
-  let btn_state = @ui_protocol.A11Y_STATE_FOCUSABLE |
-    (if disabled {
-      @ui_protocol.A11Y_STATE_DISABLED
-    } else {
-      @ui_protocol.A11Y_STATE_NONE
-    }) |
-    (if destructive {
-      @ui_protocol.A11Y_STATE_DESTRUCTIVE
-    } else {
-      @ui_protocol.A11Y_STATE_NONE
-    })
-  @ui_protocol.emit_set_semantics(node.id(), {
-    ..@ui_protocol.A11yProps::empty(),
-    role: Some(@ui_protocol.A11yRole::Button),
-    label: Some(label),
-    state_bits: Some(btn_state),
-  })
-  if !disabled {
-    let handler_id = @ui_protocol.register_handler(fn(evt) {
-      match evt {
-        @ui_protocol.EventFrame::Pointer(kind=@ui_protocol.EventKind::Click, ..) =>
-          on_click()
-        _ => ()
-      }
-    })
-    @ui_protocol.emit_bind_event(
-      node.id(),
-      @ui_protocol.EventKind::Click,
-      handler_id,
-    )
-    @ui_reactive.on_cleanup(fn() { @ui_protocol.unregister_handler(handler_id) })
-  }
-  node
+  @ui_base.headless_button(
+    node,
+    label,
+    disabled~,
+    destructive~,
+    bind_keyboard=true,
+    on_press=on_click,
+  )
 }
 
 ///|
@@ -799,6 +774,7 @@ pub fn virtual_list_dynamic(
 
   let list_body = @ui_dsl.for_each(
     fn() { visible_indices.get() },
+    // kaguya-vet: allow(KGY002)
     key=fn(idx) { idx },
     fn(idx) {
       let rh = Float::from_double(state.row_height(idx))

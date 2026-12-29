@@ -1,0 +1,60 @@
+// Generated file, DON'T EDIT IT
+package "unmbt/kaguya/packages/ui_table"
+
+import {
+  "moonbitlang/core/debug",
+  "unmbt/kaguya/packages/ui_dsl",
+  "unmbt/kaguya/packages/ui_protocol",
+  "unmbt/kaguya/packages/ui_reactive",
+  "unmbt/kaguya/packages/ui_widgets",
+}
+
+// Values
+pub fn virtual_table(() -> Int32, state~ : TableState, cell_text~ : (Int32, String) -> String, viewport_height? : Float, width? : @ui_protocol.Size, label? : String, test_id? : String, on_row_select? : (Int32) -> Unit) -> @ui_dsl.Node
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum SortDirection {
+  None
+  Asc
+  Desc
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct TableColumn {
+  id : String
+  title : String
+  width : Float
+  min_width : Float
+  sortable : Bool
+  frozen : Bool
+}
+pub fn TableColumn::new(id~ : String, title~ : String, width? : Float, min_width? : Float, sortable? : Bool, frozen? : Bool) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct TableSort {
+  column_id : String
+  direction : SortDirection
+}
+
+pub struct TableState {
+  columns : Array[TableColumn]
+  col_widths : @ui_reactive.Signal[Map[String, Float]]
+  sort : @ui_reactive.Signal[TableSort?]
+  filter_query : @ui_reactive.Signal[String]
+  selected_row : @ui_reactive.Signal[Int32]
+  list_state : @ui_widgets.VirtualListState
+}
+pub fn TableState::column_width(Self, String) -> Float
+pub fn TableState::new(Array[TableColumn], row_height? : Double) -> Self
+pub fn TableState::ordered_columns(Self) -> Array[TableColumn]
+pub fn TableState::projected_indices(Self, Int32, (Int32, String) -> String) -> Array[Int32]
+pub fn TableState::resize_column(Self, String, Float) -> Float
+pub fn TableState::set_filter(Self, String) -> Unit
+pub fn TableState::toggle_sort(Self, String) -> TableSort?
+
+// Type aliases
+
+// Traits

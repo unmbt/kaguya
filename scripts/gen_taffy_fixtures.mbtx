@@ -1,0 +1,218 @@
+----
+import {
+  "moonbitlang/core/async/fs",
+}
+----
+
+///|
+/// Transpiles Kaguya's core Taffy-aligned Flexbox & CSS Grid fixture catalog into
+/// `packages/engine_core/layout_taffy_fixtures_wbtest.mbt` so `engine_core/layout.mbt`
+/// is continuously verified against standard CSS box model edge cases across all targets.
+priv struct ExpectedBox {
+  id : String
+  x : Double
+  y : Double
+  w : Double
+  h : Double
+}
+
+///|
+priv struct TaffyFixture {
+  name : String
+  viewport_w : Double
+  viewport_h : Double
+  setup_code : String
+  checks : Array[ExpectedBox]
+}
+
+///|
+fn fixtures_catalog() -> Array[TaffyFixture] {
+  [
+    {
+      name: "taffy_flex_row_gap_and_padding",
+      viewport_w: 400.0,
+      viewport_h: 200.0,
+      setup_code: "  let root = taffy_box(arena, 1U, \"root\", { ..@ui_protocol.LayoutStyle::empty(), direction: Some(@ui_protocol.Direction::Row), gap: Some(10.0), padding: Some(@ui_protocol.Edge::all(12.0)), width: Some(@ui_protocol.Size::Px(300.0)), height: Some(@ui_protocol.Size::Px(100.0)) })\n  let c1 = taffy_box(arena, 2U, \"c1\", { ..@ui_protocol.LayoutStyle::empty(), width: Some(@ui_protocol.Size::Px(50.0)), height: Some(@ui_protocol.Size::Px(40.0)) })\n  let c2 = taffy_box(arena, 3U, \"c2\", { ..@ui_protocol.LayoutStyle::empty(), width: Some(@ui_protocol.Size::Px(80.0)), height: Some(@ui_protocol.Size::Px(30.0)) })\n  taffy_attach(arena, root, [c1, c2])",
+      checks: [
+        { id: "root", x: 0.0, y: 0.0, w: 300.0, h: 100.0 },
+        { id: "c1", x: 12.0, y: 12.0, w: 50.0, h: 40.0 },
+        { id: "c2", x: 72.0, y: 12.0, w: 80.0, h: 30.0 },
+      ],
+    },
+    {
+      name: "taffy_flex_grow_proportional_weights",
+      viewport_w: 400.0,
+      viewport_h: 200.0,
+      setup_code: "  let root = taffy_box(arena, 1U, \"root\", { ..@ui_protocol.LayoutStyle::empty(), direction: Some(@ui_protocol.Direction::Row), width: Some(@ui_protocol.Size::Px(300.0)), height: Some(@ui_protocol.Size::Px(60.0)) })\n  let c1 = taffy_box(arena, 2U, \"c1\", { ..@ui_protocol.LayoutStyle::empty(), flex_grow: Some(1.0), height: Some(@ui_protocol.Size::Px(60.0)) })\n  let c2 = taffy_box(arena, 3U, \"c2\", { ..@ui_protocol.LayoutStyle::empty(), flex_grow: Some(2.0), height: Some(@ui_protocol.Size::Px(60.0)) })\n  taffy_attach(arena, root, [c1, c2])",
+      checks: [
+        { id: "c1", x: 0.0, y: 0.0, w: 100.0, h: 60.0 },
+        { id: "c2", x: 100.0, y: 0.0, w: 200.0, h: 60.0 },
+      ],
+    },
+    {
+      name: "taffy_flex_shrink_overflow_compression",
+      viewport_w: 400.0,
+      viewport_h: 200.0,
+      setup_code: "  let root = taffy_box(arena, 1U, \"root\", { ..@ui_protocol.LayoutStyle::empty(), direction: Some(@ui_protocol.Direction::Row), width: Some(@ui_protocol.Size::Px(200.0)), height: Some(@ui_protocol.Size::Px(50.0)) })\n  let c1 = taffy_box(arena, 2U, \"c1\", { ..@ui_protocol.LayoutStyle::empty(), width: Some(@ui_protocol.Size::Px(150.0)), height: Some(@ui_protocol.Size::Px(50.0)), flex_shrink: Some(1.0) })\n  let c2 = taffy_box(arena, 3U, \"c2\", { ..@ui_protocol.LayoutStyle::empty(), width: Some(@ui_protocol.Size::Px(150.0)), height: Some(@ui_protocol.Size::Px(50.0)), flex_shrink: Some(1.0) })\n  taffy_attach(arena, root, [c1, c2])",
+      checks: [
+        { id: "c1", x: 0.0, y: 0.0, w: 100.0, h: 50.0 },
+        { id: "c2", x: 100.0, y: 0.0, w: 100.0, h: 50.0 },
+      ],
+    },
+    {
+      name: "taffy_min_width_overrides_max_width_conflict",
+      viewport_w: 400.0,
+      viewport_h: 200.0,
+      setup_code: "  let root = taffy_box(arena, 1U, \"root\", { ..@ui_protocol.LayoutStyle::empty(), direction: Some(@ui_protocol.Direction::Row), width: Some(@ui_protocol.Size::Px(300.0)), height: Some(@ui_protocol.Size::Px(80.0)) })\n  let c1 = taffy_box(arena, 2U, \"c1\", { ..@ui_protocol.LayoutStyle::empty(), width: Some(@ui_protocol.Size::Px(100.0)), min_width: Some(@ui_protocol.Size::Px(140.0)), max_width: Some(@ui_protocol.Size::Px(80.0)), height: Some(@ui_protocol.Size::Px(40.0)) })\n  taffy_attach(arena, root, [c1])",
+      checks: [
+        { id: "c1", x: 0.0, y: 0.0, w: 140.0, h: 40.0 },
+      ],
+    },
+    {
+      name: "taffy_justify_space_between_center_end",
+      viewport_w: 400.0,
+      viewport_h: 200.0,
+      setup_code: "  let root = taffy_box(arena, 1U, \"root\", { ..@ui_protocol.LayoutStyle::empty(), direction: Some(@ui_protocol.Direction::Column), width: Some(@ui_protocol.Size::Px(300.0)), height: Some(@ui_protocol.Size::Px(120.0)) })\n  let r1 = taffy_box(arena, 2U, \"r1\", { ..@ui_protocol.LayoutStyle::empty(), direction: Some(@ui_protocol.Direction::Row), justify: Some(@ui_protocol.Justify::SpaceBetween), width: Some(@ui_protocol.Size::Px(300.0)), height: Some(@ui_protocol.Size::Px(40.0)) })\n  let a = taffy_box(arena, 3U, \"a\", { ..@ui_protocol.LayoutStyle::empty(), width: Some(@ui_protocol.Size::Px(40.0)), height: Some(@ui_protocol.Size::Px(20.0)) })\n  let b = taffy_box(arena, 4U, \"b\", { ..@ui_protocol.LayoutStyle::empty(), width: Some(@ui_protocol.Size::Px(60.0)), height: Some(@ui_protocol.Size::Px(20.0)) })\n  let r2 = taffy_box(arena, 5U, \"r2\", { ..@ui_protocol.LayoutStyle::empty(), direction: Some(@ui_protocol.Direction::Row), justify: Some(@ui_protocol.Justify::Center), width: Some(@ui_protocol.Size::Px(300.0)), height: Some(@ui_protocol.Size::Px(40.0)) })\n  let c = taffy_box(arena, 6U, \"c\", { ..@ui_protocol.LayoutStyle::empty(), width: Some(@ui_protocol.Size::Px(100.0)), height: Some(@ui_protocol.Size::Px(20.0)) })\n  taffy_attach(arena, r1, [a, b])\n  taffy_attach(arena, r2, [c])\n  taffy_attach(arena, root, [r1, r2])",
+      checks: [
+        { id: "a", x: 0.0, y: 0.0, w: 40.0, h: 20.0 },
+        { id: "b", x: 240.0, y: 0.0, w: 60.0, h: 20.0 },
+        { id: "c", x: 100.0, y: 40.0, w: 100.0, h: 20.0 },
+      ],
+    },
+    {
+      name: "taffy_align_items_and_align_self_override",
+      viewport_w: 400.0,
+      viewport_h: 200.0,
+      setup_code: "  let root = taffy_box(arena, 1U, \"root\", { ..@ui_protocol.LayoutStyle::empty(), direction: Some(@ui_protocol.Direction::Row), align: Some(@ui_protocol.Align::Center), width: Some(@ui_protocol.Size::Px(240.0)), height: Some(@ui_protocol.Size::Px(100.0)) })\n  let c1 = taffy_box(arena, 2U, \"c1\", { ..@ui_protocol.LayoutStyle::empty(), width: Some(@ui_protocol.Size::Px(60.0)), height: Some(@ui_protocol.Size::Px(40.0)) })\n  let c2 = taffy_box(arena, 3U, \"c2\", { ..@ui_protocol.LayoutStyle::empty(), width: Some(@ui_protocol.Size::Px(60.0)), height: Some(@ui_protocol.Size::Px(20.0)), align_self: Some(@ui_protocol.Align::End) })\n  let c3 = taffy_box(arena, 4U, \"c3\", { ..@ui_protocol.LayoutStyle::empty(), width: Some(@ui_protocol.Size::Px(60.0)), align_self: Some(@ui_protocol.Align::Stretch) })\n  taffy_attach(arena, root, [c1, c2, c3])",
+      checks: [
+        { id: "c1", x: 0.0, y: 30.0, w: 60.0, h: 40.0 },
+        { id: "c2", x: 60.0, y: 80.0, w: 60.0, h: 20.0 },
+        { id: "c3", x: 120.0, y: 0.0, w: 60.0, h: 100.0 },
+      ],
+    },
+    {
+      name: "taffy_flex_wrap_multi_line_with_cross_gap",
+      viewport_w: 400.0,
+      viewport_h: 200.0,
+      setup_code: "  let root = taffy_box(arena, 1U, \"root\", { ..@ui_protocol.LayoutStyle::empty(), direction: Some(@ui_protocol.Direction::Row), flex_wrap: Some(@ui_protocol.FlexWrap::Wrap), gap: Some(10.0), cross_gap: Some(12.0), width: Some(@ui_protocol.Size::Px(150.0)), height: Some(@ui_protocol.Size::Px(200.0)) })\n  let c1 = taffy_box(arena, 2U, \"c1\", { ..@ui_protocol.LayoutStyle::empty(), width: Some(@ui_protocol.Size::Px(70.0)), height: Some(@ui_protocol.Size::Px(30.0)) })\n  let c2 = taffy_box(arena, 3U, \"c2\", { ..@ui_protocol.LayoutStyle::empty(), width: Some(@ui_protocol.Size::Px(70.0)), height: Some(@ui_protocol.Size::Px(30.0)) })\n  let c3 = taffy_box(arena, 4U, \"c3\", { ..@ui_protocol.LayoutStyle::empty(), width: Some(@ui_protocol.Size::Px(70.0)), height: Some(@ui_protocol.Size::Px(25.0)) })\n  taffy_attach(arena, root, [c1, c2, c3])",
+      checks: [
+        { id: "c1", x: 0.0, y: 0.0, w: 70.0, h: 30.0 },
+        { id: "c2", x: 80.0, y: 0.0, w: 70.0, h: 30.0 },
+        { id: "c3", x: 0.0, y: 42.0, w: 70.0, h: 25.0 },
+      ],
+    },
+    {
+      name: "taffy_margin_offsets_and_outer_box",
+      viewport_w: 400.0,
+      viewport_h: 200.0,
+      setup_code: "  let root = taffy_box(arena, 1U, \"root\", { ..@ui_protocol.LayoutStyle::empty(), direction: Some(@ui_protocol.Direction::Row), width: Some(@ui_protocol.Size::Px(300.0)), height: Some(@ui_protocol.Size::Px(100.0)) })\n  let c1 = taffy_box(arena, 2U, \"c1\", { ..@ui_protocol.LayoutStyle::empty(), width: Some(@ui_protocol.Size::Px(50.0)), height: Some(@ui_protocol.Size::Px(30.0)), margin: Some(@ui_protocol.Edge::only(top=10.0, right=15.0, bottom=5.0, left=8.0)) })\n  let c2 = taffy_box(arena, 3U, \"c2\", { ..@ui_protocol.LayoutStyle::empty(), width: Some(@ui_protocol.Size::Px(40.0)), height: Some(@ui_protocol.Size::Px(30.0)), margin: Some(@ui_protocol.Edge::only(left=5.0, top=4.0)) })\n  taffy_attach(arena, root, [c1, c2])",
+      checks: [
+        { id: "c1", x: 8.0, y: 10.0, w: 50.0, h: 30.0 },
+        { id: "c2", x: 78.0, y: 4.0, w: 40.0, h: 30.0 },
+      ],
+    },
+    {
+      name: "taffy_grid_fixed_and_fr_tracks_with_spans",
+      viewport_w: 400.0,
+      viewport_h: 240.0,
+      setup_code: "  let root = taffy_box(arena, 1U, \"root\", { ..@ui_protocol.LayoutStyle::empty(), display: Some(@ui_protocol.DisplayMode::Grid), width: Some(@ui_protocol.Size::Px(320.0)), height: Some(@ui_protocol.Size::Px(130.0)), gap: Some(10.0), cross_gap: Some(10.0), grid_columns: Some([@ui_protocol.GridTrack::Px(100.0), @ui_protocol.GridTrack::Fr(1.0), @ui_protocol.GridTrack::Fr(1.0)]), grid_rows: Some([@ui_protocol.GridTrack::Px(50.0), @ui_protocol.GridTrack::Px(70.0)]) })\n  let header = taffy_box(arena, 2U, \"header\", { ..@ui_protocol.LayoutStyle::empty(), grid_column_span: Some((3 : UInt16)) })\n  let side = taffy_box(arena, 3U, \"side\", @ui_protocol.LayoutStyle::empty())\n  let main = taffy_box(arena, 4U, \"main\", { ..@ui_protocol.LayoutStyle::empty(), grid_column_span: Some((2 : UInt16)) })\n  taffy_attach(arena, root, [header, side, main])",
+      checks: [
+        { id: "header", x: 0.0, y: 0.0, w: 320.0, h: 50.0 },
+        { id: "side", x: 0.0, y: 60.0, w: 100.0, h: 70.0 },
+        { id: "main", x: 110.0, y: 60.0, w: 210.0, h: 70.0 },
+      ],
+    },
+    {
+      name: "taffy_grid_row_span_auto_placement",
+      viewport_w: 400.0,
+      viewport_h: 240.0,
+      setup_code: "  let root = taffy_box(arena, 1U, \"root\", { ..@ui_protocol.LayoutStyle::empty(), display: Some(@ui_protocol.DisplayMode::Grid), width: Some(@ui_protocol.Size::Px(210.0)), height: Some(@ui_protocol.Size::Px(110.0)), gap: Some(10.0), cross_gap: Some(10.0), grid_columns: Some([@ui_protocol.GridTrack::Px(100.0), @ui_protocol.GridTrack::Px(100.0)]), grid_rows: Some([@ui_protocol.GridTrack::Px(50.0), @ui_protocol.GridTrack::Px(50.0)]) })\n  let tall = taffy_box(arena, 2U, \"tall\", { ..@ui_protocol.LayoutStyle::empty(), grid_row_span: Some((2 : UInt16)) })\n  let top_r = taffy_box(arena, 3U, \"top_r\", @ui_protocol.LayoutStyle::empty())\n  let bot_r = taffy_box(arena, 4U, \"bot_r\", @ui_protocol.LayoutStyle::empty())\n  taffy_attach(arena, root, [tall, top_r, bot_r])",
+      checks: [
+        { id: "tall", x: 0.0, y: 0.0, w: 100.0, h: 110.0 },
+        { id: "top_r", x: 110.0, y: 0.0, w: 100.0, h: 50.0 },
+        { id: "bot_r", x: 110.0, y: 60.0, w: 100.0, h: 50.0 },
+      ],
+    },
+    {
+      name: "taffy_nested_fill_column_inside_row",
+      viewport_w: 400.0,
+      viewport_h: 240.0,
+      setup_code: "  let root = taffy_box(arena, 1U, \"root\", { ..@ui_protocol.LayoutStyle::empty(), direction: Some(@ui_protocol.Direction::Row), width: Some(@ui_protocol.Size::Px(300.0)), height: Some(@ui_protocol.Size::Px(120.0)) })\n  let left = taffy_box(arena, 2U, \"left\", { ..@ui_protocol.LayoutStyle::empty(), width: Some(@ui_protocol.Size::Px(80.0)), height: Some(@ui_protocol.Size::Fill) })\n  let right = taffy_box(arena, 3U, \"right\", { ..@ui_protocol.LayoutStyle::empty(), direction: Some(@ui_protocol.Direction::Column), flex_grow: Some(1.0), height: Some(@ui_protocol.Size::Fill), padding: Some(@ui_protocol.Edge::all(10.0)) })\n  let inner = taffy_box(arena, 4U, \"inner\", { ..@ui_protocol.LayoutStyle::empty(), width: Some(@ui_protocol.Size::Fill), height: Some(@ui_protocol.Size::Fill) })\n  taffy_attach(arena, right, [inner])\n  taffy_attach(arena, root, [left, right])",
+      checks: [
+        { id: "left", x: 0.0, y: 0.0, w: 80.0, h: 120.0 },
+        { id: "right", x: 80.0, y: 0.0, w: 220.0, h: 120.0 },
+        { id: "inner", x: 90.0, y: 10.0, w: 200.0, h: 100.0 },
+      ],
+    },
+  ]
+}
+
+///|
+fn main {
+  let sb = StringBuilder(capacity=8192)
+  sb.write_string("// Generated by scripts/gen_taffy_fixtures.mbtx — Taffy Flexbox & CSS Grid conformance fixtures.\n\n")
+  sb.write_string("///|\n")
+  sb.write_string("fn taffy_box(\n")
+  sb.write_string("  arena : NodeArena,\n")
+  sb.write_string("  raw_id : UInt32,\n")
+  sb.write_string("  tid : String,\n")
+  sb.write_string("  style : @ui_protocol.LayoutStyle,\n")
+  sb.write_string(") -> @ui_protocol.NodeId {\n")
+  sb.write_string("  let id = @ui_protocol.NodeId::new(raw_id)\n")
+  sb.write_string("  arena.apply_command(\n")
+  sb.write_string("    @ui_protocol.Command::CreateNode(\n")
+  sb.write_string("      id~,\n")
+  sb.write_string("      kind=@ui_protocol.NodeKind::Box,\n")
+  sb.write_string("      flags=b'\\x00',\n")
+  sb.write_string("      component_slot_id=0U,\n")
+  sb.write_string("    ),\n")
+  sb.write_string("  )\n")
+  sb.write_string("  arena.apply_command(@ui_protocol.Command::SetLayoutStyle(id~, style~))\n")
+  sb.write_string("  arena.apply_command(@ui_protocol.Command::SetTestId(id~, test_id=tid))\n")
+  sb.write_string("  id\n")
+  sb.write_string("}\n\n")
+  sb.write_string("///|\n")
+  sb.write_string("fn taffy_attach(\n")
+  sb.write_string("  arena : NodeArena,\n")
+  sb.write_string("  parent : @ui_protocol.NodeId,\n")
+  sb.write_string("  children : Array[@ui_protocol.NodeId],\n")
+  sb.write_string(") -> Unit {\n")
+  sb.write_string("  for ch in children {\n")
+  sb.write_string("    arena.apply_command(\n")
+  sb.write_string("      @ui_protocol.Command::InsertChild(parent~, child=ch, index=-1),\n")
+  sb.write_string("    )\n")
+  sb.write_string("  }\n")
+  sb.write_string("}\n\n")
+  sb.write_string("///|\n")
+  sb.write_string("fn assert_rect_approx(\n")
+  sb.write_string("  actual : Rect,\n")
+  sb.write_string("  ex : Float,\n")
+  sb.write_string("  ey : Float,\n")
+  sb.write_string("  ew : Float,\n")
+  sb.write_string("  eh : Float,\n")
+  sb.write_string(") -> Unit raise {\n")
+  sb.write_string("  let tol : Float = 0.5\n")
+  sb.write_string("  let abs_f = fn(v : Float) -> Float { if v < (0.0 : Float) { -v } else { v } }\n")
+  sb.write_string("  assert_true(abs_f(actual.x - ex) <= tol)\n")
+  sb.write_string("  assert_true(abs_f(actual.y - ey) <= tol)\n")
+  sb.write_string("  assert_true(abs_f(actual.width - ew) <= tol)\n")
+  sb.write_string("  assert_true(abs_f(actual.height - eh) <= tol)\n")
+  sb.write_string("}\n\n")
+
+  let fixtures = fixtures_catalog()
+  for f in fixtures {
+    sb.write_string("///|\n")
+    sb.write_string("test \"\{f.name}\" {\n")
+    sb.write_string("  let arena = NodeArena::new()\n")
+    sb.write_string(f.setup_code)
+    sb.write_string("\n  arena.compute_layout(\{f.viewport_w}, \{f.viewport_h})\n")
+    for chk in f.checks {
+      sb.write_string("  let r_\{chk.id} = arena.layout_rect[arena.slot_by_test_id(\"\{chk.id}\").unwrap()]\n")
+      sb.write_string("  assert_rect_approx(r_\{chk.id}, \{chk.x}, \{chk.y}, \{chk.w}, \{chk.h})\n")
+    }
+    sb.write_string("}\n\n")
+  }
+  let target = "packages/engine_core/layout_taffy_fixtures_wbtest.mbt"
+  @fs.write_text(target, sb.to_string())
+  println("[gen_taffy_fixtures] generated \{fixtures.length()} Taffy Flexbox/Grid fixtures -> \{target}")
+}

@@ -15,11 +15,17 @@ pub const HOTKEY_MOD_META : UInt32 = 8
 
 pub const HOTKEY_MOD_SHIFT : UInt32 = 1
 
+pub fn active_file_dialog() -> ActiveFileDialogState?
+
 pub fn bytes_to_hex_lower(Bytes) -> String
 
 pub fn clear_shell_backend() -> Unit
 
 pub fn compare_semver(String, String) -> Int32?
+
+pub fn connect_automation_bridge() -> Unit
+
+pub fn disconnect_automation_bridge() -> Unit
 
 pub fn open_file_dialog(options? : FileDialogOptions) -> FileDialogResult
 
@@ -37,13 +43,19 @@ pub fn save_file_dialog(options? : FileDialogOptions) -> FileDialogResult
 
 pub fn send_notification(Notification) -> NotificationResult
 
+pub fn set_active_file_dialog(ActiveFileDialogState?) -> Unit
+
 pub fn set_app_menu(Array[MenuItem]) -> Bool
+
+pub fn set_controlled_file_dialog_hook(((FileDialogMode, FileDialogOptions) -> FileDialogResult?)?) -> Unit
 
 pub fn set_shell_backend(ShellBackend) -> Unit
 
 pub fn sha256_bytes(Bytes) -> Bytes
 
 pub fn sha256_hex(Bytes) -> String
+
+pub fn shell_automation_snapshot_lines() -> Array[String]
 
 pub fn shell_capabilities() -> ShellCapabilities
 
@@ -56,6 +68,14 @@ pub fn upsert_tray(TrayConfig) -> Bool
 // Errors
 
 // Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct ActiveFileDialogState {
+  mode : FileDialogMode
+  title : String
+  filters : Array[FileFilter]
+  status : String
+}
+
 #derive(Eq, @debug.Debug)
 pub(all) enum FileDialogMode {
   OpenFile

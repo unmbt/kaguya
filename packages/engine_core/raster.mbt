@@ -9,6 +9,78 @@ pub(all) struct ErrorOverlay {
 }
 
 ///|
+/// Interactive action buttons rendered in the bottom bar of `ErrorOverlay`.
+#derive(Eq, Debug)
+pub(all) enum ErrorOverlayAction {
+  CopyAiContext
+  RewindHealthyFrame
+  Dismiss
+}
+
+///|
+/// Format an `ErrorOverlay` into a compact, paste-ready context block for AI coding agents.
+pub fn ErrorOverlay::format_ai_context(self : ErrorOverlay) -> String {
+  let sb = StringBuilder(capacity=256)
+  sb.write_string("## Kaguya Dev Error\n")
+  sb.write_string("- Title: \{self.title}\n")
+  if self.location.length() > 0 {
+    sb.write_string("- Location: \{self.location}\n")
+  }
+  sb.write_string("- Message: \{self.message}\n")
+  if self.details.length() > 0 {
+    sb.write_string("- Details:\n```\n\{self.details}\n```\n")
+  }
+  sb.to_string()
+}
+
+///|
+/// Compute deterministic viewport hit-test rectangles for the 3 interactive `ErrorOverlay`
+/// action bar buttons (`Copy AI Context`, `Rewind Healthy Frame`, `Dismiss`).
+pub fn error_overlay_action_rects(
+  viewport_width : Float,
+  viewport_height : Float,
+) -> Array[(ErrorOverlayAction, Rect)] {
+  let margin : Float = 24.0
+  let card_w = max_f32((120.0 : Float), viewport_width - margin * (2.0 : Float))
+  let card_h = max_f32(
+    (120.0 : Float),
+    viewport_height - margin * (2.0 : Float),
+  )
+  let btn_h : Float = 30.0
+  let btn_y = margin + card_h - btn_h - (14.0 : Float)
+  let gap : Float = 10.0
+  let avail = max_f32(
+    (90.0 : Float),
+    card_w - (32.0 : Float) - gap * (2.0 : Float),
+  )
+  let w_copy = min_f32((170.0 : Float), avail * (0.38 : Float))
+  let w_rewind = min_f32((185.0 : Float), avail * (0.40 : Float))
+  let w_dismiss = min_f32((110.0 : Float), avail - w_copy - w_rewind)
+  let x0 = margin + (16.0 : Float)
+  let x1 = x0 + w_copy + gap
+  let x2 = x1 + w_rewind + gap
+  [
+    (
+      ErrorOverlayAction::CopyAiContext,
+      { x: x0, y: btn_y, width: w_copy, height: btn_h, },
+    ),
+    (
+      ErrorOverlayAction::RewindHealthyFrame,
+      { x: x1, y: btn_y, width: w_rewind, height: btn_h, },
+    ),
+    (
+      ErrorOverlayAction::Dismiss,
+      {
+        x: x2,
+        y: btn_y,
+        width: max_f32((48.0 : Float), w_dismiss),
+        height: btn_h,
+      },
+    ),
+  ]
+}
+
+///|
 /// Flat backend-agnostic 2D paint command emitted from the retained arena.
 #derive(Eq, Debug)
 pub(all) enum DisplayOp {
@@ -192,6 +264,137 @@ pub fn diff_framebuffer(
     total_pixels: total,
     max_channel_delta: max_delta,
     dimension_mismatch: false,
+  }
+}
+
+///|
+/// Rich visual diff result including changed pixel ratio, tight changed bounding box,
+/// and a highlighted diff overlay framebuffer (for `dev_diff_visual`).
+pub struct VisualDiffResult {
+  different_pixels : Int32
+  total_pixels : Int32
+  change_ratio : Double
+  max_channel_delta : Int32
+  dimension_mismatch : Bool
+  changed_bbox : Rect?
+  highlight : Framebuffer
+}
+
+///|
+/// Compare two RGBA framebuffers and compute the changed bounding box, pixel ratio,
+/// and a highlighted diff visualization framebuffer (unchanged pixels dimmed, changed pixels tinted magenta/red).
+pub fn diff_framebuffer_visual(
+  before : Framebuffer,
+  after : Framebuffer,
+  tolerance~ : Int32 = 2,
+) -> VisualDiffResult {
+  let out_w = if after.width > 0 { after.width } else { 1 }
+  let out_h = if after.height > 0 { after.height } else { 1 }
+  let highlight = Framebuffer::new(
+    out_w,
+    out_h,
+    bg=@ui_protocol.Color::rgb(0, 0, 0),
+  )
+  if before.width != after.width || before.height != after.height {
+    let total = out_w * out_h
+    for i in 0..<total {
+      let base = i * 4
+      highlight.pixels[base] = (239).to_byte()
+      highlight.pixels[base + 1] = (68).to_byte()
+      highlight.pixels[base + 2] = (68).to_byte()
+      highlight.pixels[base + 3] = (255).to_byte()
+    }
+    return {
+      different_pixels: total,
+      total_pixels: total,
+      change_ratio: 1.0,
+      max_channel_delta: 255,
+      dimension_mismatch: true,
+      changed_bbox: Some({
+        x: 0.0,
+        y: 0.0,
+        width: Float::from_int(out_w),
+        height: Float::from_int(out_h),
+      }),
+      highlight,
+    }
+  }
+  let total = after.width * after.height
+  let mut diff_count = 0
+  let mut max_delta = 0
+  let mut min_x = after.width
+  let mut min_y = after.height
+  let mut max_x = -1
+  let mut max_y = -1
+  for y in 0..<after.height {
+    for x in 0..<after.width {
+      let base = (y * after.width + x) * 4
+      let mut pixel_diff = false
+      for c in 0..<4 {
+        let va = before.pixels[base + c].to_int()
+        let vb = after.pixels[base + c].to_int()
+        let d = if va >= vb { va - vb } else { vb - va }
+        if d > max_delta {
+          max_delta = d
+        }
+        if d > tolerance {
+          pixel_diff = true
+        }
+      }
+      if pixel_diff {
+        diff_count = diff_count + 1
+        if x < min_x {
+          min_x = x
+        }
+        if y < min_y {
+          min_y = y
+        }
+        if x > max_x {
+          max_x = x
+        }
+        if y > max_y {
+          max_y = y
+        }
+        // Highlight changed pixel with vivid magenta blend over after pixel
+        let r = (after.pixels[base].to_int() + 255) / 2
+        let g = after.pixels[base + 1].to_int() / 4
+        let b = (after.pixels[base + 2].to_int() + 180) / 2
+        highlight.pixels[base] = r.to_byte()
+        highlight.pixels[base + 1] = g.to_byte()
+        highlight.pixels[base + 2] = b.to_byte()
+        highlight.pixels[base + 3] = (255).to_byte()
+      } else {
+        // Dim unchanged background for clear visual diff inspection
+        highlight.pixels[base] = (after.pixels[base].to_int() / 3).to_byte()
+        highlight.pixels[base + 1] = (after.pixels[base + 1].to_int() / 3).to_byte()
+        highlight.pixels[base + 2] = (after.pixels[base + 2].to_int() / 3).to_byte()
+        highlight.pixels[base + 3] = (255).to_byte()
+      }
+    }
+  }
+  let bbox : Rect? = if diff_count > 0 && max_x >= min_x && max_y >= min_y {
+    Some({
+      x: Float::from_int(min_x),
+      y: Float::from_int(min_y),
+      width: Float::from_int(max_x - min_x + 1),
+      height: Float::from_int(max_y - min_y + 1),
+    })
+  } else {
+    None
+  }
+  let ratio = if total > 0 {
+    diff_count.to_double() / total.to_double()
+  } else {
+    0.0
+  }
+  {
+    different_pixels: diff_count,
+    total_pixels: total,
+    change_ratio: ratio,
+    max_channel_delta: max_delta,
+    dimension_mismatch: false,
+    changed_bbox: bbox,
+    highlight,
   }
 }
 
@@ -1658,6 +1861,37 @@ pub fn NodeArena::build_display_list(
             font_size: 11.0,
             weight: @ui_protocol.FontWeight::Regular,
             color: @ui_protocol.Color::hex(0x94A3B8U),
+            align: @ui_protocol.TextAlign::Left,
+          },
+          opacity=1.0,
+          scale_x=1.0,
+          scale_y=1.0,
+        ),
+      )
+    }
+    // Interactive Error Overlay action bar (`Copy AI Context`, `Rewind Healthy Frame`, `Dismiss`).
+    for entry in error_overlay_action_rects(viewport_width, viewport_height) {
+      let (action, rect) = entry
+      let (bg_col, label) = match action {
+        ErrorOverlayAction::CopyAiContext =>
+          (@ui_protocol.Color::hex(0x4F46E5U), "Copy AI Context (C)")
+        ErrorOverlayAction::RewindHealthyFrame =>
+          (@ui_protocol.Color::hex(0x0F766EU), "Rewind Healthy (R)")
+        ErrorOverlayAction::Dismiss =>
+          (@ui_protocol.Color::hex(0x334155U), "Dismiss (Esc)")
+      }
+      ops.push(
+        DisplayOp::FillRoundedRect(rect~, radius=6.0, color=bg_col, opacity=1.0),
+      )
+      ops.push(
+        DisplayOp::DrawText(
+          x=rect.x + (10.0 : Float),
+          y=rect.y + (8.0 : Float),
+          content=label,
+          style={
+            font_size: 11.0,
+            weight: @ui_protocol.FontWeight::SemiBold,
+            color: @ui_protocol.Color::hex(0xFFFFFFU),
             align: @ui_protocol.TextAlign::Left,
           },
           opacity=1.0,

@@ -125,6 +125,78 @@ int32_t kaguya_mcp_spawn_detached(moonbit_bytes_t exe_bytes) {
 }
 
 MOONBIT_FFI_EXPORT
+int32_t kaguya_mcp_spawn_detached_arg(
+  moonbit_bytes_t exe_bytes,
+  moonbit_bytes_t arg_bytes
+) {
+  int32_t exe_len = Moonbit_array_length(exe_bytes);
+  int32_t arg_len = Moonbit_array_length(arg_bytes);
+  if (exe_len <= 0) return 0;
+  if (arg_len <= 0) return kaguya_mcp_spawn_detached(exe_bytes);
+  char *exe = (char *)malloc((size_t)exe_len + 1);
+  char *arg = (char *)malloc((size_t)arg_len + 1);
+  if (!exe || !arg) {
+    free(exe);
+    free(arg);
+    return 0;
+  }
+  memcpy(exe, exe_bytes, (size_t)exe_len);
+  exe[exe_len] = '\0';
+  memcpy(arg, arg_bytes, (size_t)arg_len);
+  arg[arg_len] = '\0';
+#if defined(_WIN32)
+  size_t cmd_len = (size_t)exe_len + (size_t)arg_len + 5;
+  char *cmdline = (char *)malloc(cmd_len);
+  if (!cmdline) {
+    free(exe);
+    free(arg);
+    return 0;
+  }
+  snprintf(cmdline, cmd_len, "\"%s\" %s", exe, arg);
+  STARTUPINFOA si;
+  PROCESS_INFORMATION pi;
+  memset(&si, 0, sizeof(si));
+  memset(&pi, 0, sizeof(pi));
+  si.cb = sizeof(si);
+  BOOL ok = CreateProcessA(
+    exe,
+    cmdline,
+    NULL,
+    NULL,
+    FALSE,
+    DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
+    NULL,
+    NULL,
+    &si,
+    &pi
+  );
+  free(cmdline);
+  free(exe);
+  free(arg);
+  if (!ok) return 0;
+  CloseHandle(pi.hThread);
+  CloseHandle(pi.hProcess);
+  return 1;
+#else
+  pid_t pid = fork();
+  if (pid < 0) {
+    free(exe);
+    free(arg);
+    return 0;
+  }
+  if (pid == 0) {
+    (void)setsid();
+    char *argv[3] = { exe, arg, NULL };
+    execv(exe, argv);
+    _exit(127);
+  }
+  free(exe);
+  free(arg);
+  return 1;
+#endif
+}
+
+MOONBIT_FFI_EXPORT
 void kaguya_mcp_sleep_ms(int32_t ms) {
   if (ms <= 0) return;
 #if defined(_WIN32)

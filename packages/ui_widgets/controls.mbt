@@ -454,63 +454,22 @@ pub fn switch_toggle(
     })
     row_children.push(lbl)
   }
-  let node = @ui_dsl.row(
-    gap=10.0,
-    padding=@ui_protocol.Edge::symmetric(vertical=4.0, horizontal=2.0),
-    align=@ui_protocol.Align::Center,
-    opacity?=if disabled { Some((0.5 : Float)) } else { None },
-    test_id?,
-    children=row_children,
+  @ui_base.headless_switch(
+    checked~,
+    label=if label.length() > 0 { label } else { "Switch" },
+    disabled~,
+    on_change~,
+    render=fn(_) {
+      @ui_dsl.row(
+        gap=10.0,
+        padding=@ui_protocol.Edge::symmetric(vertical=4.0, horizontal=2.0),
+        align=@ui_protocol.Align::Center,
+        opacity?=if disabled { Some((0.5 : Float)) } else { None },
+        test_id?,
+        children=row_children,
+      )
+    },
   )
-  let _ = @ui_reactive.use_effect(fn() {
-    let is_on = checked.get()
-    let mut bits = @ui_protocol.A11Y_STATE_FOCUSABLE
-    if disabled {
-      bits = bits | @ui_protocol.A11Y_STATE_DISABLED
-    }
-    if is_on {
-      bits = bits | @ui_protocol.A11Y_STATE_CHECKED
-    }
-    @ui_protocol.emit_set_semantics(node.id(), {
-      role: Some(@ui_protocol.A11yRole::Switch),
-      label: Some(if label.length() > 0 { label } else { "Switch" }),
-      value: Some(if is_on { "on" } else { "off" }),
-      description: None,
-      state_bits: Some(bits),
-    })
-  })
-  if !disabled {
-    let toggle = fn() {
-      let next = !checked.peek()
-      checked.set(next)
-      on_change(next)
-    }
-    let handler = @ui_protocol.register_handler(fn(evt) {
-      match evt {
-        @ui_protocol.EventFrame::Pointer(kind=@ui_protocol.EventKind::Click, ..) =>
-          toggle()
-        @ui_protocol.EventFrame::Key(
-          kind=@ui_protocol.EventKind::KeyDown,
-          key_code~,
-          ..
-        ) if key_code == @ui_protocol.KEY_SPACE ||
-          key_code == @ui_protocol.KEY_ENTER => toggle()
-        _ => ()
-      }
-    })
-    @ui_protocol.emit_bind_event(
-      node.id(),
-      @ui_protocol.EventKind::Click,
-      handler,
-    )
-    @ui_protocol.emit_bind_event(
-      node.id(),
-      @ui_protocol.EventKind::KeyDown,
-      handler,
-    )
-    @ui_reactive.on_cleanup(fn() { @ui_protocol.unregister_handler(handler) })
-  }
-  node
 }
 
 ///|

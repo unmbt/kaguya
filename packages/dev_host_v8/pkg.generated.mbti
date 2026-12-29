@@ -88,6 +88,7 @@ pub fn DevAutomationServer::record_hmr_failed(Self, Int32, String, String) -> Un
 pub fn DevAutomationServer::set_wake_handle(Self, Int64) -> Unit
 pub fn DevAutomationServer::start(app_id? : String, instance_id? : String, display_name? : String, cwd? : String, wake_os_handle? : Int64, rewind_capacity? : Int32, require_auth? : Bool) -> Self
 pub fn DevAutomationServer::stop(Self) -> Unit
+pub fn DevAutomationServer::sync_inspector_hud(Self, @engine_core.HeadlessApp, HostStateStore) -> Unit
 
 #derive(Eq, @debug.Debug)
 pub(all) struct DevHmrRecord {

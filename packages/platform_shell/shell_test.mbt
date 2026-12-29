@@ -181,3 +181,46 @@ test "pure MoonBit SHA-256 matches FIPS 180-4 vectors and SignedUpdater enforces
     @platform_shell.UpdateVerifyResult::UpToDate(current="0.2.0"),
   )
 }
+
+///|
+test "phase12: platform_shell surfaces active file dialog and tray into AutomationSession snapshot" {
+  let mock = @platform_shell.MockShellBackend::new()
+  mock.install()
+  let _ = @platform_shell.upsert_tray(
+    @platform_shell.TrayConfig::new("main-tray", title="Kaguya App", menu=[
+      @platform_shell.MenuItem::action("show", "Show Window"),
+    ]),
+  )
+  @platform_shell.set_active_file_dialog(
+    Some({
+      mode: @platform_shell.FileDialogMode::OpenFile,
+      title: "Select Document",
+      filters: [@platform_shell.FileFilter::new("Markdown", ["md", "txt"])],
+      status: "WAITING_FOR_USER_FILE_PICK",
+    }),
+  )
+
+  let app = @engine_core.HeadlessApp::new(width=320, height=200)
+  app.advance()
+  let dispatcher = @engine_core.AutomationDispatcher::new(app)
+  let sess = @engine_core.AutomationSession::new()
+  let snap = sess.snapshot(dispatcher.tree())
+  assert_true(snap.contains("@modal [file_dialog]"))
+  assert_true(snap.contains("mode=open"))
+  assert_true(snap.contains("filters=[md,txt]"))
+  assert_true(snap.contains("status=WAITING_FOR_USER_FILE_PICK"))
+  assert_true(snap.contains("@tray [tray]"))
+  assert_true(snap.contains("id=main-tray"))
+
+  // Authorized controlled file dialog hook overrides modal picker deterministically
+  @platform_shell.set_controlled_file_dialog_hook(
+    Some(fn(_mode, _opts) {
+      Some(@platform_shell.FileDialogResult::Selected(["/tmp/injected.md"]))
+    }),
+  )
+  assert_eq(
+    @platform_shell.open_file_dialog(),
+    @platform_shell.FileDialogResult::Selected(["/tmp/injected.md"]),
+  )
+  @platform_shell.clear_shell_backend()
+}

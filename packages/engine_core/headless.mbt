@@ -22,6 +22,7 @@ pub struct HeadlessApp {
   mut last_wrap_misses : Int32
   mut last_glyph_rasterizes : Int32
   mut error_overlay : ErrorOverlay?
+  mut error_overlay_handler : ((ErrorOverlayAction, ErrorOverlay) -> Unit)?
   mut inspector : InspectorConfig
   mut last_a11y_tree : A11yTreeSnapshot?
   mut pending_tasks : Int32
@@ -65,6 +66,7 @@ pub fn HeadlessApp::new(
     last_wrap_misses: 0,
     last_glyph_rasterizes: glyph_rasterize_count(),
     error_overlay: None,
+    error_overlay_handler: None,
     inspector: InspectorConfig::default(),
     last_a11y_tree: None,
     pending_tasks: 0,
@@ -211,6 +213,137 @@ pub fn HeadlessApp::set_error_overlay(
 /// Return the currently active `ErrorOverlay`, if any.
 pub fn HeadlessApp::error_overlay(self : HeadlessApp) -> ErrorOverlay? {
   self.error_overlay
+}
+
+///|
+/// Register a callback invoked when the user activates an interactive `ErrorOverlay` action
+/// (`CopyAiContext`, `RewindHealthyFrame`, or `Dismiss`).
+pub fn HeadlessApp::set_error_overlay_action_handler(
+  self : HeadlessApp,
+  handler : ((ErrorOverlayAction, ErrorOverlay) -> Unit)?,
+) -> Unit {
+  self.error_overlay_handler = handler
+}
+
+///|
+/// Hit-test a pointer click at `(x, y)` against the active `ErrorOverlay` action bar.
+/// Automatically clears the overlay on `Dismiss` and invokes the registered action handler.
+pub fn HeadlessApp::hit_test_error_overlay(
+  self : HeadlessApp,
+  x : Float,
+  y : Float,
+) -> ErrorOverlayAction? {
+  match self.error_overlay {
+    None => None
+    Some(err) => {
+      let rects = error_overlay_action_rects(
+        Float::from_int(self.width),
+        Float::from_int(self.height),
+      )
+      for entry in rects {
+        let (action, r) = entry
+        if x >= r.x && x <= r.x + r.width && y >= r.y && y <= r.y + r.height {
+          if action == ErrorOverlayAction::Dismiss {
+            self.error_overlay = None
+          }
+          if self.error_overlay_handler is Some(h) {
+            h(action, err)
+          }
+          return Some(action)
+        }
+      }
+      None
+    }
+  }
+}
+
+///|
+/// Handle keyboard shortcuts while an `ErrorOverlay` is displayed:
+/// `Escape` -> `Dismiss`, `C` -> `CopyAiContext`, `R` -> `RewindHealthyFrame`.
+pub fn HeadlessApp::handle_error_overlay_key(
+  self : HeadlessApp,
+  key_code : UInt32,
+) -> ErrorOverlayAction? {
+  match self.error_overlay {
+    None => None
+    Some(err) => {
+      let action : ErrorOverlayAction? = if key_code == @ui_protocol.KEY_ESCAPE {
+        Some(ErrorOverlayAction::Dismiss)
+      } else if key_code == @ui_protocol.KEY_C {
+        Some(ErrorOverlayAction::CopyAiContext)
+      } else if key_code == 82U {
+        Some(ErrorOverlayAction::RewindHealthyFrame)
+      } else {
+        None
+      }
+      if action is Some(act) {
+        if act == ErrorOverlayAction::Dismiss {
+          self.error_overlay = None
+        }
+        if self.error_overlay_handler is Some(h) {
+          h(act, err)
+        }
+      }
+      action
+    }
+  }
+}
+
+///|
+/// Update the live Signal & Causal Graph entries rendered inside the Dev Inspector HUD.
+pub fn HeadlessApp::set_inspector_signals(
+  self : HeadlessApp,
+  entries : Array[InspectorSignalEntry],
+) -> Unit {
+  self.inspector = { ..self.inspector, signal_entries: entries.copy(), }
+}
+
+///|
+/// Update the 60-frame `RewindBuffer` scrubber state rendered inside the Dev Inspector HUD.
+pub fn HeadlessApp::set_inspector_rewind(
+  self : HeadlessApp,
+  rewind : RewindScrubberState,
+) -> Unit {
+  self.inspector = { ..self.inspector, rewind, }
+}
+
+///|
+/// Hit-test the Dev Inspector `RewindBuffer` scrubber bar at `(x, y)` and update `active_index`.
+pub fn HeadlessApp::inspector_hit_test_rewind(
+  self : HeadlessApp,
+  x : Float,
+  y : Float,
+) -> Int32? {
+  let hit = inspector_hit_test_rewind_bar(
+    Float::from_int(self.width),
+    Float::from_int(self.height),
+    self.inspector,
+    x,
+    y,
+  )
+  if hit is Some(idx) {
+    self.inspector = {
+      ..self.inspector,
+      rewind: { ..self.inspector.rewind, active_index: idx, },
+    }
+  }
+  hit
+}
+
+///|
+/// Hit-test a live signal entry row in the Dev Inspector HUD at `(x, y)` for inline editing.
+pub fn HeadlessApp::inspector_hit_test_signal(
+  self : HeadlessApp,
+  x : Float,
+  y : Float,
+) -> InspectorSignalEntry? {
+  inspector_hit_test_signal_row(
+    Float::from_int(self.width),
+    Float::from_int(self.height),
+    self.inspector,
+    x,
+    y,
+  )
 }
 
 ///|

@@ -46,6 +46,7 @@ pub enum StyleProp {
   VisualDyn(() -> @ui_protocol.VisualStyle)
   LayoutDyn(() -> @ui_protocol.LayoutStyle)
   TransformDyn(() -> @ui_protocol.Transform2D)
+  Conditional(() -> Bool, Style, Style)
 }
 
 ///|
@@ -92,7 +93,7 @@ pub fn Style::length(self : Style) -> Int32 {
 }
 
 ///|
-/// Return whether this style bundle contains any dynamic (`*_dyn`) reactive entries.
+/// Return whether this style bundle contains any dynamic (`*_dyn` / `when`) reactive entries.
 pub fn Style::has_dynamic(self : Style) -> Bool {
   for p in self.props {
     match p {
@@ -104,7 +105,8 @@ pub fn Style::has_dynamic(self : Style) -> Bool {
       | BorderDyn(_)
       | VisualDyn(_)
       | LayoutDyn(_)
-      | TransformDyn(_) => return true
+      | TransformDyn(_)
+      | Conditional(_, _, _) => return true
       _ => ()
     }
   }
@@ -122,7 +124,23 @@ fn Style::has_dynamic_visual(self : Style) -> Bool {
       | OpacityDyn(_)
       | BorderColorDyn(_)
       | BorderDyn(_)
-      | VisualDyn(_) => return true
+      | VisualDyn(_)
+      | Conditional(_, _, _) => return true
+      _ => ()
+    }
+  }
+  false
+}
+
+///|
+fn Style::has_conditional_layout(self : Style) -> Bool {
+  for p in self.props {
+    match p {
+      Conditional(_, a, b) =>
+        if a.static_layout() != @ui_protocol.LayoutStyle::empty() ||
+          b.static_layout() != @ui_protocol.LayoutStyle::empty() {
+          return true
+        }
       _ => ()
     }
   }
@@ -244,7 +262,166 @@ fn has_any_visual(v : @ui_protocol.VisualStyle) -> Bool {
 }
 
 ///|
-/// Attach any dynamic (`*_dyn`) bindings from `style` onto `node`, folding all visual
+fn eval_style_visual(
+  props : Array[StyleProp],
+  base : @ui_protocol.VisualStyle,
+) -> @ui_protocol.VisualStyle {
+  let mut vis = base
+  for p in props {
+    match p {
+      Bg(c) => vis = { ..vis, bg_color: Some(c), }
+      ClearBg => vis = { ..vis, bg_color: None, }
+      Radius(r) => vis = { ..vis, radius: Some(r), }
+      Opacity(o) => vis = { ..vis, opacity: Some(o), }
+      BorderWidth(w) => vis = { ..vis, border_width: Some(w), }
+      BorderColor(c) => vis = { ..vis, border_color: Some(c), }
+      Border(w, c) =>
+        vis = { ..vis, border_width: Some(w), border_color: Some(c), }
+      Shadow(s) => vis = { ..vis, shadow: Some(s), }
+      ClearShadow => vis = { ..vis, shadow: None, }
+      BgDyn(f) => vis = { ..vis, bg_color: Some(f()), }
+      BgOptDyn(f) => vis = { ..vis, bg_color: f(), }
+      RadiusDyn(f) => vis = { ..vis, radius: Some(f()), }
+      OpacityDyn(f) => vis = { ..vis, opacity: Some(f()), }
+      BorderColorDyn(f) => vis = { ..vis, border_color: Some(f()), }
+      BorderDyn(f) => {
+        let (w, c) = f()
+        vis = { ..vis, border_width: Some(w), border_color: Some(c), }
+      }
+      VisualDyn(f) => vis = merge_visual_override(vis, f())
+      Conditional(cond, active_s, fallback_s) => {
+        let chosen = if cond() { active_s } else { fallback_s }
+        vis = eval_style_visual(chosen.props, vis)
+      }
+      _ => ()
+    }
+  }
+  vis
+}
+
+///|
+fn merge_layout_override(
+  base : @ui_protocol.LayoutStyle,
+  ov : @ui_protocol.LayoutStyle,
+) -> @ui_protocol.LayoutStyle {
+  {
+    direction: match ov.direction {
+      Some(v) => Some(v)
+      None => base.direction
+    },
+    gap: match ov.gap {
+      Some(v) => Some(v)
+      None => base.gap
+    },
+    padding: match ov.padding {
+      Some(v) => Some(v)
+      None => base.padding
+    },
+    align: match ov.align {
+      Some(v) => Some(v)
+      None => base.align
+    },
+    justify: match ov.justify {
+      Some(v) => Some(v)
+      None => base.justify
+    },
+    width: match ov.width {
+      Some(v) => Some(v)
+      None => base.width
+    },
+    height: match ov.height {
+      Some(v) => Some(v)
+      None => base.height
+    },
+    flex_grow: match ov.flex_grow {
+      Some(v) => Some(v)
+      None => base.flex_grow
+    },
+    display: match ov.display {
+      Some(v) => Some(v)
+      None => base.display
+    },
+    flex_wrap: match ov.flex_wrap {
+      Some(v) => Some(v)
+      None => base.flex_wrap
+    },
+    flex_shrink: match ov.flex_shrink {
+      Some(v) => Some(v)
+      None => base.flex_shrink
+    },
+    cross_gap: match ov.cross_gap {
+      Some(v) => Some(v)
+      None => base.cross_gap
+    },
+    margin: match ov.margin {
+      Some(v) => Some(v)
+      None => base.margin
+    },
+    align_self: match ov.align_self {
+      Some(v) => Some(v)
+      None => base.align_self
+    },
+    min_width: match ov.min_width {
+      Some(v) => Some(v)
+      None => base.min_width
+    },
+    max_width: match ov.max_width {
+      Some(v) => Some(v)
+      None => base.max_width
+    },
+    min_height: match ov.min_height {
+      Some(v) => Some(v)
+      None => base.min_height
+    },
+    max_height: match ov.max_height {
+      Some(v) => Some(v)
+      None => base.max_height
+    },
+    grid_columns: match ov.grid_columns {
+      Some(v) => Some(v)
+      None => base.grid_columns
+    },
+    grid_rows: match ov.grid_rows {
+      Some(v) => Some(v)
+      None => base.grid_rows
+    },
+    grid_column_span: match ov.grid_column_span {
+      Some(v) => Some(v)
+      None => base.grid_column_span
+    },
+    grid_row_span: match ov.grid_row_span {
+      Some(v) => Some(v)
+      None => base.grid_row_span
+    },
+    position: match ov.position {
+      Some(v) => Some(v)
+      None => base.position
+    },
+    top: match ov.top {
+      Some(v) => Some(v)
+      None => base.top
+    },
+    right: match ov.right {
+      Some(v) => Some(v)
+      None => base.right
+    },
+    bottom: match ov.bottom {
+      Some(v) => Some(v)
+      None => base.bottom
+    },
+    left: match ov.left {
+      Some(v) => Some(v)
+      None => base.left
+    },
+    z_index: match ov.z_index {
+      Some(v) => Some(v)
+      None => base.z_index
+    },
+  }
+}
+
+///|
+/// Attach any dynamic (`*_dyn` / `when`) bindings from `style` onto `node`, folding all visual
 /// dynamic properties into at most ONE `Effect` while preserving static visual properties.
 fn apply_style_dynamics(
   node : Node,
@@ -257,33 +434,24 @@ fn apply_style_dynamics(
   if style.has_dynamic_visual() {
     let props = style.props
     bind_visual_style(node, fn() {
-      let mut vis = resolved_static_visual
+      eval_style_visual(props, resolved_static_visual)
+    })
+  }
+  if style.has_conditional_layout() {
+    let props = style.props
+    let base_layout = style.static_layout()
+    bind_layout_style(node, fn() {
+      let mut cur = base_layout
       for p in props {
         match p {
-          Bg(c) => vis = { ..vis, bg_color: Some(c), }
-          ClearBg => vis = { ..vis, bg_color: None, }
-          Radius(r) => vis = { ..vis, radius: Some(r), }
-          Opacity(o) => vis = { ..vis, opacity: Some(o), }
-          BorderWidth(w) => vis = { ..vis, border_width: Some(w), }
-          BorderColor(c) => vis = { ..vis, border_color: Some(c), }
-          Border(w, c) =>
-            vis = { ..vis, border_width: Some(w), border_color: Some(c), }
-          Shadow(s) => vis = { ..vis, shadow: Some(s), }
-          ClearShadow => vis = { ..vis, shadow: None, }
-          BgDyn(f) => vis = { ..vis, bg_color: Some(f()), }
-          BgOptDyn(f) => vis = { ..vis, bg_color: f(), }
-          RadiusDyn(f) => vis = { ..vis, radius: Some(f()), }
-          OpacityDyn(f) => vis = { ..vis, opacity: Some(f()), }
-          BorderColorDyn(f) => vis = { ..vis, border_color: Some(f()), }
-          BorderDyn(f) => {
-            let (w, c) = f()
-            vis = { ..vis, border_width: Some(w), border_color: Some(c), }
+          Conditional(cond, active_s, fallback_s) => {
+            let chosen = if cond() { active_s } else { fallback_s }
+            cur = merge_layout_override(cur, chosen.static_layout())
           }
-          VisualDyn(f) => vis = merge_visual_override(vis, f())
           _ => ()
         }
       }
-      vis
+      cur
     })
   }
   for p in style.props {
@@ -599,4 +767,73 @@ pub fn layout_dyn(compute : () -> @ui_protocol.LayoutStyle) -> StyleProp {
 /// Bind a reactive `Transform2D`.
 pub fn transform_dyn(compute : () -> @ui_protocol.Transform2D) -> StyleProp {
   StyleProp::TransformDyn(compute)
+}
+
+///|
+/// Conditionally apply `active` style bundle when `cond()` returns `true`, or `fallback` otherwise.
+/// Evaluates reactively inside a single folded visual/layout effect without scattering individual `*_dyn` calls.
+pub fn when(
+  cond : () -> Bool,
+  active : Style,
+  fallback~ : Style = Style::empty(),
+) -> StyleProp {
+  StyleProp::Conditional(cond, active, fallback)
+}
+
+///|
+/// Preset semantic card style (theme-reactive surface, subtle border, medium padding & rounded corners).
+pub fn Style::card(elevated~ : Bool = false) -> Style {
+  let t0 = use_theme_peek()
+  let props : Array[StyleProp] = [
+    pad(t0.space_lg),
+    gap(t0.space_md),
+    radius(t0.radius_lg),
+    bg_dyn(fn() {
+      let t = use_theme()
+      if elevated {
+        t.bg_surface_elevated
+      } else {
+        t.bg_surface
+      }
+    }),
+    border_dyn(fn() { (1.0, use_theme().border_subtle) }),
+    animate(theme_transition()),
+  ]
+  if elevated {
+    props.push(
+      shadow(
+        @ui_protocol.BoxShadow::new(
+          offset_y=6.0,
+          blur=18.0,
+          color=@ui_protocol.Color::rgba(15, 23, 42, 0.16),
+        ),
+      ),
+    )
+  }
+  Style::of(props)
+}
+
+///|
+/// Preset horizontal row style with `SpaceBetween` justification and vertically centered items.
+pub fn Style::row_between(gap_px~ : Float = 8.0) -> Style {
+  Style::of([
+    w_fill(),
+    gap(gap_px),
+    align(@ui_protocol.Align::Center),
+    justify(@ui_protocol.Justify::SpaceBetween),
+  ])
+}
+
+///|
+/// Preset compact vertical stack spacing (`gap=8.0`, `pad=8.0`).
+pub fn Style::stack_sm() -> Style {
+  let t0 = use_theme_peek()
+  Style::of([gap(t0.space_sm), pad(t0.space_sm)])
+}
+
+///|
+/// Preset standard vertical stack spacing (`gap=12.0`, `pad=16.0`).
+pub fn Style::stack_md() -> Style {
+  let t0 = use_theme_peek()
+  Style::of([gap(t0.space_md), pad(t0.space_lg)])
 }

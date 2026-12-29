@@ -687,3 +687,218 @@ test "use_state persists #derive(ToJson, FromJson) structs and causal trace reco
   @ui_reactive.set_trace_enabled(false)
   @ui_reactive.clear_state_store_hook()
 }
+
+///|
+test "DisposedDepended detects live external subscriber and respects mark_scope_exiting" {
+  let prev_diag = @ui_reactive.is_diagnostics_enabled()
+  @ui_reactive.set_diagnostics_enabled(true)
+  let _ = @ui_reactive.take_diagnostics()
+
+  // Case 1: Child scope disposed while parent-owned Effect still subscribes to child Signal.
+  let leaked_sig : Ref[@ui_reactive.Signal[Int32]?] = Ref(None)
+  let child_scope_ref : Ref[@ui_reactive.ReactiveScope?] = Ref(None)
+  let (_, parent_scope) = @ui_reactive.with_scope(fn() {
+    let (_, child_scope) = @ui_reactive.with_instance_path(
+      "root/child_card#0",
+      fn() {
+        @ui_reactive.with_scope(fn() {
+          leaked_sig.val = Some(@ui_reactive.use_signal(10))
+        })
+      },
+    )
+    child_scope_ref.val = Some(child_scope)
+    let _ = @ui_reactive.use_effect(fn() {
+      if leaked_sig.val is Some(s) {
+        ignore(s.get())
+      }
+    })
+  })
+  // Disposing child while parent effect is still alive MUST emit DisposedDepended.
+  if child_scope_ref.val is Some(cs) {
+    cs.dispose()
+  }
+  let diags = @ui_reactive.take_diagnostics()
+  assert_eq(diags.length(), 1)
+  assert_true(
+    diags[0]
+    is @ui_reactive.ReactiveDiagnostic::DisposedDepended(
+      instance_path="root/child_card#0",
+      ..
+    ),
+  )
+  assert_true(
+    @ui_reactive.format_diagnostic(diags[0]).contains("Disposed source"),
+  )
+  parent_scope.dispose()
+  let _ = @ui_reactive.take_diagnostics()
+
+  // Case 2: Whole parent scope disposal must NOT false-positive on child sources.
+  let (_, whole_parent) = @ui_reactive.with_scope(fn() {
+    let sig_ref : Ref[@ui_reactive.Signal[Int32]?] = Ref(None)
+    let (_, _) = @ui_reactive.with_scope(fn() {
+      sig_ref.val = Some(@ui_reactive.use_signal(1))
+    })
+    let _ = @ui_reactive.use_effect(fn() {
+      if sig_ref.val is Some(s) {
+        ignore(s.get())
+      }
+    })
+  })
+  whole_parent.dispose()
+  assert_eq(@ui_reactive.take_diagnostics().length(), 0)
+
+  // Case 3: Exiting scope exemption defers check until finish_scope_exit().
+  let exit_sig : Ref[@ui_reactive.Signal[Int32]?] = Ref(None)
+  let exit_child : Ref[@ui_reactive.ReactiveScope?] = Ref(None)
+  let (_, exit_parent) = @ui_reactive.with_scope(fn() {
+    let (_, cs) = @ui_reactive.with_instance_path("root/exiting#0", fn() {
+      @ui_reactive.with_scope(fn() {
+        exit_sig.val = Some(@ui_reactive.use_signal(99))
+      })
+    })
+    exit_child.val = Some(cs)
+    let _ = @ui_reactive.use_effect(fn() {
+      if exit_sig.val is Some(s) {
+        ignore(s.get())
+      }
+    })
+  })
+  if exit_child.val is Some(cs) {
+    @ui_reactive.mark_scope_exiting(cs)
+    assert_true(@ui_reactive.is_scope_exiting(cs))
+    cs.dispose()
+    // Exempt while exit animation is still running.
+    assert_eq(@ui_reactive.take_diagnostics().length(), 0)
+    // Once exit finishes while parent subscriber is still alive, audit fires.
+    @ui_reactive.finish_scope_exit(cs)
+    assert_eq(@ui_reactive.is_scope_exiting(cs), false)
+    let post = @ui_reactive.take_diagnostics()
+    assert_eq(post.length(), 1)
+    assert_true(
+      post[0]
+      is @ui_reactive.ReactiveDiagnostic::DisposedDepended(
+        instance_path="root/exiting#0",
+        ..
+      ),
+    )
+  }
+  exit_parent.dispose()
+  @ui_reactive.set_diagnostics_enabled(prev_diag)
+}
+
+///|
+test "UiChannel and schedule_on_ui batch main-thread updates and trigger wake hook" {
+  let wakes : Ref[Int32] = Ref(0)
+  @ui_reactive.set_ui_wake_hook(Some(fn() { wakes.val = wakes.val + 1 }))
+  let sum = @ui_reactive.use_signal(0)
+  let effect_runs : Ref[Int32] = Ref(0)
+  let (_, scope) = @ui_reactive.with_scope(fn() {
+    let _ = @ui_reactive.use_effect(fn() {
+      ignore(sum.get())
+      effect_runs.val = effect_runs.val + 1
+    })
+  })
+  effect_runs.val = 0
+
+  let ch : @ui_reactive.UiChannel[Int32] = @ui_reactive.create_channel(on_message=fn(
+    v,
+  ) {
+    sum.update(fn(acc) { acc + v })
+  })
+  assert_true(ch.send(10))
+  assert_true(ch.send(20))
+  assert_true(ch.send(12))
+  // Coalesced into a single scheduled wake + batch drain!
+  assert_eq(wakes.val, 1)
+  assert_true(@ui_reactive.has_pending_ui_tasks())
+  assert_eq(sum.peek(), 0)
+
+  let ran = @ui_reactive.drain_ui_tasks()
+  assert_eq(ran, 1)
+  assert_eq(sum.peek(), 42)
+  // Batched into 1 effect wave instead of 3!
+  assert_eq(effect_runs.val, 1)
+
+  ch.close()
+  assert_true(ch.is_closed())
+  assert_eq(ch.send(5), false)
+  scope.dispose()
+  @ui_reactive.set_ui_wake_hook(None)
+}
+
+///|
+#derive(Eq)
+priv struct ReconcileTodo {
+  id : String
+  title : String
+  done : Bool
+}
+
+///|
+test "KeyedStore and reconcile_array update only changed item signals in place" {
+  let store = @ui_reactive.KeyedStore::new(
+    key=fn(item : ReconcileTodo) { item.id },
+    initial=[
+      { id: "a", title: "Alpha", done: false, },
+      { id: "b", title: "Beta", done: false, },
+    ],
+  )
+  let a_runs : Ref[Int32] = Ref(0)
+  let b_runs : Ref[Int32] = Ref(0)
+  let order_runs : Ref[Int32] = Ref(0)
+  let (_, scope) = @ui_reactive.with_scope(fn() {
+    let _ = @ui_reactive.use_effect(fn() {
+      ignore(store.keys())
+      order_runs.val = order_runs.val + 1
+    })
+    if store.get_signal("a") is Some(sa) {
+      let _ = @ui_reactive.use_effect(fn() {
+        ignore(sa.get())
+        a_runs.val = a_runs.val + 1
+      })
+    }
+    if store.get_signal("b") is Some(sb) {
+      let _ = @ui_reactive.use_effect(fn() {
+        ignore(sb.get())
+        b_runs.val = b_runs.val + 1
+      })
+    }
+  })
+  a_runs.val = 0
+  b_runs.val = 0
+  order_runs.val = 0
+
+  // Update only "b", keep "a" identical -> only b's signal fires, order unchanged!
+  let stats1 = @ui_reactive.reconcile_array(store, [
+    { id: "a", title: "Alpha", done: false, },
+    { id: "b", title: "Beta v2", done: true, },
+  ])
+  assert_eq(stats1, {
+    added: 0,
+    updated: 1,
+    unchanged: 1,
+    removed: 0,
+    reordered: false,
+  })
+  assert_eq(a_runs.val, 0)
+  assert_eq(b_runs.val, 1)
+  assert_eq(order_runs.val, 0)
+
+  // Add "c" and remove "a" -> order updates once, "b" untouched!
+  let stats2 = store.reconcile([
+    { id: "b", title: "Beta v2", done: true, },
+    { id: "c", title: "Gamma", done: false, },
+  ])
+  assert_eq(stats2, {
+    added: 1,
+    updated: 0,
+    unchanged: 1,
+    removed: 1,
+    reordered: false,
+  })
+  assert_eq(b_runs.val, 1)
+  assert_eq(order_runs.val, 1)
+  assert_eq(store.len(), 2)
+  assert_eq(store.keys_peek(), ["b", "c"])
+  scope.dispose()
+}

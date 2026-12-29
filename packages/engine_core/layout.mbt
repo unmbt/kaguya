@@ -802,7 +802,11 @@ fn NodeArena::layout_grid_children(
   let col_count = col_defs.length()
   let col_gap = resolve_gap(style)
   let row_gap = resolve_cross_gap(style)
-  let align = resolve_align(style)
+  // Per CSS Grid / Taffy spec, Grid items stretch to fill their track area by default.
+  let align = match style.align {
+    Some(a) => a
+    None => @ui_protocol.Align::Stretch
+  }
   let justify = resolve_justify(style)
 
   let (placements, used_rows) = self.place_grid_children(children, col_count)
@@ -1009,6 +1013,13 @@ fn NodeArena::layout_flex_line(
       @ui_protocol.Direction::Row =>
         cstyle.width == Some(@ui_protocol.Size::Fill)
     }
+    let is_main_auto = match dir {
+      @ui_protocol.Direction::Column =>
+        cstyle.height is None || cstyle.height == Some(@ui_protocol.Size::Auto)
+      @ui_protocol.Direction::Row =>
+        cstyle.width is None || cstyle.width == Some(@ui_protocol.Size::Auto)
+    }
+    let zero_basis = is_main_fill || (g > (0.0 : Float) && is_main_auto)
     let eff_grow = if g > (0.0 : Float) {
       g
     } else if is_main_fill {
@@ -1019,7 +1030,7 @@ fn NodeArena::layout_flex_line(
     let (m_base, m_margin) = match dir {
       @ui_protocol.Direction::Column =>
         (
-          if is_main_fill {
+          if zero_basis {
             (0.0 : Float)
           } else {
             child_h[i]
@@ -1028,7 +1039,7 @@ fn NodeArena::layout_flex_line(
         )
       @ui_protocol.Direction::Row =>
         (
-          if is_main_fill {
+          if zero_basis {
             (0.0 : Float)
           } else {
             child_w[i]

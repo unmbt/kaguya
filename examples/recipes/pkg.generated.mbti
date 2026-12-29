@@ -1,0 +1,32 @@
+// Generated file, DON'T EDIT IT
+package "unmbt/kaguya/examples/recipes"
+
+import {
+  "unmbt/kaguya/packages/ui_dsl",
+  "unmbt/kaguya/packages/ui_mcp",
+}
+
+// Values
+pub fn agent_governance_view(@ui_mcp.Server) -> @ui_dsl.Node
+
+pub fn command_palette_panel() -> @ui_dsl.Node
+
+pub fn form_wizard_with_toast() -> @ui_dsl.Node
+
+pub fn genui_dynamic_card() -> @ui_dsl.Node
+
+pub fn master_detail_settings() -> @ui_dsl.Node
+
+pub fn searchable_virtual_table() -> @ui_dsl.Node
+
+pub fn streaming_ai_chat_panel() -> @ui_dsl.Node
+
+pub fn tabbed_workspace() -> @ui_dsl.Node
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

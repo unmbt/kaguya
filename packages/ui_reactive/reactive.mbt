@@ -21,6 +21,11 @@ pub(all) enum ReactiveDiagnostic {
   UntrackedRead(instance_path~ : String, slot_key~ : String?)
   DisposedMemoRead(memo_id~ : UInt32)
   EffectCycleDetected(effect_id~ : UInt32, passes~ : Int32)
+  DisposedDepended(
+    source_id~ : UInt32,
+    subscriber_id~ : UInt32,
+    instance_path~ : String,
+  )
 }
 
 ///|
@@ -47,12 +52,20 @@ priv struct SourceNode {
 priv struct SubscriberNode {
   id : UInt32
   is_effect : Bool
+  owner_scope : ReactiveScope?
   mut state : NodeState
   mut disposed : Bool
   mut deps : Array[(SourceNode, UInt64)]
   mut as_source : SourceNode?
   mut run_effect : (SubscriberNode) -> Unit
   mut cleanups : Array[() -> Unit]
+}
+
+///|
+priv struct PendingDisposeAudit {
+  source_id : UInt32
+  subscribers : Array[SubscriberNode]
+  instance_path : String
 }
 
 ///|
@@ -78,6 +91,9 @@ priv struct ReactiveRuntime {
   mut graph_tracking_enabled : Bool
   tracked_signals : Map[UInt32, TrackedSignalEntry]
   tracked_subs : Map[UInt32, TrackedSubEntry]
+  scope_owned_sources : Map[UInt32, Array[(SourceNode, String)]]
+  exiting_scopes : Map[UInt32, Bool]
+  deferred_exit_audits : Map[UInt32, Array[PendingDisposeAudit]]
 }
 
 ///|
@@ -100,6 +116,40 @@ let runtime : ReactiveRuntime = {
   graph_tracking_enabled: false,
   tracked_signals: {},
   tracked_subs: {},
+  scope_owned_sources: {},
+  exiting_scopes: {},
+  deferred_exit_audits: {},
+}
+
+///|
+/// Return a structured LLM-friendly self-healing `fix_hint` for a `ReactiveDiagnostic`.
+pub fn diagnostic_fix_hint(diag : ReactiveDiagnostic) -> String {
+  match diag {
+    UntrackedRead(instance_path~, slot_key~) => {
+      let sig_name = match slot_key {
+        Some(k) => k
+        None => "signal"
+      }
+      "In component '\{instance_path}', wrap \{sig_name}.get() inside a reactive binding closure such as text_dyn(fn() { ... }), show(fn() { ... }, ...), Style::of([bg_dyn(fn() { ... })]), or call \{sig_name}.peek() if a one-time read on mount is intentional."
+    }
+    DisposedMemoRead(memo_id~) =>
+      "Memo #\{memo_id} belongs to an unmounted ReactiveScope. Move the shared Memo to a common ancestor scope or guard reads behind the same show()/for_each() lifecycle."
+    EffectCycleDetected(effect_id~, passes~) =>
+      "Effect #\{effect_id} re-triggered itself \{passes} times in one flush. Use sig.peek() or untracked(fn() { ... }) when reading a Signal that the same Effect writes, or guard updates with an equality check."
+    DisposedDepended(source_id~, subscriber_id~, instance_path~) =>
+      "Disposed source #\{source_id} in '\{instance_path}' is still subscribed by live external subscriber #\{subscriber_id}. Hoist shared state into a parent scope, dispose the subscriber with the child scope, or call mark_scope_exiting() during exit animations."
+  }
+}
+
+///|
+/// Return the short machine-readable code for a `ReactiveDiagnostic`.
+pub fn diagnostic_code(diag : ReactiveDiagnostic) -> String {
+  match diag {
+    UntrackedRead(..) => "UNTRACKED_READ"
+    DisposedMemoRead(..) => "DISPOSED_MEMO_READ"
+    EffectCycleDetected(..) => "EFFECT_CYCLE_DETECTED"
+    DisposedDepended(..) => "DISPOSED_DEPENDED"
+  }
 }
 
 ///|
@@ -117,6 +167,8 @@ pub fn format_diagnostic(diag : ReactiveDiagnostic) -> String {
       "[Kaguya Reactive Warning] Read from disposed Memo #\{memo_id} (returning stale cached snapshot)."
     EffectCycleDetected(effect_id~, passes~) =>
       "[Kaguya Reactive Warning] Infinite effect cycle detected on Effect #\{effect_id} after \{passes} passes; cycle broken."
+    DisposedDepended(source_id~, subscriber_id~, instance_path~) =>
+      "[Kaguya Reactive Warning] Disposed source #\{source_id} in '\{instance_path}' still has live external subscriber #\{subscriber_id}. Move shared state to a common ancestor scope or call mark_scope_exiting() during exit transitions."
   }
 }
 
@@ -283,12 +335,96 @@ pub fn ReactiveScope::new() -> ReactiveScope {
 }
 
 ///|
+fn register_scope_owned_source(src : SourceNode) -> Unit {
+  if current_scope_opt() is Some(scope) {
+    let path = current_instance_path()
+    match runtime.scope_owned_sources.get(scope.id) {
+      Some(list) => list.push((src, path))
+      None => runtime.scope_owned_sources[scope.id] = [(src, path)]
+    }
+  }
+}
+
+///|
+fn is_subscriber_externally_alive(sub : SubscriberNode) -> Bool {
+  if sub.disposed {
+    return false
+  }
+  match sub.owner_scope {
+    Some(sc) => !sc.disposed
+    None => true
+  }
+}
+
+///|
+fn run_dispose_audits(audits : Array[PendingDisposeAudit]) -> Unit {
+  if !runtime.diagnostics_enabled {
+    return
+  }
+  for audit in audits {
+    for sub in audit.subscribers {
+      if is_subscriber_externally_alive(sub) {
+        emit_diagnostic(
+          ReactiveDiagnostic::DisposedDepended(
+            source_id=audit.source_id,
+            subscriber_id=sub.id,
+            instance_path=audit.instance_path,
+          ),
+        )
+      }
+    }
+  }
+}
+
+///|
+/// Mark a `ReactiveScope` as playing an exit transition, deferring `DisposedDepended`
+/// dangling-subscriber diagnostics until `finish_scope_exit` is called when the transition settles.
+pub fn mark_scope_exiting(scope : ReactiveScope) -> Unit {
+  runtime.exiting_scopes[scope.id] = true
+}
+
+///|
+/// Return whether `scope` is currently marked as playing an exit transition.
+pub fn is_scope_exiting(scope : ReactiveScope) -> Bool {
+  runtime.exiting_scopes.contains(scope.id)
+}
+
+///|
+/// Complete an exit transition for `scope`, removing the exemption and running the final
+/// `DisposedDepended` audit on any sources that were disposed while exiting.
+pub fn finish_scope_exit(scope : ReactiveScope) -> Unit {
+  runtime.exiting_scopes.remove(scope.id)
+  if runtime.deferred_exit_audits.get(scope.id) is Some(audits) {
+    runtime.deferred_exit_audits.remove(scope.id)
+    run_dispose_audits(audits)
+  }
+}
+
+///|
 /// Dispose this scope, all nested child scopes, and run registered cleanup hooks in LIFO order.
+/// When diagnostics are enabled, audits owned sources for live external subscribers
+/// (unless `mark_scope_exiting` was set for an active exit transition).
 pub fn ReactiveScope::dispose(self : ReactiveScope) -> Unit {
   if self.disposed {
     return
   }
   self.disposed = true
+  let audits : Array[PendingDisposeAudit] = []
+  if runtime.scope_owned_sources.get(self.id) is Some(owned) {
+    runtime.scope_owned_sources.remove(self.id)
+    if runtime.diagnostics_enabled {
+      for entry in owned {
+        let (src, path) = entry
+        if src.subscribers.length() > 0 {
+          audits.push({
+            source_id: src.id,
+            subscribers: src.subscribers.copy(),
+            instance_path: path,
+          })
+        }
+      }
+    }
+  }
   let children = self.children
   self.children = []
   for i = children.length() - 1; i >= 0; i = i - 1 {
@@ -301,6 +437,13 @@ pub fn ReactiveScope::dispose(self : ReactiveScope) -> Unit {
   }
   self.context_binders = []
   self.parent = None
+  if audits.length() > 0 {
+    if runtime.exiting_scopes.contains(self.id) {
+      runtime.deferred_exit_audits[self.id] = audits
+    } else {
+      run_dispose_audits(audits)
+    }
+  }
 }
 
 ///|
@@ -674,12 +817,14 @@ struct Signal[T] {
 
 ///|
 fn new_leaf_source() -> SourceNode {
-  {
+  let src : SourceNode = {
     id: alloc_reactive_id(),
     version: 0UL,
     subscribers: [],
     pull: fn(_) { false },
   }
+  register_scope_owned_source(src)
+  src
 }
 
 ///|
@@ -1023,6 +1168,7 @@ pub fn use_effect(run : () -> Unit) -> Effect {
   let sub : SubscriberNode = {
     id,
     is_effect: true,
+    owner_scope,
     state: Dirty,
     disposed: false,
     deps: [],
@@ -1055,6 +1201,7 @@ pub fn[T : Eq] use_memo(compute : () -> T) -> Memo[T] {
   let sub : SubscriberNode = {
     id,
     is_effect: false,
+    owner_scope,
     state: Dirty,
     disposed: false,
     deps: [],
@@ -1107,6 +1254,7 @@ pub fn[T : Eq] use_memo(compute : () -> T) -> Memo[T] {
     subscribers: [],
     pull: pull_fn,
   }
+  register_scope_owned_source(source)
   sub.as_source = Some(source)
   let memo : Memo[T] = { value: value_ref, source, sub, }
   register_tracked_sub(sub, "memo")

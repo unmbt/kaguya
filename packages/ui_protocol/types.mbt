@@ -836,6 +836,20 @@ pub fn Transition::spring_duration(
 }
 
 ///|
+/// Crisp, responsive spring preset (`duration_s=0.18`, `bounce=0.12`) for button presses,
+/// switches, and interactive popovers.
+pub fn Transition::snappy() -> Transition {
+  Transition::spring_duration(duration_s=0.18, bounce=0.12)
+}
+
+///|
+/// Critically-damped smooth spring preset (`duration_s=0.28`, `bounce=0.0`) for panels,
+/// drawers, modals, and layout transitions.
+pub fn Transition::smooth() -> Transition {
+  Transition::spring_duration(duration_s=0.28, bounce=0.0)
+}
+
+///|
 /// Layout properties affecting geometry and hit-testing (Flexbox + 2D Grid).
 #derive(Eq, Debug)
 pub(all) struct LayoutStyle {

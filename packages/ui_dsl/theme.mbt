@@ -46,6 +46,8 @@ pub(all) struct ThemeTokens {
   bg_surface_secondary : @ui_protocol.Color
   bg_backdrop : @ui_protocol.Color
   border : @ui_protocol.Color
+  border_subtle : @ui_protocol.Color
+  border_strong : @ui_protocol.Color
   border_focus : @ui_protocol.Color
   text_primary : @ui_protocol.Color
   text_secondary : @ui_protocol.Color
@@ -59,10 +61,20 @@ pub(all) struct ThemeTokens {
   radius_sm : Float
   radius_md : Float
   radius_lg : Float
+  space_xs : Float
+  space_sm : Float
+  space_md : Float
+  space_lg : Float
+  space_xl : Float
+  font_xs : Float
+  font_sm : Float
+  font_md : Float
+  font_lg : Float
+  font_xl : Float
 }
 
 ///|
-/// Built-in crisp Light theme token palette.
+/// Built-in crisp Light theme token palette (WCAG AA contrast compliant).
 pub fn ThemeTokens::light() -> ThemeTokens {
   {
     mode: Light,
@@ -72,24 +84,36 @@ pub fn ThemeTokens::light() -> ThemeTokens {
     bg_surface_secondary: @ui_protocol.Color::hex(0xE2E8F0U),
     bg_backdrop: @ui_protocol.Color::rgba(15, 23, 42, 0.50),
     border: @ui_protocol.Color::hex(0xCBD5E1U),
+    border_subtle: @ui_protocol.Color::hex(0xE2E8F0U),
+    border_strong: @ui_protocol.Color::hex(0x94A3B8U),
     border_focus: @ui_protocol.Color::hex(0x4F46E5U),
     text_primary: @ui_protocol.Color::hex(0x0F172AU),
     text_secondary: @ui_protocol.Color::hex(0x334155U),
-    text_muted: @ui_protocol.Color::hex(0x64748BU),
+    text_muted: @ui_protocol.Color::hex(0x475569U),
     text_on_accent: @ui_protocol.Color::hex(0xFFFFFFU),
     accent_primary: @ui_protocol.Color::hex(0x4F46E5U),
     accent_hover: @ui_protocol.Color::hex(0x4338CAU),
-    success: @ui_protocol.Color::hex(0x10B981U),
-    warning: @ui_protocol.Color::hex(0xF59E0BU),
-    danger: @ui_protocol.Color::hex(0xEF4444U),
+    success: @ui_protocol.Color::hex(0x047857U),
+    warning: @ui_protocol.Color::hex(0xB45309U),
+    danger: @ui_protocol.Color::hex(0xDC2626U),
     radius_sm: 6.0,
     radius_md: 8.0,
     radius_lg: 12.0,
+    space_xs: 4.0,
+    space_sm: 8.0,
+    space_md: 12.0,
+    space_lg: 16.0,
+    space_xl: 24.0,
+    font_xs: 11.0,
+    font_sm: 13.0,
+    font_md: 14.0,
+    font_lg: 18.0,
+    font_xl: 24.0,
   }
 }
 
 ///|
-/// Built-in high-contrast Dark theme token palette.
+/// Built-in high-contrast Dark theme token palette (WCAG AA contrast compliant).
 pub fn ThemeTokens::dark() -> ThemeTokens {
   {
     mode: Dark,
@@ -99,19 +123,31 @@ pub fn ThemeTokens::dark() -> ThemeTokens {
     bg_surface_secondary: @ui_protocol.Color::hex(0x2B374BU),
     bg_backdrop: @ui_protocol.Color::rgba(2, 6, 23, 0.72),
     border: @ui_protocol.Color::hex(0x334155U),
+    border_subtle: @ui_protocol.Color::hex(0x1E293BU),
+    border_strong: @ui_protocol.Color::hex(0x475569U),
     border_focus: @ui_protocol.Color::hex(0x818CF8U),
     text_primary: @ui_protocol.Color::hex(0xF8FAFCU),
     text_secondary: @ui_protocol.Color::hex(0xCBD5E1U),
     text_muted: @ui_protocol.Color::hex(0x94A3B8U),
     text_on_accent: @ui_protocol.Color::hex(0xFFFFFFU),
-    accent_primary: @ui_protocol.Color::hex(0x6366F1U),
-    accent_hover: @ui_protocol.Color::hex(0x818CF8U),
+    accent_primary: @ui_protocol.Color::hex(0x4F46E5U),
+    accent_hover: @ui_protocol.Color::hex(0x4338CAU),
     success: @ui_protocol.Color::hex(0x34D399U),
     warning: @ui_protocol.Color::hex(0xFBBF24U),
-    danger: @ui_protocol.Color::hex(0xF87171U),
+    danger: @ui_protocol.Color::hex(0xDC2626U),
     radius_sm: 6.0,
     radius_md: 8.0,
     radius_lg: 12.0,
+    space_xs: 4.0,
+    space_sm: 8.0,
+    space_md: 12.0,
+    space_lg: 16.0,
+    space_xl: 24.0,
+    font_xs: 11.0,
+    font_sm: 13.0,
+    font_md: 14.0,
+    font_lg: 18.0,
+    font_xl: 24.0,
   }
 }
 

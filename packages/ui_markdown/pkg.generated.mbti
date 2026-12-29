@@ -1,0 +1,57 @@
+// Generated file, DON'T EDIT IT
+package "unmbt/kaguya/packages/ui_markdown"
+
+import {
+  "moonbitlang/core/debug",
+  "unmbt/kaguya/packages/ui_dsl",
+  "unmbt/kaguya/packages/ui_reactive",
+}
+
+// Values
+pub fn markdown_view(@ui_reactive.Signal[String], test_id? : String) -> @ui_dsl.Node
+
+pub fn parse_inlines(String) -> Array[MarkdownInline]
+
+pub fn parse_markdown(String) -> Array[MarkdownBlock]
+
+pub fn render_markdown_block(MarkdownBlock) -> @ui_dsl.Node
+
+pub fn streaming_markdown_view(StreamingMarkdownState, test_id? : String) -> @ui_dsl.Node
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum MarkdownBlock {
+  Heading(level~ : Int32, inlines~ : Array[MarkdownInline])
+  Paragraph(inlines~ : Array[MarkdownInline])
+  CodeBlock(lang~ : String, code~ : String)
+  BulletList(items~ : Array[Array[MarkdownInline]])
+  BlockQuote(inlines~ : Array[MarkdownInline])
+  Table(headers~ : Array[String], rows~ : Array[Array[String]])
+  ThematicBreak
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum MarkdownInline {
+  Text(String)
+  Strong(String)
+  Emphasis(String)
+  Code(String)
+  Link(label~ : String, url~ : String)
+}
+
+pub struct StreamingMarkdownState {
+  mut full_buffer : String
+  settled_blocks : @ui_reactive.Signal[Array[(Int32, MarkdownBlock)]]
+  tail_block : @ui_reactive.Signal[MarkdownBlock?]
+}
+pub fn StreamingMarkdownState::append_chunk(Self, String) -> Unit
+pub fn StreamingMarkdownState::finish(Self) -> Unit
+pub fn StreamingMarkdownState::new(initial? : String) -> Self
+pub fn StreamingMarkdownState::reset(Self) -> Unit
+pub fn StreamingMarkdownState::settled_count(Self) -> Int32
+
+// Type aliases
+
+// Traits

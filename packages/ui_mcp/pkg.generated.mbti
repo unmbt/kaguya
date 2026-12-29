@@ -27,11 +27,15 @@ pub fn str(description? : String, required? : Bool) -> Schema
 
 pub fn text(String) -> ToolResult
 
+pub fn use_mcp_prompt(String, server? : Server, description? : String, arguments? : Array[PromptArg], (Map[String, String]) -> Array[PromptMessage] raise ToolError) -> String
+
 pub fn use_mcp_resource(String, server? : Server, name? : String, description? : String, mime_type? : String, () -> String) -> String
 
 pub fn use_mcp_server() -> Server?
 
 pub fn use_mcp_tool(String, server? : Server, scope_prefix? : String, description? : String, schema? : Schema, destructive? : Bool, impact? : String, (ToolArgs) -> ToolResult raise ToolError) -> String
+
+pub fn use_mcp_undoable_tool(String, server? : Server, scope_prefix? : String, description? : String, schema? : Schema, (ToolArgs) -> String, (ToolArgs) -> (ToolResult, () -> Unit) raise ToolError) -> String
 
 // Errors
 #derive(Eq, @debug.Debug)
@@ -41,6 +45,60 @@ pub(all) suberror ToolError {
 }
 
 // Types and methods
+pub struct AgentActionJournal {
+  mut next_entry_id : Int32
+  mut next_batch_seq : Int32
+  // private fields
+}
+pub fn AgentActionJournal::active_batch_id(Self, actor_session_id? : String) -> String?
+pub fn AgentActionJournal::active_count(Self, actor_session_id? : String) -> Int32
+pub fn AgentActionJournal::begin_batch(Self, actor_session_id? : String, label? : String) -> String
+pub fn AgentActionJournal::commit_batch(Self, actor_session_id? : String) -> (String, Int32)
+pub fn AgentActionJournal::entries(Self, actor_session_id? : String, include_undone? : Bool) -> Array[AgentJournalEntry]
+pub fn AgentActionJournal::new() -> Self
+pub fn AgentActionJournal::preview_batch(Self, actor_session_id? : String) -> Array[AgentJournalEntry]
+pub fn AgentActionJournal::record(Self, actor_session_id? : String, tool_name~ : String, summary~ : String, () -> Unit) -> AgentJournalEntry
+pub fn AgentActionJournal::undo_entry(Self, Int32) -> Result[AgentJournalEntry, String]
+pub fn AgentActionJournal::undo_last(Self, actor_session_id? : String) -> Result[Array[AgentJournalEntry], String]
+
+#derive(Eq, @debug.Debug)
+pub(all) struct AgentJournalEntry {
+  id : Int32
+  actor_session_id : String
+  batch_id : String
+  tool_name : String
+  summary : String
+  undone : Bool
+}
+pub fn AgentJournalEntry::to_json(Self) -> @json.Json
+
+#derive(Eq, @debug.Debug)
+pub(all) enum McpAccessLevel {
+  Paused
+  ReadOnly
+  Control
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct McpActivityEntry {
+  seq : Int32
+  actor_session_id : String
+  kind : String
+  target : String
+  summary : String
+  is_error : Bool
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum McpClientKind {
+  ClaudeDesktop
+  ClaudeCode
+  Cursor
+  VsCode
+  GeminiCli
+}
+pub fn McpClientKind::label(Self) -> String
+
 #derive(Eq, @debug.Debug)
 pub(all) struct PendingToolConfirmation {
   token : String
@@ -48,6 +106,22 @@ pub(all) struct PendingToolConfirmation {
   impact : String
   mut approved : Bool
 }
+
+#derive(Eq, @debug.Debug)
+pub(all) struct PromptArg {
+  name : String
+  description : String
+  required : Bool
+}
+pub fn PromptArg::new(String, description? : String, required? : Bool) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct PromptMessage {
+  role : String
+  content : String
+}
+pub fn PromptMessage::assistant(String) -> Self
+pub fn PromptMessage::user(String) -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) enum ProxyLaunchPolicy {
@@ -71,30 +145,49 @@ pub struct Server {
   mut instance_id : String
   mut display_name : String
   mut ui_tool_mode : UiToolMode
+  mut access_level : McpAccessLevel
   mut next_confirm_seq : Int32
+  mut next_activity_seq : Int32
   mut on_metadata_change : (String, String) -> Unit
   mut on_notification : (String) -> Unit
+  mut on_foreground : () -> Unit
   // private fields
 }
+pub fn Server::access_level(Self) -> McpAccessLevel
+pub fn Server::activity_log(Self) -> Array[McpActivityEntry]
 pub fn Server::approve_confirmation(Self, String) -> Bool
 pub fn Server::display_name(Self) -> String
 pub fn Server::enable_ui_tools(Self, mode? : UiToolMode) -> Unit
+pub fn Server::export_client_config(Self, McpClientKind, String) -> String
+pub fn Server::governance_revision(Self) -> Int32
 pub fn Server::handle_jsonrpc_line(Self, String, app? : @engine_core.HeadlessApp?) -> String?
 pub fn Server::has_tool(Self, String) -> Bool
 pub fn Server::instance_id(Self) -> String
+pub fn Server::journal(Self) -> AgentActionJournal
 pub fn Server::name(Self) -> String
 pub fn Server::new(name? : String, version? : String, instance_id? : String, display_name? : String) -> Self
+pub fn Server::notify_prompts_list_changed(Self) -> Unit
 pub fn Server::notify_resource_updated(Self, String) -> Unit
 pub fn Server::notify_resources_list_changed(Self) -> Unit
 pub fn Server::notify_tools_list_changed(Self) -> Unit
 pub fn Server::pending_confirmation(Self, String) -> PendingToolConfirmation?
+pub fn Server::pending_confirmations_list(Self) -> Array[PendingToolConfirmation]
+pub fn Server::prompt(Self, String, description? : String, arguments? : Array[PromptArg], (Map[String, String]) -> Array[PromptMessage] raise ToolError) -> Unit
+pub fn Server::reject_confirmation(Self, String) -> Bool
+pub fn Server::request_foreground(Self) -> Unit
 pub fn Server::resource(Self, String, name? : String, description? : String, mime_type? : String, () -> String) -> Unit
+pub fn Server::set_access_level(Self, McpAccessLevel) -> Unit
 pub fn Server::set_display_name(Self, String) -> Unit
+pub fn Server::set_foreground_hook(Self, () -> Unit) -> Unit
 pub fn Server::set_instance_id(Self, String) -> Unit
 pub fn Server::set_metadata_hook(Self, (String, String) -> Unit) -> Unit
 pub fn Server::set_notification_hook(Self, (String) -> Unit) -> Unit
 pub fn Server::tool(Self, String, description? : String, schema? : Schema, destructive? : Bool, impact? : String, (ToolArgs) -> ToolResult raise ToolError) -> Unit
 pub fn Server::ui_tool_mode(Self) -> UiToolMode
+pub fn Server::undo_journal_entry(Self, Int32) -> Result[AgentJournalEntry, String]
+pub fn Server::undo_last_for_session(Self, actor_session_id? : String) -> Result[Array[AgentJournalEntry], String]
+pub fn Server::undoable_tool(Self, String, description? : String, schema? : Schema, (ToolArgs) -> String, (ToolArgs) -> (ToolResult, () -> Unit) raise ToolError) -> Unit
+pub fn Server::unregister_prompt(Self, String) -> Bool
 pub fn Server::unregister_resource(Self, String) -> Bool
 pub fn Server::unregister_tool(Self, String) -> Bool
 pub fn Server::version(Self) -> String

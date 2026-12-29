@@ -1,0 +1,55 @@
+// Generated file, DON'T EDIT IT
+package "unmbt/kaguya/packages/ui_dynamic"
+
+import {
+  "moonbitlang/core/debug",
+  "moonbitlang/core/json",
+  "unmbt/kaguya/packages/ui_dsl",
+  "unmbt/kaguya/packages/ui_reactive",
+}
+
+// Values
+pub fn dynamic_ui_surface(@ui_reactive.Signal[String], DynamicActionRegistry, test_id? : String) -> @ui_dsl.Node
+
+pub fn parse_dynamic_ui(String, registry? : DynamicActionRegistry, max_depth? : Int32, max_nodes? : Int32, strict_actions? : Bool) -> Result[DynamicNodeSpec, Array[DynamicValidationIssue]]
+
+pub fn render_dynamic_ui(DynamicNodeSpec, DynamicActionRegistry) -> @ui_dsl.Node
+
+// Errors
+
+// Types and methods
+type DynamicActionRegistry
+pub fn DynamicActionRegistry::dispatch(Self, String, Map[String, @json.Json]) -> Bool
+pub fn DynamicActionRegistry::has(Self, String) -> Bool
+pub fn DynamicActionRegistry::new() -> Self
+pub fn DynamicActionRegistry::register(Self, String, (Map[String, @json.Json]) -> Unit) -> Unit
+pub fn DynamicActionRegistry::registered_ids(Self) -> Array[String]
+
+#derive(Eq, @debug.Debug)
+pub(all) enum DynamicNodeSpec {
+  Column(gap~ : Double, pad~ : Double, test_id~ : String, children~ : Array[DynamicNodeSpec])
+  Row(gap~ : Double, pad~ : Double, justify_between~ : Bool, test_id~ : String, children~ : Array[DynamicNodeSpec])
+  Card(title~ : String, subtitle~ : String, test_id~ : String, children~ : Array[DynamicNodeSpec])
+  Scroll(height~ : Double, test_id~ : String, children~ : Array[DynamicNodeSpec])
+  Text(content~ : String, size~ : Double, muted~ : Bool, test_id~ : String)
+  Heading(content~ : String, level~ : Int32, test_id~ : String)
+  Button(label~ : String, action_id~ : String, payload~ : Map[String, @json.Json], variant~ : String, destructive~ : Bool, test_id~ : String)
+  Badge(label~ : String, tone~ : String, test_id~ : String)
+  Alert(title~ : String, body~ : String, tone~ : String, test_id~ : String)
+  Progress(value~ : Double, test_id~ : String)
+  Input(placeholder~ : String, value~ : String, action_id~ : String, test_id~ : String)
+  Switch(label~ : String, checked~ : Bool, action_id~ : String, test_id~ : String)
+  Divider
+  Spacer(size~ : Double)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct DynamicValidationIssue {
+  path : String
+  code : String
+  message : String
+}
+
+// Type aliases
+
+// Traits

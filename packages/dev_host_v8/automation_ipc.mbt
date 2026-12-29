@@ -229,6 +229,50 @@ pub fn DevAutomationServer::record_frame(
 }
 
 ///|
+/// Synchronize the Dev Inspector HUD's Live Signal panel and 60-frame `RewindBuffer`
+/// scrubber state from the live `HostStateStore` and `RewindBuffer`.
+pub fn DevAutomationServer::sync_inspector_hud(
+  self : DevAutomationServer,
+  app : @engine_core.HeadlessApp,
+  state_store : HostStateStore,
+) -> Unit {
+  let snaps = state_store.snapshot_entries()
+  let entries : Array[@engine_core.InspectorSignalEntry] = []
+  let max_rows = if snaps.length() > 4 { 4 } else { snaps.length() }
+  for i in 0..<max_rows {
+    let s = snaps[i]
+    entries.push({
+      path: s.instance_path,
+      key: s.slot_key,
+      value_preview: s.decoded_value,
+      source_loc: "epoch#\{s.last_epoch}",
+      effects_ran: 0,
+    })
+  }
+  app.set_inspector_signals(entries)
+  let frames = self.rewind.list()
+  let total = frames.length()
+  let cur_idx = app.inspector_config().rewind.active_index
+  let active = if total == 0 {
+    -1
+  } else if cur_idx < 0 || cur_idx >= total {
+    total - 1
+  } else {
+    cur_idx
+  }
+  let frame_label = if active >= 0 && active < total {
+    "f#\{frames[active].frame_index}"
+  } else {
+    ""
+  }
+  app.set_inspector_rewind({
+    total_frames: total,
+    active_index: active,
+    frame_label,
+  })
+}
+
+///|
 /// Update HMR telemetry after a successful incremental build and hot swap.
 pub fn DevAutomationServer::record_hmr_built(
   self : DevAutomationServer,
@@ -554,7 +598,10 @@ fn required_scope_for_dev_method(
     | "dev_audit_layout"
     | "dev_trace_reactivity"
     | "dev_capture_strip"
-    | "dev_export_wbtest" => @local_ipc.IpcTokenScope::ReadOnly
+    | "dev_export_wbtest"
+    | "dev_query_api"
+    | "dev_matrix_audit"
+    | "dev_diff_visual" => @local_ipc.IpcTokenScope::ReadOnly
     _ => @local_ipc.IpcTokenScope::Control
   }
 }
@@ -644,11 +691,18 @@ pub fn DevAutomationServer::handle_jsonl_line(
       let sid = dev_j_str(params, "session_id").unwrap_or("default")
       let interactive = dev_j_bool(params, "interactive").unwrap_or(true)
       let diff_mode = dev_j_bool(params, "diff").unwrap_or(false)
+      let scope = dev_j_str(params, "scope")
+      let max_depth = dev_j_num(params, "depth").map(fn(v) { v.to_int() })
       let sess = self.get_or_create_session(sid)
       let text = if diff_mode {
         sess.diff_with_current(dispatcher.tree(), interactive_only=interactive)
       } else {
-        sess.snapshot(dispatcher.tree(), interactive_only=interactive)
+        sess.snapshot(
+          dispatcher.tree(),
+          interactive_only=interactive,
+          scope~,
+          max_depth~,
+        )
       }
       let res : Map[String, Json] = Map([])
       res["snapshot"] = Json::string(text)
@@ -738,18 +792,21 @@ pub fn DevAutomationServer::handle_jsonl_line(
           interactive_only=interactive,
         )
         if !act_res.ok {
-          if act_res.confirm_token is Some(tok) {
-            let err : Map[String, Json] = Map([])
-            err["code"] = Json::string(act_res.code)
-            err["message"] = Json::string(act_res.message)
-            err["confirm_token"] = Json::string(tok)
-            let m : Map[String, Json] = Map([])
-            m["id"] = req_id
-            m["ok"] = Json::boolean(false)
-            m["error"] = Json::object(err)
-            return Json::object(m).stringify()
+          let err : Map[String, Json] = Map([])
+          err["code"] = Json::string(act_res.code)
+          err["message"] = Json::string(act_res.message)
+          let hint = act_res.fix_hint()
+          if hint.length() > 0 {
+            err["fix_hint"] = Json::string(hint)
           }
-          return err_response(req_id, act_res.code, act_res.message)
+          if act_res.confirm_token is Some(tok) {
+            err["confirm_token"] = Json::string(tok)
+          }
+          let m : Map[String, Json] = Map([])
+          m["id"] = req_id
+          m["ok"] = Json::boolean(false)
+          m["error"] = Json::object(err)
+          return Json::object(m).stringify()
         }
         let res : Map[String, Json] = Map([])
         res["code"] = Json::string(act_res.code)
@@ -786,18 +843,21 @@ pub fn DevAutomationServer::handle_jsonl_line(
           confirm_token~,
         )
         if !act_res.ok {
-          if act_res.confirm_token is Some(tok) {
-            let err : Map[String, Json] = Map([])
-            err["code"] = Json::string(act_res.code)
-            err["message"] = Json::string(act_res.message)
-            err["confirm_token"] = Json::string(tok)
-            let m : Map[String, Json] = Map([])
-            m["id"] = req_id
-            m["ok"] = Json::boolean(false)
-            m["error"] = Json::object(err)
-            return Json::object(m).stringify()
+          let err : Map[String, Json] = Map([])
+          err["code"] = Json::string(act_res.code)
+          err["message"] = Json::string(act_res.message)
+          let hint = act_res.fix_hint()
+          if hint.length() > 0 {
+            err["fix_hint"] = Json::string(hint)
           }
-          return err_response(req_id, act_res.code, act_res.message)
+          if act_res.confirm_token is Some(tok) {
+            err["confirm_token"] = Json::string(tok)
+          }
+          let m : Map[String, Json] = Map([])
+          m["id"] = req_id
+          m["ok"] = Json::boolean(false)
+          m["error"] = Json::object(err)
+          return Json::object(m).stringify()
         }
         let res : Map[String, Json] = Map([])
         res["code"] = Json::string(act_res.code)
@@ -1106,12 +1166,20 @@ pub fn DevAutomationServer::handle_jsonl_line(
       let diag_arr : Array[Json] = rdiags.map(fn(d) {
         Json::string(@ui_reactive.format_diagnostic(d))
       })
+      let diag_structured : Array[Json] = rdiags.map(fn(d) {
+        let o : Map[String, Json] = Map([])
+        o["code"] = Json::string(@ui_reactive.diagnostic_code(d))
+        o["message"] = Json::string(@ui_reactive.format_diagnostic(d))
+        o["fix_hint"] = Json::string(@ui_reactive.diagnostic_fix_hint(d))
+        Json::object(o)
+      })
       res["build_exit_code"] = Json::number(
         self.hmr.build_exit_code.to_double(),
       )
       res["compiler_diagnostics"] = Json::string(self.hmr.compiler_diagnostics)
       res["location"] = Json::string(self.hmr.location)
       res["reactive_diagnostics"] = Json::array(diag_arr)
+      res["reactive_diagnostics_structured"] = Json::array(diag_structured)
       res["hmr"] = hmr_record_to_json(self.hmr)
       res["has_error"] = Json::boolean(
         app.error_overlay() is Some(_) ||
@@ -1201,6 +1269,226 @@ pub fn DevAutomationServer::handle_jsonl_line(
         sess.recorded_steps().length().to_double(),
       )
       res["source"] = Json::string(src)
+      ok_response(req_id, Json::object(res))
+    }
+    "dev_query_api" => {
+      let query = dev_j_str(params, "query").unwrap_or("")
+      let pkg_filter = dev_j_str(params, "package").unwrap_or("")
+      let root_dir = dev_j_str(params, "workspace_root").unwrap_or(
+        self.record.cwd,
+      )
+      let limit = dev_j_num(params, "limit").unwrap_or(30.0).to_int()
+      let res = dev_handle_query_api(root_dir, query, pkg_filter, limit)
+      ok_response(req_id, res)
+    }
+    "dev_vet_and_build" => {
+      let target_path = dev_j_str(params, "path").unwrap_or("")
+      let inline_source = dev_j_str(params, "source")
+      let do_reload = dev_j_bool(params, "reload").unwrap_or(false)
+      let diags : Array[@hmr_injector.VetDiagnostic] = []
+      match inline_source {
+        Some(src) => {
+          let fname = if target_path.length() > 0 {
+            target_path
+          } else {
+            "<inline>.mbt"
+          }
+          for d in @hmr_injector.vet_source(fname, src) {
+            diags.push(d)
+          }
+        }
+        None => {
+          let eff_path = if target_path.length() > 0 {
+            target_path
+          } else {
+            self.record.cwd
+          }
+          dev_collect_vet_diagnostics(eff_path, diags)
+        }
+      }
+      let reloaded = if do_reload { on_reload() } else { false }
+      let mut err_count = 0
+      let mut warn_count = 0
+      for d in diags {
+        match d.severity {
+          @hmr_injector.VetSeverity::Error => err_count = err_count + 1
+          @hmr_injector.VetSeverity::Warning => warn_count = warn_count + 1
+        }
+      }
+      let parsed_diags = @json.parse(
+        @hmr_injector.vet_diagnostics_to_json(diags),
+      ) catch {
+        _ => Json::array([])
+      }
+      let res : Map[String, Json] = Map([])
+      res["error_count"] = Json::number(err_count.to_double())
+      res["warning_count"] = Json::number(warn_count.to_double())
+      res["diagnostics"] = parsed_diags
+      res["reloaded"] = Json::boolean(reloaded)
+      res["hmr"] = hmr_record_to_json(self.hmr)
+      ok_response(req_id, Json::object(res))
+    }
+    "dev_matrix_audit" => {
+      let viewports : Array[(Int32, Int32)] = []
+      if params.get("viewports") is Some(Json::Array(arr)) {
+        for item in arr {
+          if item is Json::Object(vo) {
+            let w = dev_j_num(vo, "width").unwrap_or(800.0).to_int()
+            let h = dev_j_num(vo, "height").unwrap_or(600.0).to_int()
+            if w > 0 && h > 0 {
+              viewports.push((w, h))
+            }
+          }
+        }
+      }
+      if viewports.length() == 0 {
+        viewports.push((800, 600))
+        viewports.push((1280, 800))
+        viewports.push((1440, 900))
+      }
+      let scales : Array[Double] = []
+      if params.get("scales") is Some(Json::Array(arr)) {
+        for item in arr {
+          if item is Json::Number(s, ..) && s > 0.0 {
+            scales.push(s)
+          }
+        }
+      }
+      if scales.length() == 0 {
+        scales.push(1.0)
+        scales.push(2.0)
+      }
+      let themes : Array[(String, @ui_protocol.Color)] = []
+      if params.get("themes") is Some(Json::Array(arr)) {
+        for item in arr {
+          if item is Json::String(t) {
+            if t == "dark" {
+              themes.push(("dark", @ui_protocol.Color::hex(0x0F172AU)))
+            } else {
+              themes.push(("light", @ui_protocol.Color::hex(0xF8FAFCU)))
+            }
+          }
+        }
+      }
+      if themes.length() == 0 {
+        themes.push(("light", @ui_protocol.Color::hex(0xF8FAFCU)))
+        themes.push(("dark", @ui_protocol.Color::hex(0x0F172AU)))
+      }
+      let snapshot = app.arena().clone_snapshot()
+      let cells : Array[Json] = []
+      let mut total_issues = 0
+      for vp in viewports {
+        let (vw, vh) = vp
+        for scale in scales {
+          for th in themes {
+            let (theme_name, bg) = th
+            let probe = @engine_core.HeadlessApp::new(
+              width=vw,
+              height=vh,
+              scale_factor=scale,
+            )
+            probe.arena().restore_from(snapshot)
+            probe.advance(ms=0.0)
+            let issues = probe.audit_layout(default_bg=bg)
+            total_issues = total_issues + issues.length()
+            let cell : Map[String, Json] = Map([])
+            cell["width"] = Json::number(vw.to_double())
+            cell["height"] = Json::number(vh.to_double())
+            cell["scale"] = Json::number(scale)
+            cell["theme"] = Json::string(theme_name)
+            cell["issue_count"] = Json::number(issues.length().to_double())
+            cell["issues"] = Json::array(issues.map(fn(i) { i.to_json() }))
+            cells.push(Json::object(cell))
+          }
+        }
+      }
+      let res : Map[String, Json] = Map([])
+      res["total_cells"] = Json::number(cells.length().to_double())
+      res["total_issues"] = Json::number(total_issues.to_double())
+      res["cells"] = Json::array(cells)
+      ok_response(req_id, Json::object(res))
+    }
+    "dev_diff_visual" => {
+      let tolerance = dev_j_num(params, "tolerance").unwrap_or(2.0).to_int()
+      let after_fb = dispatcher.capture_framebuffer()
+      let w = app.viewport_width()
+      let h = app.viewport_height()
+      let scale = app.scale_factor()
+      let baseline_idx_opt : Int32? = match
+        dev_j_num(params, "baseline_frame") {
+        Some(n) => Some(n.to_int())
+        None => {
+          let frames = self.rewind.list()
+          if frames.length() >= 2 {
+            Some(frames[frames.length() - 2].frame_index)
+          } else if frames.length() == 1 {
+            Some(frames[0].frame_index)
+          } else {
+            None
+          }
+        }
+      }
+      let (before_fb, used_frame) : (@engine_core.Framebuffer, Int32) = match
+        baseline_idx_opt {
+        Some(idx) => {
+          let mut found : @engine_core.Framebuffer? = None
+          for e in self.rewind.entries {
+            if e.meta.frame_index == idx {
+              let tmp = @engine_core.HeadlessApp::new(
+                width=if w > 0 { w } else { 800 },
+                height=if h > 0 { h } else { 600 },
+                scale_factor=scale,
+              )
+              tmp.arena().restore_from(e.arena)
+              found = Some(tmp.capture_offscreen_framebuffer())
+              break
+            }
+          }
+          match found {
+            Some(fb) => (fb, idx)
+            None => (after_fb, app.frame_count())
+          }
+        }
+        None => (after_fb, app.frame_count())
+      }
+      let vdiff = @engine_core.diff_framebuffer_visual(
+        before_fb,
+        after_fb,
+        tolerance~,
+      )
+      let res : Map[String, Json] = Map([])
+      res["baseline_frame"] = Json::number(used_frame.to_double())
+      res["current_frame"] = Json::number(app.frame_count().to_double())
+      res["different_pixels"] = Json::number(vdiff.different_pixels.to_double())
+      res["total_pixels"] = Json::number(vdiff.total_pixels.to_double())
+      res["change_ratio"] = Json::number(vdiff.change_ratio)
+      res["max_channel_delta"] = Json::number(
+        vdiff.max_channel_delta.to_double(),
+      )
+      res["dimension_mismatch"] = Json::boolean(vdiff.dimension_mismatch)
+      match vdiff.changed_bbox {
+        Some(b) => {
+          let bo : Map[String, Json] = Map([])
+          bo["x"] = Json::number(b.x.to_double())
+          bo["y"] = Json::number(b.y.to_double())
+          bo["width"] = Json::number(b.width.to_double())
+          bo["height"] = Json::number(b.height.to_double())
+          res["changed_bbox"] = Json::object(bo)
+        }
+        None => res["changed_bbox"] = Json::null()
+      }
+      if dev_j_str(params, "path") is Some(out_path) && out_path.length() > 0 {
+        let png = @engine_core.encode_png(vdiff.highlight)
+        if c_write_file_bytes(@utf8.encode(out_path), png) != 0 {
+          return err_response(
+            req_id,
+            "IO_ERROR",
+            "failed to write visual diff PNG to '\{out_path}'",
+          )
+        }
+        res["path"] = Json::string(out_path)
+        res["highlight_png_bytes"] = Json::number(png.length().to_double())
+      }
       ok_response(req_id, Json::object(res))
     }
     "dev_mcp" => {
