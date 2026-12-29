@@ -639,9 +639,6 @@ fn rest_tolerance(prop : Byte) -> (Double, Double) {
 /// Returns the number of tracks stepped during this frame (`0` when idle).
 pub fn NodeArena::step_animations(self : NodeArena, dt_ms : Double) -> Int32 {
   let tracks = self.animations
-  if tracks.active_indices.length() == 0 {
-    return 0
-  }
   let mut stepped = 0
   let mut i = 0
   while i < tracks.active_indices.length() {
@@ -705,13 +702,13 @@ pub fn NodeArena::step_animations(self : NodeArena, dt_ms : Double) -> Int32 {
       i = i + 1
     }
   }
-  stepped
+  stepped + self.step_custom_animators(dt_ms)
 }
 
 ///|
 /// Return the number of currently active animation tracks on this arena.
 pub fn NodeArena::active_animation_count(self : NodeArena) -> Int32 {
-  self.animations.active_count()
+  self.animations.active_count() + self.active_custom_animator_count()
 }
 
 ///|

@@ -40,6 +40,8 @@ pub fn install_hmr_apply_hook() -> Unit
 
 pub fn is_hmr_patch_mode() -> Bool
 
+pub fn node_from_id(@ui_protocol.NodeId) -> Node
+
 pub fn overlay(position? : @ui_protocol.PositionMode, top? : Float?, right? : Float?, bottom? : Float?, left? : Float?, z_index? : Int32, gap? : Float, padding? : @ui_protocol.Edge, align? : @ui_protocol.Align, justify? : @ui_protocol.Justify, width? : @ui_protocol.Size, height? : @ui_protocol.Size, bg? : @ui_protocol.Color?, radius? : Float, opacity? : Float?, border_width? : Float?, border_color? : @ui_protocol.Color?, shadow? : @ui_protocol.BoxShadow?, animate? : @ui_protocol.Transition, test_id? : String?, children? : Array[Node]) -> Node
 
 pub fn provide_theme(@ui_reactive.Signal[ThemeTokens], () -> Node) -> Node
@@ -61,6 +63,8 @@ pub fn text_dyn(() -> String, size? : Float, weight? : @ui_protocol.FontWeight, 
 pub fn theme_accent_primary() -> @ui_protocol.Color
 
 pub fn theme_border() -> @ui_protocol.Color
+
+pub fn theme_context() -> @ui_reactive.Context[@ui_reactive.Signal[ThemeTokens]?]
 
 pub fn theme_danger() -> @ui_protocol.Color
 

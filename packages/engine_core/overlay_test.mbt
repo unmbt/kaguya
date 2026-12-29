@@ -216,3 +216,99 @@ test "z_index controls paint order and intercepts hit-testing above overflowing 
   assert_eq(px.g, b'\xFF')
   assert_eq(px.b, b'\x00')
 }
+
+///|
+test "scaled container text preserves layout font size without glyph atlas churn or reflow jitter" {
+  let arena = @engine_core.NodeArena::new()
+  let root = @ui_protocol.NodeId::new(1U)
+  let card = @ui_protocol.NodeId::new(2U)
+  let label = @ui_protocol.NodeId::new(3U)
+  arena.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=root,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=card,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=label,
+      kind=@ui_protocol.NodeKind::Text,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=root, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Px(320.0)),
+      height: Some(@ui_protocol.Size::Px(180.0)),
+    }),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=card, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Px(240.0)),
+      height: Some(@ui_protocol.Size::Px(80.0)),
+      padding: Some(@ui_protocol.Edge::all(12.0)),
+    }),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::SetTextStyle(id=label, style={
+      font_size: 16.0,
+      weight: @ui_protocol.FontWeight::Bold,
+      color: @ui_protocol.Color::hex(0x0F172AU),
+      align: @ui_protocol.TextAlign::Left,
+    }),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::SetText(id=label, content="Smooth Zoom"),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::InsertChild(parent=card, child=label, index=-1),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=card, index=-1),
+  )
+  arena.compute_layout(320.0, 180.0)
+
+  let compiler = @engine_core.GpuSceneCompiler::new()
+  let ops_full = arena.build_display_list(320.0, 180.0)
+  let b_full = compiler.compile(320, 180, ops_full)
+  let initial_glyphs = b_full.atlas_glyph_count
+  assert_true(initial_glyphs > 0)
+
+  // Step through multiple scale factors (0.25x -> 0.50x -> 0.78x): font_size stays unscaled,
+  // glyph atlas count never grows, and 0 new glyphs are uploaded!
+  for s in [(0.25 : Float), (0.50 : Float), (0.78 : Float)] {
+    arena.apply_command(
+      @ui_protocol.Command::SetTransform(
+        id=card,
+        transform=@ui_protocol.Transform2D::scale(s, s),
+      ),
+    )
+    let ops = arena.build_display_list(320.0, 180.0)
+    let mut saw_text = false
+    for op in ops {
+      if op is @engine_core.DisplayOp::DrawText(style~, scale_x~, scale_y~, ..) {
+        saw_text = true
+        assert_eq(style.font_size, (16.0 : Float))
+        assert_eq(scale_x, s)
+        assert_eq(scale_y, s)
+      }
+    }
+    assert_true(saw_text)
+    let batch = compiler.compile(320, 180, ops)
+    assert_eq(batch.atlas_glyph_count, initial_glyphs)
+    assert_eq(batch.atlas_uploads.length(), 0)
+  }
+}

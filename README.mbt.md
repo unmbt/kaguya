@@ -13,7 +13,7 @@
 </p>
 
 <p>
-  <a href="./docs/README.md"><img src="https://img.shields.io/badge/Status-Phase%200--5%20Implemented-10B981?style=flat-square" alt="Status: Phase 0-5 Implemented" /></a>
+  <a href="./docs/README.md"><img src="https://img.shields.io/badge/Status-Phase%200--6%20Implemented-10B981?style=flat-square" alt="Status: Phase 0-6 Implemented" /></a>
   <a href="https://www.moonbitlang.com/"><img src="https://img.shields.io/badge/Language-MoonBit%20Native%20%2B%20JS-7C3AED?style=flat-square" alt="MoonBit Native + JS" /></a>
   <a href="https://github.com/unmbt/mbt-v8"><img src="https://img.shields.io/badge/Dev%20HMR-mbt--v8%20(V8Buffer)-0EA5E9?style=flat-square" alt="Dev HMR: mbt-v8" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-10B981?style=flat-square" alt="License: MIT" /></a>
@@ -229,6 +229,7 @@ Kaguya enforces a strict 5-layer unidirectional dependency graph so dual-target 
 | **L4** | `packages/engine_core` & `packages/platform_window` | `native` only | SoA `NodeArena`, Dirty Bitmask & tight relayout boundaries, Flexbox/Grid, native text/IME, 120Hz springs, Uber-Quad GPU 2D + CPU fallback, A11y tree, Dev Inspector, **`HeadlessApp` + Virtual Clock** |
 | **L5** | `packages/dev_host_v8` & `packages/hmr_injector` | `native` (Dev only) | Line-preserving HMR injector, `ShadowHmrProject`, `mbt-v8` `V8Buffer` runtime, `HostStateStore` + decoded snapshots, subtree hot-swap, Error Overlay, silent Context recycling, `DevAutomationServer` JSONL IPC, `RewindBuffer` & `kaguya_ctl` CLI |
 | **Opt** | `packages/local_ipc`, `packages/ui_mcp` & `packages/ui_mcp/native` | `native` + `js` (contract) / `native` (IPC) | Optional Agent-Native MCP runtime & `.unmbt/kaguya/` local IPC: single-binary `--mcp-stdio` thin proxy, multi-instance disambiguation (`AMBIGUOUS_INSTANCE`), Tier 1 Signal-bound business Tools/Resources (`Effect` push) & opt-in Tier 2 UI Tools (**0B DCE cost when unused, 0 V8**) |
+| **Opt** | `packages/ui_svg` & `packages/ui_lottie` | `native` + `js` + `wasm` | Optional pure-MoonBit 2D vector ecosystem (zero C deps, **0B when unused**): Iconify static SVGs (`currentColor` theme-reactive, 0 steady-state GPU uploads), `line-md` SMIL stroke-dashoffset/transform 120Hz render-thread animations, Lottie JSON player (Trim Path + cubic Bezier keyframes + scrubbing), and declarative custom `canvas(...)` |
 
 ---
 
@@ -245,7 +246,7 @@ Kaguya follows a pragmatic, gated delivery plan (**SDD**) — closing the hardes
 | **Phase 4A** | **Agent-Native Automation & `kaguya ctl`** | Unified `AutomationDispatcher` (`act`/`input`/`idle`), Rune-style headless batch CLI (`cmd/kaguya_headless`: `--tree`/`--snap`/`--strip`/`--script`), MyGo-style Dev JSONL IPC (`.unmbt/kaguya/` Named Pipe/UDS + `state`/`errors`/`hmr_wait`/`rewind`) & low-token `kaguya_ctl` CLI (`list`, `use`, `snapshot -i`, `@eN`, `--settle` diffs, `skill`) | 🟢 `Done` |
 | **Phase 4B** | **Release `ui_mcp` Runtime & Wake Primitives** | `NativeWindow::wake()` (0% idle CPU + GC-safe C byte queue) & `run_window`, optional `packages/ui_mcp` + `packages/ui_mcp/native` single-binary `--mcp-stdio` proxy ↔ live GUI IPC, multi-account disambiguation (`AMBIGUOUS_INSTANCE` + `kaguya_list_instances`/`kaguya_select_instance`), Tier 1 Signal Tools/Resources + `Effect` push, opt-in Tier 2 UI Tools (default `Off`), Dev V8 Guest Tool bridge | 🟢 `Done` |
 | **Phase 5 & 5.5** | **Overlays, OS-Synced Theme, Widgets & 120Hz Motion** | `PositionMode::{Relative, Absolute, Fixed}` + global `z_index` stacking, OS dark/light detection & live `ThemePreference::System` sync (+ Win32 dark titlebar), 120Hz paint-only theme cross-fades (`nodes_laid_out == 0`, `texts_shaped == 0`), pointer-captured slider dragging, full dual-target desktop widget kit with 120Hz enter/spring transitions, and `cmd/showcase_window` | 🟢 `Done` |
-| **Phase 6A & 6B** | **Optional `ui_svg` (Iconify / `line-md`), `ui_lottie` & `canvas`** | Optional pure-MoonBit SVG vector engine (Iconify 200k+ icons, `currentColor`, `line-md` SMIL `stroke-dashoffset` 120Hz render-thread animation), shared-core `packages/ui_lottie` player, and declarative vector `canvas(...)` over `NodeKind::Custom` (0B when unused) | 🔵 `Planned` |
+| **Phase 6A & 6B** | **Optional `ui_svg` (Iconify / `line-md`), `ui_lottie` & `canvas`** | Optional pure-MoonBit SVG vector engine (Iconify 200k+ icons, `currentColor` 0-relayout theming, `line-md` SMIL `stroke-dashoffset` 120Hz render-thread animations with in-place GPU atlas reuse), shared-core `packages/ui_lottie` JSON player (Trim Path, Bezier keyframes, scrubbing), and declarative custom vector `canvas(...)` over `NodeKind::Custom` (0B when unused) | 🟢 `Done` |
 
 ---
 
@@ -264,8 +265,8 @@ All design specifications, wire contracts, invariants, and Architecture Decision
 | [**`docs/spec/requirements.md`**](./docs/spec/requirements.md) | Explicit Non-Goals & full `REQ-KGY-*` acceptance traceability matrix |
 | [**`docs/spec/protocol-and-bridge-contract.md`**](./docs/spec/protocol-and-bridge-contract.md) | Binary Command Buffer wire format, Opcode table, Event frames & Bridge contract |
 | [**`docs/spec/moonbit-api-contract.md`**](./docs/spec/moonbit-api-contract.md) | Public MoonBit API contracts for `ui_reactive`, `ui_dsl`, `ui_widgets` & `HeadlessApp` |
-| [**`docs/spec/roadmap-and-acceptance.md`**](./docs/spec/roadmap-and-acceptance.md) | Phase 0 ~ Phase 4 delivery slices, Agent/MCP gates, benchmarks & ASan / Headless gates |
-| [**`docs/decisions/README.md`**](./docs/decisions/README.md) | Architecture Decision Records (**ADR-001 ~ ADR-008**) |
+| [**`docs/spec/roadmap-and-acceptance.md`**](./docs/spec/roadmap-and-acceptance.md) | Phase 0 ~ Phase 6 delivery slices, Agent/MCP gates, SVG/Lottie/Canvas & ASan / Headless gates |
+| [**`docs/decisions/README.md`**](./docs/decisions/README.md) | Architecture Decision Records (**ADR-001 ~ ADR-010**) |
 
 ---
 

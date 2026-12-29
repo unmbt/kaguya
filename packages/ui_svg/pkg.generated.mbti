@@ -1,0 +1,255 @@
+// Generated file, DON'T EDIT IT
+package "unmbt/kaguya/packages/ui_svg"
+
+import {
+  "moonbitlang/core/debug",
+  "unmbt/kaguya/packages/ui_dsl",
+  "unmbt/kaguya/packages/ui_protocol",
+  "unmbt/kaguya/packages/ui_reactive",
+}
+
+// Values
+pub fn canvas(width~ : Float, height~ : Float, (VectorCanvas, Double) -> Bool, animate? : Bool, radius? : Float, label? : String?, test_id? : String?) -> @ui_dsl.Node
+
+pub fn clear_static_svg_cache() -> Unit
+
+pub fn dash_vector_path(VectorPath, Array[Double], Double) -> VectorPath
+
+pub fn eval_cubic_bezier(Double, Double, Double, Double, Double) -> Double
+
+pub fn icon_iconify_layers() -> String
+
+pub fn icon_iconify_palette() -> String
+
+pub fn icon_iconify_rocket() -> String
+
+pub fn icon_iconify_sliders() -> String
+
+pub fn icon_iconify_sparkles() -> String
+
+pub fn icon_line_md_bell_alert() -> String
+
+pub fn icon_line_md_confirm_circle() -> String
+
+pub fn icon_line_md_loading_loop() -> String
+
+pub fn icon_line_md_moon() -> String
+
+pub fn icon_line_md_sun() -> String
+
+pub fn parse_svg_paint(String) -> SvgPaint?
+
+pub fn parse_svg_path_d(String) -> VectorPath
+
+pub fn parse_svg_transform(String) -> Affine2D
+
+pub fn static_svg_cache_size() -> Int32
+
+pub fn subpath_length(Subpath) -> Double
+
+pub fn svg_animated(String, size? : Float, width? : Float?, height? : Float?, color? : @ui_protocol.Color?, follow_theme? : Bool, playing? : @ui_reactive.Signal[Bool]?, replay_trigger? : @ui_reactive.Signal[Int32]?, speed? : Double, loop_override? : Bool?, label? : String?, test_id? : String?) -> @ui_dsl.Node
+
+pub fn svg_icon(String, size? : Float, width? : Float?, height? : Float?, color? : @ui_protocol.Color?, follow_theme? : Bool, label? : String?, test_id? : String?) -> @ui_dsl.Node
+
+pub fn trim_vector_path(VectorPath, Double, Double, offset_frac? : Double) -> VectorPath
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct Affine2D {
+  a : Double
+  b : Double
+  c : Double
+  d : Double
+  e : Double
+  f : Double
+}
+pub fn Affine2D::apply(Self, Double, Double) -> (Double, Double)
+pub fn Affine2D::approx_scale(Self) -> Double
+pub fn Affine2D::identity() -> Self
+pub fn Affine2D::multiply(Self, Self) -> Self
+pub fn Affine2D::rotate_around(Double, Double, Double) -> Self
+pub fn Affine2D::rotate_deg(Double) -> Self
+pub fn Affine2D::scale(Double, Double) -> Self
+pub fn Affine2D::skew_x(Double) -> Self
+pub fn Affine2D::skew_y(Double) -> Self
+pub fn Affine2D::translate(Double, Double) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum FillRule {
+  NonZero
+  EvenOdd
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct GradientStop {
+  offset : Double
+  color : @ui_protocol.Color
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum LineCap {
+  Butt
+  Round
+  Square
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum LineJoin {
+  Miter
+  Round
+  Bevel
+}
+
+pub struct PathBuilder {
+  subpaths : Array[Subpath]
+  mut cur_pts : Array[(Double, Double)]
+  mut has_cur : Bool
+  mut cur_x : Double
+  mut cur_y : Double
+  mut start_x : Double
+  mut start_y : Double
+}
+pub fn PathBuilder::add_circle(Self, Double, Double, Double) -> Unit
+pub fn PathBuilder::add_ellipse(Self, Double, Double, Double, Double) -> Unit
+pub fn PathBuilder::add_line(Self, Double, Double, Double, Double) -> Unit
+pub fn PathBuilder::add_polyline(Self, Array[(Double, Double)], closed? : Bool) -> Unit
+pub fn PathBuilder::add_rect(Self, Double, Double, Double, Double, rx? : Double, ry? : Double) -> Unit
+pub fn PathBuilder::arc_to(Self, Double, Double, Double, Bool, Bool, Double, Double) -> Unit
+pub fn PathBuilder::build(Self) -> VectorPath
+pub fn PathBuilder::close(Self) -> Unit
+pub fn PathBuilder::cubic_to(Self, Double, Double, Double, Double, Double, Double) -> Unit
+pub fn PathBuilder::line_to(Self, Double, Double) -> Unit
+pub fn PathBuilder::move_to(Self, Double, Double) -> Unit
+pub fn PathBuilder::new() -> Self
+pub fn PathBuilder::quad_to(Self, Double, Double, Double, Double) -> Unit
+
+#derive(Eq, @debug.Debug)
+pub(all) struct SmilAnimation {
+  kind : SmilKind
+  values : Array[String]
+  begin_ms : Double
+  dur_ms : Double
+  freeze : Bool
+  repeat_indefinite : Bool
+  repeat_count : Double
+  key_splines : Array[(Double, Double, Double, Double)]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum SmilKind {
+  Animate(attr~ : String)
+  AnimateTransform(kind~ : String, additive_sum~ : Bool)
+  Set(attr~ : String)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct StrokeStyle {
+  paint : VectorPaint
+  width : Double
+  cap : LineCap
+  join : LineJoin
+  opacity : Double
+  dasharray : Array[Double]
+  dashoffset : Double
+}
+pub fn StrokeStyle::solid(@ui_protocol.Color, width? : Double, cap? : LineCap, join? : LineJoin, opacity? : Double, dasharray? : Array[Double], dashoffset? : Double) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Subpath {
+  points : Array[(Double, Double)]
+  closed : Bool
+}
+
+#derive(Eq, @debug.Debug)
+pub struct SvgDocument {
+  view_x : Double
+  view_y : Double
+  view_w : Double
+  view_h : Double
+  root : SvgNode
+  animated : Bool
+  indefinite : Bool
+  duration_ms : Double
+}
+pub fn SvgDocument::duration_ms(Self) -> Double
+pub fn SvgDocument::is_animated(Self) -> Bool
+pub fn SvgDocument::is_indefinite(Self) -> Bool
+pub fn SvgDocument::parse(String) -> Self
+pub fn SvgDocument::render_rgba(Self, Int32, Int32, time_ms? : Double, current_color? : @ui_protocol.Color) -> Bytes
+pub fn SvgDocument::render_to_canvas(Self, VectorCanvas, time_ms? : Double, current_color? : @ui_protocol.Color) -> Unit
+pub fn SvgDocument::view_box(Self) -> (Double, Double, Double, Double)
+
+#derive(Eq, @debug.Debug)
+pub(all) struct SvgNode {
+  shape : SvgShape
+  fill : SvgPaint?
+  stroke : SvgPaint?
+  stroke_width : Double?
+  stroke_linecap : LineCap?
+  stroke_linejoin : LineJoin?
+  fill_rule : FillRule?
+  opacity : Double?
+  fill_opacity : Double?
+  stroke_opacity : Double?
+  stroke_dasharray : Array[Double]?
+  stroke_dashoffset : Double?
+  transform : Affine2D
+  animations : Array[SmilAnimation]
+  children : Array[SvgNode]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum SvgPaint {
+  None
+  CurrentColor
+  Color(@ui_protocol.Color)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum SvgShape {
+  Group
+  Path(d~ : String)
+  Circle(cx~ : Double, cy~ : Double, r~ : Double)
+  Ellipse(cx~ : Double, cy~ : Double, rx~ : Double, ry~ : Double)
+  Rect(x~ : Double, y~ : Double, w~ : Double, h~ : Double, rx~ : Double, ry~ : Double)
+  Line(x1~ : Double, y1~ : Double, x2~ : Double, y2~ : Double)
+  Polyline(points~ : Array[(Double, Double)], closed~ : Bool)
+}
+
+pub struct VectorCanvas {
+  width : Int32
+  height : Int32
+  pixels : FixedArray[Byte]
+}
+pub fn VectorCanvas::clear(Self, color? : @ui_protocol.Color) -> Unit
+pub fn VectorCanvas::fill_circle(Self, Double, Double, Double, VectorPaint, opacity? : Double) -> Unit
+pub fn VectorCanvas::fill_path(Self, VectorPath, VectorPaint, rule? : FillRule, opacity? : Double) -> Unit
+pub fn VectorCanvas::fill_rounded_rect(Self, Double, Double, Double, Double, Double, VectorPaint, opacity? : Double) -> Unit
+pub fn VectorCanvas::height(Self) -> Int32
+pub fn VectorCanvas::new(Int32, Int32) -> Self
+pub fn VectorCanvas::pixel_at(Self, Int32, Int32) -> @ui_protocol.Color
+pub fn VectorCanvas::stroke_path(Self, VectorPath, StrokeStyle) -> Unit
+pub fn VectorCanvas::to_rgba_bytes(Self) -> Bytes
+pub fn VectorCanvas::width(Self) -> Int32
+
+#derive(Eq, @debug.Debug)
+pub(all) enum VectorPaint {
+  Solid(@ui_protocol.Color)
+  LinearGradient(x0~ : Double, y0~ : Double, x1~ : Double, y1~ : Double, stops~ : Array[GradientStop])
+  RadialGradient(cx~ : Double, cy~ : Double, r~ : Double, stops~ : Array[GradientStop])
+}
+
+#derive(Eq, @debug.Debug)
+pub struct VectorPath {
+  subpaths : Array[Subpath]
+}
+pub fn VectorPath::new() -> Self
+pub fn VectorPath::subpaths(Self) -> Array[Subpath]
+pub fn VectorPath::total_length(Self) -> Double
+pub fn VectorPath::transformed(Self, Affine2D) -> Self
+
+// Type aliases
+
+// Traits

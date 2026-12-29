@@ -1054,6 +1054,8 @@ test "gpu scene compiler packs instanced quads, caches glyph atlas with 0 steady
         align: @ui_protocol.TextAlign::Left,
       },
       opacity=1.0,
+      scale_x=1.0,
+      scale_y=1.0,
     ),
     @engine_core.DisplayOp::PushClip(rect={
       x: 0.0,

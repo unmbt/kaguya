@@ -13,7 +13,7 @@
 </p>
 
 <p>
-  <a href="./docs/README.md"><img src="https://img.shields.io/badge/状态-Phase%200--5%20已闭环-10B981?style=flat-square" alt="状态: Phase 0-5 已闭环" /></a>
+  <a href="./docs/README.md"><img src="https://img.shields.io/badge/状态-Phase%200--6%20已闭环-10B981?style=flat-square" alt="状态: Phase 0-6 已闭环" /></a>
   <a href="https://www.moonbitlang.com/"><img src="https://img.shields.io/badge/语言-MoonBit%20Native%20%2B%20JS-7C3AED?style=flat-square" alt="MoonBit Native + JS" /></a>
   <a href="https://github.com/unmbt/mbt-v8"><img src="https://img.shields.io/badge/Dev%20热重载-mbt--v8%20(V8Buffer)-0EA5E9?style=flat-square" alt="Dev 热重载: mbt-v8" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/协议-MIT-10B981?style=flat-square" alt="协议: MIT" /></a>
@@ -234,6 +234,7 @@ mcp.enable_ui_tools(mode=@ui_mcp.UiToolMode::ReadOnly)
 | **L4** | `packages/engine_core` & `packages/platform_window` | 仅 `native` | SoA `NodeArena`、位掩码脏更新与紧约束重排边界、Flexbox/Grid、原生文本与 IME、120Hz 弹簧轨道、Uber-Quad GPU 2D + CPU 回退、无障碍语义树、Dev Inspector、**`HeadlessApp` + 虚拟时钟** |
 | **L5** | `packages/dev_host_v8` & `packages/hmr_injector` | 仅 `native`（仅 Dev） | 保留行号 HMR 注入器、`ShadowHmrProject`、`mbt-v8` `V8Buffer` 桥接、`HostStateStore` + 状态解码快照、子树热替换、Error Overlay、静默 Context 轮转、`DevAutomationServer` JSONL IPC、`RewindBuffer` 与 `kaguya_ctl` CLI |
 | **可选** | `packages/local_ipc`、`packages/ui_mcp` & `packages/ui_mcp/native` | `native` + `js`（契约）/ 仅 `native`（IPC） | 发布版 Agent-Native MCP 运行时与 `.unmbt/kaguya/` 本机 IPC：单二进制 `--mcp-stdio` 薄代理、多账号消歧（`AMBIGUOUS_INSTANCE`）、Tier 1 直连 `Signal` 业务 Tool/Resource（`Effect` 推送）与默认关闭的 Tier 2 UI 操控（**未引入 0 字节增幅、零 V8 依赖**） |
+| **可选** | `packages/ui_svg` & `packages/ui_lottie` | `native` + `js` + `wasm` | 纯 MoonBit 零 C 依赖矢量生态（**未引入 0 字节增幅**）：Iconify 静态图标（`currentColor` 主题零重排、稳态 0 GPU 上传）、`line-md` SMIL 动态描边/旋转 120Hz 渲染线程动画、Lottie JSON 播放器（Trim Path + 贝塞尔关键帧 + 进度拖拽）与声明式自绘矢量 `canvas(...)` |
 
 ---
 
@@ -250,7 +251,7 @@ Kaguya 遵循强门禁 **SDD** 节奏，先攻克最具差异化的双模式 HMR
 | **Phase 4A** | **Agent-Native 自动化与 `kaguya ctl`** | 统一 `AutomationDispatcher`（`act`/`input`/`idle`）、Rune 范式无头批处理（`cmd/kaguya_headless`：`--tree`/`--snap`/`--strip`/`--script`）、MyGo 范式 Dev 本机 JSONL IPC（`.unmbt/kaguya/` Named Pipe/UDS + `state`/`errors`/`hmr_wait`/`rewind`）与低 Token `kaguya_ctl` CLI（`list`、`use`、`snapshot -i`、`@eN`、`--settle` 增量 Diff、`skill`） | 🟢 `Done` |
 | **Phase 4B** | **发布版 `ui_mcp` 运行时与跨线程唤醒** | `NativeWindow::wake()`（空闲 0% CPU + GC 安全纯 C 字节队列）与 `run_window`、独立可选 `packages/ui_mcp` + `packages/ui_mcp/native` 单二进制 `--mcp-stdio` 薄代理 ↔ 活体 GUI IPC、多账号消歧（`AMBIGUOUS_INSTANCE` + `kaguya_list_instances`/`kaguya_select_instance`）、Tier 1 直连 `Signal` 业务 Tool/Resource + `Effect` 推送、默认关闭的 Tier 2 通用 UI Tools、Dev V8 Guest 业务 Tool 桥接 | 🟢 `Done` |
 | **Phase 5 & 5.5** | **浮层分层、OS 跟随主题、核心组件与全 120Hz 动效** | `PositionMode::{Relative, Absolute, Fixed}` + 全局 `z_index` 分层绘制/命中拦截、OS 主题自动探测与实时跟随（`ThemePreference::System` + Win32 深色标题栏）、$O(\Delta)$ 主题色 120Hz 平滑渐变（`nodes_laid_out == 0` / `texts_shaped == 0`）、指针捕获滑块流畅拖拽、全套双端桌面组件（含下拉/弹窗/折叠面板/标签页 120Hz 进场动效）与 `cmd/showcase_window` | 🟢 `Done` |
-| **Phase 6A & 6B** | **可选 `ui_svg`（Iconify / `line-md`）、`ui_lottie` 与 `canvas`** | 独立可选纯 MoonBit SVG 矢量引擎（Iconify 20w+ 图标 + `currentColor` + `line-md` SMIL `stroke-dashoffset` 120Hz 渲染线程动画）、复用同源矢量内核的 `packages/ui_lottie` 播放器与 `NodeKind::Custom` 声明式矢量 `canvas(...)`（按需链接 0 体积污染） | 🔵 `Planned` |
+| **Phase 6A & 6B** | **可选 `ui_svg`（Iconify / `line-md`）、`ui_lottie` 与 `canvas`** | 独立可选纯 MoonBit SVG 矢量引擎（Iconify 20w+ 图标 + `currentColor` 零重排变色 + `line-md` SMIL `stroke-dashoffset` 120Hz 渲染线程动画与原地 GPU 图集覆盖）、复用同源矢量内核的 `packages/ui_lottie` JSON 播放器（Trim Path / 贝塞尔关键帧 / 进度拖拽）与 `NodeKind::Custom` 声明式矢量 `canvas(...)`（按需链接 0 体积污染） | 🟢 `Done` |
 
 ---
 
@@ -269,8 +270,8 @@ Kaguya 遵循强门禁 **SDD** 节奏，先攻克最具差异化的双模式 HMR
 | [**`docs/spec/requirements.md`**](./docs/spec/requirements.md) | 显式 Non-Goals 与全量 `REQ-KGY-*` 需求规格及验收追踪矩阵 |
 | [**`docs/spec/protocol-and-bridge-contract.md`**](./docs/spec/protocol-and-bridge-contract.md) | 二进制 Command Buffer 线协议、Opcode 清单、反向事件帧与双端 Bridge 契约 |
 | [**`docs/spec/moonbit-api-contract.md`**](./docs/spec/moonbit-api-contract.md) | `ui_reactive`、`ui_dsl`、`ui_widgets` 与 `HeadlessApp` 公开 MoonBit API 契约 |
-| [**`docs/spec/roadmap-and-acceptance.md`**](./docs/spec/roadmap-and-acceptance.md) | Phase 0 ~ Phase 4 交付切片、Agent/MCP 门禁、延迟/零分配指标与 ASan / Headless 验收门禁 |
-| [**`docs/decisions/README.md`**](./docs/decisions/README.md) | 架构决策记录（**ADR-001 ~ ADR-008**） |
+| [**`docs/spec/roadmap-and-acceptance.md`**](./docs/spec/roadmap-and-acceptance.md) | Phase 0 ~ Phase 6 交付切片、Agent/MCP 门禁、SVG/Lottie/Canvas 与 ASan / Headless 验收门禁 |
+| [**`docs/decisions/README.md`**](./docs/decisions/README.md) | 架构决策记录（**ADR-001 ~ ADR-010**） |
 
 ---
 

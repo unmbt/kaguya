@@ -1,0 +1,44 @@
+// Generated file, DON'T EDIT IT
+package "unmbt/kaguya/packages/ui_lottie"
+
+import {
+  "moonbitlang/core/debug",
+  "unmbt/kaguya/packages/ui_dsl",
+  "unmbt/kaguya/packages/ui_reactive",
+  "unmbt/kaguya/packages/ui_svg",
+}
+
+// Values
+pub fn lottie_orbit_loader_json() -> String
+
+pub fn lottie_success_check_json() -> String
+
+pub fn lottie_view(String, width? : Float, height? : Float, playing? : @ui_reactive.Signal[Bool]?, progress? : @ui_reactive.Signal[Double]?, replay_trigger? : @ui_reactive.Signal[Int32]?, loop_anim? : Bool, speed? : Double, label? : String?, test_id? : String?) -> @ui_dsl.Node
+
+// Errors
+#derive(Eq, @debug.Debug)
+pub(all) suberror LottieError {
+  InvalidJson(message~ : String)
+  InvalidSchema(message~ : String)
+}
+
+// Types and methods
+pub struct LottieAnimation {
+  width : Double
+  height : Double
+  fps : Double
+  ip : Double
+  op : Double
+  // private fields
+}
+pub fn LottieAnimation::duration_ms(Self) -> Double
+pub fn LottieAnimation::fps(Self) -> Double
+pub fn LottieAnimation::frame_count(Self) -> Double
+pub fn LottieAnimation::parse(String) -> Self raise LottieError
+pub fn LottieAnimation::render_rgba(Self, Int32, Int32, time_ms? : Double, loop_anim? : Bool) -> Bytes
+pub fn LottieAnimation::render_to_canvas(Self, @ui_svg.VectorCanvas, frame? : Double) -> Unit
+pub fn LottieAnimation::size(Self) -> (Double, Double)
+
+// Type aliases
+
+// Traits

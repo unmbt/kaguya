@@ -534,7 +534,8 @@ fn NodeArena::measure_slot(
     )
     return (w, h)
   }
-  if self.node_kind[slot] == @ui_protocol.NodeKind::Image {
+  if self.node_kind[slot] == @ui_protocol.NodeKind::Image ||
+    self.node_kind[slot] == @ui_protocol.NodeKind::Custom {
     let (iw, ih) = match self.image_data.get(slot) {
       Some(img) =>
         (

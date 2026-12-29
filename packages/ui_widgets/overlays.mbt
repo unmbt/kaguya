@@ -743,19 +743,19 @@ pub fn modal(
   let saved_dx : Ref[Float] = Ref(0.0)
   let saved_dy : Ref[Float] = Ref(0.0)
   let open_card_tr = @ui_protocol.Transition::spring_duration(
-    duration_s=0.26,
-    bounce=0.10,
+    duration_s=0.18,
+    bounce=0.06,
   )
   let close_card_tr = @ui_protocol.Transition::Tween(
-    duration_ms=180.0,
+    duration_ms=145.0,
     easing=@ui_protocol.Easing::EaseInOut,
   )
   let open_bg_tr = @ui_protocol.Transition::Tween(
-    duration_ms=180.0,
+    duration_ms=135.0,
     easing=@ui_protocol.Easing::EaseOut,
   )
   let close_bg_tr = @ui_protocol.Transition::Tween(
-    duration_ms=170.0,
+    duration_ms=135.0,
     easing=@ui_protocol.Easing::EaseInOut,
   )
   let closed_scale : Float = match animation {

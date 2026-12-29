@@ -86,6 +86,10 @@ fn build_showcase_view(
     "Switch between System / Light / Dark anytime.\nZero relayout on theme change!",
   )
   let action_count = @ui_reactive.use_signal(0)
+  let svg_replay = @ui_reactive.use_signal(0)
+  let lottie_playing = @ui_reactive.use_signal(true)
+  let lottie_replay = @ui_reactive.use_signal(0)
+  let lottie_scrub = @ui_reactive.use_signal((65.0 : Float))
 
   // Keep active ThemeTokens & switch position synchronized with (theme_pref_key, system_dark).
   let _ = @ui_reactive.use_effect(fn() {
@@ -152,9 +156,15 @@ fn build_showcase_view(
           justify=@ui_protocol.Justify::SpaceBetween,
           children=[
             @ui_dsl.row(gap=10.0, align=@ui_protocol.Align::Center, children=[
-              heading_text("Kaguya Phase 5 Showcase", 20.0),
+              @ui_svg.svg_icon(
+                @ui_svg.icon_iconify_sparkles(),
+                size=22.0,
+                color=Some(@ui_protocol.Color::hex(0x4F46E5U)),
+                label=Some("Kaguya"),
+              ),
+              heading_text("Kaguya Showcase", 20.0),
               @ui_widgets.badge(
-                "O(delta) Theme",
+                "Phase 6",
                 variant=@ui_widgets.BadgeVariant::Accent,
               ),
               @ui_widgets.badge(
@@ -167,14 +177,35 @@ fn build_showcase_view(
                 test_id=Some("os-theme-badge"),
               ),
             ]),
-            @ui_widgets.switch_toggle(
-              dark_switch,
-              label="Dark Mode",
-              test_id=Some("dark-switch"),
-              on_change=fn(is_dark) {
-                theme_pref_key.set(if is_dark { "dark" } else { "light" })
-              },
-            ),
+            @ui_dsl.row(gap=8.0, align=@ui_protocol.Align::Center, children=[
+              @ui_dsl.show(
+                fn() { theme.get().mode == @ui_dsl.ThemeMode::Dark },
+                fallback=fn() {
+                  @ui_svg.svg_animated(
+                    @ui_svg.icon_line_md_sun(),
+                    size=22.0,
+                    color=Some(@ui_protocol.Color::hex(0xF59E0BU)),
+                    label=Some("Light Theme"),
+                  )
+                },
+                fn() {
+                  @ui_svg.svg_animated(
+                    @ui_svg.icon_line_md_moon(),
+                    size=22.0,
+                    color=Some(@ui_protocol.Color::hex(0x818CF8U)),
+                    label=Some("Dark Theme"),
+                  )
+                },
+              ),
+              @ui_widgets.switch_toggle(
+                dark_switch,
+                label="Dark Mode",
+                test_id=Some("dark-switch"),
+                on_change=fn(is_dark) {
+                  theme_pref_key.set(if is_dark { "dark" } else { "light" })
+                },
+              ),
+            ]),
           ],
         ),
         @ui_dsl.row(
@@ -406,10 +437,273 @@ fn build_showcase_view(
       ])
     }
 
+    let vectors_tab = fn() {
+      let lottie_scrub_d = @ui_reactive.use_signal(0.65)
+      let _ = @ui_reactive.use_effect(fn() {
+        lottie_scrub_d.set(lottie_scrub.get().to_double() / 100.0)
+      })
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=12.0, children=[
+        @ui_widgets.card(width=@ui_protocol.Size::Fill, gap=10.0, children=[
+          @ui_dsl.row(
+            width=@ui_protocol.Size::Fill,
+            align=@ui_protocol.Align::Center,
+            justify=@ui_protocol.Justify::SpaceBetween,
+            children=[
+              heading_text("Iconify SVG (currentColor) & line-md SMIL", 15.0),
+              @ui_widgets.button(
+                "Replay line-md",
+                variant=@ui_widgets.ButtonVariant::Secondary,
+                test_id=Some("replay-linemd-btn"),
+                on_click=fn() { svg_replay.update(fn(n) { n + 1 }) },
+              ),
+            ],
+          ),
+          @ui_dsl.row(
+            width=@ui_protocol.Size::Fill,
+            height=@ui_protocol.Size::Px(36.0),
+            gap=14.0,
+            align=@ui_protocol.Align::Center,
+            children=[
+              body_text_dyn(fn() { "Iconify Static:" }, true),
+              @ui_svg.svg_icon(
+                @ui_svg.icon_iconify_sparkles(),
+                size=26.0,
+                label=Some("Sparkles"),
+              ),
+              @ui_svg.svg_icon(
+                @ui_svg.icon_iconify_palette(),
+                size=26.0,
+                label=Some("Palette"),
+              ),
+              @ui_svg.svg_icon(
+                @ui_svg.icon_iconify_sliders(),
+                size=26.0,
+                label=Some("Sliders"),
+              ),
+              @ui_svg.svg_icon(
+                @ui_svg.icon_iconify_layers(),
+                size=26.0,
+                label=Some("Layers"),
+              ),
+              @ui_svg.svg_icon(
+                @ui_svg.icon_iconify_rocket(),
+                size=26.0,
+                color=Some(@ui_protocol.Color::hex(0x4F46E5U)),
+                label=Some("Rocket"),
+              ),
+              @ui_dsl.column(
+                width=@ui_protocol.Size::Px(1.0),
+                height=@ui_protocol.Size::Px(22.0),
+                bg=Some(t0.border),
+              ),
+              body_text_dyn(fn() { "line-md Live:" }, true),
+              @ui_svg.svg_animated(
+                @ui_svg.icon_line_md_loading_loop(),
+                size=28.0,
+                color=Some(@ui_protocol.Color::hex(0x4F46E5U)),
+                label=Some("Loading"),
+              ),
+              @ui_svg.svg_animated(
+                @ui_svg.icon_line_md_confirm_circle(),
+                size=28.0,
+                color=Some(@ui_protocol.Color::hex(0x10B981U)),
+                replay_trigger=Some(svg_replay),
+                label=Some("Confirm"),
+                test_id=Some("linemd-confirm"),
+              ),
+              @ui_svg.svg_animated(
+                @ui_svg.icon_line_md_sun(),
+                size=28.0,
+                color=Some(@ui_protocol.Color::hex(0xF59E0BU)),
+                label=Some("Sun"),
+              ),
+              @ui_svg.svg_animated(
+                @ui_svg.icon_line_md_moon(),
+                size=28.0,
+                color=Some(@ui_protocol.Color::hex(0x6366F1U)),
+                replay_trigger=Some(svg_replay),
+                label=Some("Moon"),
+              ),
+              @ui_svg.svg_animated(
+                @ui_svg.icon_line_md_bell_alert(),
+                size=28.0,
+                color=Some(@ui_protocol.Color::hex(0xEF4444U)),
+                label=Some("Bell"),
+              ),
+            ],
+          ),
+        ]),
+        @ui_dsl.row(width=@ui_protocol.Size::Fill, gap=12.0, children=[
+          @ui_widgets.card(width=@ui_protocol.Size::Px(386.0), gap=10.0, children=[
+            @ui_dsl.row(
+              width=@ui_protocol.Size::Fill,
+              align=@ui_protocol.Align::Center,
+              justify=@ui_protocol.Justify::SpaceBetween,
+              children=[
+                heading_text("Lottie JSON (120Hz)", 15.0),
+                @ui_dsl.row(gap=6.0, children=[
+                  @ui_widgets.button(
+                    "Play/Pause",
+                    variant=@ui_widgets.ButtonVariant::Ghost,
+                    on_click=fn() { lottie_playing.set(!lottie_playing.peek()) },
+                  ),
+                  @ui_widgets.button(
+                    "Replay",
+                    variant=@ui_widgets.ButtonVariant::Secondary,
+                    on_click=fn() { lottie_replay.update(fn(n) { n + 1 }) },
+                  ),
+                ]),
+              ],
+            ),
+            @ui_dsl.row(gap=16.0, align=@ui_protocol.Align::Center, children=[
+              @ui_lottie.lottie_view(
+                @ui_lottie.lottie_orbit_loader_json(),
+                width=76.0,
+                height=76.0,
+                playing=Some(lottie_playing),
+                loop_anim=true,
+                label=Some("Orbit Loader"),
+                test_id=Some("lottie-orbit"),
+              ),
+              @ui_lottie.lottie_view(
+                @ui_lottie.lottie_success_check_json(),
+                width=76.0,
+                height=76.0,
+                replay_trigger=Some(lottie_replay),
+                loop_anim=false,
+                label=Some("Success Check"),
+                test_id=Some("lottie-success"),
+              ),
+              @ui_dsl.column(gap=4.0, children=[
+                @ui_lottie.lottie_view(
+                  @ui_lottie.lottie_success_check_json(),
+                  width=60.0,
+                  height=60.0,
+                  progress=Some(lottie_scrub_d),
+                  label=Some("Scrubbed Check"),
+                ),
+                @ui_widgets.slider(
+                  lottie_scrub,
+                  min=0.0,
+                  max=100.0,
+                  step=1.0,
+                  width=110.0,
+                  label="Scrub",
+                ),
+              ]),
+            ]),
+          ]),
+          @ui_widgets.card(width=@ui_protocol.Size::Px(386.0), gap=10.0, children=[
+            heading_text("Custom Vector canvas(...)", 15.0),
+            body_text_dyn(
+              fn() { "120Hz live gradient wave (tracks Master Volume)" },
+              true,
+            ),
+            @ui_svg.canvas(
+              width=352.0,
+              height=110.0,
+              animate=true,
+              radius=10.0,
+              label=Some("Live Vector Wave"),
+              test_id=Some("wave-canvas"),
+              fn(surface, elapsed_ms) {
+                let w = surface.width().to_double()
+                let h = surface.height().to_double()
+                let is_dark = theme.peek().mode == @ui_dsl.ThemeMode::Dark
+                let bg_c = if is_dark {
+                  @ui_protocol.Color::hex(0x0F172AU)
+                } else {
+                  @ui_protocol.Color::hex(0xF1F5F9U)
+                }
+                surface.clear(color=bg_c)
+                let amp = 8.0 + volume.peek().to_double() / 100.0 * 28.0
+                let phase = elapsed_ms * 0.0045
+                // Subtle baseline grid
+                let grid_c = if is_dark {
+                  @ui_protocol.Color::rgba(148, 163, 184, 0.16)
+                } else {
+                  @ui_protocol.Color::rgba(100, 116, 139, 0.16)
+                }
+                let grid_pb = @ui_svg.PathBuilder::new()
+                grid_pb.add_line(12.0, h * 0.5, w - 12.0, h * 0.5)
+                surface.stroke_path(
+                  grid_pb.build(),
+                  @ui_svg.StrokeStyle::solid(grid_c, width=1.0),
+                )
+                // Primary animated sine wave with linear gradient stroke
+                let wave_pb = @ui_svg.PathBuilder::new()
+                let fill_pb = @ui_svg.PathBuilder::new()
+                let steps = 48
+                for i in 0..<=steps {
+                  let u = i.to_double() / steps.to_double()
+                  let x = 12.0 + u * (w - 24.0)
+                  let env = @math.sin(u * 3.1415926535)
+                  let y = h * 0.5 +
+                    @math.sin(u * 12.566 + phase) * amp * env +
+                    @math.cos(u * 6.283 - phase * 0.7) * (amp * 0.32) * env
+                  if i == 0 {
+                    wave_pb.move_to(x, y)
+                    fill_pb.move_to(x, h - 6.0)
+                    fill_pb.line_to(x, y)
+                  } else {
+                    wave_pb.line_to(x, y)
+                    fill_pb.line_to(x, y)
+                  }
+                }
+                fill_pb.line_to(w - 12.0, h - 6.0)
+                fill_pb.close()
+                let area_grad = @ui_svg.VectorPaint::LinearGradient(
+                  x0=0.0,
+                  y0=10.0,
+                  x1=0.0,
+                  y1=h - 6.0,
+                  stops=[
+                    {
+                      offset: 0.0,
+                      color: @ui_protocol.Color::rgba(99, 102, 241, 0.30),
+                    },
+                    {
+                      offset: 1.0,
+                      color: @ui_protocol.Color::rgba(6, 182, 212, 0.02),
+                    },
+                  ],
+                )
+                surface.fill_path(fill_pb.build(), area_grad)
+                let stroke_grad = @ui_svg.VectorPaint::LinearGradient(
+                  x0=12.0,
+                  y0=0.0,
+                  x1=w - 12.0,
+                  y1=0.0,
+                  stops=[
+                    { offset: 0.0, color: @ui_protocol.Color::hex(0x6366F1U), },
+                    { offset: 0.5, color: @ui_protocol.Color::hex(0x06B6D4U), },
+                    { offset: 1.0, color: @ui_protocol.Color::hex(0x10B981U), },
+                  ],
+                )
+                surface.stroke_path(wave_pb.build(), {
+                  ..@ui_svg.StrokeStyle::solid(
+                    @ui_protocol.Color::hex(0x6366F1U),
+                    width=3.0,
+                  ),
+                  paint: stroke_grad,
+                })
+                true
+              },
+            ),
+          ]),
+        ]),
+      ])
+    }
+
     let tab_view = @ui_widgets.tabs(
       active_tab,
       [
         @ui_widgets.TabItem::new(id="controls", label="Controls", controls_tab),
+        @ui_widgets.TabItem::new(
+          id="vectors",
+          label="SVG, Lottie & Canvas",
+          vectors_tab,
+        ),
         @ui_widgets.TabItem::new(
           id="accordion",
           label="Accordion & Badges",
@@ -576,7 +870,7 @@ fn main {
       })
       node
     },
-    title="Kaguya — Phase 5 Theme & Widget Showcase",
+    title="Kaguya — Theme, Widgets, SVG & Lottie Showcase",
     width=820,
     height=640,
     headless=cli.headless,

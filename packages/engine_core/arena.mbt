@@ -72,6 +72,7 @@ pub(all) struct TransientSnapshot {
 #derive(Eq, Debug)
 pub(all) struct ImagePayload {
   image_id : UInt32
+  revision : UInt32
   width : Int32
   height : Int32
   rgba : Bytes
@@ -84,6 +85,7 @@ pub struct NodeArena {
   id_to_slot : Map[UInt32, Int32]
   test_id_to_slot : Map[String, Int32]
   image_data : Map[Int32, ImagePayload]
+  custom_animator_active : Map[Int32, Bool]
   a11y_props : Map[Int32, @ui_protocol.A11yProps]
   slot_to_id : Array[UInt32]
   generations : Array[UInt32]
@@ -141,6 +143,7 @@ pub fn NodeArena::new() -> NodeArena {
     id_to_slot: Map([]),
     test_id_to_slot: Map([]),
     image_data: Map([]),
+    custom_animator_active: Map([]),
     a11y_props: Map([]),
     slot_to_id: [],
     generations: [],
@@ -201,6 +204,8 @@ pub fn NodeArena::clone_snapshot(self : NodeArena) -> NodeArena {
   self.test_id_to_slot.each(fn(k, v) { test_id_to_slot[k] = v })
   let image_data : Map[Int32, ImagePayload] = Map([])
   self.image_data.each(fn(k, v) { image_data[k] = v })
+  let custom_animator_active : Map[Int32, Bool] = Map([])
+  self.custom_animator_active.each(fn(k, v) { custom_animator_active[k] = v })
   let a11y_props : Map[Int32, @ui_protocol.A11yProps] = Map([])
   self.a11y_props.each(fn(k, v) { a11y_props[k] = v })
   let event_handlers : Array[Map[Byte, UInt32]] = []
@@ -213,6 +218,7 @@ pub fn NodeArena::clone_snapshot(self : NodeArena) -> NodeArena {
     id_to_slot,
     test_id_to_slot,
     image_data,
+    custom_animator_active,
     a11y_props,
     slot_to_id: self.slot_to_id.copy(),
     generations: self.generations.copy(),
@@ -273,6 +279,10 @@ pub fn NodeArena::restore_from(self : NodeArena, snap : NodeArena) -> Unit {
   snap.test_id_to_slot.each(fn(k, v) { self.test_id_to_slot[k] = v })
   self.image_data.clear()
   snap.image_data.each(fn(k, v) { self.image_data[k] = v })
+  self.custom_animator_active.clear()
+  snap.custom_animator_active.each(fn(k, v) {
+    self.custom_animator_active[k] = v
+  })
   self.a11y_props.clear()
   snap.a11y_props.each(fn(k, v) { self.a11y_props[k] = v })
   self.slot_to_id.clear()
@@ -1222,6 +1232,8 @@ fn NodeArena::recycle_subtree(self : NodeArena, slot : Int32) -> Unit {
   self.test_id[slot] = ""
   self.event_handlers[slot].clear()
   self.image_data.remove(slot)
+  self.custom_animator_active.remove(slot)
+  unregister_custom_animator(@ui_protocol.NodeId::new(raw_id))
   self.a11y_props.remove(slot)
   self.scroll_x[slot] = 0.0
   self.scroll_y[slot] = 0.0
@@ -1316,6 +1328,8 @@ pub fn NodeArena::flush_retired(self : NodeArena) -> Int32 {
     self.test_id[slot] = ""
     self.event_handlers[slot].clear()
     self.image_data.remove(slot)
+    self.custom_animator_active.remove(slot)
+    unregister_custom_animator(@ui_protocol.NodeId::new(self.slot_to_id[slot]))
     self.a11y_props.remove(slot)
     self.scroll_x[slot] = 0.0
     self.scroll_y[slot] = 0.0
@@ -2036,8 +2050,29 @@ pub fn NodeArena::apply_command(
       }
     SetImage(id~, image_id~, width~, height~, rgba~) =>
       if self.slot_of(id) is Some(slot) {
-        self.image_data[slot] = { image_id, width, height, rgba, }
-        self.mark_dirty(slot, DIRTY_LAYOUT | DIRTY_PAINT)
+        let (next_rev, dims_changed) = match self.image_data.get(slot) {
+          Some(prev) => {
+            let rev = if prev.image_id == image_id && prev.rgba != rgba {
+              prev.revision + 1U
+            } else {
+              0U
+            }
+            (rev, prev.width != width || prev.height != height)
+          }
+          None => (0U, true)
+        }
+        self.image_data[slot] = {
+          image_id,
+          revision: next_rev,
+          width,
+          height,
+          rgba,
+        }
+        if dims_changed {
+          self.mark_dirty(slot, DIRTY_LAYOUT | DIRTY_PAINT)
+        } else {
+          self.mark_dirty(slot, DIRTY_PAINT)
+        }
       }
     SetTextSelection(id~, caret~, sel_start~, sel_end~) =>
       self.set_text_selection(id, caret, sel_start, sel_end)

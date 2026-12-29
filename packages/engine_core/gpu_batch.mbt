@@ -79,8 +79,11 @@ priv struct AtlasGlyphSlot {
 
 ///|
 priv struct AtlasImageSlot {
+  x : Int32
+  y : Int32
   width : Int32
   height : Int32
+  revision : UInt32
   u0 : Float
   v0 : Float
   u1 : Float
@@ -435,6 +438,7 @@ fn premultiply_rgba_bytes(width : Int32, height : Int32, rgba : Bytes) -> Bytes 
 fn GpuSceneCompiler::alloc_rgba_slot(
   self : GpuSceneCompiler,
   key : String,
+  revision : UInt32,
   img_w : Int32,
   img_h : Int32,
   rgba : Bytes,
@@ -442,7 +446,17 @@ fn GpuSceneCompiler::alloc_rgba_slot(
   atlas_reset_flag : Ref[Bool],
 ) -> AtlasImageSlot {
   if img_w <= 0 || img_h <= 0 || rgba.length() < img_w * img_h * 4 {
-    return { width: 0, height: 0, u0: 0.0, v0: 0.0, u1: 0.0, v1: 0.0, }
+    return {
+      x: 0,
+      y: 0,
+      width: 0,
+      height: 0,
+      revision: 0U,
+      u0: 0.0,
+      v0: 0.0,
+      u1: 0.0,
+      v1: 0.0,
+    }
   }
   if self.rgba_atlas_dirty_reset {
     self.rgba_atlas_dirty_reset = false
@@ -464,7 +478,17 @@ fn GpuSceneCompiler::alloc_rgba_slot(
     atlas_reset_flag.val = true
   }
   if pad_w > self.rgba_atlas_width - 1 || pad_h > self.rgba_atlas_height - 1 {
-    return { width: 0, height: 0, u0: 0.0, v0: 0.0, u1: 0.0, v1: 0.0, }
+    return {
+      x: 0,
+      y: 0,
+      width: 0,
+      height: 0,
+      revision: 0U,
+      u0: 0.0,
+      v0: 0.0,
+      u1: 0.0,
+      v1: 0.0,
+    }
   }
   let x = self.rgba_shelf_x
   let y = self.rgba_shelf_y
@@ -487,7 +511,17 @@ fn GpuSceneCompiler::alloc_rgba_slot(
   } else {
     v0
   }
-  let slot : AtlasImageSlot = { width: img_w, height: img_h, u0, v0, u1, v1, }
+  let slot : AtlasImageSlot = {
+    x,
+    y,
+    width: img_w,
+    height: img_h,
+    revision,
+    u0,
+    v0,
+    u1,
+    v1,
+  }
   self.rgba_entries[key] = slot
   let premul = premultiply_rgba_bytes(img_w, img_h, rgba)
   uploads.push({ x, y, width: img_w, height: img_h, rgba: premul, })
@@ -606,6 +640,7 @@ pub fn GpuSceneCompiler::compile(
         rect~,
         radius~,
         image_id~,
+        revision~,
         img_width~,
         img_height~,
         rgba~,
@@ -613,10 +648,25 @@ pub fn GpuSceneCompiler::compile(
       ) => {
         let key = "I:\{image_id}:\{img_width}x\{img_height}"
         let slot = match self.rgba_entries.get(key) {
-          Some(existing) => existing
+          Some(existing) =>
+            if existing.revision != revision {
+              let updated : AtlasImageSlot = { ..existing, revision, }
+              self.rgba_entries[key] = updated
+              let premul = premultiply_rgba_bytes(img_width, img_height, rgba)
+              rgba_uploads.push({
+                x: existing.x,
+                y: existing.y,
+                width: img_width,
+                height: img_height,
+                rgba: premul,
+              })
+              updated
+            } else {
+              existing
+            }
           None =>
             self.alloc_rgba_slot(
-              key, img_width, img_height, rgba, rgba_uploads, rgba_reset_flag,
+              key, revision, img_width, img_height, rgba, rgba_uploads, rgba_reset_flag,
             )
         }
         if slot.width > 0 && slot.height > 0 {
@@ -636,7 +686,7 @@ pub fn GpuSceneCompiler::compile(
           )
         }
       }
-      DrawText(x~, y~, content~, style~, opacity~) => {
+      DrawText(x~, y~, content~, style~, opacity~, scale_x~, scale_y~) => {
         let effective_size = if style.font_size < (6.0 : Float) {
           (6.0 : Float)
         } else {
@@ -655,9 +705,11 @@ pub fn GpuSceneCompiler::compile(
         let laid = break_shaped_lines(shaped, None, style.align)
         let sx = x * s
         let sy = y * s
+        let is_scaled = scale_x != (1.0 : Float) || scale_y != (1.0 : Float)
         for line in laid.lines {
+          let mut rel_x : Float = 0.0
           let mut cursor_x = sx + line.x_offset * s
-          let line_y = sy + line.y_offset * s
+          let line_y = sy + line.y_offset * s * scale_y
           for cluster in line.clusters {
             let mut slot_opt : AtlasGlyphSlot? = None
             if has_native_raster {
@@ -702,17 +754,26 @@ pub fn GpuSceneCompiler::compile(
               }
             }
             if slot_opt is Some(slot) && slot.width > 0 && slot.height > 0 {
-              let gx0 = Float::from_int(
-                (cursor_x + (0.5 : Float)).to_int() + slot.bearing_x,
-              )
-              let gy0 = Float::from_int(
-                (line_y + (0.5 : Float)).to_int() + slot.bearing_y,
-              )
-              let qrect : Rect = {
-                x: gx0,
-                y: gy0,
-                width: Float::from_int(slot.width),
-                height: Float::from_int(slot.height),
+              let qrect : Rect = if is_scaled {
+                {
+                  x: sx +
+                  (line.x_offset + rel_x) * s * scale_x +
+                  Float::from_int(slot.bearing_x) * scale_x,
+                  y: line_y + Float::from_int(slot.bearing_y) * scale_y,
+                  width: Float::from_int(slot.width) * scale_x,
+                  height: Float::from_int(slot.height) * scale_y,
+                }
+              } else {
+                {
+                  x: Float::from_int(
+                    (cursor_x + (0.5 : Float)).to_int() + slot.bearing_x,
+                  ),
+                  y: Float::from_int(
+                    (line_y + (0.5 : Float)).to_int() + slot.bearing_y,
+                  ),
+                  width: Float::from_int(slot.width),
+                  height: Float::from_int(slot.height),
+                }
               }
               quad_count = self.push_quad(
                 quad_count,
@@ -729,6 +790,7 @@ pub fn GpuSceneCompiler::compile(
                 GPU_QUAD_KIND_GLYPH,
               )
             }
+            rel_x = rel_x + cluster.advance
             cursor_x = cursor_x + cluster.advance * s
           }
         }

@@ -129,7 +129,11 @@ pub fn analytic_box_shadow_coverage(Float, Float, Rect, Float, Float) -> Float
 
 pub fn break_shaped_lines(ShapedParagraph, Float?, @ui_protocol.TextAlign) -> LaidOutText
 
+pub fn clear_custom_animators() -> Unit
+
 pub fn clear_glyph_cache() -> Unit
+
+pub fn custom_animator_count() -> Int32
 
 pub fn diff_a11y_trees(A11yTreeSnapshot?, A11yTreeSnapshot) -> A11yTreeUpdate
 
@@ -151,6 +155,8 @@ pub fn native_glyph_rasterizer_epoch() -> Int32
 
 pub fn rasterize_display_list(Int32, Int32, Array[DisplayOp], bg? : @ui_protocol.Color, scale_factor? : Double) -> Framebuffer
 
+pub fn register_custom_animator(@ui_protocol.NodeId, (Double, Int32, Int32) -> CustomFrameOutput?) -> Unit
+
 pub fn set_native_cluster_measurer(((String, Float, @ui_protocol.FontWeight) -> Float)?) -> Unit
 
 pub fn set_native_glyph_rasterizer(((String, Float, @ui_protocol.FontWeight) -> RasterizedGlyph?)?) -> Unit
@@ -162,6 +168,10 @@ pub fn shape_text(String, Float, weight? : @ui_protocol.FontWeight) -> ShapedPar
 pub fn snap_rect_to_physical(Rect, Float) -> Rect
 
 pub fn stitch_horizontal_strip(Array[Framebuffer], gap? : Int32, bg? : @ui_protocol.Color) -> Framebuffer
+
+pub fn unregister_custom_animator(@ui_protocol.NodeId) -> Unit
+
+pub fn wake_custom_animator(@ui_protocol.NodeId) -> Unit
 
 // Errors
 #derive(Eq, @debug.Debug)
@@ -361,6 +371,16 @@ pub(all) struct CompactSnapshotLine {
 }
 
 #derive(Eq, @debug.Debug)
+pub(all) struct CustomFrameOutput {
+  image_id : UInt32
+  revision : UInt32
+  width : Int32
+  height : Int32
+  rgba : Bytes
+  still_active : Bool
+}
+
+#derive(Eq, @debug.Debug)
 pub(all) struct DirtyHeatmapEntry {
   node_id : @ui_protocol.NodeId
   heat : Int32
@@ -373,8 +393,8 @@ pub(all) enum DisplayOp {
   FillRoundedRect(rect~ : Rect, radius~ : Float, color~ : @ui_protocol.Color, opacity~ : Float)
   StrokeRoundedRect(rect~ : Rect, radius~ : Float, width~ : Float, color~ : @ui_protocol.Color, opacity~ : Float)
   BoxShadow(rect~ : Rect, radius~ : Float, blur~ : Float, color~ : @ui_protocol.Color, opacity~ : Float)
-  DrawImageRgba(rect~ : Rect, radius~ : Float, image_id~ : UInt32, img_width~ : Int32, img_height~ : Int32, rgba~ : Bytes, opacity~ : Float)
-  DrawText(x~ : Float, y~ : Float, content~ : String, style~ : @ui_protocol.TextStyle, opacity~ : Float)
+  DrawImageRgba(rect~ : Rect, radius~ : Float, image_id~ : UInt32, revision~ : UInt32, img_width~ : Int32, img_height~ : Int32, rgba~ : Bytes, opacity~ : Float)
+  DrawText(x~ : Float, y~ : Float, content~ : String, style~ : @ui_protocol.TextStyle, opacity~ : Float, scale_x~ : Float, scale_y~ : Float)
   PushClip(rect~ : Rect)
   PopClip
 }
@@ -551,6 +571,7 @@ pub(all) struct HitResult {
 #derive(Eq, @debug.Debug)
 pub(all) struct ImagePayload {
   image_id : UInt32
+  revision : UInt32
   width : Int32
   height : Int32
   rgba : Bytes
@@ -610,6 +631,7 @@ pub struct NodeArena {
   id_to_slot : Map[UInt32, Int32]
   test_id_to_slot : Map[String, Int32]
   image_data : Map[Int32, ImagePayload]
+  custom_animator_active : Map[Int32, Bool]
   a11y_props : Map[Int32, @ui_protocol.A11yProps]
   slot_to_id : Array[UInt32]
   generations : Array[UInt32]

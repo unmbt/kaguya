@@ -12,6 +12,13 @@ pub fn Node::id(self : Node) -> @ui_protocol.NodeId {
 }
 
 ///|
+/// Wrap an already-allocated protocol `NodeId` into a declarative `Node` handle
+/// (used by optional extension packages such as `ui_svg` and `ui_lottie`).
+pub fn node_from_id(id : @ui_protocol.NodeId) -> Node {
+  { id, }
+}
+
+///|
 /// Attach explicit accessibility semantics (`role`, `label`, `value`, `description`, `state_bits`)
 /// to any declarative `Node` and return it for fluent composition.
 pub fn with_semantics(

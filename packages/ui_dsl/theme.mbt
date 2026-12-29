@@ -137,6 +137,14 @@ pub fn use_theme_signal() -> @ui_reactive.Signal[ThemeTokens]? {
 }
 
 ///|
+/// Access the underlying reactive theme `Context` (for extension packages re-entering effects).
+pub fn theme_context() -> @ui_reactive.Context[
+  @ui_reactive.Signal[ThemeTokens]?,
+] {
+  theme_ctx
+}
+
+///|
 /// Read the active `ThemeTokens` reactively (subscribes the enclosing `Effect` / `Memo`
 /// to theme changes when inside `provide_theme`).
 pub fn use_theme() -> ThemeTokens {

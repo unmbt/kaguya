@@ -472,6 +472,8 @@ fn NodeArena::emit_inspector_overlay(
         content="KAGUYA DEV INSPECTOR",
         style=title_style,
         opacity=1.0,
+        scale_x=1.0,
+        scale_y=1.0,
       ),
     )
     let node_line = match selected_info {
@@ -493,6 +495,8 @@ fn NodeArena::emit_inspector_overlay(
         content=node_line,
         style=line_style,
         opacity=1.0,
+        scale_x=1.0,
+        scale_y=1.0,
       ),
     )
     let box_line = match selected_info {
@@ -511,6 +515,8 @@ fn NodeArena::emit_inspector_overlay(
         content=box_line,
         style=line_style,
         opacity=1.0,
+        scale_x=1.0,
+        scale_y=1.0,
       ),
     )
     let stats_line = "Frame: laid=\{stats.nodes_laid_out} vis=\{stats.visited_nodes} anim=\{stats.active_animations}"
@@ -521,6 +527,8 @@ fn NodeArena::emit_inspector_overlay(
         content=stats_line,
         style=line_style,
         opacity=1.0,
+        scale_x=1.0,
+        scale_y=1.0,
       ),
     )
     if cfg.reactive_summary.length() > 0 {
@@ -531,6 +539,8 @@ fn NodeArena::emit_inspector_overlay(
           content=cfg.reactive_summary,
           style=line_style,
           opacity=1.0,
+          scale_x=1.0,
+          scale_y=1.0,
         ),
       )
     }
