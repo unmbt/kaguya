@@ -9,6 +9,7 @@ on:
     paths:
       - "packages/platform_window/**"
       - "packages/engine_core/**"
+      - "cmd/kaguya_headless/**"
       - ".github/workflows/macos_debug.yml"
   workflow_dispatch:
     inputs:
@@ -68,6 +69,8 @@ jobs:
         run: |
           moon run --target native cmd/kaguya_headless -- \
             --demo showcase \
+            --native-font \
+            --scale 2.0 \
             --strip /tmp/macos-snaps/showcase_strip.png
 
       - name: Upload rendered PNGs for visual inspection on Windows
