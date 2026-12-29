@@ -410,9 +410,25 @@ static int kgy_mac_load_coretext(void) {
   if (g_ct.loaded) return g_ct.ok;
   g_ct.loaded = 1;
   (void)kgy_mac_load_objc();
-  g_ct.cf_lib = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", RTLD_LAZY | RTLD_LOCAL);
-  g_ct.cg_lib = dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics", RTLD_LAZY | RTLD_LOCAL);
-  g_ct.ct_lib = dlopen("/System/Library/Frameworks/CoreText.framework/CoreText", RTLD_LAZY | RTLD_LOCAL);
+  /*
+   * Preload Foundation + AppKit and initialize NSFont BEFORE CoreText creates any CTFont.
+   * Otherwise CoreText caches unbridged __NSCFType instances before UIFoundation registers
+   * the CTFont <-> NSFont toll-free bridge, causing NSWindow creation to throw
+   * NSInvalidArgumentException (-[__NSCFType initWithTypefaceInfo:key:renderingMode:]).
+   */
+  (void)dlopen("/System/Library/Frameworks/Foundation.framework/Foundation", RTLD_LAZY | RTLD_GLOBAL);
+  (void)dlopen("/System/Library/Frameworks/AppKit.framework/AppKit", RTLD_LAZY | RTLD_GLOBAL);
+  if (g_objc.ok) {
+    void *pool = kgy_mac_pool_push();
+    KgyObjcClass ns_font_cls = kgy_cls("NSFont");
+    if (ns_font_cls) {
+      (void)kgy_msg_id0((KgyObjcId)ns_font_cls, kgy_sel("class"));
+    }
+    kgy_mac_pool_pop(pool);
+  }
+  g_ct.cf_lib = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", RTLD_LAZY | RTLD_GLOBAL);
+  g_ct.cg_lib = dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics", RTLD_LAZY | RTLD_GLOBAL);
+  g_ct.ct_lib = dlopen("/System/Library/Frameworks/CoreText.framework/CoreText", RTLD_LAZY | RTLD_GLOBAL);
   if (!g_ct.cf_lib || !g_ct.cg_lib || !g_ct.ct_lib) return 0;
 
   *(void **)(&g_ct.CFRelease) = dlsym(g_ct.cf_lib, "CFRelease");
@@ -1997,8 +2013,12 @@ int kgy_macos_win_create(KgyNativeWindow *win, const char *title_utf8, int32_t t
     kgy_mac_pool_pop(pool);
     return 0;
   }
-  (void)kgy_msg_bool1_i64(ns_app, kgy_sel("setActivationPolicy:"), 0 /* Regular */);
-  kgy_msg_void0(ns_app, kgy_sel("finishLaunching"));
+  static int g_kgy_mac_app_launched = 0;
+  if (!g_kgy_mac_app_launched) {
+    g_kgy_mac_app_launched = 1;
+    (void)kgy_msg_bool1_i64(ns_app, kgy_sel("setActivationPolicy:"), 0 /* Regular */);
+    kgy_msg_void0(ns_app, kgy_sel("finishLaunching"));
+  }
 
   KgyMacRect frame = { { 100.0, 100.0 }, { (double)win->width, (double)win->height } };
   KgyObjcId w_alloc = kgy_msg_id0((KgyObjcId)kgy_cls("NSWindow"), kgy_sel("alloc"));
