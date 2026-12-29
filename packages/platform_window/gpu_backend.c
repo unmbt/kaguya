@@ -2410,7 +2410,7 @@ void kgy_gpu_init(KgyNativeWindow *win, int32_t requested_pref) {
       return;
     }
   }
-  char combined[192];
+  char combined[320];
   snprintf(combined, sizeof(combined), "GLX (%s) & EGL (%s) unavailable; fell back to CPU", err1, err2);
   kgy_set_cpu_fallback_state(win, combined);
 #elif defined(__APPLE__)

@@ -1,5 +1,9 @@
 name: macos-gpu-debug
 
+concurrency:
+  group: macos-gpu-debug-${{ github.ref }}
+  cancel-in-progress: true
+
 on:
   pull_request:
     paths:
@@ -17,6 +21,7 @@ on:
 jobs:
   macos-metal:
     runs-on: macos-15 # Apple Silicon arm64 + Paravirtualized Metal GPU + Aqua WindowServer
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
 
