@@ -1,0 +1,58 @@
+name: macos-gpu-debug
+
+on:
+  pull_request:
+    paths:
+      - "packages/platform_window/**"
+      - "packages/engine_core/**"
+      - ".github/workflows/macos_debug.yml"
+  workflow_dispatch:
+    inputs:
+      interactive_ssh:
+        description: "开启 tmate SSH 交互调试 (跑 lldb / 现场改 C 代码 1-2 秒增量重编)"
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  macos-metal:
+    runs-on: macos-15 # Apple Silicon arm64 + Paravirtualized Metal GPU + Aqua WindowServer
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install MoonBit toolchain
+        uses: moonbit-community/setup-moonbit@04293a8a813bfd4b6c2fce22701b52ae1050d100
+
+      - name: Run Metal offscreen, CoreText, autoreleasepool, and Cocoa NSWindow tests (ASan)
+        run: |
+          mkdir -p /tmp/macos-snaps
+          MOON_CC="clang -fsanitize=address -fno-omit-frame-pointer -g" \
+          ASAN_OPTIONS="detect_leaks=0" \
+          KAGUYA_MACOS_SNAP_DIR=/tmp/macos-snaps \
+          KAGUYA_TEST_MACOS_WINDOW=1 \
+          moon test --target native -v packages/platform_window
+
+      - name: Run full native test suite on macOS
+        run: |
+          KAGUYA_MACOS_SNAP_DIR=/tmp/macos-snaps \
+          KAGUYA_TEST_MACOS_WINDOW=1 \
+          moon test --target native
+
+      - name: Render showcase keyframe strip PNG
+        run: |
+          moon run --target native cmd/kaguya_headless -- \
+            --demo showcase \
+            --strip /tmp/macos-snaps/showcase_strip.png
+
+      - name: Upload rendered PNGs for visual inspection on Windows
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-metal-snapshots
+          path: /tmp/macos-snaps/*.png
+
+      - name: Interactive SSH session (tmate) on demand
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.interactive_ssh }}
+        uses: mxschmitt/action-tmate@v3
+        with:
+          limit-access-to-actor: true

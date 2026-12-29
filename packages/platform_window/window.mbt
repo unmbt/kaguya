@@ -7,8 +7,8 @@ type RawWindow
 #derive(Eq, Debug)
 pub(all) enum RenderBackendPreference {
   /// Automatically probe the best hardware GPU 2D API for the host OS
-  /// (Windows: Direct3D 11 -> OpenGL 3.3 Core -> CPU; Linux: GLX OpenGL 3.3 Core -> EGL GLES 3.0 -> CPU)
-  /// and seamlessly fall back to CPU software rasterization when unavailable.
+  /// (Windows: Direct3D 11 -> OpenGL 3.3 Core -> CPU; Linux: GLX OpenGL 3.3 Core -> EGL GLES 3.0 -> CPU;
+  /// macOS: Metal -> CPU) and seamlessly fall back to CPU software rasterization when unavailable.
   Auto
   /// Request GPU acceleration using the OS probe chain, falling back to CPU if unavailable.
   GpuOnlyOrFallback
@@ -16,8 +16,10 @@ pub(all) enum RenderBackendPreference {
   GpuD3D11
   /// Prefer OpenGL 3.3 Core / OpenGL ES 3.0 (WGL on Windows, GLX/EGL on Linux; falls back to CPU).
   GpuOpenGL
-  /// Force the deterministic CPU software rasterizer (Win32 GDI / Linux X11 XPutImage).
+  /// Force the deterministic CPU software rasterizer (Win32 GDI / Linux X11 XPutImage / macOS CoreGraphics).
   CpuSoftware
+  /// Prefer Apple Metal on macOS (falls back to CPU when unavailable).
+  GpuMetal
 }
 
 ///|
@@ -29,6 +31,7 @@ fn RenderBackendPreference::to_c_tag(self : RenderBackendPreference) -> Int32 {
     GpuD3D11 => 2
     GpuOpenGL => 3
     CpuSoftware => 4
+    GpuMetal => 5
   }
 }
 
@@ -40,6 +43,7 @@ pub(all) enum ActiveRenderBackend {
   Win32OpenGL3
   LinuxGlxOpenGL3
   LinuxEglGles3
+  MacosMetal
   CpuSoftware
 }
 
@@ -50,6 +54,7 @@ fn active_backend_from_c_id(id : Int32) -> ActiveRenderBackend {
     2 => Win32OpenGL3
     3 => LinuxGlxOpenGL3
     4 => LinuxEglGles3
+    5 => MacosMetal
     _ => CpuSoftware
   }
 }
@@ -246,6 +251,28 @@ extern "c" fn c_win_capture_rgba(win : RawWindow) -> Bytes = "kaguya_win_capture
 ///|
 #borrow(path_utf8, data)
 extern "c" fn c_win_write_file(path_utf8 : Bytes, data : Bytes) -> Bool = "kaguya_win_write_file"
+
+///|
+#borrow(r8_pixels, rgba_pixels, quad_bytes)
+extern "c" fn c_metal_offscreen_render_rgba(
+  w : Int32,
+  h : Int32,
+  bg_r : Float,
+  bg_g : Float,
+  bg_b : Float,
+  bg_a : Float,
+  r8_w : Int32,
+  r8_h : Int32,
+  r8_pixels : Bytes,
+  rgba_w : Int32,
+  rgba_h : Int32,
+  rgba_pixels : Bytes,
+  quad_bytes : FixedArray[Byte],
+  quad_count : Int32,
+) -> Bytes = "kaguya_metal_offscreen_render_rgba"
+
+///|
+extern "c" fn c_process_resident_memory_bytes() -> UInt64 = "kaguya_process_resident_memory_bytes"
 
 ///|
 #borrow(path_utf8)
@@ -1337,4 +1364,103 @@ pub fn run_window(
   @ui_protocol.clear_direct_sink()
   clear_native_clipboard()
   clear_native_text_renderer()
+}
+
+///|
+/// Render a compiled `@engine_core.GpuFrameBatch` directly through an offscreen Metal
+/// `BGRA8Unorm` texture (no `NSWindow` required) and read back an RGBA8 `Framebuffer`.
+/// Returns `None` on non-macOS hosts or when Metal hardware is unavailable.
+pub fn metal_offscreen_render_batch(
+  batch : @engine_core.GpuFrameBatch,
+) -> @engine_core.Framebuffer? {
+  if batch.phys_width <= 0 || batch.phys_height <= 0 {
+    return None
+  }
+  let r8_w = if batch.atlas_width > 0 { batch.atlas_width } else { 1 }
+  let r8_h = if batch.atlas_height > 0 { batch.atlas_height } else { 1 }
+  let r8_buf = FixedArray::make(r8_w * r8_h, b'\x00')
+  for up in batch.atlas_uploads {
+    for dy in 0..<up.height {
+      for dx in 0..<up.width {
+        let sx = up.x + dx
+        let sy = up.y + dy
+        if sx >= 0 && sx < r8_w && sy >= 0 && sy < r8_h {
+          let src_i = dy * up.width + dx
+          if src_i < up.alpha.length() {
+            r8_buf[sy * r8_w + sx] = up.alpha[src_i]
+          }
+        }
+      }
+    }
+  }
+  let rgba_w = if batch.rgba_atlas_width > 0 {
+    batch.rgba_atlas_width
+  } else {
+    1
+  }
+  let rgba_h = if batch.rgba_atlas_height > 0 {
+    batch.rgba_atlas_height
+  } else {
+    1
+  }
+  let rgba_buf = FixedArray::make(rgba_w * rgba_h * 4, b'\x00')
+  for up in batch.rgba_atlas_uploads {
+    for dy in 0..<up.height {
+      for dx in 0..<up.width {
+        let sx = up.x + dx
+        let sy = up.y + dy
+        if sx >= 0 && sx < rgba_w && sy >= 0 && sy < rgba_h {
+          let src_off = (dy * up.width + dx) * 4
+          let dst_off = (sy * rgba_w + sx) * 4
+          if src_off + 3 < up.rgba.length() {
+            rgba_buf[dst_off + 0] = up.rgba[src_off + 0]
+            rgba_buf[dst_off + 1] = up.rgba[src_off + 1]
+            rgba_buf[dst_off + 2] = up.rgba[src_off + 2]
+            rgba_buf[dst_off + 3] = up.rgba[src_off + 3]
+          }
+        }
+      }
+    }
+  }
+  let bg_r = Float::from_int(batch.bg.r.to_int()) / (255.0 : Float)
+  let bg_g = Float::from_int(batch.bg.g.to_int()) / (255.0 : Float)
+  let bg_b = Float::from_int(batch.bg.b.to_int()) / (255.0 : Float)
+  let bg_a = Float::from_int(batch.bg.a.to_int()) / (255.0 : Float)
+  let out = c_metal_offscreen_render_rgba(
+    batch.phys_width,
+    batch.phys_height,
+    bg_r,
+    bg_g,
+    bg_b,
+    bg_a,
+    r8_w,
+    r8_h,
+    Bytes::from_array(r8_buf),
+    rgba_w,
+    rgba_h,
+    Bytes::from_array(rgba_buf),
+    batch.quad_bytes,
+    batch.quad_count,
+  )
+  let expected = batch.phys_width * batch.phys_height * 4
+  if out.length() < expected {
+    return None
+  }
+  let pixels = FixedArray::make(expected, b'\x00')
+  for i in 0..<expected {
+    pixels[i] = out[i]
+  }
+  Some(
+    @engine_core.Framebuffer::from_rgba_pixels(
+      batch.phys_width,
+      batch.phys_height,
+      pixels,
+    ),
+  )
+}
+
+///|
+/// Return current process resident set size (RSS) in bytes (`mach_task_basic_info` on macOS, `0` elsewhere).
+pub fn process_resident_memory_bytes() -> UInt64 {
+  c_process_resident_memory_bytes()
 }

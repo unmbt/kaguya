@@ -34,7 +34,7 @@ static void kgy_event_clear(KgyQueuedEvent *ev) {
   ev->kind = KGY_EVT_NONE;
 }
 
-static void kgy_queue_push(
+void kgy_queue_push(
   KgyNativeWindow *win,
   int32_t kind,
   float a,
@@ -193,6 +193,10 @@ static int32_t kgy_system_prefers_dark_theme(void) {
     }
   }
   return 0;
+}
+#elif defined(__APPLE__)
+static int32_t kgy_system_prefers_dark_theme(void) {
+  return kgy_macos_system_prefers_dark_theme();
 }
 #else
 static int32_t kgy_system_prefers_dark_theme(void) {
@@ -1135,6 +1139,16 @@ static void kgy_win_cleanup(KgyNativeWindow *win) {
     g_kgy_x11.XCloseDisplay(win->x_display);
     win->x_display = NULL;
   }
+#elif defined(__APPLE__)
+  kgy_macos_win_destroy(win);
+  if (win->wake_pipe[0] >= 0) {
+    close(win->wake_pipe[0]);
+    win->wake_pipe[0] = -1;
+  }
+  if (win->wake_pipe[1] >= 0) {
+    close(win->wake_pipe[1]);
+    win->wake_pipe[1] = -1;
+  }
 #endif
   win->open = 0;
 }
@@ -1388,6 +1402,11 @@ KgyNativeWindow *kaguya_win_create(
       }
     }
   }
+#elif defined(__APPLE__)
+  if (!win->headless) {
+    int32_t tlen = (int32_t)Moonbit_array_length(title_utf8);
+    (void)kgy_macos_win_create(win, (const char *)title_utf8, tlen);
+  }
 #else
   (void)title_utf8;
 #endif
@@ -1465,6 +1484,10 @@ int32_t kaguya_win_present_rgba(
 #elif defined(__linux__)
   if (!win->headless && win->x_display && win->x_window) {
     kgy_x11_blit(win);
+  }
+#elif defined(__APPLE__)
+  if (!win->headless && win->ns_view) {
+    kgy_macos_win_present_cpu_bgra(win);
   }
 #endif
   win->gpu.last_frame_ms = (float)(kgy_monotonic_ms() - t0);
@@ -1815,6 +1838,10 @@ moonbit_bytes_t kaguya_win_poll_event(KgyNativeWindow *win) {
   if (!win->headless && win->x_display) {
     kgy_x11_pump_events(win);
   }
+#elif defined(__APPLE__)
+  if (!win->headless && win->ns_window) {
+    kgy_macos_win_pump_events(win, 0);
+  }
 #endif
   if (win->q_count <= 0) {
     return moonbit_make_bytes(0, 0);
@@ -1859,6 +1886,8 @@ void kaguya_win_wake(KgyNativeWindow *win) {
     ssize_t ignored = write(win->wake_fd, &one, sizeof(one));
     (void)ignored;
   }
+#elif defined(__APPLE__)
+  kgy_macos_win_wake(win);
 #else
   if (win->wake_pipe[1] >= 0) {
     uint8_t b = 1;
@@ -1923,6 +1952,32 @@ void kaguya_win_wait_events(KgyNativeWindow *win, int32_t timeout_ms) {
     if (wake_idx >= 0 && (pfds[wake_idx].revents & POLLIN)) {
       uint64_t val = 0;
       ssize_t ignored = read(win->wake_fd, &val, sizeof(val));
+      (void)ignored;
+    }
+  }
+#elif defined(__APPLE__)
+  if (!win->headless && win->ns_window) {
+    kgy_macos_win_pump_events(win, timeout_ms);
+    if (win->wake_pipe[0] >= 0) {
+      struct pollfd pfd;
+      pfd.fd = win->wake_pipe[0];
+      pfd.events = POLLIN;
+      pfd.revents = 0;
+      if (poll(&pfd, 1, 0) > 0 && (pfd.revents & POLLIN)) {
+        uint8_t drain[16];
+        ssize_t ignored = read(win->wake_pipe[0], drain, sizeof(drain));
+        (void)ignored;
+      }
+    }
+  } else if (win->wake_pipe[0] >= 0) {
+    int poll_ms = timeout_ms < 0 ? -1 : (int)timeout_ms;
+    struct pollfd pfd;
+    pfd.fd = win->wake_pipe[0];
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+    if (poll(&pfd, 1, poll_ms) > 0 && (pfd.revents & POLLIN)) {
+      uint8_t drain[16];
+      ssize_t ignored = read(win->wake_pipe[0], drain, sizeof(drain));
       (void)ignored;
     }
   }
@@ -2888,6 +2943,8 @@ float kaguya_text_measure_cluster_native(
       }
     }
   }
+#elif defined(__APPLE__)
+  return kgy_macos_measure_cluster_utf8((const char *)cluster_utf8, len, eff, weight);
 #else
   (void)weight;
 #endif
@@ -3306,6 +3363,17 @@ moonbit_bytes_t kaguya_text_rasterize_glyph_native(
     }
   }
   return out;
+#elif defined(__APPLE__)
+  int32_t out_len = 0;
+  uint8_t *pkt = kgy_macos_rasterize_glyph_utf8((const char *)cluster_utf8, len, eff, weight, &out_len);
+  if (!pkt || out_len <= 0) {
+    if (pkt) free(pkt);
+    return moonbit_make_bytes(0, 0);
+  }
+  moonbit_bytes_t out = moonbit_make_bytes(out_len, 0);
+  memcpy((uint8_t *)out, pkt, (size_t)out_len);
+  free(pkt);
+  return out;
 #else
   (void)eff;
   (void)weight;
@@ -3318,10 +3386,12 @@ static char *g_kgy_clip_buf = NULL;
 static int32_t g_kgy_clip_len = 0;
 static int32_t g_kgy_clip_cap = 0;
 
+#if defined(__linux__)
 static const char *kgy_clip_get_buf(int32_t *out_len) {
   if (out_len) *out_len = g_kgy_clip_len;
   return g_kgy_clip_buf ? g_kgy_clip_buf : "";
 }
+#endif
 
 static void kgy_clip_store_fallback(const char *src, int32_t len) {
   if (!src || len <= 0) {
@@ -3550,6 +3620,8 @@ MOONBIT_FFI_EXPORT int32_t kaguya_clipboard_set_utf8(moonbit_bytes_t utf8) {
   } else {
     kgy_x11_ensure_clip_owner_claimed();
   }
+#elif defined(__APPLE__)
+  (void)kgy_macos_clipboard_set_utf8((const char *)utf8, len);
 #endif
   return 1;
 }
@@ -3598,6 +3670,15 @@ MOONBIT_FFI_EXPORT moonbit_bytes_t kaguya_clipboard_get_utf8(void) {
       if (Moonbit_array_length(xout) > 0) return xout;
     }
   }
+#elif defined(__APPLE__)
+  int32_t mac_len = 0;
+  char *mac_str = kgy_macos_clipboard_get_utf8(&mac_len);
+  if (mac_str) {
+    moonbit_bytes_t mout = moonbit_make_bytes(mac_len, 0);
+    if (mac_len > 0) memcpy((char *)mout, mac_str, (size_t)mac_len);
+    free(mac_str);
+    return mout;
+  }
 #endif
   moonbit_bytes_t out = moonbit_make_bytes(g_kgy_clip_len, 0);
   if (g_kgy_clip_len > 0 && g_kgy_clip_buf) {
@@ -3631,8 +3712,67 @@ MOONBIT_FFI_EXPORT void kaguya_win_set_dark_titlebar(
     }
   }
   FreeLibrary(dwm);
+#elif defined(__APPLE__)
+  kgy_macos_win_set_dark_titlebar(win, dark);
 #else
   (void)win;
   (void)dark;
+#endif
+}
+
+MOONBIT_FFI_EXPORT moonbit_bytes_t kaguya_metal_offscreen_render_rgba(
+  int32_t w,
+  int32_t h,
+  float bg_r,
+  float bg_g,
+  float bg_b,
+  float bg_a,
+  int32_t r8_w,
+  int32_t r8_h,
+  moonbit_bytes_t r8_pixels,
+  int32_t rgba_w,
+  int32_t rgba_h,
+  moonbit_bytes_t rgba_pixels,
+  uint8_t *quad_bytes,
+  int32_t quad_count
+) {
+#if defined(__APPLE__)
+  if (w <= 0 || h <= 0) return moonbit_make_bytes(0, 0);
+  int32_t r8_len = (int32_t)Moonbit_array_length(r8_pixels);
+  int32_t rgba_len = (int32_t)Moonbit_array_length(rgba_pixels);
+  int32_t qb_len = (int32_t)Moonbit_array_length(quad_bytes);
+  if (quad_count > 0 && qb_len < quad_count * KGY_GPU_QUAD_STRIDE) {
+    return moonbit_make_bytes(0, 0);
+  }
+  const uint8_t *r8_ptr = (r8_w > 0 && r8_h > 0 && r8_len >= r8_w * r8_h) ? (const uint8_t *)r8_pixels : NULL;
+  const uint8_t *rgba_ptr = (rgba_w > 0 && rgba_h > 0 && rgba_len >= rgba_w * rgba_h * 4) ? (const uint8_t *)rgba_pixels : NULL;
+  uint8_t *rgba_out = NULL;
+  if (!kgy_macos_metal_offscreen_render_rgba(
+        w, h, bg_r, bg_g, bg_b, bg_a,
+        r8_w, r8_h, r8_ptr,
+        rgba_w, rgba_h, rgba_ptr,
+        quad_count > 0 ? quad_bytes : NULL, quad_count,
+        &rgba_out) || !rgba_out) {
+    return moonbit_make_bytes(0, 0);
+  }
+  int32_t byte_len = w * h * 4;
+  moonbit_bytes_t out = moonbit_make_bytes(byte_len, 0);
+  memcpy((uint8_t *)out, rgba_out, (size_t)byte_len);
+  free(rgba_out);
+  return out;
+#else
+  (void)w; (void)h; (void)bg_r; (void)bg_g; (void)bg_b; (void)bg_a;
+  (void)r8_w; (void)r8_h; (void)r8_pixels;
+  (void)rgba_w; (void)rgba_h; (void)rgba_pixels;
+  (void)quad_bytes; (void)quad_count;
+  return moonbit_make_bytes(0, 0);
+#endif
+}
+
+MOONBIT_FFI_EXPORT uint64_t kaguya_process_resident_memory_bytes(void) {
+#if defined(__APPLE__)
+  return kgy_macos_resident_memory_bytes();
+#else
+  return 0ULL;
 #endif
 }

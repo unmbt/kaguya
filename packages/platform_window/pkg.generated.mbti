@@ -27,7 +27,11 @@ pub fn install_native_text_renderer() -> Unit
 
 pub fn measure_cluster_native(String, Float, @ui_protocol.FontWeight) -> Float
 
+pub fn metal_offscreen_render_batch(@engine_core.GpuFrameBatch) -> @engine_core.Framebuffer?
+
 pub fn platform_backend_name() -> String
+
+pub fn process_resident_memory_bytes() -> UInt64
 
 pub fn rasterize_glyph_native(String, Float, @ui_protocol.FontWeight) -> @engine_core.RasterizedGlyph?
 
@@ -60,6 +64,7 @@ pub(all) enum ActiveRenderBackend {
   Win32OpenGL3
   LinuxGlxOpenGL3
   LinuxEglGles3
+  MacosMetal
   CpuSoftware
 }
 
@@ -106,6 +111,7 @@ pub(all) enum RenderBackendPreference {
   GpuD3D11
   GpuOpenGL
   CpuSoftware
+  GpuMetal
 }
 
 #derive(Eq, @debug.Debug)

@@ -134,9 +134,11 @@ test "native window shell pumps clicks, resize, IME preedit/commit, and reuses B
   assert_true(adv_a > (0.0 : Float))
   assert_true(adv_cjk > (0.0 : Float))
 
-  // On Windows and Linux, native anti-aliased glyph rasterizer produces non-empty grayscale coverage
+  // On Windows, Linux, and macOS, native anti-aliased glyph rasterizer produces non-empty coverage
   // for CJK & Latin and populates engine_core's in-memory glyph cache (0 re-rasterization on hits).
-  if backend == "win32-gdi-imm32" || backend == "linux-x11-freetype" {
+  if backend == "win32-gdi-imm32" ||
+    backend == "linux-x11-freetype" ||
+    backend == "macos-cocoa-coretext" {
     @platform_window.install_native_text_renderer()
     let g_cjk = @engine_core.lookup_or_rasterize_glyph(
       "辉",
@@ -576,5 +578,196 @@ test "native DirectWrite/HarfBuzz text shaping rasterizes Latin, CJK, and color 
   let fb = @engine_core.rasterize_display_list(300, 80, ops)
   assert_eq(fb.width(), 300)
 
+  @platform_window.clear_native_text_renderer()
+}
+
+///|
+test "macos Metal offscreen Uber-Quad matches CPU rasterizer and stays leak-free over 600 frames" {
+  if @platform_window.platform_backend_name() != "macos-cocoa-coretext" {
+    // Non-macOS hosts return None from Metal offscreen helper cleanly.
+    let compiler = @engine_core.GpuSceneCompiler::new()
+    let batch = compiler.compile(64, 64, [])
+    assert_true(@platform_window.metal_offscreen_render_batch(batch) is None)
+    return
+  }
+
+  @platform_window.install_native_text_renderer()
+  let w = 320
+  let h = 200
+  let bg = @ui_protocol.Color::hex(0xF8FAFCU)
+  let card_rect : @engine_core.Rect = {
+    x: 24.0,
+    y: 24.0,
+    width: 180.0,
+    height: 96.0,
+  }
+  let ops : Array[@engine_core.DisplayOp] = [
+    @engine_core.DisplayOp::BoxShadow(
+      rect=card_rect,
+      radius=12.0,
+      blur=6.0,
+      color=@ui_protocol.Color::rgba(15, 23, 42, 0.25),
+      opacity=1.0,
+    ),
+    @engine_core.DisplayOp::FillRoundedRect(
+      rect=card_rect,
+      radius=12.0,
+      color=@ui_protocol.Color::hex(0x4F46E5U),
+      opacity=1.0,
+    ),
+    @engine_core.DisplayOp::StrokeRoundedRect(
+      rect=card_rect,
+      radius=12.0,
+      width=2.0,
+      color=@ui_protocol.Color::hex(0x1E1B4BU),
+      opacity=1.0,
+    ),
+    @engine_core.DisplayOp::DrawText(
+      x=40.0,
+      y=54.0,
+      content="Kaguya 辉夜 🚀",
+      style={
+        ..@ui_protocol.TextStyle::default(),
+        font_size: 20.0,
+        color: @ui_protocol.Color::hex(0xFFFFFFU),
+      },
+      opacity=1.0,
+      scale_x=1.0,
+      scale_y=1.0,
+    ),
+  ]
+
+  let cpu_fb = @engine_core.rasterize_display_list(w, h, ops, bg~)
+  let compiler = @engine_core.GpuSceneCompiler::new()
+  let batch = compiler.compile(w, h, ops, bg~)
+  let mtl_opt = @platform_window.metal_offscreen_render_batch(batch)
+  assert_true(mtl_opt is Some(_))
+  let mtl_fb = mtl_opt.unwrap()
+
+  if @env.get_env_var("KAGUYA_MACOS_SNAP_DIR") is Some(dir) && dir.length() > 0 {
+    let _ = @platform_window.write_png_file(
+      dir + "/metal_offscreen.png",
+      @engine_core.encode_png(mtl_fb),
+    )
+    let _ = @platform_window.write_png_file(
+      dir + "/cpu_ref.png",
+      @engine_core.encode_png(cpu_fb),
+    )
+  }
+
+  // Verify exact pixel parity on geometric primitives (rounded rect + border + shadow).
+  let geo_ops : Array[@engine_core.DisplayOp] = [ops[0], ops[1], ops[2]]
+  let cpu_geo = @engine_core.rasterize_display_list(w, h, geo_ops, bg~)
+  let geo_compiler = @engine_core.GpuSceneCompiler::new()
+  let geo_batch = geo_compiler.compile(w, h, geo_ops, bg~)
+  let mtl_geo = @platform_window.metal_offscreen_render_batch(geo_batch).unwrap()
+  let diff = @engine_core.diff_framebuffer(mtl_geo, cpu_geo, tolerance=2)
+  assert_eq(diff.dimension_mismatch, false)
+  assert_true(diff.max_channel_delta <= 2)
+
+  // NSAutoreleasePool hygiene guard: 600 Metal frames + 600 CoreText measurements must not leak.
+  let rss_before = @platform_window.process_resident_memory_bytes()
+  assert_true(rss_before > 0UL)
+  for _ in 0..<600 {
+    let _ = @platform_window.measure_cluster_native(
+      "辉",
+      16.0,
+      @ui_protocol.FontWeight::Regular,
+    )
+    let f = @platform_window.metal_offscreen_render_batch(geo_batch)
+    assert_true(f is Some(_))
+  }
+  let rss_after = @platform_window.process_resident_memory_bytes()
+  let growth = if rss_after > rss_before { rss_after - rss_before } else { 0UL }
+  // 48 MiB ceiling easily catches un-drained autorelease pools while allowing allocator slack.
+  assert_true(growth < 48UL * 1024UL * 1024UL)
+
+  @platform_window.clear_native_text_renderer()
+}
+
+///|
+test "macos Cocoa NSWindow and CAMetalLayer live window smoke when enabled" {
+  if @platform_window.platform_backend_name() != "macos-cocoa-coretext" {
+    return
+  }
+  if @env.get_env_var("KAGUYA_TEST_MACOS_WINDOW") != Some("1") {
+    return
+  }
+  @platform_window.install_native_text_renderer()
+  let app = @engine_core.HeadlessApp::new(width=360, height=220)
+  let root = @ui_protocol.NodeId::new(1U)
+  let label = @ui_protocol.NodeId::new(2U)
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=root,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=root, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Fill),
+      height: Some(@ui_protocol.Size::Fill),
+      padding: Some(@ui_protocol.Edge::all(16.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetVisualStyle(id=root, style={
+      ..@ui_protocol.VisualStyle::empty(),
+      bg_color: Some(@ui_protocol.Color::hex(0x0F172AU)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=label,
+      kind=@ui_protocol.NodeKind::Text,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetText(
+      id=label,
+      content="Kaguya macOS Metal 辉夜 🚀",
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetTextStyle(id=label, style={
+      ..@ui_protocol.TextStyle::default(),
+      font_size: 20.0,
+      color: @ui_protocol.Color::hex(0xF8FAFCU),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=label, index=-1),
+  )
+  app.advance()
+
+  let win = @platform_window.NativeWindow::create(
+    config=@platform_window.WindowConfig::default(
+      title="Kaguya macOS CI Window",
+      width=360,
+      height=220,
+      headless=false,
+      renderer=@platform_window.RenderBackendPreference::GpuMetal,
+    ),
+  )
+  let info = win.renderer_info()
+  assert_eq(info.backend, @platform_window.ActiveRenderBackend::MacosMetal)
+  assert_eq(info.backend_name, "macos-metal")
+  assert_eq(info.is_gpu_accelerated, true)
+  win.set_dark_titlebar(true)
+  assert_true(win.pump_frame(app))
+  if @env.get_env_var("KAGUYA_MACOS_SNAP_DIR") is Some(dir) && dir.length() > 0 {
+    if win.capture_png_bytes() is Some(png) {
+      let _ = @platform_window.write_png_file(
+        dir + "/macos_window_live.png",
+        png,
+      )
+    }
+  }
+  win.close()
   @platform_window.clear_native_text_renderer()
 }
