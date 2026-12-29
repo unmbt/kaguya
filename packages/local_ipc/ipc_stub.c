@@ -23,6 +23,9 @@
 #include <sys/time.h>
 #include <sys/un.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <sys/syscall.h>
+#endif
 #endif
 
 #include "moonbit.h"
@@ -32,6 +35,9 @@
 /* ============================================================================
  * OS environment / filesystem / PID helpers for `.unmbt/kaguya/`
  * ========================================================================== */
+
+/* Forward declaration for OS CSPRNG helper (defined below, strictly fail-closed). */
+static int kgy_csprng_fill(unsigned char *buf, size_t count);
 
 static char *kgy_copy_cstr(moonbit_bytes_t b) {
   int32_t len = Moonbit_array_length(b);
@@ -157,8 +163,14 @@ int32_t kaguya_ipc_ensure_dir_private(moonbit_bytes_t path_bytes) {
   int32_t ok = (_stat64(buf, &st) == 0 && (st.st_mode & _S_IFDIR) != 0) ? 1 : 0;
 #else
   struct stat st;
-  int32_t ok = (stat(buf, &st) == 0 && S_ISDIR(st.st_mode)) ? 1 : 0;
-  if (ok) (void)chmod(buf, 0700);
+  /* Use lstat to reject symlink traversal; enforce ownership and 0700 mode. */
+  int32_t ok = (lstat(buf, &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == geteuid()) ? 1 : 0;
+  if (ok) {
+    if (chmod(buf, 0700) != 0 || lstat(buf, &st) != 0 || !S_ISDIR(st.st_mode) ||
+        st.st_uid != geteuid() || (st.st_mode & 0077) != 0) {
+      ok = 0;
+    }
+  }
 #endif
   free(buf);
   return ok;
@@ -1095,19 +1107,108 @@ KgyIpcServer *kaguya_ipc_server_start(
     srv->stopping = 1;
     return srv;
   }
-  strncpy(addr.sun_path, srv->endpoint, sizeof(addr.sun_path) - 1);
-  (void)unlink(srv->endpoint);
-  if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+  /* Verify parent directory is a real directory owned by geteuid() with 0700 permissions (no symlink). */
+  const char *slash = strrchr(srv->endpoint, '/');
+  if (!slash || slash == srv->endpoint) {
     close(fd);
     srv->stopping = 1;
     return srv;
   }
-  (void)chmod(srv->endpoint, 0600);
-  if (listen(fd, 16) != 0) {
+  size_t parent_len = (size_t)(slash - srv->endpoint);
+  char parent_dir[512];
+  if (parent_len >= sizeof(parent_dir)) {
     close(fd);
-    (void)unlink(srv->endpoint);
     srv->stopping = 1;
     return srv;
+  }
+  memcpy(parent_dir, srv->endpoint, parent_len);
+  parent_dir[parent_len] = '\0';
+  struct stat pst;
+  if (lstat(parent_dir, &pst) != 0 || !S_ISDIR(pst.st_mode) || pst.st_uid != geteuid()) {
+    close(fd);
+    srv->stopping = 1;
+    return srv;
+  }
+  if ((pst.st_mode & 0077) != 0) {
+    if (chmod(parent_dir, 0700) != 0 || lstat(parent_dir, &pst) != 0 ||
+        !S_ISDIR(pst.st_mode) || pst.st_uid != geteuid() || (pst.st_mode & 0077) != 0) {
+      close(fd);
+      srv->stopping = 1;
+      return srv;
+    }
+  }
+  /* Reject binding over a directory or symlink at target endpoint. */
+  struct stat est;
+  if (lstat(srv->endpoint, &est) == 0) {
+    if (S_ISDIR(est.st_mode) || S_ISLNK(est.st_mode)) {
+      close(fd);
+      srv->stopping = 1;
+      return srv;
+    }
+  }
+
+  /* Bind inside an atomic 0700 private staging subdirectory, chmod 0600, then rename() into place
+   * so there is ZERO bind->chmod umask race window even under permissive host umask (e.g. 0022). */
+  unsigned char rand_raw[4];
+  if (!kgy_csprng_fill(rand_raw, sizeof(rand_raw))) {
+    close(fd);
+    srv->stopping = 1;
+    return srv;
+  }
+  char stage_dir[540];
+  char stage_sock[560];
+  snprintf(
+    stage_dir,
+    sizeof(stage_dir),
+    "%s/.kgy-%02x%02x%02x%02x",
+    parent_dir,
+    (unsigned)rand_raw[0],
+    (unsigned)rand_raw[1],
+    (unsigned)rand_raw[2],
+    (unsigned)rand_raw[3]
+  );
+  snprintf(stage_sock, sizeof(stage_sock), "%s/s", stage_dir);
+
+  int bound_via_stage = 0;
+  if (strlen(stage_sock) < sizeof(addr.sun_path) && mkdir(stage_dir, 0700) == 0) {
+    struct stat sst;
+    if (lstat(stage_dir, &sst) == 0 && S_ISDIR(sst.st_mode) &&
+        sst.st_uid == geteuid() && (sst.st_mode & 0077) == 0) {
+      strncpy(addr.sun_path, stage_sock, sizeof(addr.sun_path) - 1);
+      if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0 &&
+          chmod(stage_sock, 0600) == 0 &&
+          listen(fd, 16) == 0) {
+        (void)unlink(srv->endpoint);
+        if (rename(stage_sock, srv->endpoint) == 0) {
+          bound_via_stage = 1;
+        } else {
+          (void)unlink(stage_sock);
+        }
+      } else {
+        (void)unlink(stage_sock);
+      }
+    }
+    (void)rmdir(stage_dir);
+  }
+  if (!bound_via_stage) {
+    /* Fallback only when stage_sock exceeds sun_path (macOS 104B limit); parent_dir is already verified 0700 + owned by geteuid(). */
+    if (strlen(stage_sock) < sizeof(addr.sun_path)) {
+      close(fd);
+      srv->stopping = 1;
+      return srv;
+    }
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    strncpy(addr.sun_path, srv->endpoint, sizeof(addr.sun_path) - 1);
+    (void)unlink(srv->endpoint);
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0 ||
+        chmod(srv->endpoint, 0600) != 0 ||
+        listen(fd, 16) != 0) {
+      close(fd);
+      (void)unlink(srv->endpoint);
+      srv->stopping = 1;
+      return srv;
+    }
   }
   srv->listen_fd = fd;
   if (pthread_create(&srv->accept_thread, NULL, kgy_posix_accept_loop, srv) == 0) {
@@ -1443,7 +1544,11 @@ moonbit_bytes_t kaguya_ipc_client_recv_line(KgyIpcClient *c, int32_t timeout_ms)
 }
 
 /* ============================================================================
- * OS CSPRNG (zero extra link flags: dynamic bcrypt.dll / arc4random / urandom)
+ * OS CSPRNG (zero extra link flags, strictly FAIL-CLOSED — zero PRNG fallback!)
+ * - Windows: BCryptGenRandom(BCRYPT_USE_SYSTEM_PREFERRED_RNG) -> SystemFunction036
+ * - macOS:   arc4random_buf
+ * - Linux:   getrandom(2) syscall -> /dev/urandom strict full read
+ * Returns 1 on full cryptographically secure fill, 0 on failure (zeros buffer).
  * ========================================================================== */
 
 #if defined(_WIN32)
@@ -1451,12 +1556,8 @@ typedef long (WINAPI *PfnBCryptGenRandom)(void *, unsigned char *, unsigned long
 typedef unsigned char (WINAPI *PfnSystemFunction036)(void *, unsigned long);
 #endif
 
-MOONBIT_FFI_EXPORT
-moonbit_bytes_t kaguya_ipc_random_bytes(int32_t count) {
-  if (count <= 0) return moonbit_make_bytes(0, 0);
-  if (count > 4096) count = 4096;
-  moonbit_bytes_t out = moonbit_make_bytes(count, 0);
-  unsigned char *buf = (unsigned char *)out;
+static int kgy_csprng_fill(unsigned char *buf, size_t count) {
+  if (!buf || count == 0) return 0;
 #if defined(_WIN32)
   int ok = 0;
   HMODULE h_bcrypt = LoadLibraryA("bcrypt.dll");
@@ -1478,36 +1579,70 @@ moonbit_bytes_t kaguya_ipc_random_bytes(int32_t count) {
     }
   }
   if (!ok) {
-    /* Last-resort entropy fallback */
-    uint64_t s = (uint64_t)GetTickCount64() ^ ((uint64_t)GetCurrentProcessId() << 32) ^ (uint64_t)(uintptr_t)buf;
-    for (int32_t i = 0; i < count; i++) {
-      s ^= s >> 12; s ^= s << 25; s ^= s >> 27;
-      buf[i] = (unsigned char)((s * 2685821657736338717ULL) >> 56);
-    }
+    memset(buf, 0, count);
+    return 0;
   }
+  return 1;
 #elif defined(__APPLE__)
-  arc4random_buf(buf, (size_t)count);
+  arc4random_buf(buf, count);
+  return 1;
 #else
-  int fd = open("/dev/urandom", O_RDONLY);
-  int32_t off = 0;
-  if (fd >= 0) {
-    while (off < count) {
-      ssize_t r = read(fd, buf + off, (size_t)(count - off));
-      if (r <= 0) {
-        if (r < 0 && errno == EINTR) continue;
-        break;
-      }
-      off += (int32_t)r;
+  size_t off = 0;
+#if defined(__linux__) && defined(SYS_getrandom)
+  int use_urandom = 0;
+  while (off < count) {
+    ssize_t r = (ssize_t)syscall(SYS_getrandom, buf + off, count - off, 0);
+    if (r > 0) {
+      off += (size_t)r;
+    } else if (r < 0 && errno == EINTR) {
+      continue;
+    } else if (r < 0 && errno == ENOSYS) {
+      use_urandom = 1;
+      break;
+    } else {
+      memset(buf, 0, count);
+      return 0;
     }
-    close(fd);
   }
-  if (off < count) {
-    uint64_t s = (uint64_t)kaguya_ipc_now_ms() ^ ((uint64_t)getpid() << 32) ^ (uint64_t)(uintptr_t)buf;
-    for (int32_t i = off; i < count; i++) {
-      s ^= s >> 12; s ^= s << 25; s ^= s >> 27;
-      buf[i] = (unsigned char)((s * 2685821657736338717ULL) >> 56);
-    }
+  if (off == count) return 1;
+  if (!use_urandom) {
+    memset(buf, 0, count);
+    return 0;
   }
 #endif
+  int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+  if (fd < 0) {
+    memset(buf, 0, count);
+    return 0;
+  }
+  while (off < count) {
+    ssize_t r = read(fd, buf + off, count - off);
+    if (r > 0) {
+      off += (size_t)r;
+    } else if (r < 0 && errno == EINTR) {
+      continue;
+    } else {
+      break;
+    }
+  }
+  close(fd);
+  if (off < count) {
+    memset(buf, 0, count);
+    return 0;
+  }
+  return 1;
+#endif
+}
+
+MOONBIT_FFI_EXPORT
+moonbit_bytes_t kaguya_ipc_random_bytes(int32_t count) {
+  if (count <= 0) return moonbit_make_bytes(0, 0);
+  if (count > 4096) count = 4096;
+  moonbit_bytes_t out = moonbit_make_bytes(count, 0);
+  unsigned char *buf = (unsigned char *)out;
+  if (!kgy_csprng_fill(buf, (size_t)count)) {
+    /* Fail-closed: return empty bytes instead of predictable pseudo-random fallback. */
+    return moonbit_make_bytes(0, 0);
+  }
   return out;
 }

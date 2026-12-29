@@ -504,6 +504,7 @@ fn main {
         cfg.kaguya_root,
         module_path="app/live",
         entry_fn=cfg.entry_fn,
+        source_file=mbt_path,
       )
       shadow_opt = Some(shadow)
       last_mbt_mtime = @dev_host_v8.file_mtime_ms(mbt_path)

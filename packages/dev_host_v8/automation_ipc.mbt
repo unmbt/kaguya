@@ -160,10 +160,16 @@ pub fn DevAutomationServer::start(
   } else {
     "\{app_id} (pid \{pid})"
   }
-  let tokens = if require_auth {
-    @local_ipc.generate_session_tokens()
+  let (tokens, csprng_ok) = if require_auth {
+    match @local_ipc.generate_session_tokens_checked() {
+      Some(t) => (t, true)
+      None => (@local_ipc.IpcSessionTokens::empty(), false)
+    }
   } else {
-    @local_ipc.IpcSessionTokens::empty()
+    (@local_ipc.IpcSessionTokens::empty(), true)
+  }
+  if !csprng_ok {
+    ipc.stop()
   }
   let record : @local_ipc.InstanceRecord = {
     app_id,
@@ -177,7 +183,9 @@ pub fn DevAutomationServer::start(
     readonly_token: tokens.readonly_token,
     control_token: tokens.control_token,
   }
-  let _ = @local_ipc.register_instance(record)
+  if csprng_ok && ipc.is_running() {
+    let _ = @local_ipc.register_instance(record)
+  }
   {
     ipc,
     record,
@@ -600,6 +608,11 @@ pub fn DevAutomationServer::handle_jsonl_line(
       return err_response(req_id, "INVALID_REQUEST", "missing 'method' field")
   }
   if check_auth && self.require_auth {
+    if !self.record.tokens().is_valid() {
+      return err_response(
+        req_id, "UNAUTHORIZED", "server session tokens unavailable",
+      )
+    }
     let scope = required_scope_for_dev_method(method_name)
     let presented = dev_extract_auth_token(root)
     if !@local_ipc.validate_session_token(

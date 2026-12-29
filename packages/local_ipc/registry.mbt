@@ -30,6 +30,15 @@ pub fn IpcSessionTokens::empty() -> IpcSessionTokens {
 }
 
 ///|
+/// Return `true` iff both `readonly_token` and `control_token` are present, at least 128 bits
+/// (32 hex chars), and distinct from each other (fail-closed guard against CSPRNG failure).
+pub fn IpcSessionTokens::is_valid(self : IpcSessionTokens) -> Bool {
+  self.readonly_token.length() >= 32 &&
+  self.control_token.length() >= 32 &&
+  !constant_time_eq(self.readonly_token, self.control_token)
+}
+
+///|
 /// Constant-time string comparison preventing timing leaks during token verification.
 pub fn constant_time_eq(a : String, b : String) -> Bool {
   let ba = @utf8.encode(a)

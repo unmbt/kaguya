@@ -88,9 +88,11 @@ pub fn NativeWindow::capture_png_bytes(Self) -> Bytes?
 pub fn NativeWindow::close(Self) -> Unit
 pub fn NativeWindow::create(config? : WindowConfig) -> Self
 pub fn NativeWindow::force_cpu_fallback(Self, reason? : String) -> Unit
+pub fn NativeWindow::inject_a11y_action(Self, @ui_protocol.NodeId, @ui_protocol.A11yAction) -> Unit
 pub fn NativeWindow::inject_event(Self, WindowEvent) -> Unit
 pub fn NativeWindow::is_gpu_accelerated(Self) -> Bool
 pub fn NativeWindow::is_open(Self) -> Bool
+pub fn NativeWindow::poll_a11y_action(Self) -> (@ui_protocol.NodeId, @ui_protocol.A11yAction)?
 pub fn NativeWindow::poll_event(Self) -> WindowEvent?
 pub fn NativeWindow::present_count(Self) -> Int32
 pub fn NativeWindow::present_framebuffer(Self, @engine_core.Framebuffer) -> Bool

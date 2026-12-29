@@ -404,6 +404,19 @@ extern "c" fn c_win_a11y_announce(
 ) -> Unit = "kaguya_win_a11y_announce"
 
 ///|
+#borrow(win, value_utf8)
+extern "c" fn c_win_a11y_inject_action(
+  win : RawWindow,
+  node_id : UInt32,
+  action_kind : Int32,
+  value_utf8 : Bytes,
+) -> Unit = "kaguya_win_a11y_inject_action"
+
+///|
+#borrow(win)
+extern "c" fn c_win_a11y_poll_action(win : RawWindow) -> Bytes = "kaguya_win_a11y_poll_action"
+
+///|
 #borrow(win)
 extern "c" fn c_win_a11y_backend_name(win : RawWindow) -> Bytes = "kaguya_win_a11y_backend_name"
 
@@ -1051,6 +1064,74 @@ pub fn NativeWindow::a11y_last_json(self : NativeWindow) -> String {
 }
 
 ///|
+/// Enqueue an OS assistive-technology `A11yAction` through the thread-safe native C loopback queue
+/// and trigger `wake()` so the GUI main thread drains and dispatches it safely.
+pub fn NativeWindow::inject_a11y_action(
+  self : NativeWindow,
+  node_id : @ui_protocol.NodeId,
+  action : @ui_protocol.A11yAction,
+) -> Unit {
+  let (kind, payload) = match action {
+    @ui_protocol.A11yAction::Click => (1, "")
+    @ui_protocol.A11yAction::Focus => (2, "")
+    @ui_protocol.A11yAction::SetValue(value~) => (3, value)
+    @ui_protocol.A11yAction::ScrollIntoView => (4, "")
+    @ui_protocol.A11yAction::Expand => (5, "")
+    @ui_protocol.A11yAction::Collapse => (6, "")
+    _ => (0, "")
+  }
+  if kind != 0 {
+    c_win_a11y_inject_action(
+      self.raw,
+      node_id.value,
+      kind,
+      @utf8.encode(payload),
+    )
+  }
+}
+
+///|
+/// Poll one pending OS assistive-technology action from the thread-safe C loopback queue.
+pub fn NativeWindow::poll_a11y_action(
+  self : NativeWindow,
+) -> (@ui_protocol.NodeId, @ui_protocol.A11yAction)? {
+  let raw = c_win_a11y_poll_action(self.raw)
+  if raw.length() < 8 {
+    return None
+  }
+  let nid = @ui_protocol.NodeId::new(read_u32_le_bytes(raw, 0))
+  let kind = read_u32_le_bytes(raw, 4).reinterpret_as_int()
+  let text = if raw.length() > 8 { @utf8.decode_lossy(raw[8:]) } else { "" }
+  match kind {
+    1 => Some((nid, @ui_protocol.A11yAction::Click))
+    2 => Some((nid, @ui_protocol.A11yAction::Focus))
+    3 => Some((nid, @ui_protocol.A11yAction::SetValue(value=text)))
+    4 => Some((nid, @ui_protocol.A11yAction::ScrollIntoView))
+    5 => Some((nid, @ui_protocol.A11yAction::Expand))
+    6 => Some((nid, @ui_protocol.A11yAction::Collapse))
+    _ => None
+  }
+}
+
+///|
+fn NativeWindow::drain_a11y_actions(
+  self : NativeWindow,
+  app : @engine_core.HeadlessApp,
+) -> Bool {
+  let mut any = false
+  while true {
+    match self.poll_a11y_action() {
+      None => break
+      Some((nid, act)) => {
+        let _ = app.dispatch_a11y_action(nid, act)
+        any = true
+      }
+    }
+  }
+  any
+}
+
+///|
 /// Inject a synthetic `WindowEvent` into the native window event queue (useful for deterministic tests).
 pub fn NativeWindow::inject_event(
   self : NativeWindow,
@@ -1418,6 +1499,9 @@ pub fn NativeWindow::run_loop(
     if !keep_running {
       break
     }
+    if self.drain_a11y_actions(app) {
+      had_event = true
+    }
     if had_event || app.active_animation_count() > 0 {
       let dt = if app.active_animation_count() > 0 { 8.333 } else { 16.666 }
       app.advance(ms=dt)
@@ -1513,6 +1597,7 @@ pub fn NativeWindow::pump_frame(
   if !keep_running {
     return false
   }
+  let _ = self.drain_a11y_actions(app)
   app.advance(ms=dt_ms)
   if app.ime_composition() is Some(comp) {
     self.set_ime_candidate_rect(comp.candidate_rect)

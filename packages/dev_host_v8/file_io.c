@@ -9,6 +9,8 @@
 #include <direct.h>
 #else
 #include <errno.h>
+#include <dirent.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <pthread.h>
 #include <unistd.h>
@@ -16,6 +18,8 @@
 #include <sys/wait.h>
 #if defined(__linux__)
 #include <sys/inotify.h>
+#elif defined(__APPLE__)
+#include <sys/event.h>
 #endif
 #endif
 #include "moonbit.h"
@@ -264,9 +268,78 @@ moonbit_bytes_t kaguya_run_shell_cmd_capture(moonbit_bytes_t cmd_bytes) {
   return out;
 }
 
+MOONBIT_FFI_EXPORT
+moonbit_bytes_t kaguya_list_dir_entries(moonbit_bytes_t dir_bytes) {
+  int32_t dlen = Moonbit_array_length(dir_bytes);
+  if (dlen <= 0) return moonbit_make_bytes(0, 0);
+  char *dir = (char *)malloc((size_t)dlen + 1);
+  if (!dir) return moonbit_make_bytes(0, 0);
+  memcpy(dir, dir_bytes, (size_t)dlen);
+  dir[dlen] = '\0';
+
+  size_t cap = 1024;
+  size_t used = 0;
+  char *out = (char *)malloc(cap);
+  if (!out) { free(dir); return moonbit_make_bytes(0, 0); }
+
+#if defined(_WIN32)
+  char *pat = (char *)malloc((size_t)dlen + 4);
+  if (pat) {
+    memcpy(pat, dir, (size_t)dlen);
+    pat[dlen] = '\\';
+    pat[dlen + 1] = '*';
+    pat[dlen + 2] = '\0';
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pat, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+      do {
+        if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0) continue;
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) continue;
+        size_t nlen = strlen(fd.cFileName);
+        if (used + nlen + 2 > cap) {
+          cap = (used + nlen + 2) * 2;
+          char *nb = (char *)realloc(out, cap);
+          if (!nb) break;
+          out = nb;
+        }
+        if (used > 0) out[used++] = '\n';
+        memcpy(out + used, fd.cFileName, nlen);
+        used += nlen;
+      } while (FindNextFileA(h, &fd));
+      FindClose(h);
+    }
+    free(pat);
+  }
+#else
+  DIR *dp = opendir(dir);
+  if (dp) {
+    struct dirent *ent;
+    while ((ent = readdir(dp)) != NULL) {
+      if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+      size_t nlen = strlen(ent->d_name);
+      if (used + nlen + 2 > cap) {
+        cap = (used + nlen + 2) * 2;
+        char *nb = (char *)realloc(out, cap);
+        if (!nb) break;
+        out = nb;
+      }
+      if (used > 0) out[used++] = '\n';
+      memcpy(out + used, ent->d_name, nlen);
+      used += nlen;
+    }
+    closedir(dp);
+  }
+#endif
+  free(dir);
+  moonbit_bytes_t res = moonbit_make_bytes((int32_t)used, 0);
+  if (used > 0) memcpy(res, out, used);
+  free(out);
+  return res;
+}
+
 /*
- * OS-native background file watcher (ReadDirectoryChangesW on Windows, inotify on Linux)
- * that signals the host window's OS wake handle (SetEvent / eventfd) with zero polling CPU.
+ * OS-native background file watcher (ReadDirectoryChangesW on Windows, inotify on Linux, kqueue on macOS)
+ * that signals the host window's OS wake handle (SetEvent / eventfd / self-pipe) with zero polling CPU.
  */
 typedef struct {
   char dir_path[4096];
@@ -285,7 +358,7 @@ typedef struct {
 #endif
 } KgyFileWatcher;
 
-#if defined(_WIN32) || defined(__linux__)
+#if defined(_WIN32) || defined(__linux__) || defined(__APPLE__)
 static void kgy_watcher_signal_wake(int64_t wake_handle) {
   if (wake_handle == 0) return;
 #if defined(_WIN32)
@@ -294,6 +367,12 @@ static void kgy_watcher_signal_wake(int64_t wake_handle) {
   if (wake_handle >= 0) {
     uint64_t one = 1;
     ssize_t ignored = write((int)wake_handle, &one, sizeof(one));
+    (void)ignored;
+  }
+#elif defined(__APPLE__)
+  if (wake_handle >= 0) {
+    uint8_t b = 1;
+    ssize_t ignored = write((int)wake_handle, &b, 1);
     (void)ignored;
   }
 #endif
@@ -397,6 +476,65 @@ static void *kgy_watcher_linux_thread(void *param) {
   w->inotify_fd = -1;
   return NULL;
 }
+#elif defined(__APPLE__)
+static void *kgy_watcher_macos_thread(void *param) {
+  KgyFileWatcher *w = (KgyFileWatcher *)param;
+  int dir_fd = open(w->dir_path, O_EVTONLY);
+  if (dir_fd < 0) return NULL;
+  int kq = kqueue();
+  if (kq < 0) {
+    close(dir_fd);
+    return NULL;
+  }
+  w->inotify_fd = kq;
+  struct kevent changes[2];
+  EV_SET(
+    &changes[0],
+    (uintptr_t)dir_fd,
+    EVFILT_VNODE,
+    EV_ADD | EV_CLEAR,
+    NOTE_WRITE | NOTE_RENAME | NOTE_ATTRIB | NOTE_EXTEND | NOTE_DELETE,
+    0,
+    NULL
+  );
+  EV_SET(
+    &changes[1],
+    (uintptr_t)w->stop_pipe[0],
+    EVFILT_READ,
+    EV_ADD | EV_CLEAR,
+    0,
+    0,
+    NULL
+  );
+  if (kevent(kq, changes, 2, NULL, 0, NULL) < 0) {
+    close(kq);
+    close(dir_fd);
+    w->inotify_fd = -1;
+    return NULL;
+  }
+  struct kevent events[2];
+  while (!w->stop_flag) {
+    int nev = kevent(kq, NULL, 0, events, 2, NULL);
+    if (nev <= 0) {
+      if (nev < 0 && errno == EINTR) continue;
+      break;
+    }
+    int should_stop = 0;
+    for (int i = 0; i < nev; i++) {
+      if ((int)events[i].ident == w->stop_pipe[0]) {
+        should_stop = 1;
+      } else if (events[i].filter == EVFILT_VNODE) {
+        __sync_lock_test_and_set(&w->changed_flag, 1);
+        kgy_watcher_signal_wake(w->wake_handle);
+      }
+    }
+    if (should_stop) break;
+  }
+  close(kq);
+  close(dir_fd);
+  w->inotify_fd = -1;
+  return NULL;
+}
 #endif
 
 static void kgy_extract_parent_dir(const char *path, char *out_dir, size_t cap) {
@@ -444,7 +582,7 @@ int64_t kaguya_watcher_start(moonbit_bytes_t path_bytes, int64_t wake_handle) {
     free(w);
     return 0;
   }
-#elif defined(__linux__)
+#elif defined(__linux__) || defined(__APPLE__)
   w->inotify_fd = -1;
   w->stop_pipe[0] = -1;
   w->stop_pipe[1] = -1;
@@ -452,7 +590,11 @@ int64_t kaguya_watcher_start(moonbit_bytes_t path_bytes, int64_t wake_handle) {
     free(w);
     return 0;
   }
+#if defined(__linux__)
   if (pthread_create(&w->thread, NULL, kgy_watcher_linux_thread, w) != 0) {
+#else
+  if (pthread_create(&w->thread, NULL, kgy_watcher_macos_thread, w) != 0) {
+#endif
     close(w->stop_pipe[0]);
     close(w->stop_pipe[1]);
     free(w);
@@ -472,7 +614,7 @@ int32_t kaguya_watcher_take_changed(int64_t handle) {
   KgyFileWatcher *w = (KgyFileWatcher *)(uintptr_t)handle;
 #if defined(_WIN32)
   return (int32_t)InterlockedExchange(&w->changed_flag, 0);
-#elif defined(__linux__)
+#elif defined(__linux__) || defined(__APPLE__)
   return (int32_t)__sync_lock_test_and_set(&w->changed_flag, 0);
 #else
   int32_t prev = w->changed_flag;
@@ -493,7 +635,7 @@ void kaguya_watcher_stop(int64_t handle) {
     CloseHandle(w->thread);
   }
   if (w->stop_event) CloseHandle(w->stop_event);
-#elif defined(__linux__)
+#elif defined(__linux__) || defined(__APPLE__)
   if (w->stop_pipe[1] >= 0) {
     uint8_t b = 1;
     ssize_t ignored = write(w->stop_pipe[1], &b, 1);

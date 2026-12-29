@@ -954,3 +954,72 @@ test "V8Buffer chunked transport handles oversized single command (> cmd_buf), a
 
   host.dispose()
 }
+
+///|
+test "Phase 10 dynamic HMR shadow manifest mirroring supports ui_svg, ui_lottie, ui_mcp, aliases, and filters native-only deps" {
+  let pkg_dsl =
+    #|import {
+    #|  "unmbt/kaguya/packages/ui_dsl",
+    #|  "unmbt/kaguya/packages/ui_svg",
+    #|  "unmbt/kaguya/packages/ui_lottie" @lottie,
+    #|  "unmbt/kaguya/packages/ui_mcp",
+    #|  "unmbt/kaguya/packages/platform_window",
+    #|  "unmbt/kaguya/packages/ui_mcp/native",
+    #|  "acme/my_app/components" as @comp,
+    #|}
+    #|
+    #|import {
+    #|  "moonbitlang/core/env",
+    #|} for "test"
+    #|
+  let parsed_pkg = @dev_host_v8.parse_moon_pkg_imports(pkg_dsl)
+  assert_true(
+    parsed_pkg.any(fn(i) {
+      i.pkg == "unmbt/kaguya/packages/ui_svg" && i.pkg_alias is None
+    }),
+  )
+  assert_true(
+    parsed_pkg.any(fn(i) {
+      i.pkg == "unmbt/kaguya/packages/ui_lottie" &&
+      i.pkg_alias == Some("lottie")
+    }),
+  )
+  assert_true(
+    parsed_pkg.any(fn(i) {
+      i.pkg == "acme/my_app/components" && i.pkg_alias == Some("comp")
+    }),
+  )
+  // Test-only imports must NOT leak into shadow package imports.
+  assert_eq(parsed_pkg.any(fn(i) { i.pkg == "moonbitlang/core/env" }), false)
+
+  let rendered_pkg = @dev_host_v8.render_shadow_moon_pkg(parsed_pkg)
+  assert_true(rendered_pkg.contains("\"unmbt/kaguya/packages/ui_svg\","))
+  assert_true(
+    rendered_pkg.contains("\"unmbt/kaguya/packages/ui_lottie\" @lottie,"),
+  )
+  assert_true(rendered_pkg.contains("\"unmbt/kaguya/packages/ui_mcp\","))
+  assert_true(rendered_pkg.contains("\"acme/my_app/components\" @comp,"))
+  // Native-only packages MUST be stripped for `--target js` shadow builds.
+  assert_eq(rendered_pkg.contains("platform_window"), false)
+  assert_eq(rendered_pkg.contains("ui_mcp/native"), false)
+
+  // Legacy moon.pkg.json + moon.mod DSL support
+  let legacy_json = "{\"import\":[\"unmbt/kaguya/packages/ui_svg\",{\"path\":\"unmbt/kaguya/packages/ui_webview\",\"alias\":\"wv\"}]}"
+  let parsed_legacy = @dev_host_v8.parse_moon_pkg_imports(legacy_json)
+  assert_eq(parsed_legacy.length(), 2)
+  assert_eq(parsed_legacy[1].pkg_alias, Some("wv"))
+
+  let mod_dsl =
+    #|name = "acme/my_app"
+    #|import {
+    #|  "unmbt/kaguya@0.1.0",
+    #|  "unmbt/v8@0.1.0",
+    #|  "moonbitlang/x@0.4.0",
+    #|}
+    #|
+  let parsed_mod = @dev_host_v8.parse_moon_mod_imports(mod_dsl)
+  let rendered_mod = @dev_host_v8.render_shadow_moon_mod(parsed_mod)
+  assert_true(rendered_mod.contains("\"unmbt/kaguya@0.1.0\","))
+  assert_true(rendered_mod.contains("\"moonbitlang/x@0.4.0\","))
+  assert_eq(rendered_mod.contains("unmbt/v8"), false)
+}

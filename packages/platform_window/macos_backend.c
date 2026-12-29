@@ -1652,6 +1652,9 @@ typedef struct {
   int classes_registered;
   KgyObjcClass view_cls;
   KgyObjcClass delegate_cls;
+  KgyObjcClass a11y_elem_cls;
+  void (*a11y_post_notification)(KgyObjcId element, KgyObjcId notification);
+  void (*a11y_post_notification_user_info)(KgyObjcId element, KgyObjcId notification, KgyObjcId user_info);
 } KgyCocoaApi;
 
 static KgyCocoaApi g_cocoa;
@@ -1929,6 +1932,268 @@ static void kgy_mac_view_appearance_changed(KgyObjcId self, KgyObjcSel cmd) {
   kgy_queue_push(win, KGY_EVT_THEME_CHANGED, 0.0f, 0.0f, dark ? 1U : 0U, 0, NULL, 0);
 }
 
+/* ========================================================================= */
+/* macOS Native NSAccessibilityElement Bridge (pure C objc_msgSend)          */
+/* ========================================================================= */
+
+static uint32_t kgy_mac_get_node_id_ivar(KgyObjcId self) {
+  if (!self || !g_objc.objectGetClass || !g_objc.classGetInstanceVariable || !g_objc.ivarGetOffset) {
+    return 0U;
+  }
+  KgyObjcClass cls = g_objc.objectGetClass(self);
+  KgyObjcIvar ivar = g_objc.classGetInstanceVariable(cls, "_kgyNodeId");
+  if (!ivar) return 0U;
+  ptrdiff_t off = g_objc.ivarGetOffset(ivar);
+  uint32_t id = 0U;
+  memcpy(&id, (const uint8_t *)self + off, sizeof(id));
+  return id;
+}
+
+static void kgy_mac_set_node_id_ivar(KgyObjcId self, uint32_t node_id) {
+  if (!self || !g_objc.objectGetClass || !g_objc.classGetInstanceVariable || !g_objc.ivarGetOffset) {
+    return;
+  }
+  KgyObjcClass cls = g_objc.objectGetClass(self);
+  KgyObjcIvar ivar = g_objc.classGetInstanceVariable(cls, "_kgyNodeId");
+  if (!ivar) return;
+  ptrdiff_t off = g_objc.ivarGetOffset(ivar);
+  memcpy((uint8_t *)self + off, &node_id, sizeof(node_id));
+}
+
+static const char *kgy_role_to_ns_ax_role(const char *role) {
+  if (!role) return "AXGroup";
+  if (strcmp(role, "Button") == 0) return "AXButton";
+  if (strcmp(role, "CheckBox") == 0 || strcmp(role, "Switch") == 0) return "AXCheckBox";
+  if (strcmp(role, "RadioButton") == 0) return "AXRadioButton";
+  if (strcmp(role, "RadioGroup") == 0) return "AXRadioGroup";
+  if (strcmp(role, "TextInput") == 0) return "AXTextField";
+  if (strcmp(role, "MultilineTextInput") == 0) return "AXTextArea";
+  if (strcmp(role, "Label") == 0 || strcmp(role, "Heading") == 0) return "AXStaticText";
+  if (strcmp(role, "Slider") == 0) return "AXSlider";
+  if (strcmp(role, "ProgressBar") == 0) return "AXProgressIndicator";
+  if (strcmp(role, "List") == 0) return "AXList";
+  if (strcmp(role, "ListItem") == 0) return "AXRow";
+  if (strcmp(role, "TabList") == 0) return "AXTabGroup";
+  if (strcmp(role, "Tab") == 0) return "AXRadioButton";
+  if (strcmp(role, "ComboBox") == 0) return "AXPopUpButton";
+  if (strcmp(role, "Menu") == 0) return "AXMenu";
+  if (strcmp(role, "MenuItem") == 0) return "AXMenuItem";
+  if (strcmp(role, "ScrollView") == 0) return "AXScrollArea";
+  if (strcmp(role, "Dialog") == 0) return "AXSheet";
+  return "AXGroup";
+}
+
+static KgyObjcId kgy_mac_a11y_create_elem(KgyNativeWindow *win, uint32_t node_id) {
+  if (!win || node_id == 0U || !g_cocoa.a11y_elem_cls) return NULL;
+  KgyObjcId el = kgy_msg_id0(kgy_msg_id0((KgyObjcId)g_cocoa.a11y_elem_cls, kgy_sel("alloc")), kgy_sel("init"));
+  if (!el) return NULL;
+  kgy_mac_set_win_ivar(el, win);
+  kgy_mac_set_node_id_ivar(el, node_id);
+  return kgy_msg_id0(el, kgy_sel("autorelease"));
+}
+
+static KgyObjcId kgy_mac_ax_role(KgyObjcId self, KgyObjcSel cmd) {
+  (void)cmd;
+  KgyNativeWindow *win = kgy_mac_get_win_ivar(self);
+  uint32_t nid = kgy_mac_get_node_id_ivar(self);
+  const KgyA11yNodeRecord *n = kgy_a11y_find_node_pub(win, nid);
+  const char *r = kgy_role_to_ns_ax_role(n ? n->role : NULL);
+  return kgy_nsstring_from_utf8(r, (int32_t)strlen(r));
+}
+
+static KgyObjcId kgy_mac_ax_label(KgyObjcId self, KgyObjcSel cmd) {
+  (void)cmd;
+  KgyNativeWindow *win = kgy_mac_get_win_ivar(self);
+  uint32_t nid = kgy_mac_get_node_id_ivar(self);
+  if (win) win->a11y.provider_queries++;
+  const KgyA11yNodeRecord *n = kgy_a11y_find_node_pub(win, nid);
+  if (!n || !n->label[0]) return kgy_nsstring_from_utf8("", 0);
+  return kgy_nsstring_from_utf8(n->label, (int32_t)strlen(n->label));
+}
+
+static KgyObjcId kgy_mac_ax_value(KgyObjcId self, KgyObjcSel cmd) {
+  (void)cmd;
+  KgyNativeWindow *win = kgy_mac_get_win_ivar(self);
+  uint32_t nid = kgy_mac_get_node_id_ivar(self);
+  const KgyA11yNodeRecord *n = kgy_a11y_find_node_pub(win, nid);
+  if (!n || !n->value[0]) return NULL;
+  return kgy_nsstring_from_utf8(n->value, (int32_t)strlen(n->value));
+}
+
+static void kgy_mac_ax_set_value(KgyObjcId self, KgyObjcSel cmd, KgyObjcId val) {
+  (void)cmd;
+  KgyNativeWindow *win = kgy_mac_get_win_ivar(self);
+  uint32_t nid = kgy_mac_get_node_id_ivar(self);
+  if (!win || nid == 0U) return;
+  const char *utf8 = kgy_mac_extract_nsstring_utf8(val);
+  if (utf8) {
+    kgy_a11y_enqueue_action(win, nid, KGY_A11Y_ACT_SET_VALUE, utf8, (int32_t)strlen(utf8));
+  } else {
+    kgy_a11y_enqueue_action(win, nid, KGY_A11Y_ACT_SET_VALUE, "", 0);
+  }
+}
+
+static KgyMacRect kgy_mac_ax_frame(KgyObjcId self, KgyObjcSel cmd) {
+  (void)cmd;
+  KgyMacRect out = { { 0.0, 0.0 }, { 0.0, 0.0 } };
+  KgyNativeWindow *win = kgy_mac_get_win_ivar(self);
+  uint32_t nid = kgy_mac_get_node_id_ivar(self);
+  if (!win || !win->ns_view || !win->ns_window) return out;
+  const KgyA11yNodeRecord *n = kgy_a11y_find_node_pub(win, nid);
+  if (!n) return out;
+  KgyMacRect vr = { { (double)n->x, (double)n->y }, { (double)n->width, (double)n->height } };
+  KgyMacRect wr = kgy_msg_rect1_rect_id((KgyObjcId)win->ns_view, kgy_sel("convertRect:toView:"), vr, NULL);
+  return kgy_msg_rect1_rect((KgyObjcId)win->ns_window, kgy_sel("convertRectToScreen:"), wr);
+}
+
+static KgyObjcId kgy_mac_ax_parent(KgyObjcId self, KgyObjcSel cmd) {
+  (void)cmd;
+  KgyNativeWindow *win = kgy_mac_get_win_ivar(self);
+  uint32_t nid = kgy_mac_get_node_id_ivar(self);
+  const KgyA11yNodeRecord *n = kgy_a11y_find_node_pub(win, nid);
+  if (!win || !n) return NULL;
+  if (n->parent_id == 0U || n->parent_id == win->a11y.root_node_id) {
+    return (KgyObjcId)win->ns_view;
+  }
+  return kgy_mac_a11y_create_elem(win, n->parent_id);
+}
+
+static KgyObjcId kgy_mac_ax_children(KgyObjcId self, KgyObjcSel cmd) {
+  (void)cmd;
+  KgyNativeWindow *win = kgy_mac_get_win_ivar(self);
+  uint32_t nid = kgy_mac_get_node_id_ivar(self);
+  KgyObjcClass marr_cls = kgy_cls("NSMutableArray");
+  if (!marr_cls) return NULL;
+  KgyObjcId arr = kgy_msg_id0((KgyObjcId)marr_cls, kgy_sel("array"));
+  if (!win || !arr || !win->a11y.nodes) return arr;
+  for (int32_t i = 0; i < win->a11y.node_count; i++) {
+    if (win->a11y.nodes[i].parent_id == nid && win->a11y.nodes[i].id != nid) {
+      KgyObjcId ch = kgy_mac_a11y_create_elem(win, win->a11y.nodes[i].id);
+      if (ch) kgy_msg_void1_id(arr, kgy_sel("addObject:"), ch);
+    }
+  }
+  return arr;
+}
+
+static KgyObjcBool kgy_mac_ax_is_focused(KgyObjcId self, KgyObjcSel cmd) {
+  (void)cmd;
+  KgyNativeWindow *win = kgy_mac_get_win_ivar(self);
+  uint32_t nid = kgy_mac_get_node_id_ivar(self);
+  return (win && nid != 0U && win->a11y.focus_node_id == nid) ? 1 : 0;
+}
+
+static void kgy_mac_ax_set_focused(KgyObjcId self, KgyObjcSel cmd, KgyObjcBool flag) {
+  (void)cmd;
+  KgyNativeWindow *win = kgy_mac_get_win_ivar(self);
+  uint32_t nid = kgy_mac_get_node_id_ivar(self);
+  if (win && nid != 0U && flag) {
+    kgy_a11y_enqueue_action(win, nid, KGY_A11Y_ACT_FOCUS, NULL, 0);
+  }
+}
+
+static KgyObjcBool kgy_mac_ax_perform_press(KgyObjcId self, KgyObjcSel cmd) {
+  (void)cmd;
+  KgyNativeWindow *win = kgy_mac_get_win_ivar(self);
+  uint32_t nid = kgy_mac_get_node_id_ivar(self);
+  if (!win || nid == 0U) return 0;
+  kgy_a11y_enqueue_action(win, nid, KGY_A11Y_ACT_CLICK, NULL, 0);
+  return 1;
+}
+
+static KgyObjcId kgy_mac_view_ax_children(KgyObjcId self, KgyObjcSel cmd) {
+  (void)cmd;
+  KgyNativeWindow *win = kgy_mac_get_win_ivar(self);
+  KgyObjcClass marr_cls = kgy_cls("NSMutableArray");
+  if (!marr_cls) return NULL;
+  KgyObjcId arr = kgy_msg_id0((KgyObjcId)marr_cls, kgy_sel("array"));
+  if (!win || !arr || !win->a11y.nodes) return arr;
+  win->a11y.provider_queries++;
+  win->a11y.active_clients = 1;
+  uint32_t rid = win->a11y.root_node_id;
+  for (int32_t i = 0; i < win->a11y.node_count; i++) {
+    if (win->a11y.nodes[i].parent_id == rid && win->a11y.nodes[i].id != rid) {
+      KgyObjcId ch = kgy_mac_a11y_create_elem(win, win->a11y.nodes[i].id);
+      if (ch) kgy_msg_void1_id(arr, kgy_sel("addObject:"), ch);
+    }
+  }
+  return arr;
+}
+
+static KgyObjcId kgy_mac_view_ax_focused(KgyObjcId self, KgyObjcSel cmd) {
+  (void)cmd;
+  KgyNativeWindow *win = kgy_mac_get_win_ivar(self);
+  if (!win || win->a11y.focus_node_id == 0U) return self;
+  win->a11y.provider_queries++;
+  win->a11y.active_clients = 1;
+  KgyObjcId el = kgy_mac_a11y_create_elem(win, win->a11y.focus_node_id);
+  return el ? el : self;
+}
+
+int32_t kgy_macos_a11y_clients_active(KgyNativeWindow *win) {
+  if (win && win->a11y.provider_queries > 0) return 1;
+  if (!kgy_mac_load_cocoa()) return 0;
+  void *pool = kgy_mac_pool_push();
+  int32_t active = 0;
+  KgyObjcClass ws_cls = kgy_cls("NSWorkspace");
+  if (ws_cls) {
+    KgyObjcId ws = kgy_msg_id0((KgyObjcId)ws_cls, kgy_sel("sharedWorkspace"));
+    if (ws && kgy_msg_bool1_id(ws, kgy_sel("respondsToSelector:"), (KgyObjcId)kgy_sel("isVoiceOverEnabled"))) {
+      if (kgy_msg_bool0(ws, kgy_sel("isVoiceOverEnabled"))) active = 1;
+    }
+  }
+  kgy_mac_pool_pop(pool);
+  return active;
+}
+
+void kgy_macos_a11y_notify_update(KgyNativeWindow *win, int32_t focus_changed) {
+  if (!win || win->headless || !win->ns_view || !g_cocoa.ok || !g_cocoa.a11y_post_notification) return;
+  void *pool = kgy_mac_pool_push();
+  if (focus_changed) {
+    KgyObjcId target = win->a11y.focus_node_id != 0U
+      ? kgy_mac_a11y_create_elem(win, win->a11y.focus_node_id)
+      : (KgyObjcId)win->ns_view;
+    KgyObjcId notif = kgy_nsstring_from_utf8("AXFocusedUIElementChanged", 25);
+    if (target && notif) g_cocoa.a11y_post_notification(target, notif);
+  } else {
+    KgyObjcId notif = kgy_nsstring_from_utf8("AXLayoutChanged", 15);
+    if (notif) g_cocoa.a11y_post_notification((KgyObjcId)win->ns_view, notif);
+  }
+  kgy_mac_pool_pop(pool);
+}
+
+void kgy_macos_a11y_announce(KgyNativeWindow *win, const char *msg_utf8, int32_t assertive) {
+  if (!win || win->headless || !win->ns_window || !msg_utf8 || !msg_utf8[0]) return;
+  if (!g_cocoa.ok || !g_cocoa.a11y_post_notification_user_info) return;
+  void *pool = kgy_mac_pool_push();
+  KgyObjcClass dict_cls = kgy_cls("NSMutableDictionary");
+  KgyObjcClass num_cls = kgy_cls("NSNumber");
+  if (dict_cls && num_cls) {
+    KgyObjcId info = kgy_msg_id0((KgyObjcId)dict_cls, kgy_sel("dictionary"));
+    KgyObjcId msg = kgy_nsstring_from_utf8(msg_utf8, (int32_t)strlen(msg_utf8));
+    KgyObjcId k_ann = kgy_nsstring_from_utf8("AXAnnouncementKey", 17);
+    KgyObjcId k_pri = kgy_nsstring_from_utf8("AXPriorityKey", 13);
+    /* NSAccessibilityPriorityHigh=90, Medium=50 */
+    KgyObjcId pri = ((KgyObjcId (*)(KgyObjcId, KgyObjcSel, intptr_t))g_objc.msgSend)(
+      (KgyObjcId)num_cls, kgy_sel("numberWithInteger:"), assertive ? 90 : 50
+    );
+    if (info && msg && k_ann) {
+      ((void (*)(KgyObjcId, KgyObjcSel, KgyObjcId, KgyObjcId))g_objc.msgSend)(
+        info, kgy_sel("setObject:forKey:"), msg, k_ann
+      );
+    }
+    if (info && pri && k_pri) {
+      ((void (*)(KgyObjcId, KgyObjcSel, KgyObjcId, KgyObjcId))g_objc.msgSend)(
+        info, kgy_sel("setObject:forKey:"), pri, k_pri
+      );
+    }
+    KgyObjcId notif = kgy_nsstring_from_utf8("AXAnnouncementRequested", 23);
+    if (notif && info) {
+      g_cocoa.a11y_post_notification_user_info((KgyObjcId)win->ns_window, notif, info);
+    }
+  }
+  kgy_mac_pool_pop(pool);
+}
+
 static int kgy_mac_load_cocoa(void) {
   if (g_cocoa.loaded) return g_cocoa.ok;
   g_cocoa.loaded = 1;
@@ -1936,6 +2201,8 @@ static int kgy_mac_load_cocoa(void) {
   g_cocoa.foundation_lib = dlopen("/System/Library/Frameworks/Foundation.framework/Foundation", RTLD_LAZY | RTLD_GLOBAL);
   g_cocoa.appkit_lib = dlopen("/System/Library/Frameworks/AppKit.framework/AppKit", RTLD_LAZY | RTLD_GLOBAL);
   if (!g_cocoa.foundation_lib || !g_cocoa.appkit_lib) return 0;
+  *(void **)(&g_cocoa.a11y_post_notification) = dlsym(g_cocoa.appkit_lib, "NSAccessibilityPostNotification");
+  *(void **)(&g_cocoa.a11y_post_notification_user_info) = dlsym(g_cocoa.appkit_lib, "NSAccessibilityPostNotificationWithUserInfo");
 
   if (!g_cocoa.classes_registered && g_objc.allocateClassPair && g_objc.classAddMethod &&
       g_objc.classAddIvar && g_objc.registerClassPair) {
@@ -1971,6 +2238,9 @@ static int kgy_mac_load_cocoa(void) {
           g_objc.classAddMethod(vc, kgy_sel("firstRectForCharacterRange:actualRange:"), (void *)kgy_mac_first_rect_for_range, "{CGRect={CGPoint=dd}{CGSize=dd}}@:{_NSRange=QQ}^{_NSRange=QQ}");
           g_objc.classAddMethod(vc, kgy_sel("characterIndexForPoint:"), (void *)kgy_mac_char_index_for_point, "Q@:{CGPoint=dd}");
           g_objc.classAddMethod(vc, kgy_sel("doCommandBySelector:"), (void *)kgy_mac_do_cmd_by_sel, "v@::");
+          /* NSAccessibility view subtree hooks */
+          g_objc.classAddMethod(vc, kgy_sel("accessibilityChildren"), (void *)kgy_mac_view_ax_children, "@@:");
+          g_objc.classAddMethod(vc, kgy_sel("accessibilityFocusedUIElement"), (void *)kgy_mac_view_ax_focused, "@@:");
           if (g_objc.getProtocol && g_objc.classAddProtocol) {
             KgyObjcProtocol proto = g_objc.getProtocol("NSTextInputClient");
             if (proto) g_objc.classAddProtocol(vc, proto);
@@ -1994,6 +2264,34 @@ static int kgy_mac_load_cocoa(void) {
           g_objc.classAddMethod(dc, kgy_sel("windowDidResize:"), (void *)kgy_mac_win_did_resize, "v@:@");
           g_objc.registerClassPair(dc);
           g_cocoa.delegate_cls = dc;
+        }
+      }
+    }
+
+    KgyObjcClass existing_ax = kgy_cls("KgyA11yElement");
+    if (existing_ax) {
+      g_cocoa.a11y_elem_cls = existing_ax;
+    } else {
+      KgyObjcClass ns_ax = kgy_cls("NSAccessibilityElement");
+      if (ns_ax) {
+        KgyObjcClass ac = g_objc.allocateClassPair(ns_ax, "KgyA11yElement", 0);
+        if (ac) {
+          g_objc.classAddIvar(ac, "_kgyWin", sizeof(void *), 3, "^v");
+          g_objc.classAddIvar(ac, "_kgyNodeId", sizeof(uint32_t), 2, "I");
+          g_objc.classAddMethod(ac, kgy_sel("isAccessibilityElement"), (void *)kgy_mac_yes, "c@:");
+          g_objc.classAddMethod(ac, kgy_sel("accessibilityRole"), (void *)kgy_mac_ax_role, "@@:");
+          g_objc.classAddMethod(ac, kgy_sel("accessibilityLabel"), (void *)kgy_mac_ax_label, "@@:");
+          g_objc.classAddMethod(ac, kgy_sel("accessibilityTitle"), (void *)kgy_mac_ax_label, "@@:");
+          g_objc.classAddMethod(ac, kgy_sel("accessibilityValue"), (void *)kgy_mac_ax_value, "@@:");
+          g_objc.classAddMethod(ac, kgy_sel("setAccessibilityValue:"), (void *)kgy_mac_ax_set_value, "v@:@");
+          g_objc.classAddMethod(ac, kgy_sel("accessibilityFrame"), (void *)kgy_mac_ax_frame, "{CGRect={CGPoint=dd}{CGSize=dd}}@:");
+          g_objc.classAddMethod(ac, kgy_sel("accessibilityParent"), (void *)kgy_mac_ax_parent, "@@:");
+          g_objc.classAddMethod(ac, kgy_sel("accessibilityChildren"), (void *)kgy_mac_ax_children, "@@:");
+          g_objc.classAddMethod(ac, kgy_sel("isAccessibilityFocused"), (void *)kgy_mac_ax_is_focused, "c@:");
+          g_objc.classAddMethod(ac, kgy_sel("setAccessibilityFocused:"), (void *)kgy_mac_ax_set_focused, "v@:c");
+          g_objc.classAddMethod(ac, kgy_sel("accessibilityPerformPress"), (void *)kgy_mac_ax_perform_press, "c@:");
+          g_objc.registerClassPair(ac);
+          g_cocoa.a11y_elem_cls = ac;
         }
       }
     }

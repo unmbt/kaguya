@@ -3,12 +3,15 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include <string.h>
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#else
+#include <pthread.h>
 #endif
 
 #define KGY_EVT_NONE        0
@@ -92,6 +95,23 @@ typedef struct {
   char value[256];
 } KgyA11yNodeRecord;
 
+#define KGY_A11Y_ACT_NONE             0
+#define KGY_A11Y_ACT_CLICK            1
+#define KGY_A11Y_ACT_FOCUS            2
+#define KGY_A11Y_ACT_SET_VALUE        3
+#define KGY_A11Y_ACT_SCROLL_INTO_VIEW 4
+#define KGY_A11Y_ACT_EXPAND           5
+#define KGY_A11Y_ACT_COLLAPSE         6
+
+#define KGY_A11Y_ACTION_QUEUE_CAP 64
+
+typedef struct {
+  uint32_t node_id;
+  int32_t action_kind;
+  char *value;
+  int32_t value_len;
+} KgyA11yQueuedAction;
+
 typedef struct {
   int32_t initialized;
   int32_t active_clients;
@@ -111,6 +131,17 @@ typedef struct {
   int32_t last_update_json_len;
   char last_announcement[512];
   void *platform_provider;
+  void *accesskit_adapter;
+  KgyA11yQueuedAction action_queue[KGY_A11Y_ACTION_QUEUE_CAP];
+  int32_t aq_head;
+  int32_t aq_tail;
+  int32_t aq_count;
+  int32_t aq_lock_ready;
+#if defined(_WIN32)
+  CRITICAL_SECTION aq_lock;
+#else
+  pthread_mutex_t aq_lock;
+#endif
 } KgyA11yState;
 
 typedef struct {
@@ -165,6 +196,61 @@ typedef struct {
 } KgyNativeWindow;
 
 double kgy_monotonic_ms(void);
+void kgy_copy_str(char *dst, size_t cap, const char *src);
+#if defined(_WIN32) || defined(__linux__)
+int kgy_allow_software_gpu(void);
+int kgy_is_software_gl_renderer(const char *renderer);
+#endif
+
+static inline void kgy_write_u32_le_buf(uint8_t *dst, uint32_t v) {
+  dst[0] = (uint8_t)(v & 0xFFU);
+  dst[1] = (uint8_t)((v >> 8) & 0xFFU);
+  dst[2] = (uint8_t)((v >> 16) & 0xFFU);
+  dst[3] = (uint8_t)((v >> 24) & 0xFFU);
+}
+
+static inline void kgy_write_f32_le_buf(uint8_t *dst, float v) {
+  uint32_t bits = 0U;
+  memcpy(&bits, &v, sizeof(bits));
+  kgy_write_u32_le_buf(dst, bits);
+}
+
+#if defined(_WIN32)
+typedef struct KgyD3D11Backend KgyD3D11Backend;
+int kgy_d3d11_try_init(KgyNativeWindow *win, char *err_out, size_t err_cap);
+void kgy_d3d11_destroy(KgyD3D11Backend *d);
+int kgy_d3d11_resize(KgyD3D11Backend *d, int32_t w, int32_t h);
+int32_t kgy_d3d11_atlas_reset(KgyD3D11Backend *d, int32_t w, int32_t h);
+int32_t kgy_d3d11_atlas_upload(KgyD3D11Backend *d, int32_t x, int32_t y, int32_t w, int32_t h, const uint8_t *alpha);
+int32_t kgy_d3d11_rgba_atlas_reset(KgyD3D11Backend *d, int32_t w, int32_t h);
+int32_t kgy_d3d11_rgba_atlas_upload(KgyD3D11Backend *d, int32_t x, int32_t y, int32_t w, int32_t h, const uint8_t *rgba);
+int32_t kgy_d3d11_render(
+  KgyD3D11Backend *d,
+  int32_t phys_w,
+  int32_t phys_h,
+  float bg_r,
+  float bg_g,
+  float bg_b,
+  float bg_a,
+  const uint8_t *quad_bytes,
+  int32_t quad_count,
+  const int32_t (*damage_rects)[4],
+  int32_t damage_count,
+  int32_t damage_full
+);
+int32_t kgy_d3d11_readback_rgba(
+  KgyD3D11Backend *d,
+  int32_t w,
+  int32_t h,
+  float bg_r,
+  float bg_g,
+  float bg_b,
+  float bg_a,
+  const uint8_t *quad_bytes,
+  int32_t quad_count,
+  uint8_t **out_rgba
+);
+#endif
 void kgy_queue_push(
   KgyNativeWindow *win,
   int32_t kind,
@@ -182,6 +268,15 @@ void kgy_gpu_init(KgyNativeWindow *win, int32_t requested_pref);
 void kgy_gpu_shutdown(KgyNativeWindow *win);
 void kgy_a11y_init(KgyNativeWindow *win);
 void kgy_a11y_shutdown(KgyNativeWindow *win);
+const KgyA11yNodeRecord *kgy_a11y_find_node_pub(const KgyNativeWindow *win, uint32_t id);
+void kgy_a11y_enqueue_action(
+  KgyNativeWindow *win,
+  uint32_t node_id,
+  int32_t action_kind,
+  const char *value_utf8,
+  int32_t value_len
+);
+void kgy_win_wake_internal(KgyNativeWindow *win);
 #if defined(_WIN32)
 int kgy_a11y_win32_handle_getobject(
   KgyNativeWindow *win,
@@ -189,6 +284,11 @@ int kgy_a11y_win32_handle_getobject(
   LPARAM lp,
   LRESULT *out_res
 );
+#endif
+#if defined(__APPLE__)
+int32_t kgy_macos_a11y_clients_active(KgyNativeWindow *win);
+void kgy_macos_a11y_notify_update(KgyNativeWindow *win, int32_t focus_changed);
+void kgy_macos_a11y_announce(KgyNativeWindow *win, const char *msg_utf8, int32_t assertive);
 #endif
 void kgy_gpu_resize(KgyNativeWindow *win, int32_t phys_w, int32_t phys_h);
 int32_t kgy_gpu_atlas_reset(KgyNativeWindow *win, int32_t atlas_w, int32_t atlas_h);

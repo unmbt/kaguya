@@ -33,9 +33,19 @@ pub fn ensure_dir(String) -> Bool
 
 pub fn file_mtime_ms(String) -> Int64
 
+pub fn list_dir_entries(String) -> Array[String]
+
+pub fn parse_moon_mod_imports(String) -> Array[String]
+
+pub fn parse_moon_pkg_imports(String) -> Array[MirroredImport]
+
 pub fn parse_preview_spec(String, kaguya_root? : String) -> PreviewTarget?
 
 pub fn read_utf8_file(String) -> String raise DevHostError
+
+pub fn render_shadow_moon_mod(Array[String]) -> String
+
+pub fn render_shadow_moon_pkg(Array[MirroredImport]) -> String
 
 pub fn run_build_command(String) -> Int32
 
@@ -221,6 +231,12 @@ pub fn HostStateStore::snapshot_entries(Self, prefix? : String) -> Array[StateEn
 pub fn HostStateStore::warnings(Self) -> Array[String]
 
 #derive(Eq, @debug.Debug)
+pub(all) struct MirroredImport {
+  pkg : String
+  pkg_alias : String?
+}
+
+#derive(Eq, @debug.Debug)
 pub(all) struct PreviewTarget {
   pkg_import : String
   fn_name : String
@@ -254,15 +270,20 @@ pub struct ShadowHmrProject {
   kaguya_root : String
   module_path : String
   mut entry_fn : String
+  mut source_file : String
   pipeline : HmrPipeline
-  mut initialized : Bool
+  mut last_moon_work : String
+  mut last_moon_mod : String
+  mut last_moon_pkg : String
   mut last_entry_written : String
+  sibling_mtimes : Map[String, Int64]
   mut gen : Int32
 }
 pub fn ShadowHmrProject::build_preview(Self, PreviewTarget) -> ShadowBuildOutcome raise DevHostError
 pub fn ShadowHmrProject::inject_and_build(Self, String) -> ShadowBuildOutcome raise DevHostError
 pub fn ShadowHmrProject::js_output_path(Self) -> String
-pub fn ShadowHmrProject::new(String, String, module_path? : String, entry_fn? : String) -> Self
+pub fn ShadowHmrProject::new(String, String, module_path? : String, entry_fn? : String, source_file? : String) -> Self
+pub fn ShadowHmrProject::set_source_file(Self, String) -> Unit
 
 #derive(Eq, @debug.Debug)
 pub(all) struct StateEntrySnapshot {

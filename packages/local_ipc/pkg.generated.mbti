@@ -35,6 +35,8 @@ pub fn generate_session_token(num_bytes? : Int32) -> String
 
 pub fn generate_session_tokens() -> IpcSessionTokens
 
+pub fn generate_session_tokens_checked() -> IpcSessionTokens?
+
 pub fn is_pid_alive(Int32) -> Bool
 
 pub fn list_live_instances(app_id? : String?) -> Array[InstanceRecord]
@@ -137,6 +139,7 @@ pub(all) struct IpcSessionTokens {
   control_token : String
 }
 pub fn IpcSessionTokens::empty() -> Self
+pub fn IpcSessionTokens::is_valid(Self) -> Bool
 
 #derive(Eq, @debug.Debug)
 pub(all) enum IpcTokenScope {

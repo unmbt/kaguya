@@ -443,6 +443,34 @@ test "native window A11y bridge syncs incremental AccessKit JSON, live announcem
   )
   assert_eq(win.pump_frame(app), true)
   assert_eq(app.arena().focused_node_id(), Some(btn1))
+
+  // Phase 10: OS A11y action loopback via thread-safe C queue + wake() -> HeadlessApp::dispatch_a11y_action
+  let clicked = Ref(false)
+  app.set_event_dispatcher(fn(hid, ev) {
+    if hid == @ui_protocol.HandlerId::new(1U) &&
+      ev
+      is @ui_protocol.EventFrame::Pointer(
+        kind=@ui_protocol.EventKind::Click,
+        ..
+      ) {
+      clicked.val = true
+    }
+  })
+  app.apply_command(
+    @ui_protocol.Command::BindEvent(
+      id=btn2,
+      kind=@ui_protocol.EventKind::Click,
+      handler_id=@ui_protocol.HandlerId::new(1U),
+    ),
+  )
+  let wakes_before = win.wake_count()
+  win.inject_a11y_action(btn2, @ui_protocol.A11yAction::Focus)
+  win.inject_a11y_action(btn2, @ui_protocol.A11yAction::Click)
+  assert_eq(win.wake_count(), wakes_before + 2)
+  assert_eq(win.pump_frame(app), true)
+  assert_eq(app.arena().focused_node_id(), Some(btn2))
+  assert_eq(clicked.val, true)
+  assert_eq(win.poll_a11y_action(), None)
   win.close()
 }
 
@@ -885,5 +913,50 @@ test "Phase 8 native A11y provider bridge mirrors semantic tree, focused node su
   assert_true(!focused_secret.contains("super-secret-token"))
   assert_true(win.a11y_info().provider_queries >= 3)
 
+  win.close()
+}
+
+///|
+test "Phase 10 zero-idle-wake budget: settled window triggers 0 spurious wakes while blocked" {
+  let app = @engine_core.HeadlessApp::new(width=320, height=200)
+  let root = @ui_protocol.NodeId::new(1U)
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=root,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.advance()
+  assert_eq(app.active_animation_count(), 0)
+
+  let win = @platform_window.NativeWindow::create(
+    config=@platform_window.WindowConfig::default(
+      title="Zero Idle Wake Gate",
+      width=320,
+      height=200,
+      headless=true,
+    ),
+  )
+  assert_eq(win.pump_frame(app), true)
+  let initial_presents = win.present_count()
+  assert_eq(win.wake_count(), 0)
+
+  // Wait across multiple idle slices with zero active animations and zero incoming events:
+  // wake_count and present_count must remain completely flat (0 spurious timer wakes!).
+  for _ in 0..<3 {
+    win.wait_events(timeout_ms=25)
+  }
+  assert_eq(win.wake_count(), 0)
+  assert_eq(win.present_count(), initial_presents)
+  assert_eq(win.poll_event(), None)
+  assert_eq(win.poll_a11y_action(), None)
+
+  // Explicit wake() immediately increments wake_count and unblocks a long wait cleanly.
+  win.wake()
+  assert_eq(win.wake_count(), 1)
+  win.wait_events(timeout_ms=5000)
+  assert_eq(win.wake_count(), 1)
   win.close()
 }

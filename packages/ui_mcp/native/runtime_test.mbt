@@ -269,3 +269,55 @@ test "McpProxyRouter multi-account disambiguation: static --instance, AMBIGUOUS_
   ipc_work.stop()
   ipc_pers.stop()
 }
+
+///|
+test "Phase 10 fail-closed McpWindowHost::check_request_auth rejects malformed JSON, non-objects, and unauthorized batches" {
+  let mcp = @ui_mcp.Server::new(name="kaguya_auth_fc_test", version="0.1.0")
+  let host = @native.McpWindowHost::start(mcp)
+  let ro_tok = host.instance_record().readonly_token
+  let ctrl_tok = host.instance_record().control_token
+  assert_eq(host.instance_record().tokens().is_valid(), true)
+
+  // 1. Malformed JSON MUST fail closed with -32700 PARSE_ERROR (never return None!).
+  let malformed = host.check_request_auth("{not valid json")
+  assert_true(malformed is Some(_))
+  assert_true(malformed.unwrap().contains("-32700"))
+  assert_true(malformed.unwrap().contains("PARSE_ERROR"))
+
+  // 2. Non-object top-level JSON values MUST fail closed with -32600 INVALID_REQUEST.
+  for raw in ["null", "42", "\"hello\"", "true"] {
+    let resp = host.check_request_auth(raw)
+    assert_true(resp is Some(_))
+    assert_true(resp.unwrap().contains("-32600"))
+  }
+
+  // 3. Empty JSON-RPC batch array MUST fail closed with -32600.
+  let empty_batch = host.check_request_auth("[]")
+  assert_true(empty_batch is Some(_))
+  assert_true(empty_batch.unwrap().contains("-32600"))
+
+  // 4. Batch containing one authorized item and one unauthorized item MUST fail closed (-32005).
+  let mixed_batch = "[{\"jsonrpc\":\"2.0\",\"id\":1,\"_auth_token\":\"\{ro_tok}\",\"method\":\"ping\"},{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"inc\"}}]"
+  let mixed_resp = host.check_request_auth(mixed_batch)
+  assert_true(mixed_resp is Some(_))
+  assert_true(mixed_resp.unwrap().contains("-32005"))
+  assert_true(mixed_resp.unwrap().contains("UNAUTHORIZED"))
+
+  // 5. Batch where read-only token attempts a control-scoped call MUST fail closed (-32005).
+  let esc_batch = "[{\"jsonrpc\":\"2.0\",\"id\":1,\"_auth_token\":\"\{ro_tok}\",\"method\":\"ping\"},{\"jsonrpc\":\"2.0\",\"id\":2,\"_auth_token\":\"\{ro_tok}\",\"method\":\"tools/call\",\"params\":{\"name\":\"inc\"}}]"
+  let esc_resp = host.check_request_auth(esc_batch)
+  assert_true(esc_resp is Some(_))
+  assert_true(esc_resp.unwrap().contains("-32005"))
+
+  // 6. Batch containing non-object element MUST fail closed (-32005).
+  let bad_elem_batch = "[{\"jsonrpc\":\"2.0\",\"id\":1,\"_auth_token\":\"\{ctrl_tok}\",\"method\":\"ping\"},123]"
+  let bad_elem_resp = host.check_request_auth(bad_elem_batch)
+  assert_true(bad_elem_resp is Some(_))
+  assert_true(bad_elem_resp.unwrap().contains("-32005"))
+
+  // 7. Fully authorized batch (matching each item's required scope) MUST pass (None).
+  let ok_batch = "[{\"jsonrpc\":\"2.0\",\"id\":1,\"_auth_token\":\"\{ro_tok}\",\"method\":\"ping\"},{\"jsonrpc\":\"2.0\",\"id\":2,\"_auth_token\":\"\{ctrl_tok}\",\"method\":\"tools/call\",\"params\":{\"name\":\"inc\"}}]"
+  assert_eq(host.check_request_auth(ok_batch), None)
+
+  host.stop()
+}

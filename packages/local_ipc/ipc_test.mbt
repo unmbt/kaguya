@@ -258,4 +258,16 @@ test "CSPRNG tiered session tokens generation, registry round-trip, and scope va
   assert_eq(parsed.readonly_token, t1.readonly_token)
   assert_eq(parsed.control_token, t1.control_token)
   assert_eq(parsed.tokens(), t1)
+
+  // Phase 10: fail-closed CSPRNG checked token validation
+  assert_eq(t1.is_valid(), true)
+  assert_eq(@local_ipc.IpcSessionTokens::empty().is_valid(), false)
+  let same_tok : @local_ipc.IpcSessionTokens = {
+    readonly_token: t1.readonly_token,
+    control_token: t1.readonly_token,
+  }
+  assert_eq(same_tok.is_valid(), false)
+  let checked = @local_ipc.generate_session_tokens_checked()
+  assert_true(checked is Some(_))
+  assert_eq(checked.unwrap().is_valid(), true)
 }

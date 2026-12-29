@@ -147,7 +147,8 @@ pub fn now_epoch_ms() -> Int64 {
 
 ///|
 /// Generate a cryptographically secure random hex session token using the OS CSPRNG
-/// (`BCryptGenRandom` on Windows, `arc4random_buf` on macOS, `/dev/urandom` on Linux).
+/// (`BCryptGenRandom` on Windows, `arc4random_buf` on macOS, `getrandom(2)` / `/dev/urandom` on Linux).
+/// Strictly fail-closed: returns `""` if the OS CSPRNG fails to supply the full requested byte count.
 pub fn generate_session_token(num_bytes~ : Int32 = 32) -> String {
   let n = if num_bytes < 16 {
     16
@@ -156,15 +157,35 @@ pub fn generate_session_token(num_bytes~ : Int32 = 32) -> String {
   } else {
     num_bytes
   }
-  encode_hex_lower(c_random_bytes(n))
+  let raw = c_random_bytes(n)
+  if raw.length() != n {
+    return ""
+  }
+  encode_hex_lower(raw)
+}
+
+///|
+/// Generate an independent pair of 256-bit CSPRNG tiered session tokens (`readonly_token`, `control_token`),
+/// returning `None` if the OS CSPRNG fails (strictly fail-closed).
+pub fn generate_session_tokens_checked() -> IpcSessionTokens? {
+  let tokens : IpcSessionTokens = {
+    readonly_token: generate_session_token(num_bytes=32),
+    control_token: generate_session_token(num_bytes=32),
+  }
+  if tokens.is_valid() {
+    Some(tokens)
+  } else {
+    None
+  }
 }
 
 ///|
 /// Generate an independent pair of 256-bit CSPRNG tiered session tokens (`readonly_token`, `control_token`).
+/// Returns empty tokens if the OS CSPRNG fails; callers requiring auth MUST check `tokens.is_valid()`.
 pub fn generate_session_tokens() -> IpcSessionTokens {
-  {
-    readonly_token: generate_session_token(num_bytes=32),
-    control_token: generate_session_token(num_bytes=32),
+  match generate_session_tokens_checked() {
+    Some(t) => t
+    None => IpcSessionTokens::empty()
   }
 }
 

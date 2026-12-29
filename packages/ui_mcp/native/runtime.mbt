@@ -38,7 +38,6 @@ pub fn McpWindowHost::start(
   let pid = @local_ipc.current_pid()
   let app_id = server.name()
   let endpoint = @local_ipc.build_endpoint(app_id, pid)
-  let ipc = @local_ipc.IpcServer::start(endpoint, wake_os_handle~)
   let inst_id = if server.instance_id().length() > 0 {
     server.instance_id()
   } else {
@@ -49,11 +48,23 @@ pub fn McpWindowHost::start(
   } else {
     "\{app_id} (pid \{pid})"
   }
-  let tokens = if require_auth {
-    @local_ipc.generate_session_tokens()
+  let (tokens, csprng_ok) = if require_auth {
+    match @local_ipc.generate_session_tokens_checked() {
+      Some(t) => (t, true)
+      None => (@local_ipc.IpcSessionTokens::empty(), false)
+    }
   } else {
-    @local_ipc.IpcSessionTokens::empty()
+    (@local_ipc.IpcSessionTokens::empty(), true)
   }
+  // Fail-closed: never bind/listen or register an IPC endpoint if auth is required and OS CSPRNG failed.
+  let ipc = @local_ipc.IpcServer::start(
+    if csprng_ok {
+      endpoint
+    } else {
+      ""
+    },
+    wake_os_handle~,
+  )
   let record : @local_ipc.InstanceRecord = {
     app_id,
     instance_id: inst_id,
@@ -66,7 +77,9 @@ pub fn McpWindowHost::start(
     readonly_token: tokens.readonly_token,
     control_token: tokens.control_token,
   }
-  let _ = @local_ipc.register_instance(record)
+  if csprng_ok && ipc.is_running() {
+    let _ = @local_ipc.register_instance(record)
+  }
   let host : McpWindowHost = { server, ipc, record, require_auth, }
   // Dynamically refresh `.unmbt/kaguya/registry/` when the app updates account/profile identity at runtime!
   server.set_metadata_hook(fn(new_id, new_disp) {
@@ -167,8 +180,35 @@ fn extract_auth_token(root : Map[String, Json]) -> String {
 }
 
 ///|
+fn McpWindowHost::check_object_auth(
+  self : McpWindowHost,
+  root : Map[String, Json],
+) -> String? {
+  let req_id = root.get("id").unwrap_or(Json::null())
+  let scope = required_scope_for_mcp_line(root)
+  let presented = extract_auth_token(root)
+  if @local_ipc.validate_session_token(
+      presented,
+      self.record.tokens(),
+      required=scope,
+    ) {
+    None
+  } else {
+    Some(
+      proxy_jsonrpc_err(
+        req_id, -32005, "UNAUTHORIZED: invalid or missing IPC session token",
+      ),
+    )
+  }
+}
+
+///|
 /// Validate the IPC session token on an inbound JSON-RPC line against this host's tiered tokens.
-/// Returns `None` if authorized, or `Some(jsonrpc_error_response)` if unauthorized.
+/// Strictly FAIL-CLOSED when `self.require_auth` is enabled:
+/// - Rejects malformed JSON with `-32700 PARSE_ERROR` before reaching downstream handlers;
+/// - Validates every element of JSON-RPC batch arrays (`Json::Array`), rejecting empty/non-object/unauthorized items;
+/// - Rejects non-object top-level JSON values with `-32600 INVALID_REQUEST`.
+/// Returns `None` if authorized, or `Some(jsonrpc_error_response)` if rejected.
 pub fn McpWindowHost::check_request_auth(
   self : McpWindowHost,
   line : String,
@@ -176,27 +216,63 @@ pub fn McpWindowHost::check_request_auth(
   if !self.require_auth {
     return None
   }
-  let parsed = @json.parse(line) catch { _ => return None }
+  if !self.record.tokens().is_valid() {
+    return Some(
+      proxy_jsonrpc_err(
+        Json::null(),
+        -32005,
+        "UNAUTHORIZED: server session tokens unavailable",
+      ),
+    )
+  }
+  let parsed = @json.parse(line) catch {
+    _ =>
+      return Some(
+        proxy_jsonrpc_err(
+          Json::null(),
+          -32700,
+          "PARSE_ERROR: malformed JSON before auth",
+        ),
+      )
+  }
   match parsed {
-    Json::Object(root) => {
-      let req_id = root.get("id").unwrap_or(Json::null())
-      let scope = required_scope_for_mcp_line(root)
-      let presented = extract_auth_token(root)
-      if @local_ipc.validate_session_token(
-          presented,
-          self.record.tokens(),
-          required=scope,
-        ) {
-        None
-      } else {
-        Some(
+    Json::Object(root) => self.check_object_auth(root)
+    Json::Array(items) => {
+      if items.length() == 0 {
+        return Some(
           proxy_jsonrpc_err(
-            req_id, -32005, "UNAUTHORIZED: invalid or missing IPC session token",
+            Json::null(),
+            -32600,
+            "INVALID_REQUEST: empty JSON-RPC batch",
           ),
         )
       }
+      for item in items {
+        match item {
+          Json::Object(root) =>
+            if self.check_object_auth(root) is Some(err_resp) {
+              return Some(err_resp)
+            }
+          _ =>
+            return Some(
+              proxy_jsonrpc_err(
+                Json::null(),
+                -32005,
+                "UNAUTHORIZED: non-object entry in JSON-RPC batch",
+              ),
+            )
+        }
+      }
+      None
     }
-    _ => None
+    _ =>
+      Some(
+        proxy_jsonrpc_err(
+          Json::null(),
+          -32600,
+          "INVALID_REQUEST: top-level JSON-RPC payload must be an object",
+        ),
+      )
   }
 }
 
@@ -253,7 +329,7 @@ pub fn run_window_with_mcp(
   headless~ : Bool = false,
   renderer~ : @platform_window.RenderBackendPreference = @platform_window.RenderBackendPreference::Auto,
   bg~ : @ui_protocol.Color = @ui_protocol.Color::hex(0xF8FAFCU),
-  idle_wait_ms~ : Int32 = 5000,
+  idle_wait_ms~ : Int32 = -1,
   on_ready~ : (
     @platform_window.NativeWindow,
     @engine_core.HeadlessApp,
