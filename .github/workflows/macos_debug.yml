@@ -20,10 +20,15 @@ on:
 
 jobs:
   macos-metal:
-    runs-on: macos-15 # Apple Silicon arm64 + Paravirtualized Metal GPU + Aqua WindowServer
+    runs-on: macos-latest # Apple Silicon arm64 + Paravirtualized Metal GPU + Aqua WindowServer
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+
+      - name: Print macOS host info
+        run: |
+          sw_vers
+          uname -a
 
       - name: Install MoonBit toolchain
         uses: moonbit-community/setup-moonbit@04293a8a813bfd4b6c2fce22701b52ae1050d100

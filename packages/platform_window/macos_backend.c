@@ -367,7 +367,9 @@ typedef struct {
   const void *(*CFAttributedStringCreate)(const void *, const void *, const void *);
   const void *cf_key_cbs;
   const void *cf_val_cbs;
+  const void *cf_bool_true;
   const void *ct_font_attr_key;
+  const void *ct_fg_from_ctx_key;
   const void *(*CTFontCreateUIFontForLanguage)(uint32_t, double, const void *);
   const void *(*CTFontCreateCopyWithSymbolicTraits)(const void *, double, const void *, uint32_t, uint32_t);
   const void *(*CTFontCreateForString)(const void *, const void *, KgyCFRange);
@@ -420,9 +422,13 @@ static int kgy_mac_load_coretext(void) {
   *(void **)(&g_ct.CFAttributedStringCreate) = dlsym(g_ct.cf_lib, "CFAttributedStringCreate");
   g_ct.cf_key_cbs = dlsym(g_ct.cf_lib, "kCFTypeDictionaryKeyCallBacks");
   g_ct.cf_val_cbs = dlsym(g_ct.cf_lib, "kCFTypeDictionaryValueCallBacks");
+  const void **bool_true_ptr = (const void **)dlsym(g_ct.cf_lib, "kCFBooleanTrue");
+  g_ct.cf_bool_true = bool_true_ptr ? *bool_true_ptr : NULL;
 
   const void **font_attr_ptr = (const void **)dlsym(g_ct.ct_lib, "kCTFontAttributeName");
   g_ct.ct_font_attr_key = font_attr_ptr ? *font_attr_ptr : NULL;
+  const void **fg_ctx_ptr = (const void **)dlsym(g_ct.ct_lib, "kCTForegroundColorFromContextAttributeName");
+  g_ct.ct_fg_from_ctx_key = fg_ctx_ptr ? *fg_ctx_ptr : NULL;
   *(void **)(&g_ct.CTFontCreateUIFontForLanguage) = dlsym(g_ct.ct_lib, "CTFontCreateUIFontForLanguage");
   *(void **)(&g_ct.CTFontCreateCopyWithSymbolicTraits) = dlsym(g_ct.ct_lib, "CTFontCreateCopyWithSymbolicTraits");
   *(void **)(&g_ct.CTFontCreateForString) = dlsym(g_ct.ct_lib, "CTFontCreateForString");
@@ -608,10 +614,11 @@ uint8_t *kgy_macos_rasterize_glyph_utf8(
   uint32_t cp = kgy_mac_utf8_first_cp((const uint8_t *)utf8, len);
   int is_color = ((traits & (1U << 13)) != 0U) || kgy_mac_is_emoji_cp(cp);
 
-  const void *keys[1] = { g_ct.ct_font_attr_key };
-  const void *vals[1] = { use_font };
+  const void *keys[2] = { g_ct.ct_font_attr_key, g_ct.ct_fg_from_ctx_key };
+  const void *vals[2] = { use_font, g_ct.cf_bool_true };
+  intptr_t attr_count = (!is_color && g_ct.ct_fg_from_ctx_key && g_ct.cf_bool_true) ? 2 : 1;
   const void *attrs = g_ct.CFDictionaryCreate(
-    NULL, keys, vals, 1, g_ct.cf_key_cbs, g_ct.cf_val_cbs
+    NULL, keys, vals, attr_count, g_ct.cf_key_cbs, g_ct.cf_val_cbs
   );
   const void *astr = attrs ? g_ct.CFAttributedStringCreate(NULL, cf_str, attrs) : NULL;
   const void *line = astr ? g_ct.CTLineCreateWithAttributedString(astr) : NULL;
