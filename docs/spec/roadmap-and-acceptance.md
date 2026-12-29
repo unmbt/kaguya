@@ -1,6 +1,6 @@
 # 分阶段执行路线图与验收门禁
 
-自研 GUI 框架最大的风险是**同时铺开过多战线**（渲染器、文本引擎、布局引擎、响应式、HMR、DSL 齐头并进导致长期无法运行闭环）。Kaguya 严格按 **Phase 0 → Phase 3** 串行推进，每个阶段都以可运行、可度量的硬门禁作为进入下一阶段的前提。
+自研 GUI 框架最大的风险是**同时铺开过多战线**（渲染器、文本引擎、布局引擎、响应式、HMR、DSL 齐头并进导致长期无法运行闭环）。Kaguya 严格按 **Phase 0 → Phase 4** 串行推进，每个阶段都以可运行、可度量的硬门禁作为进入下一阶段的前提。
 
 ---
 
@@ -13,6 +13,8 @@
 | **Phase 2** | `Implemented` *(Windows + Linux 全链路已闭环)* | 核心渲染打磨与零样板 DX | 4–6 周 | **方案 A Dev-only 保留行号 HMR 注入器（含带参组件间接槽、`SignatureHash` 冒泡、`dev_host_v8` `HmrPipeline` 与 `cmd/kaguya_dev` 监听热重载 CLI）**、渲染线程 SoA 120Hz 物理弹簧轨道、完整 Flexbox + 2D Grid、两级文本缓存（Shaping/Line-Break 分离 + CJK/Emoji/BiDi + IME）、**Windows（Win32 Per-Monitor HiDPI V2 + ClearType 矢量中英文 + IMM32）与 Linux（X11/XIM/HiDPI + `dlopen` Fontconfig/FreeType2 Noto Sans / Noto Sans CJK SC）原生交互窗口**、Linux ASan/LSan 零泄漏实机与 CI 门禁 | **虚拟时钟 60 帧动画期间 JS 回调 = 0 + 1,000 帧稳态 0 扩容 + 注入器 1:1 行号 & 带参热替换测试 + Windows/Linux 真机 HiDPI 中文 Todo 窗口渲染 + Linux ASan/LSan 根模块 38/38 & V8 HMR 200 次重载 6/6 全 0 泄漏 + 全目标（Native/JS/Wasm-GC）测试全绿** |
 | **Phase 2.5** | `Implemented` *(Windows + Linux GPU 2D、GPU 回读 PNG 与一键 V8 细粒度 HMR 已闭环；macOS 暂缓)* | GPU 2D 加速管线、GPU 回读 PNG 与一键 V8 HMR 体验 | 2–3 周 | **`engine_core/gpu_batch.mbt`（纯 MoonBit 跨目标 `GpuSceneCompiler` + 货架打包 R8 GPU Glyph Atlas + 单次实例化 SDF/字形绘制批次）**、**Windows GPU 2D（Direct3D 11 → OpenGL 3.3 Core → GDI CPU）**、**Linux GPU 2D（GLX OpenGL 3.3 Core → EGL GLES 3.0 → X11 CPU）**、**框架内置 GPU/CPU 表面回读直出 PNG（`NativeWindow::capture_framebuffer` / `capture_png_bytes`）**、**一条命令 `moonx scripts/kaguya_dev.mbtx`（`.mbt` 保存自动影子注入 + 增量 `moon build --target js` + V8 15.9 细粒度 ESM 局部子树热换 + GPU 窗口实时预览）**；*(macOS Cocoa/Core Text/Metal 留待后续按需补齐)* | **Windows（D3D11 / OpenGL 3.3 / CPU）与 Linux（GLX OpenGL 3.3 / EGL GLES 3.0 / CPU）GPU vs CPU 像素级一致性 `0 / 655,200` 差异（`max_channel_delta <= 1`）+ Windows/Linux 真机 V8 15.9 7/7 通过 + 保存 `.mbt` 局部热换 `swapped=1 recycles=0` + Linux ASan/LSan 全 0 泄漏** |
 | **Phase 3** | `Implemented` *(Sprint 1–4 全部核心目标已闭环)* | 引擎 $O(\Delta)$ 硬化、组件生态、无障碍与开发者工具 | 持续迭代 | **全部已落地**：透明 `NodeKind::Group`、`NODE_FLAG_TIGHT` 重排边界、帧末 `retired` 延迟回收、原生 `inter_state`、`catch_up`/`settle()`/`spring_duration`、`0x0` 最小化保护、GPU Uber-Quad 单 Pass 解析 `erf` 高斯外阴影 + HiDPI 双边界像素对齐 + 统一预乘 Alpha + `ImageRGBA`（含 RGBA8 懒分配 GPU 图集）、HMR Epoch 围栏 + 孤儿槽位 GC + 完整 `TransientSnapshot` + 信号级 `use_signal` 初始值感知热重置、响应式诊断护栏、`virtual_list`、**完整 `text_input` / 多行 `text_area`（选区/剪贴板/撤销重做/光标渲染/IME 光标锚定）**、**内置 Kaguya Dev Inspector（节点拾取/四层盒模型/脏位热力图/Signal 依赖图与 DOT 导出/`F12` 快捷键）**、**无障碍（A11y）语义树、增量 AccessKit Diff、Live Region 播报、辅助动作派发、`Tab`/`Shift+Tab` 焦点遍历与 Windows UIA / Linux AT-SPI 桥接**；*(macOS 后端与可选 `.mui` SFC 保持按需远期)* | **3,000 行单点变更 `nodes_laid_out == 2 (<= 4)` + 100k 行虚拟列表 `< 80` 挂载节点 + 解析 `erf` 阴影 & `ImageRGBA` & HiDPI 零缝隙 + 信号初始值热重置 + 空闲恢复无跳变 & 最小化 `0x0` 零崩溃 + 文本编辑/Dev Inspector/A11y 树全目标回归通过（Native 64/64、JS 59/59、Wasm-GC 59/59）** |
+| **Phase 4A** | `Proposed` | **Agent-Native 自动化与 Dev IPC 闭环**（Rune 无头批处理 + MyGo 在线 IPC & 低 Token CLI） | 2–3 周 | 语义树补齐 `test_id`/`component_id`/`instance_path`/`inter_state` 投影与统一 `AutomationDispatcher`；无头批处理 CLI（`--tree` / `--snap` / `--strip` 关键帧长条图 / `--script` 虚拟时钟脚本）；`dev_host_v8`（或独立 `dev_automation`）跨平台 JSONL IPC（`.unmbt/kaguya/` 隔离命名空间：Linux/macOS UDS `0700/0600` + Windows Named Pipe `unmbt-kaguya-*` + 多实例 `registry` 探活消歧）暴露 `tree`/`capture`/`stats`/`act`/`input`/`idle` + Kaguya 专属 `state`/`errors`/`hmr_wait`/`rewind`；面向 Agent 的 `kaguya ctl` 短命令 CLI（`list`/`use`/`snapshot -i`、`@eN` 代际防 stale、`--settle` `+ / - / / / =` 增量 Diff、`skill`） | **无头 `--script` + `--strip` 确定性回归全绿 + `kaguya ctl` 端到端驱动运行中 `kaguya_dev`（含多实例 `cwd`/显式消歧、中文 IME/点击/状态检视/HMR 报错自修复）+ ASan/LSan 0 泄漏 + Release 二进制 0 IPC/Dev 符号增量** |
+| **Phase 4B** | `Proposed` | **发布版 Agent-Native 应用框架**（跨线程唤醒 + 可选 `packages/ui_mcp` 双角色运行时） | 2–3 周 | `platform_window` 跨线程唤醒原语 `NativeWindow::wake()`（Win32 `PostMessage` / Linux `eventfd`）、主循环外部任务钩子与高层 `run_window`；独立可选包 `packages/ui_mcp`（双端契约隔离 + 单二进制 `--mcp-stdio` 薄代理 ↔ 运行中 GUI 本体 IPC + 多账号/多实例动态路由与 `AMBIGUOUS_INSTANCE` 消歧）；两层能力模型（Tier 1 业务 Tools/Resources 直连 `Signal` 与 `Effect` 变更推送 + Tier 2 通用 UI Tools 默认 `Off` 显式 `ReadOnly`/`Full` 授权）；Dev V8 Guest 业务 Tool 桥接与本地 ACL/Origin 安全护栏 | **未导入 `@ui_mcp` 时 Release 体积增量 == 0B + 导入后零 V8 符号 + 多账号并发多开与双 Agent 路由零串台且断开不杀 GUI + 空闲主线程 0% CPU + C 线程纯队列主线程同步 drain 下 ASan/LSan 0 泄漏 + 根模块 `--target all` 全绿** |
 
 ---
 
@@ -105,6 +107,74 @@
   - 将 `use_signal(0)` 改为 `use_signal(2)` 保存后仅该信号立刻重置为 `2`、同组件其他信号与兄弟节点状态不受影响，随后仅修改文案/样式/事件回调时状态继续完整保留；
   - 模拟组件顶层无追踪读与 `use_effect` 自写死循环，均正确触发诊断告警/熔断而不挂起宿主。
 - **100k 行虚拟列表门禁**：100,000 行虚拟列表滚动保持 120fps 且仅挂载可视区 + 缓冲区节点。
+
+---
+
+## Phase 4：Agent-Native 自动化、Dev IPC 闭环与可选 `ui_mcp` 运行时（ADR-008）
+
+> **阶段定位**：在 Phase 3 已落地的 `SetSemantics` / `A11yTreeSnapshot` / `diff_a11y_trees` / `dispatch_a11y_action` / `Dev Inspector` 底座之上，绕开碎片化且权限受限的 OS 辅助功能 API（macOS AX / Windows UIA / Linux AT-SPI）与重型 Web 协议，融合 **Rune（无头确定性批处理 + 关键帧可视化）** 与 **MyGo（运行中进程外部 IPC + 低 Token `@eN` Diff CLI）** 两种互补范式，并进一步提供面向发布版应用的 **独立可选 `packages/ui_mcp`**，使 Kaguya 同时成为**最适合 AI Vibe Coding 开发调试的框架**与**发布版即可被外部 Agent 安全协同操控的 Agent-Native 应用框架**。
+
+### Phase 4A：引擎自动化底座、无头批处理与 `kaguya ctl` Dev 闭环
+
+#### 交付切片
+1. **语义视图补齐与统一 `AutomationDispatcher`（复用 Phase 3 `a11y.mbt`）**：
+   - 在现有 `A11yNode` / `A11yTreeSnapshot` 上补齐 `test_id`（用于稳定 `key=` 寻址）、`component_id`、`instance_path` 与 `inter_state`（`hovered`/`pressed`）投影，避免重复建设语义层；
+   - 在 `A11yAction` 中补全 `InsertText`、`Expand`、`Collapse` 等高频语义动作，并在 `engine_core` 抽象无头与在线共用的 `AutomationDispatcher`：严格区分**语义动作 `act`**（`press` / `focus` / `set_value` / `insert_text` / `select_text` / `scroll_into_view` / `expand` / `collapse`）与**原始事件 `input`**（透传 `pointer_*` / `click` / `type_text` / `ime_preedit` / `ime_commit` / `press_key` / `scroll`），并提供统一的 `idle` 等待原语（复用 `HeadlessApp::settle` 判定条件：无活跃动画、无脏位、无待回收节点，带超时保护）。
+2. **无头确定性批处理入口（借鉴 Rune，用于 CI 与 Agent 写码后秒级自检）**：
+   - 基于 `HeadlessApp` 虚拟时钟提供无窗口 CLI 能力：
+     - `--tree`：导出结构化语义树 JSON（含 `test_id`、`role`、`bounds`、状态与可执行 `actions`）；
+     - `--snap <out.png>` / `--strip <out.png>`：单帧离屏 PNG 截图，或按多个虚拟时间点横向拼接交互/弹簧动画关键帧长条图，让多模态 Agent 一次看懂过渡过程；
+     - `--script <steps.json>`：按序执行 `act` / `input` / `advance` / `settle` / `assert` / `snap`，完全不依赖显示服务器。
+3. **Dev 在线本机 IPC（借鉴 MyGo，物理隔离在 `packages/dev_host_v8` 或独立 `packages/dev_automation`）**：
+   - 跨平台统一 JSONL 协议，按 `(app_id, pid)` 独立监听端点，所有运行时数据统一收纳在 **`.unmbt/kaguya/`** 命名空间下避免撞目录：
+     - **Linux**：`$XDG_RUNTIME_DIR/.unmbt/kaguya/`（未设置时回退 `$HOME/.local/state/.unmbt/kaguya/`，`0700` 目录 + `0600` Socket 文件）；
+     - **macOS（远期）**：元数据在 `~/Library/Application Support/.unmbt/kaguya/registry/`，Unix Socket 放短路径 `$TMPDIR/.unmbt/kaguya/instances/`（规避 `sun_path` 104 字节上限，`0700`/`0600`）；
+     - **Windows**：元数据在 `%LOCALAPPDATA%\.unmbt\kaguya\registry\`，传输层使用 Named Pipe `\\.\pipe\unmbt-kaguya-<user_hash>-<app_id>-<pid>`（`PIPE_REJECT_REMOTE_CLIENTS` + 当前用户 DACL，进程退出由内核自动回收）；
+   - 实例注册表记录 `app_id` / `instance_id` / `display_name` / `pid` / `cwd` / `mode` / `endpoint`，发现时自动探活剔除死进程残留；多实例路由遵循“显式 `--pid`/`--endpoint`/`--instance` → Dev 按 `cwd` 自动匹配 → 单实例直连 → 多实例拒绝盲猜”规则；
+   - 协议方法精简为三组：
+     - **感知**：`tree`、`capture`（返回 PNG 或落盘；窗口最小化/遮挡时按最近有效非零尺寸回退至 `HeadlessApp` 离屏光栅，防止空图或 OS 休眠阻塞）、`stats`（透出 `FrameStats`、`TextCacheStats`、`RendererInfo`）；
+     - **操控与等待**：`act`、`input`、`idle`；
+     - **Kaguya 专属 Dev / HMR 能力**：
+       - `state`：给 `HostStateStore` 增加只读 `snapshot_entries(prefix~)` 与按 `base_type_tag` 的二进制/JSON 可读解码器，同时整合 `ui_reactive::snapshot_reactive_graph()`，让 Agent 直接检视每个 `ComponentInstancePath` 下的实时 Signal 值与依赖边；
+       - `errors`：返回当前 `ErrorOverlay` 与 `ShadowBuildOutcome::BuildFailed` 的精确编译器诊断文本；
+       - `hmr_wait` / `hmr_reload`：等待增量编译与子树热替换完成，返回 `body_changed_ids` / `signature_changed_ids` / `swapped`；
+       - `rewind`（可选进阶）：复用 `NodeArena::clone_snapshot()` 维护有界环形历史缓冲（如最近 60 帧），支持按帧号回溯语义树与 PNG。
+4. **面向 Agent 的低 Token 短命令 CLI（`kaguya ctl`）与自描述 Skill**：
+   - 提供 `kaguya ctl` 子命令集：`list`（实例发现 `PID / instance_id / display_name / cwd / mode`）、`use <instance_id|pid>`（将目标绑定到当前 Session）、`snapshot -i`（仅输出可交互控件的紧凑单行树，如 `@e2 [button] "Add" key=todo-add`）、`press @eN --settle`、`fill @eN "测试中文" --ime --settle`、`state --component <Name>`、`errors`、`hmr-wait`、`screenshot <path>`、`skill`（打印与当前版本严格同步的 `SKILL.md`）；
+   - Session 级 `@eN` 短引用与目标绑定存于 `.unmbt/kaguya/sessions/`，直接绑定 `NodeArena` 代际 `NodeId` 与 `test_id`，元素消失或实例重启时直接报 stale 拒绝误操作；`--settle` 执行完毕自动输出相对上次快照的紧凑增量 Diff（`-` 消失、`/` 变化、`+` 新增、`=` 上下文），把 PNG 降级为最终视觉验收/排错手段。
+
+#### Phase 4A 硬性验收门禁
+- **无头确定性门禁**：同一 `--script` 与 `--strip` 用例在无显示服务器的 CI 环境中连续运行两次，语义树 JSON、断言结果与关键帧长条图 PNG 字节 100% 一致。
+- **在线 Dev 闭环门禁**：`kaguya ctl` 跨进程驱动运行中的 `kaguya_dev` 完成 `snapshot -i` → `fill --ime --settle` → `press --settle`（验证 `+ / - / / / =` 增量 Diff 与 stale `@eN` 拒错）→ `state` 检视 Signal → 故意注入语法错误后 `errors` 拿到精确诊断 → 修复保存后 `hmr-wait` 自动恢复。
+- **最小化离屏兜底与零泄漏门禁**：窗口最小化状态调用 `capture` 正常输出非空 PNG；Linux ASan/LSan 下完成多轮 IPC 连接、断开与 HMR 压测 **0 UAF、0 字节泄漏**。
+- **Release 零泄漏门禁**：检查根模块 Release 产物符号表，确认不含任何 IPC / `dev_automation` / `dev_host_v8` 符号，体积回归为 `0` 额外增幅。
+
+---
+
+### Phase 4B：跨线程唤醒原语与发布版可选 `packages/ui_mcp` 运行时
+
+#### 交付切片
+1. **跨线程唤醒原语与高层应用入口（`platform_window` + 根包）**：
+   - 在 `packages/platform_window` C 胶水层新增 `NativeWindow::wake()`（Win32 `PostMessage(hwnd, WM_APP + ...)` / Linux `eventfd` 或自管道加入 `pollfd` / macOS `dispatch_async_f`）与主循环外部任务排空钩子，让 GUI 空闲态从固定 33ms 轮询升级为真正的按需唤醒（0% 空闲 CPU）；
+   - 严守 **MoonBit GC 线程安全红线**：后台 C I/O 线程仅操作纯 C 字节缓冲区与互斥队列并调用 `kaguya_win_wake`，**绝不触碰任何 MoonBit 堆对象或闭包**；所有 JSON-RPC 解码、Tool 回调执行、`Signal.set` 与 `NodeArena` 访问均在主线程醒来后同步 drain；
+   - 提供高层 `@kaguya.run_window(app=..., mcp=...)` 封装，统一窗口初始化、主循环与可选 MCP 挂载。
+2. **独立可选包 `packages/ui_mcp`（Pay-for-what-you-use + 双端隔离）**：
+   - 遵循 `ui_protocol` 同款目标隔离：纯 MoonBit 契约层（Tool/Resource 注册表、Schema 构建器、JSON-RPC 2.0 编解码）在 `native` / `js` / `wasm` 全目标零告警通过；OS 本机 IPC 与 `--mcp-stdio` 代理隔离在 Native 实现中；
+   - **单二进制双角色架构与多实例路由**：发布版应用同一个可执行文件同时承担两种角色：
+     - 正常启动：运行桌面 GUI 本体，按 `(app_id, pid)` 监听本机受限 IPC 端点，并在 `.unmbt/kaguya/registry/` 登记元数据；支持运行期调用 `mcp.set_instance_id(...)` / `mcp.set_display_name(...)`（适配先开窗口、后扫码登录的多账号桌面应用）；
+     - `my_app --mcp-stdio`：以极薄代理模式启动（不创建窗口、不初始化 GPU、零 `stdout` 污染），通过本机 IPC 桥接外部 MCP 客户端（Claude / Cursor / OpenCode 等）与运行中的 GUI 实例；支持三种连接策略：① 仅连已运行实例；② 未运行时自动拉起 GUI；③ `--mcp-stdio --headless` 直接在当前进程运行无头 `HeadlessApp`；
+     - **多开/多账号确定性消歧**：静态多账号可通过 `--instance <id>` 精确绑定目标实例；未指定 `--instance` 且检测到多个活体实例时，薄代理严禁盲连第一个实例，而是自动暴露内置元工具 `kaguya_list_instances` / `kaguya_select_instance`，未选定前调用业务 Tool 返回结构化 `AMBIGUOUS_INSTANCE` 错误与候选列表。
+   - **两层能力模型与 `Signal` 双向协同**：
+     - **Tier 1（业务领域 Tools & Resources，发布版默认推荐）**：开发者在 `main.mbt` 显式注册语义 Tool 与只读 Resource，回调在主线程直接读写 `Signal[T]` 驱动 $O(\Delta)$ 局部刷新与弹簧动画；结合 `ui_reactive` `Effect` 自动向已连接 Agent 推送 `notifications/resources/updated`，实现人机双向实时协同；
+     - **Tier 2（通用 UI 操控 Tools，发布版默认关闭）**：复用 `AutomationDispatcher` 暴露 `ui_snapshot` / `ui_act` / `ui_input` / `ui_screenshot`，默认 `UiToolMode::Off`，仅在开发者显式开启 `ReadOnly` 或 `Full`（建议配合应用内用户确认开关）后可用。
+   - **Dev 模式双端对称与安全护栏**：
+     - 在 `kaguya dev` 模式下，Guest（V8 JS）中注册的 Tier 1 业务 Tool 通过 V8 桥接转发至 Host 侧统一 MCP/IPC Server，并与 `dev_hmr_status` / `dev_errors` / `dev_state` 合并暴露，保持同一份应用源码在 Dev 与 Release 下行为一致；
+     - 本机 IPC 严格限定当前用户权限（POSIX `0700`/`0600`，Windows `PIPE_REJECT_REMOTE_CLIENTS` + 用户 DACL），严禁监听 `0.0.0.0`；若未来可选开启本地 `Streamable HTTP`（仅 `127.0.0.1`），必须强制校验 `Origin` 头与每次启动随机生成的 Bearer Token。
+
+#### Phase 4B 硬性验收门禁
+- **按需链接与零 V8 门禁**：未 `import` `@ui_mcp` 的 Release 应用经 DCE 后体积增量为 `0` 字节；引入 `@ui_mcp` 的 Release 应用符号表中 `0` 个 `unmbt/v8` / `dev_host_v8` 符号；根模块 `moon check --deny-warn --target all` 全绿。
+- **单二进制双角色、多账号消歧与多 Agent 并发门禁**：启动两个同应用 GUI 实例（分别设置不同 `instance_id` / `display_name`）并验证：① 带 `--instance` 的代理精准路由不串台；② 未带 `--instance` 的代理不盲猜并正确返回 `AMBIGUOUS_INSTANCE` 与 `kaguya_list_instances` / `kaguya_select_instance` 动态切换；③ 双 Agent 并发连同一个活体 GUI 窗口不重复弹窗、任一代理断开或被杀掉不影响 GUI 进程存活，且 GUI 侧手动操作 `Signal` 能通过 `notifications/resources/updated` 实时推送至代理。
+- **默认安全与线程/内存门禁**：未显式调用 `enable_ui_tools(...)` 时，Tier 2 通用 UI Tools 在 `tools/list` 中完全不可见；空闲等待状态下主线程 CPU 占用趋近 `0%`；Linux ASan/LSan 下并发高频 MCP 请求与断开压测 **0 UAF、0 字节泄漏**。
 
 ---
 

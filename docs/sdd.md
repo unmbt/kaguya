@@ -35,6 +35,8 @@ REQ-KGY-* ──▶ spec/ (协议 + API 契约) ──▶ 分层包实现 (双�
 - `REQ-KGY-SYNTAX-*`：纯 MoonBit 声明式 API 人体工学、Phase 1 显式 `component(...)` 与 Phase 2 Dev-only 保留行号源码注入器。
 - `REQ-KGY-ENGINE-*`：SoA 扁平 Arena、位掩码脏更新（Dirty Bitmask）、Flexbox/Grid 布局、系统原生文本排版与渲染线程 120Hz 弹簧动画。
 - `REQ-KGY-TEST-*`：Headless 运行器、虚拟时钟确定性步进、节点树 Dump、脚本输入注入与 PNG 离屏截图回归。
+- `REQ-KGY-AGENT-*`：统一 `AutomationDispatcher`、无头确定性批处理（`--tree`/`--snap`/`--strip`/`--script`）、Dev 本机 JSONL IPC（含 `state`/`errors`/`hmr_wait`/`rewind`）与低 Token `kaguya ctl` CLI。
+- `REQ-KGY-MCP-*`：`platform_window` 跨线程唤醒原语与独立可选 `packages/ui_mcp`（单二进制 `--mcp-stdio` 薄代理 + Tier 1 业务 Tool/Resource + Tier 2 opt-in 通用 UI 操控）。
 
 ---
 
