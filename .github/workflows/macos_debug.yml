@@ -20,7 +20,7 @@ on:
 
 jobs:
   macos-metal:
-    runs-on: macos-latest # Apple Silicon arm64 + Paravirtualized Metal GPU + Aqua WindowServer
+    runs-on: macos-14 # Apple Silicon arm64 + Paravirtualized Metal GPU + Aqua WindowServer
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
