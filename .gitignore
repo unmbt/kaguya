@@ -6,3 +6,6 @@ target
 .mooncakes/
 .moonagent/
 .refs/
+# Local directory links into .mooncakes/unmbt/v8 (Windows stub-cc path workaround)
+/packages/dev_host_v8/scripts/
+/packages/dev_host_v8/third_party/
