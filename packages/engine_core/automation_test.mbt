@@ -265,6 +265,8 @@ test "AutomationSession compact snapshot, @eN stale rejection, semantic diff, an
   // Rebinding to a restarted instance invalidates all old refs.
   assert_eq(restored.bind_instance("demo:2002"), true)
   assert_eq(restored.ref_count(), 0)
+  // Break RC closure cycle (app -> event_dispatcher -> app) for zero-leak LSan verification.
+  app.set_event_dispatcher(fn(_, _) { () })
 }
 
 ///|

@@ -337,6 +337,7 @@ typedef struct KgyIpcServer {
   CRITICAL_SECTION cs;
   CONDITION_VARIABLE workers_cv;
   HANDLE stop_event;
+  HANDLE ready_event;
   HANDLE accept_thread;
   PSECURITY_DESCRIPTOR sec_desc;
 #else
@@ -629,6 +630,9 @@ static DWORD WINAPI kgy_win_accept_loop(LPVOID arg) {
       Sleep(10);
       continue;
     }
+    if (srv->ready_event) {
+      SetEvent(srv->ready_event);
+    }
 
     OVERLAPPED ov;
     memset(&ov, 0, sizeof(ov));
@@ -691,6 +695,9 @@ static DWORD WINAPI kgy_win_accept_loop(LPVOID arg) {
     }
   }
 
+  if (srv->ready_event) {
+    SetEvent(srv->ready_event);
+  }
   CloseHandle(conn_ev);
   return 0;
 }
@@ -1012,6 +1019,7 @@ static void kgy_server_finalize(void *obj) {
   kgy_server_stop_internal(srv);
 #if defined(_WIN32)
   if (srv->stop_event) CloseHandle(srv->stop_event);
+  if (srv->ready_event) CloseHandle(srv->ready_event);
   if (srv->sec_desc) LocalFree(srv->sec_desc);
   DeleteCriticalSection(&srv->cs);
 #else
@@ -1045,6 +1053,7 @@ KgyIpcServer *kaguya_ipc_server_start(
   InitializeCriticalSection(&srv->cs);
   InitializeConditionVariable(&srv->workers_cv);
   srv->stop_event = CreateEventW(NULL, TRUE, FALSE, NULL);
+  srv->ready_event = CreateEventW(NULL, TRUE, FALSE, NULL);
   /* Best-effort current-user owner-only DACL via dynamic advapi32 lookup (no extra link lib). */
   HMODULE adv = LoadLibraryA("advapi32.dll");
   if (adv) {
@@ -1060,6 +1069,8 @@ KgyIpcServer *kaguya_ipc_server_start(
   srv->accept_thread = CreateThread(NULL, 0, kgy_win_accept_loop, srv, 0, NULL);
   if (!srv->accept_thread) {
     srv->stopping = 1;
+  } else if (srv->ready_event) {
+    WaitForSingleObject(srv->ready_event, 2000);
   }
 #else
   pthread_mutex_init(&srv->mu, NULL);
