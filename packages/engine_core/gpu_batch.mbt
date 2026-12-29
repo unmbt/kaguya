@@ -1156,11 +1156,7 @@ pub fn GpuSceneCompiler::compile(
         }
         let phys_size = effective_size * s
         let line_h = phys_size * (1.25 : Float)
-        let bmp_scale = clamp_i32(
-          (phys_size / (7.0 : Float) + (0.2 : Float)).to_int(),
-          1,
-          16,
-        )
+        let bmp_scale = fallback_5x7_scale(phys_size)
         let base_y_pad = ((line_h - Float::from_int(bmp_scale * 7)) *
         (0.5 : Float)).to_int()
         let shaped = shape_text(content, effective_size, weight=style.weight)

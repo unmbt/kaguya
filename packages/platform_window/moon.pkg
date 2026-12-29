@@ -6,10 +6,19 @@ import {
   "unmbt/kaguya/packages/ui_reactive",
 }
 
+import {
+  "moonbitlang/core/env",
+} for "test"
+
 pkgtype(kind: "library")
 
 supported_targets = "native"
 
 options(
-  "native-stub": [ "window_stub.c", "gpu_backend.c", "a11y_bridge.c" ],
+  "native-stub": [
+    "window_stub.c",
+    "gpu_backend.c",
+    "a11y_bridge.c",
+    "macos_backend.c",
+  ],
 )

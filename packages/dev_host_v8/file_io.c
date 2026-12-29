@@ -285,6 +285,7 @@ typedef struct {
 #endif
 } KgyFileWatcher;
 
+#if defined(_WIN32) || defined(__linux__)
 static void kgy_watcher_signal_wake(int64_t wake_handle) {
   if (wake_handle == 0) return;
 #if defined(_WIN32)
@@ -297,6 +298,7 @@ static void kgy_watcher_signal_wake(int64_t wake_handle) {
   }
 #endif
 }
+#endif
 
 #if defined(_WIN32)
 static DWORD WINAPI kgy_watcher_win_thread(LPVOID param) {

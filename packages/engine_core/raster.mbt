@@ -892,6 +892,14 @@ fn Framebuffer::draw_glyph_alpha_scaled(
 }
 
 ///|
+/// Compute the integer pixel scale for the built-in 5x7 fallback bitmap font so that
+/// every glyph (`5 * scale` px wide + `scale` px inter-character gap) fits cleanly
+/// inside the deterministic ASCII advance (`phys_size * 0.6`) without horizontal overlap.
+fn fallback_5x7_scale(phys_size : Float) -> Int32 {
+  clamp_i32((phys_size / (10.0 : Float)).to_int(), 1, 16)
+}
+
+///|
 fn Framebuffer::draw_text(
   self : Framebuffer,
   x : Float,
@@ -911,11 +919,7 @@ fn Framebuffer::draw_text(
   }
   let phys_size = effective_size * dpi_scale
   let line_h = phys_size * (1.25 : Float)
-  let scale = clamp_i32(
-    (phys_size / (7.0 : Float) + (0.2 : Float)).to_int(),
-    1,
-    16,
-  )
+  let scale = fallback_5x7_scale(phys_size)
   let shaped = shape_text(content, effective_size, weight=style.weight)
   let laid = break_shaped_lines(shaped, None, style.align)
   let has_native_raster = native_glyph_rasterizer.val is Some(_)

@@ -36,6 +36,14 @@ pub fn HeadlessApp::new(
   let minimized = width <= 0 || height <= 0
   let w = if width < 0 { 0 } else { width }
   let h = if height < 0 { 0 } else { height }
+  let clamped_scale = if scale_factor < 0.5 {
+    0.5
+  } else if scale_factor > 4.0 {
+    4.0
+  } else {
+    scale_factor
+  }
+  set_native_glyph_scale(Float::from_double(clamped_scale))
   if !minimized {
     @ui_protocol.set_viewport_size(Float::from_int(w), Float::from_int(h))
   }
@@ -44,7 +52,7 @@ pub fn HeadlessApp::new(
     width: w,
     height: h,
     minimized,
-    scale_factor,
+    scale_factor: clamped_scale,
     virtual_time_ms: 0.0,
     frame_count: 0,
     last_stats: FrameStats::empty(),

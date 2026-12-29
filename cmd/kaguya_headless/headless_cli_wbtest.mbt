@@ -42,3 +42,16 @@ test "kaguya_headless --tree, --snapshot, --script, and --strip determinism on c
   assert_eq(tok, true)
   assert_true(tlogs.any(fn(s) { s.contains("SCRIPT OK") }))
 }
+
+///|
+test "kaguya_headless parses --native-font and --scale flags and runs showcase cleanly" {
+  let cfg = parse_headless_args([
+    "kaguya_headless", "--demo", "showcase", "--width", "480", "--height", "360",
+    "--native-font", "--scale", "2.0", "--snapshot",
+  ])
+  assert_eq(cfg.native_font, true)
+  assert_eq(cfg.scale, 2.0)
+  let (ok, logs) = run_headless_batch(cfg)
+  assert_eq(ok, true)
+  assert_true(logs.length() > 0)
+}

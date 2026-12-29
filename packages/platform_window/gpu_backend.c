@@ -14,6 +14,9 @@
 #include <dlfcn.h>
 #include <time.h>
 #define KGY_GLAPI
+#elif defined(__APPLE__)
+#include <time.h>
+#define KGY_GLAPI
 #else
 #define KGY_GLAPI
 #endif
@@ -35,7 +38,7 @@ double kgy_monotonic_ms(void) {
   return freq.QuadPart > 0
     ? ((double)now.QuadPart * 1000.0) / (double)freq.QuadPart
     : 0.0;
-#elif defined(__linux__)
+#elif defined(__linux__) || defined(__APPLE__)
   struct timespec ts;
   if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
     return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1000000.0;
@@ -71,6 +74,7 @@ static int kgy_str_contains_ci(const char *haystack, const char *needle) {
   return 0;
 }
 
+#if defined(_WIN32) || defined(__linux__)
 static int kgy_allow_software_gpu(void) {
   const char *v = getenv("KAGUYA_GPU_ALLOW_SOFTWARE");
   return (v && (v[0] == '1' || v[0] == 't' || v[0] == 'T' || v[0] == 'y' || v[0] == 'Y')) ? 1 : 0;
@@ -85,6 +89,7 @@ static int kgy_is_software_gl_renderer(const char *renderer) {
   if (kgy_str_contains_ci(renderer, "microsoft basic render")) return 1;
   return 0;
 }
+#endif
 
 int32_t kgy_resolve_render_pref(int32_t requested_pref, char *reason_out, size_t reason_cap) {
   if (reason_out && reason_cap > 0) reason_out[0] = '\0';
@@ -106,6 +111,9 @@ int32_t kgy_resolve_render_pref(int32_t requested_pref, char *reason_out, size_t
   if (kgy_str_contains_ci(env, "opengl") || kgy_str_contains_ci(env, "gl") || kgy_str_contains_ci(env, "egl")) {
     return KGY_RENDER_PREF_OPENGL;
   }
+  if (kgy_str_contains_ci(env, "metal") || kgy_str_contains_ci(env, "mtl")) {
+    return KGY_RENDER_PREF_METAL;
+  }
   if (kgy_str_contains_ci(env, "gpu")) {
     return KGY_RENDER_PREF_GPU;
   }
@@ -118,6 +126,7 @@ const char *kgy_render_backend_id(int32_t backend) {
     case KGY_RENDER_BACKEND_WIN32_OPENGL3: return "win32-opengl3";
     case KGY_RENDER_BACKEND_LINUX_GLX_OPENGL3: return "linux-glx-opengl3";
     case KGY_RENDER_BACKEND_LINUX_EGL_GLES3: return "linux-egl-gles3";
+    case KGY_RENDER_BACKEND_MACOS_METAL: return "macos-metal";
     default: return "cpu-software";
   }
 }
@@ -2401,8 +2410,23 @@ void kgy_gpu_init(KgyNativeWindow *win, int32_t requested_pref) {
       return;
     }
   }
-  char combined[192];
+  char combined[320];
   snprintf(combined, sizeof(combined), "GLX (%s) & EGL (%s) unavailable; fell back to CPU", err1, err2);
+  kgy_set_cpu_fallback_state(win, combined);
+#elif defined(__APPLE__)
+  char err1[128] = "";
+  if (pref == KGY_RENDER_PREF_AUTO || pref == KGY_RENDER_PREF_GPU || pref == KGY_RENDER_PREF_METAL) {
+    if (kgy_macos_metal_try_init(win, err1, sizeof(err1))) {
+      return;
+    }
+  }
+  char combined[192];
+  snprintf(
+    combined,
+    sizeof(combined),
+    "Metal unavailable (%s); fell back to CPU",
+    err1[0] ? err1 : "unsupported preference"
+  );
   kgy_set_cpu_fallback_state(win, combined);
 #else
   kgy_set_cpu_fallback_state(win, "GPU backend not implemented on this OS; using CPU");
@@ -2432,6 +2456,10 @@ void kgy_gpu_shutdown(KgyNativeWindow *win) {
       win->gpu.backend == KGY_RENDER_BACKEND_LINUX_EGL_GLES3) {
     kgy_linux_gl_destroy((KgyGlBackend *)win->gpu.impl, win);
   }
+#elif defined(__APPLE__)
+  if (win->gpu.backend == KGY_RENDER_BACKEND_MACOS_METAL) {
+    kgy_macos_metal_destroy(win);
+  }
 #endif
   win->gpu.impl = NULL;
   win->gpu.backend = KGY_RENDER_BACKEND_CPU;
@@ -2452,6 +2480,10 @@ void kgy_gpu_resize(KgyNativeWindow *win, int32_t phys_w, int32_t phys_h) {
     if (!kgy_d3d11_resize((KgyD3D11Backend *)win->gpu.impl, phys_w, phys_h)) {
       kgy_gpu_fallback_to_cpu(win, "D3D11 swapchain resize failed; fell back to CPU");
     }
+  }
+#elif defined(__APPLE__)
+  if (win->gpu.backend == KGY_RENDER_BACKEND_MACOS_METAL) {
+    kgy_macos_metal_resize(win, phys_w, phys_h);
   }
 #endif
 }
@@ -2476,6 +2508,10 @@ int32_t kgy_gpu_atlas_reset(KgyNativeWindow *win, int32_t atlas_w, int32_t atlas
     KgyGlBackend *gl = (KgyGlBackend *)win->gpu.impl;
     g_kgy_egl.eglMakeCurrent(gl->egl_display, gl->egl_surface, gl->egl_surface, gl->egl_ctx);
     ok = kgy_gl_atlas_reset(gl, atlas_w, atlas_h);
+  }
+#elif defined(__APPLE__)
+  if (win->gpu.backend == KGY_RENDER_BACKEND_MACOS_METAL) {
+    ok = kgy_macos_metal_atlas_reset(win, atlas_w, atlas_h);
   }
 #endif
   if (ok) {
@@ -2517,6 +2553,10 @@ int32_t kgy_gpu_atlas_upload(
     g_kgy_egl.eglMakeCurrent(gl->egl_display, gl->egl_surface, gl->egl_surface, gl->egl_ctx);
     ok = kgy_gl_atlas_upload(gl, x, y, w, h, alpha);
   }
+#elif defined(__APPLE__)
+  if (win->gpu.backend == KGY_RENDER_BACKEND_MACOS_METAL) {
+    ok = kgy_macos_metal_atlas_upload(win, x, y, w, h, alpha);
+  }
 #endif
   if (!ok) {
     kgy_gpu_fallback_to_cpu(win, "GPU glyph atlas upload failed; fell back to CPU");
@@ -2544,6 +2584,10 @@ int32_t kgy_gpu_rgba_atlas_reset(KgyNativeWindow *win, int32_t atlas_w, int32_t 
     KgyGlBackend *gl = (KgyGlBackend *)win->gpu.impl;
     g_kgy_egl.eglMakeCurrent(gl->egl_display, gl->egl_surface, gl->egl_surface, gl->egl_ctx);
     ok = kgy_gl_rgba_atlas_reset(gl, atlas_w, atlas_h);
+  }
+#elif defined(__APPLE__)
+  if (win->gpu.backend == KGY_RENDER_BACKEND_MACOS_METAL) {
+    ok = kgy_macos_metal_rgba_atlas_reset(win, atlas_w, atlas_h);
   }
 #endif
   if (ok) {
@@ -2584,6 +2628,10 @@ int32_t kgy_gpu_rgba_atlas_upload(
     KgyGlBackend *gl = (KgyGlBackend *)win->gpu.impl;
     g_kgy_egl.eglMakeCurrent(gl->egl_display, gl->egl_surface, gl->egl_surface, gl->egl_ctx);
     ok = kgy_gl_rgba_atlas_upload(gl, x, y, w, h, rgba);
+  }
+#elif defined(__APPLE__)
+  if (win->gpu.backend == KGY_RENDER_BACKEND_MACOS_METAL) {
+    ok = kgy_macos_metal_rgba_atlas_upload(win, x, y, w, h, rgba);
   }
 #endif
   if (!ok) {
@@ -2639,6 +2687,12 @@ static int32_t kgy_gpu_render_impl(
       kgy_gl_draw_quads_damaged(gl, target_w, target_h, bg_r, bg_g, bg_b, bg_a, quad_bytes, quad_count, drects, dcount, use_full);
       ok = g_kgy_egl.eglSwapBuffers(gl->egl_display, gl->egl_surface) ? 1 : 0;
     }
+  }
+#elif defined(__APPLE__)
+  if (win->gpu.backend == KGY_RENDER_BACKEND_MACOS_METAL) {
+    ok = kgy_macos_metal_render(
+      win, target_w, target_h, bg_r, bg_g, bg_b, bg_a, quad_bytes, quad_count, drects, dcount, use_full
+    );
   }
 #endif
   double dt = kgy_monotonic_ms() - t0;
@@ -2790,6 +2844,19 @@ int32_t kgy_gpu_readback_rgba(
     if (g_kgy_egl.eglMakeCurrent(gl->egl_display, gl->egl_surface, gl->egl_surface, gl->egl_ctx) &&
         kgy_gl_readback_rgba(
           gl, w, h,
+          win->gpu.last_bg[0], win->gpu.last_bg[1], win->gpu.last_bg[2], win->gpu.last_bg[3],
+          win->gpu.last_quads, win->gpu.last_quads_count,
+          out_rgba)) {
+      *out_w = w;
+      *out_h = h;
+      return 1;
+    }
+    return 0;
+  }
+#elif defined(__APPLE__)
+  if (win->gpu.backend == KGY_RENDER_BACKEND_MACOS_METAL) {
+    if (kgy_macos_metal_readback_rgba(
+          win, w, h,
           win->gpu.last_bg[0], win->gpu.last_bg[1], win->gpu.last_bg[2], win->gpu.last_bg[3],
           win->gpu.last_quads, win->gpu.last_quads_count,
           out_rgba)) {

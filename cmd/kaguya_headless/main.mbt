@@ -4,6 +4,8 @@ priv struct HeadlessCliConfig {
   mut demo : String
   mut width : Int32
   mut height : Int32
+  mut scale : Double
+  mut native_font : Bool
   mut emit_tree : Bool
   mut emit_snapshot : Bool
   mut snapshot_interactive : Bool
@@ -99,6 +101,8 @@ fn parse_headless_args(args : Array[String]) -> HeadlessCliConfig {
     demo: "counter",
     width: 480,
     height: 360,
+    scale: 1.0,
+    native_font: false,
     emit_tree: false,
     emit_snapshot: false,
     snapshot_interactive: true,
@@ -120,6 +124,14 @@ fn parse_headless_args(args : Array[String]) -> HeadlessCliConfig {
     } else if arg == "--height" && i + 1 < args.length() {
       cfg.height = parse_i32_positive(args[i + 1], cfg.height)
       i = i + 2
+    } else if arg == "--scale" && i + 1 < args.length() {
+      if parse_double_simple(args[i + 1]) is Some(sc) && sc > 0.0 {
+        cfg.scale = sc
+      }
+      i = i + 2
+    } else if arg == "--native-font" {
+      cfg.native_font = true
+      i = i + 1
     } else if arg == "--tree" {
       cfg.emit_tree = true
       i = i + 1
@@ -173,7 +185,14 @@ fn run_headless_batch(
   script_override~ : String? = None,
 ) -> (Bool, Array[String]) {
   let logs : Array[String] = []
-  let app = @kaguya.HeadlessApp::new(width=cfg.width, height=cfg.height)
+  if cfg.native_font {
+    @platform_window.install_native_text_renderer()
+  }
+  let app = @kaguya.HeadlessApp::new(
+    width=cfg.width,
+    height=cfg.height,
+    scale_factor=cfg.scale,
+  )
   let (_, scope) = @kaguya.mount_headless_direct(app, fn() {
     match cfg.demo {
       "todo" => @demo_apps.todo_app()
@@ -259,6 +278,9 @@ fn run_headless_batch(
 
   scope.dispose()
   @ui_protocol.clear_direct_sink()
+  if cfg.native_font {
+    @platform_window.clear_native_text_renderer()
+  }
   (ok, logs)
 }
 

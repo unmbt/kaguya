@@ -31,6 +31,7 @@ test "run-once component updates dynamic text node without re-executing view" {
   )
 
   scope.dispose()
+  doubled.dispose()
   @ui_protocol.clear_direct_sink()
 }
 
