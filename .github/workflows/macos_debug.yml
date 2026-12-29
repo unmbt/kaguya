@@ -53,7 +53,7 @@ jobs:
           MOON_CC=/tmp/kaguya-macos-asan-cc \
           MOON_AR="$(which ar)" \
           MOONBIT_ALLOCATOR=system \
-          ASAN_OPTIONS="detect_leaks=0" \
+          ASAN_OPTIONS="detect_leaks=0:quarantine_size_mb=16" \
           KAGUYA_MACOS_SNAP_DIR=/tmp/macos-snaps \
           KAGUYA_TEST_MACOS_WINDOW=1 \
           moon test --target native -v --target-dir _build-asan packages/platform_window
