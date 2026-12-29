@@ -231,6 +231,10 @@ extern "c" fn c_win_capture_rgba(win : RawWindow) -> Bytes = "kaguya_win_capture
 extern "c" fn c_win_write_file(path_utf8 : Bytes, data : Bytes) -> Bool = "kaguya_win_write_file"
 
 ///|
+#borrow(path_utf8)
+extern "c" fn c_win_read_file(path_utf8 : Bytes) -> Bytes = "kaguya_win_read_file"
+
+///|
 #borrow(win)
 extern "c" fn c_win_close(win : RawWindow) -> Unit = "kaguya_win_close"
 
@@ -288,6 +292,18 @@ extern "c" fn c_win_poll_event(win : RawWindow) -> Bytes = "kaguya_win_poll_even
 ///|
 #borrow(win)
 extern "c" fn c_win_wait_events(win : RawWindow, timeout_ms : Int32) -> Unit = "kaguya_win_wait_events"
+
+///|
+#borrow(win)
+extern "c" fn c_win_wake(win : RawWindow) -> Unit = "kaguya_win_wake"
+
+///|
+#borrow(win)
+extern "c" fn c_win_wake_os_handle(win : RawWindow) -> Int64 = "kaguya_win_wake_os_handle"
+
+///|
+#borrow(win)
+extern "c" fn c_win_wake_count(win : RawWindow) -> Int32 = "kaguya_win_wake_count"
 
 ///|
 #borrow(cluster_utf8)
@@ -717,6 +733,23 @@ pub fn write_png_file(path : String, png_bytes : Bytes) -> Bool {
 }
 
 ///|
+/// Read raw bytes from `path` on disk (returns empty `Bytes` if missing/unreadable).
+pub fn read_file_bytes(path : String) -> Bytes {
+  c_win_read_file(@utf8.encode(path))
+}
+
+///|
+/// Read a UTF-8 text file from `path` on disk (returns `None` when empty or invalid UTF-8).
+pub fn read_utf8_file(path : String) -> String? {
+  let bytes = read_file_bytes(path)
+  if bytes.length() == 0 {
+    return None
+  }
+  let decoded = @utf8.decode(bytes) catch { _ => return None }
+  Some(decoded)
+}
+
+///|
 /// Total number of frames successfully presented through this window.
 pub fn NativeWindow::present_count(self : NativeWindow) -> Int32 {
   c_win_present_count(self.raw)
@@ -905,7 +938,8 @@ pub fn NativeWindow::poll_event(self : NativeWindow) -> WindowEvent? {
 }
 
 ///|
-/// Sleep efficiently until an OS window message arrives or `timeout_ms` elapses.
+/// Sleep efficiently until an OS window message or cross-thread `wake()` arrives,
+/// or until `timeout_ms` elapses (0% idle CPU).
 pub fn NativeWindow::wait_events(
   self : NativeWindow,
   timeout_ms~ : Int32 = 16,
@@ -914,21 +948,50 @@ pub fn NativeWindow::wait_events(
 }
 
 ///|
+/// Cross-thread safe wake primitive (Win32 `SetEvent`/`PostMessage`, Linux `eventfd`, macOS self-pipe)
+/// that immediately unblocks `wait_events` so background C I/O threads can schedule main-thread drain
+/// without ever touching MoonBit heap objects.
+pub fn NativeWindow::wake(self : NativeWindow) -> Unit {
+  c_win_wake(self.raw)
+}
+
+///|
+/// Return the underlying OS wake handle (`HANDLE` on Windows, `eventfd` on Linux, pipe fd on macOS)
+/// suitable for passing to pure-C background I/O threads (e.g. `local_ipc::IpcServer`).
+pub fn NativeWindow::wake_os_handle(self : NativeWindow) -> Int64 {
+  c_win_wake_os_handle(self.raw)
+}
+
+///|
+/// Return total number of explicit `wake()` signals dispatched on this window.
+pub fn NativeWindow::wake_count(self : NativeWindow) -> Int32 {
+  c_win_wake_count(self.raw)
+}
+
+///|
 /// Run an event-driven interactive desktop loop until the user closes the window.
-/// Wakes immediately on mouse/keyboard/IME/resize events and paces animations at ~60Hz.
+/// Wakes immediately on OS input or cross-thread `wake()` signals (0% idle CPU),
+/// executes optional `on_external_tasks` synchronously on the main thread,
+/// and paces active animations at ~120Hz.
 pub fn NativeWindow::run_loop(
   self : NativeWindow,
   app : @engine_core.HeadlessApp,
   bg~ : @ui_protocol.Color = @ui_protocol.Color::hex(0xF8FAFCU),
+  idle_wait_ms~ : Int32 = 5000,
+  on_external_tasks~ : () -> Bool = fn() { false },
 ) -> Unit {
   app.set_scale_factor(self.scale_factor())
   app.advance(ms=0.0)
   let _ = self.render_and_present(app, bg~)
   while self.is_open() {
-    let wait_ms = if app.active_animation_count() > 0 { 8 } else { 33 }
+    let wait_ms = if app.active_animation_count() > 0 {
+      8
+    } else {
+      idle_wait_ms
+    }
     self.wait_events(timeout_ms=wait_ms)
     let mut keep_running = true
-    let mut had_event = false
+    let mut had_event = on_external_tasks()
     let cur_scale = self.scale_factor()
     if cur_scale != app.scale_factor() {
       app.set_scale_factor(cur_scale)
@@ -1098,4 +1161,51 @@ pub fn NativeWindow::pump_frame(
   let _ = self.sync_a11y(app)
   let _ = self.render_and_present(app, bg~)
   true
+}
+
+///|
+/// High-level native desktop window entry point unifying `HeadlessApp` creation, declarative
+/// direct mounting, native text & clipboard hooks, event-driven `wake()` loop, and external task drain.
+pub fn run_window(
+  app~ : () -> @ui_dsl.Node,
+  title~ : String = "Kaguya",
+  width~ : Int32 = 800,
+  height~ : Int32 = 600,
+  headless~ : Bool = false,
+  renderer~ : RenderBackendPreference = RenderBackendPreference::Auto,
+  bg~ : @ui_protocol.Color = @ui_protocol.Color::hex(0xF8FAFCU),
+  idle_wait_ms~ : Int32 = 5000,
+  on_ready~ : (NativeWindow, @engine_core.HeadlessApp) -> Unit = fn(_w, _a) {
+    ()
+  },
+  on_external_tasks~ : (NativeWindow, @engine_core.HeadlessApp) -> Bool = fn(
+    _w,
+    _a,
+  ) {
+    false
+  },
+  on_close~ : () -> Unit = fn() { () },
+) -> Unit {
+  install_native_text_renderer()
+  install_native_clipboard()
+  let engine = @engine_core.HeadlessApp::new(width~, height~)
+  @ui_protocol.reset_bridge()
+  @ui_dsl.reset_dsl_mounts()
+  @ui_protocol.clear_batch_sink()
+  @ui_protocol.set_direct_sink(fn(cmd) { engine.apply_command(cmd) })
+  let (_, scope) = @ui_reactive.with_scope(app)
+  engine.advance()
+  let win = NativeWindow::create(
+    config=WindowConfig::default(title~, width~, height~, headless~, renderer~),
+  )
+  on_ready(win, engine)
+  win.run_loop(engine, bg~, idle_wait_ms~, on_external_tasks=fn() {
+    on_external_tasks(win, engine)
+  })
+  on_close()
+  win.close()
+  scope.dispose()
+  @ui_protocol.clear_direct_sink()
+  clear_native_clipboard()
+  clear_native_text_renderer()
 }

@@ -107,8 +107,10 @@ typedef struct {
   int32_t q_count;
   KgyGpuState gpu;
   KgyA11yState a11y;
+  int32_t wake_count;
 #if defined(_WIN32)
   HWND hwnd;
+  HANDLE wake_event;
 #elif defined(__linux__)
   void *x_display;
   unsigned long x_window;
@@ -122,6 +124,9 @@ typedef struct {
   unsigned long x_colormap;
   void *x_glx_fbconfig;
   void *x_glx_visinfo;
+  int wake_fd;
+#else
+  int wake_pipe[2];
 #endif
 } KgyNativeWindow;
 

@@ -13,7 +13,7 @@
 </p>
 
 <p>
-  <a href="./docs/README.md"><img src="https://img.shields.io/badge/状态-Phase%200--3%20已闭环-10B981?style=flat-square" alt="状态: Phase 0-3 已闭环" /></a>
+  <a href="./docs/README.md"><img src="https://img.shields.io/badge/状态-Phase%200--4%20已闭环-10B981?style=flat-square" alt="状态: Phase 0-4 已闭环" /></a>
   <a href="https://www.moonbitlang.com/"><img src="https://img.shields.io/badge/语言-MoonBit%20Native%20%2B%20JS-7C3AED?style=flat-square" alt="MoonBit Native + JS" /></a>
   <a href="https://github.com/unmbt/mbt-v8"><img src="https://img.shields.io/badge/Dev%20热重载-mbt--v8%20(V8Buffer)-0EA5E9?style=flat-square" alt="Dev 热重载: mbt-v8" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/协议-MIT-10B981?style=flat-square" alt="协议: MIT" /></a>
@@ -178,47 +178,46 @@ moon test --target native -v && moon test --target js -v
 cd packages/dev_host_v8 && moon check --deny-warn --target native . && moon test --target native -v .
 ```
 
-### 2. 下一步演进：Agent-Native 自动化与可选 `ui_mcp`（Phase 4 路线图）
+### 2. Agent-Native 自动化与可选 `ui_mcp`（Phase 4 已落地）
 
-为了绕开碎片化且权限受限的 OS 辅助功能 API（macOS AX / Windows UIA / Linux AT-SPI）以及重型 Web 协议，**Phase 4**（[ADR-008](./docs/decisions/008-agent-native-automation-and-optional-ui-mcp.md)）直接在 Phase 3 已建成的 `SetSemantics` / `A11yTreeSnapshot` / `HostStateStore` 底座上补齐两条一等公民工作流：
+为了绕开碎片化且权限受限的 OS 辅助功能 API（macOS AX / Windows UIA / Linux AT-SPI）以及重型 Web 协议，**Phase 4**（[ADR-008](./docs/decisions/008-agent-native-automation-and-optional-ui-mcp.md)）直接在 `SetSemantics` / `A11yTreeSnapshot` / `HostStateStore` 底座上落地了两条一等公民工作流：
 
 - **开发/Vibe 调试闭环（`Phase 4A` — 融合 Rune + MyGo 范式）**：
-  - **无头确定性批处理**：基于 `HeadlessApp` 提供 `--tree`、`--snap <out.png>`、`--strip <out.png>`（把交互/弹簧动画多个虚拟时间点横向拼成关键帧长条图，让多模态 Agent 一次看懂过渡）与 `--script <steps.json>`。
-  - **运行中进程本机 IPC + 低 Token `kaguya ctl` CLI**：`kaguya dev` 挂载仅当前用户可访问的 JSONL IPC（Linux/macOS 用 UDS `0700/0600`，Windows 用 Named Pipe `PIPE_REJECT_REMOTE_CLIENTS`，**绝不链接进 Release 产物**），把 90% 的日常交互压缩为极省上下文的语义树与 `+ / - / / / =` 增量 Diff，仅在最终验收时才截取 PNG：
+  - **无头确定性批处理（`cmd/kaguya_headless`）**：基于 `HeadlessApp` 提供 `--tree`、`--snap <out.png>`、`--strip <out.png>`（把交互/弹簧动画多个虚拟时间点横向拼成关键帧长条图，让多模态 Agent 一次看懂过渡）与 `--script <steps.json>`。
+  - **运行中进程本机 IPC + 低 Token `kaguya_ctl` CLI（`packages/dev_host_v8/cmd/kaguya_ctl`）**：`kaguya_dev` 挂载仅当前用户可访问的 JSONL IPC（统一收纳于 `.unmbt/kaguya/` 命名空间：Linux/macOS 用 UDS `0700/0600`，Windows 用 Named Pipe `PIPE_REJECT_REMOTE_CLIENTS`，**绝不链接进 Release 产物**），把 90% 的日常交互压缩为极省上下文的语义树与 `+ / - / / / =` 增量 Diff，仅在最终验收时才截取 PNG：
 
 ```bash
-kaguya ctl list                                  # 发现运行中的 kaguya dev 实例 (PID / cwd / endpoint)
-kaguya ctl snapshot -i                           # 紧凑交互树: @e1 [TextInput] "" key=todo-input
-kaguya ctl fill @e1 "测试中文" --ime --settle    # 自动走 IME/TextInput，等 idle 后只返回 + / - / = Diff
-kaguya ctl press @e2 --settle                    # 点击按钮（@eN 绑定代际 NodeId，失效即报 stale）
-kaguya ctl state --component TodoApp             # 直接检视 HostStateStore 实时 Signal 值与依赖图
-kaguya ctl errors                                # 精准获取 HMR 编译诊断或 ErrorOverlay 报错自修复
-kaguya ctl screenshot /tmp/check.png             # 仅在需要视觉验收/排错时截图给多模态模型
+kaguya_ctl list                                  # 发现运行中的 kaguya_dev 实例 (PID / instance_id / cwd)
+kaguya_ctl snapshot -i                           # 紧凑交互树: @e1 [TextInput] "" key=todo-input
+kaguya_ctl fill @e1 "测试中文" --ime --settle    # 自动走 IME/TextInput，等 idle 后只返回 + / - / = Diff
+kaguya_ctl press @e2 --settle                    # 点击按钮（@eN 绑定代际 NodeId，失效即报 stale）
+kaguya_ctl state --component TodoApp             # 直接检视 HostStateStore 实时 Signal 值与依赖图
+kaguya_ctl errors                                # 精准获取 HMR 编译诊断或 ErrorOverlay 报错自修复
+kaguya_ctl screenshot /tmp/check.png             # 仅在需要视觉验收/排错时截图给多模态模型
 ```
 
-- **发布版 Agent-Native 应用框架（`Phase 4B` — 独立可选 `packages/ui_mcp`）**：
-  - **单二进制双角色**：同一个发布版 Native 可执行文件既可作为正常桌面 GUI 启动，也能以 `my_app --mcp-stdio` 薄代理模式启动（零窗口、零 GPU、零 `stdout` 污染），通过本机 IPC 连接桌面上正在运行的 GUI 实例——多个 Agent 共享同一活体窗口，不重复弹窗、代理断开不杀 GUI，且借助跨线程 `NativeWindow::wake()` 保持主线程空闲 0% CPU 与 MoonBit GC 单线程安全。
+- **发布版 Agent-Native 应用框架（`Phase 4B` — 独立可选 `packages/ui_mcp` + `packages/ui_mcp/native`，完整可运行示例见 [`cmd/mcp_todo_window`](./cmd/mcp_todo_window/main.mbt)）**：
+  - **单二进制双角色**：同一个发布版 Native 可执行文件既可作为正常桌面 GUI 启动，也能以 `mcp_todo_window --mcp-stdio` 薄代理模式启动（零窗口、零 GPU、零 `stdout` 污染），通过本机 IPC 连接桌面上正在运行的 GUI 实例（也支持 `--mcp-stdio --headless` 无头模式）——多个 Agent 共享同一活体窗口，不重复弹窗、代理断开不杀 GUI，多账号多开通过 `--instance` 或 `kaguya_list_instances`/`kaguya_select_instance` 确定性消歧，且借助跨线程 `NativeWindow::wake()` 保持主线程空闲 0% CPU 与 MoonBit GC 单线程安全。
   - **两层能力模型**：**Tier 1** 业务 Tools & Resources 在主线程直连 `Signal[T]`（自动 $O(\Delta)$ 局部刷新并可由 `Effect` 推送 `notifications/resources/updated` 实现人机双向同步）；**Tier 2** 通用 UI 操控 Tools（`ui_snapshot` / `ui_act` / `ui_screenshot`）在发布版**默认关闭**，需显式开启 `ReadOnly` 或 `Full`。
   - **按需链接零污染**：不引入 `@ui_mcp` 的普通发布应用 DCE 体积增量为 **0 字节**；引入后依然保持 **零 V8 依赖**。
 
 ```moonbit
-// Phase 4B 可选发布版 MCP API 规划示意（packages/ui_mcp）
-fn main {
-  let mcp = @ui_mcp.Server::new(name="kaguya-todo", version="0.1.0")
-  // 以 `my_app --mcp-stdio` 启动时直接接管为薄代理，不创建窗口
-  if mcp.maybe_run_stdio_proxy() {
-    return
-  }
-  let items = @kaguya.use_signal(initial_todos())
-  // Tier 1：业务语义 Tool 主线程直改 Signal，界面自动 O(Δ) 局部刷新
-  mcp.tool("add_todo", description="添加待办", schema=..., fn(args) {
-    items.update(fn(list) { push_todo(list, args.require_string("title")) })
-    @ui_mcp.text("Added")
-  })
-  // Tier 2：通用 UI 操控默认关闭，按需显式开启 ReadOnly / Full
-  mcp.enable_ui_tools(mode=@ui_mcp.UiToolMode::ReadOnly)
-  @kaguya.run_window(app=fn() { todo_view(items) }, mcp=Some(mcp))
+// 完整可运行示例：cmd/mcp_todo_window/main.mbt
+// 1) 正常启动 GUI：moon run --target native cmd/mcp_todo_window -- --instance work
+// 2) MCP 薄代理（直连活体 GUI 或 --headless）：moon run --target native cmd/mcp_todo_window -- --mcp-stdio --instance work
+let mcp = @ui_mcp.Server::new(app_id="kaguya-todo", name="kaguya-todo", version="0.1.0")
+if @ui_mcp_native.maybe_run_stdio_proxy(mcp) {
+  return
 }
+let items = @kaguya.use_signal(initial_todos())
+mcp.tool("add_todo", description="添加待办", schema=..., (args) => {
+  items.update(fn(list) { push_todo(list, args.require_string("title")) })
+  @ui_mcp.text("Added")
+})
+mcp.resource("todo://list", description="当前待办", fn() { encode_todos(items.peek()) })
+let _ = mcp.watch_resource("todo://list", fn() { ignore(items.get()) })
+mcp.enable_ui_tools(mode=@ui_mcp.UiToolMode::ReadOnly)
+@ui_mcp_native.run_window_with_mcp(app=fn() { todo_view(items) }, mcp~)
 ```
 
 ---
@@ -233,8 +232,8 @@ fn main {
 | **L2** | `packages/ui_protocol` | `native` + `js` | 单源 `Opcode`、样式/布局枚举、小端序二进制 Command Buffer 编解码器、事件帧与 `bridge_native.mbt` / `bridge_js.mbt` |
 | **L3** | `packages/ui_dsl` & `packages/ui_widgets` | `native` + `js` | 声明式原语（`column`、`row`、`grid`、`group`、`text`、`text_dyn`、`show`、`for_each`、`component`、`with_semantics`）、主题 Token 与标准组件（`button`、`text_input`、`text_area`、`scroll_view`、`virtual_list`） |
 | **L4** | `packages/engine_core` & `packages/platform_window` | 仅 `native` | SoA `NodeArena`、位掩码脏更新与紧约束重排边界、Flexbox/Grid、原生文本与 IME、120Hz 弹簧轨道、Uber-Quad GPU 2D + CPU 回退、无障碍语义树、Dev Inspector、**`HeadlessApp` + 虚拟时钟** |
-| **L5** | `packages/dev_host_v8` & `packages/hmr_injector` | 仅 `native`（仅 Dev） | 保留行号 HMR 注入器、`ShadowHmrProject`、`mbt-v8` `V8Buffer` 桥接、`HostStateStore`、子树热替换、Error Overlay、静默 Context 轮转与 *(Phase 4A)* Dev 自动化 IPC |
-| **可选** | `packages/ui_mcp` *(Phase 4B)* | `native` + `js`（契约）/ 仅 `native`（IPC） | 发布版 Agent-Native MCP 运行时：单二进制 `--mcp-stdio` 薄代理、Tier 1 直连 `Signal` 业务 Tool/Resource 与 opt-in Tier 2 UI 操控（**未引入 0 字节增幅、零 V8 依赖**） |
+| **L5** | `packages/dev_host_v8` & `packages/hmr_injector` | 仅 `native`（仅 Dev） | 保留行号 HMR 注入器、`ShadowHmrProject`、`mbt-v8` `V8Buffer` 桥接、`HostStateStore` + 状态解码快照、子树热替换、Error Overlay、静默 Context 轮转、`DevAutomationServer` JSONL IPC、`RewindBuffer` 与 `kaguya_ctl` CLI |
+| **可选** | `packages/local_ipc`、`packages/ui_mcp` & `packages/ui_mcp/native` | `native` + `js`（契约）/ 仅 `native`（IPC） | 发布版 Agent-Native MCP 运行时与 `.unmbt/kaguya/` 本机 IPC：单二进制 `--mcp-stdio` 薄代理、多账号消歧（`AMBIGUOUS_INSTANCE`）、Tier 1 直连 `Signal` 业务 Tool/Resource（`Effect` 推送）与默认关闭的 Tier 2 UI 操控（**未引入 0 字节增幅、零 V8 依赖**） |
 
 ---
 
@@ -248,8 +247,8 @@ Kaguya 遵循强门禁 **SDD** 节奏，先攻克最具差异化的双模式 HMR
 | **Phase 1** | **核心闭环（HMR + 原生 AOT）** | `ui_reactive` + `ui_dsl`、SoA Arena + Dirty Bitmask、Flexbox + 2D 软件光栅与 PNG 导出、`dev_host_v8` 状态保留子树热更 + Error Overlay + **200 次热更 Context 轮转与 Release 零 V8 门禁** | 🟢 `Done` |
 | **Phase 2 & 2.5** | **GPU 2D、原生文本与零样板 HMR** | 完整 Flexbox/2D Grid、120Hz RK4 弹簧（**动画期间 JS 回调 = 0**）、Windows（D3D11/GL3.3/GDI + ClearType/IMM32）与 Linux（GLX/EGL/X11 + Fontconfig/FreeType2/XIM）GPU 2D + **GPU/CPU 零差异回读 PNG**、保留行号 HMR 注入器（`/// @component`）+ 一键 `scripts/kaguya_dev.mbtx`、Linux ASan/LSan 0 泄漏 | 🟢 `Done (Win + Linux)` |
 | **Phase 3** | **$O(\Delta)$ 硬化、组件生态、A11y 与 Inspector** | `NodeKind::Group`、`NODE_FLAG_TIGHT`（**3,000 行单点变更仅重排 2 节点**）、解析 `erf` 阴影 + `ImageRGBA` + HiDPI 双边界对齐、HMR Epoch 围栏 + 信号初始值感知热重置、`virtual_list`（10 万行 `< 80` 挂载节点）、完整 `text_input`/`text_area`、Dev Inspector（`F12`）、`SetSemantics` 无障碍树与 UIA/AT-SPI 桥接 | 🟢 `Done` |
-| **Phase 4A** | **Agent-Native 自动化与 `kaguya ctl`** | 统一 `AutomationDispatcher`（`act`/`input`/`idle`）、Rune 范式无头批处理（`--tree`/`--snap`/`--strip`/`--script`）、MyGo 范式 Dev 本机 JSONL IPC（UDS/Named Pipe + `state`/`errors`/`hmr_wait`/`rewind`）与低 Token `kaguya ctl` CLI（`snapshot -i`、`@eN`、`--settle` 增量 Diff、`skill`） | 🟡 `Next` |
-| **Phase 4B** | **发布版 `ui_mcp` 运行时与跨线程唤醒** | `NativeWindow::wake()`（空闲 0% CPU + GC 安全纯 C 字节队列）、独立可选 `packages/ui_mcp` 单二进制 `--mcp-stdio` 薄代理 ↔ 活体 GUI IPC、Tier 1 直连 `Signal` 业务 Tool/Resource + `Effect` 推送、默认关闭的 Tier 2 通用 UI Tools、Dev V8 Guest 业务 Tool 桥接 | ⚪ `Planned` |
+| **Phase 4A** | **Agent-Native 自动化与 `kaguya ctl`** | 统一 `AutomationDispatcher`（`act`/`input`/`idle`）、Rune 范式无头批处理（`cmd/kaguya_headless`：`--tree`/`--snap`/`--strip`/`--script`）、MyGo 范式 Dev 本机 JSONL IPC（`.unmbt/kaguya/` Named Pipe/UDS + `state`/`errors`/`hmr_wait`/`rewind`）与低 Token `kaguya_ctl` CLI（`list`、`use`、`snapshot -i`、`@eN`、`--settle` 增量 Diff、`skill`） | 🟢 `Done` |
+| **Phase 4B** | **发布版 `ui_mcp` 运行时与跨线程唤醒** | `NativeWindow::wake()`（空闲 0% CPU + GC 安全纯 C 字节队列）与 `run_window`、独立可选 `packages/ui_mcp` + `packages/ui_mcp/native` 单二进制 `--mcp-stdio` 薄代理 ↔ 活体 GUI IPC、多账号消歧（`AMBIGUOUS_INSTANCE` + `kaguya_list_instances`/`kaguya_select_instance`）、Tier 1 直连 `Signal` 业务 Tool/Resource + `Effect` 推送、默认关闭的 Tier 2 通用 UI Tools、Dev V8 Guest 业务 Tool 桥接 | 🟢 `Done` |
 
 ---
 

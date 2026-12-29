@@ -431,6 +431,17 @@ pub fn HeadlessApp::dispatch_a11y_action(
         self.type_text(value)
       }
     }
+    @ui_protocol.A11yAction::InsertText(text~) => {
+      if disabled || read_only {
+        return false
+      }
+      self.arena.set_focus(id)
+      if text.length() == 0 {
+        true
+      } else {
+        self.type_text(text)
+      }
+    }
     @ui_protocol.A11yAction::SetTextSelection(anchor~, focus~) => {
       let tslot = self.arena.find_editable_text_descendant(slot)
       if tslot < 0 {
@@ -477,6 +488,46 @@ pub fn HeadlessApp::dispatch_a11y_action(
         anc = self.arena.parent[anc]
       }
       false
+    }
+    @ui_protocol.A11yAction::Expand => {
+      if disabled {
+        return false
+      }
+      let prev_expanded = (bits & @ui_protocol.A11Y_STATE_EXPANDED) != 0U
+      let next_bits = bits | @ui_protocol.A11Y_STATE_EXPANDED
+      let existing = match self.arena.a11y_props.get(slot) {
+        Some(p) => p
+        None => @ui_protocol.A11yProps::empty()
+      }
+      self.arena.a11y_props[slot] = { ..existing, state_bits: Some(next_bits), }
+      self.arena.mark_dirty(slot, DIRTY_PAINT)
+      if !prev_expanded &&
+        self.arena.event_handlers[slot].contains(
+          @ui_protocol.EventKind::Click.to_byte(),
+        ) {
+        let _ = self.dispatch_a11y_action(id, @ui_protocol.A11yAction::Click)
+      }
+      true
+    }
+    @ui_protocol.A11yAction::Collapse => {
+      if disabled {
+        return false
+      }
+      let prev_expanded = (bits & @ui_protocol.A11Y_STATE_EXPANDED) != 0U
+      let next_bits = bits & @ui_protocol.A11Y_STATE_EXPANDED.lnot()
+      let existing = match self.arena.a11y_props.get(slot) {
+        Some(p) => p
+        None => @ui_protocol.A11yProps::empty()
+      }
+      self.arena.a11y_props[slot] = { ..existing, state_bits: Some(next_bits), }
+      self.arena.mark_dirty(slot, DIRTY_PAINT)
+      if prev_expanded &&
+        self.arena.event_handlers[slot].contains(
+          @ui_protocol.EventKind::Click.to_byte(),
+        ) {
+        let _ = self.dispatch_a11y_action(id, @ui_protocol.A11yAction::Click)
+      }
+      true
     }
   }
 }
@@ -605,6 +656,22 @@ pub fn HeadlessApp::advance(self : HeadlessApp, ms~ : Double = 16.666) -> Unit {
 }
 
 ///|
+/// Return true when the engine has zero active animations, zero dirty flags,
+/// zero tight-layout dirty entries, and zero pending retired nodes.
+pub fn HeadlessApp::is_idle(self : HeadlessApp) -> Bool {
+  let root_dirty = if self.arena.root_slot != -1 {
+    let r = self.arena.root_slot
+    self.arena.dirty_self[r] | self.arena.dirty_subtree[r]
+  } else {
+    DIRTY_NONE
+  }
+  self.arena.active_animation_count() == 0 &&
+  root_dirty == DIRTY_NONE &&
+  self.arena.tight_dirty.length() == 0 &&
+  self.arena.retired.length() == 0
+}
+
+///|
 /// Advance the virtual clock in fixed steps until all active animations settle and the tree is clean
 /// (capped at `max_frames` to guarantee termination). Returns the number of frames executed.
 pub fn HeadlessApp::settle(
@@ -615,16 +682,7 @@ pub fn HeadlessApp::settle(
   let limit = if max_frames < 0 { 0 } else { max_frames }
   let mut frames = 0
   while frames < limit {
-    let root_dirty = if self.arena.root_slot != -1 {
-      let r = self.arena.root_slot
-      self.arena.dirty_self[r] | self.arena.dirty_subtree[r]
-    } else {
-      DIRTY_NONE
-    }
-    if self.arena.active_animation_count() == 0 &&
-      root_dirty == DIRTY_NONE &&
-      self.arena.tight_dirty.length() == 0 &&
-      self.arena.retired.length() == 0 {
+    if self.is_idle() {
       break
     }
     self.advance(ms=step_ms)
@@ -1080,6 +1138,43 @@ pub fn HeadlessApp::render_png_bytes(
   bg~ : @ui_protocol.Color = @ui_protocol.Color::hex(0xF8FAFCU),
 ) -> Bytes {
   encode_png(self.render_framebuffer(bg~))
+}
+
+///|
+/// Offscreen software rasterization that safely falls back to the last valid non-zero logical
+/// viewport dimensions (or `800x600`) when the window is minimized (`0x0`), ensuring automation
+/// `capture` calls never stall or return empty images on hidden/minimized windows.
+pub fn HeadlessApp::capture_offscreen_framebuffer(
+  self : HeadlessApp,
+  bg~ : @ui_protocol.Color = @ui_protocol.Color::hex(0xF8FAFCU),
+) -> Framebuffer {
+  let w = if self.width > 0 { self.width } else { 800 }
+  let h = if self.height > 0 { self.height } else { 600 }
+  if self.minimized && self.arena.root_slot != -1 {
+    self.arena.compute_layout(Float::from_int(w), Float::from_int(h))
+  }
+  let insp : InspectorConfig? = if self.inspector.enabled {
+    Some(self.inspector)
+  } else {
+    None
+  }
+  let ops = self.arena.build_display_list(
+    Float::from_int(w),
+    Float::from_int(h),
+    overlay=self.error_overlay,
+    inspector=insp,
+    stats=self.last_stats,
+  )
+  rasterize_display_list(w, h, ops, bg~, scale_factor=self.scale_factor)
+}
+
+///|
+/// Offscreen PNG capture with automatic minimized-window fallback.
+pub fn HeadlessApp::capture_offscreen_png_bytes(
+  self : HeadlessApp,
+  bg~ : @ui_protocol.Color = @ui_protocol.Color::hex(0xF8FAFCU),
+) -> Bytes {
+  encode_png(self.capture_offscreen_framebuffer(bg~))
 }
 
 ///|

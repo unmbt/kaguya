@@ -6,6 +6,7 @@ import {
   "moonbitlang/core/ref",
   "unmbt/kaguya/packages/engine_core",
   "unmbt/kaguya/packages/hmr_injector",
+  "unmbt/kaguya/packages/local_ipc",
   "unmbt/kaguya/packages/ui_protocol",
   "unmbt/kaguya/packages/ui_reactive",
   "unmbt/v8",
@@ -53,6 +54,37 @@ pub(all) struct ComponentManifestEntry {
   id : String
   body_hash : String
 }
+
+pub struct DevAutomationServer {
+  ipc : @local_ipc.IpcServer
+  record : @local_ipc.InstanceRecord
+  sessions : Map[String, @engine_core.AutomationSession]
+  rewind : RewindBuffer
+  hmr : DevHmrRecord
+}
+pub fn DevAutomationServer::endpoint(Self) -> String
+pub fn DevAutomationServer::handle_jsonl_line(Self, DevHostRuntime, String, renderer_info_json? : String, on_reload? : () -> Bool) -> String
+pub fn DevAutomationServer::instance_record(Self) -> @local_ipc.InstanceRecord
+pub fn DevAutomationServer::poll_and_handle(Self, DevHostRuntime, renderer_info_json? : String, on_reload? : () -> Bool) -> Int32
+pub fn DevAutomationServer::record_frame(Self, @engine_core.HeadlessApp) -> Unit
+pub fn DevAutomationServer::record_hmr_built(Self, Int32, Int32, Array[String], Array[String]) -> Unit
+pub fn DevAutomationServer::record_hmr_failed(Self, Int32, String, String) -> Unit
+pub fn DevAutomationServer::set_wake_handle(Self, Int64) -> Unit
+pub fn DevAutomationServer::start(app_id? : String, instance_id? : String, display_name? : String, cwd? : String, wake_os_handle? : Int64, rewind_capacity? : Int32) -> Self
+pub fn DevAutomationServer::stop(Self) -> Unit
+
+#derive(Eq, @debug.Debug)
+pub(all) struct DevHmrRecord {
+  mut generation : Int32
+  mut status : String
+  mut body_changed_ids : Array[String]
+  mut signature_changed_ids : Array[String]
+  mut swapped : Int32
+  mut build_exit_code : Int32
+  mut compiler_diagnostics : String
+  mut location : String
+}
+pub fn DevHmrRecord::initial() -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) struct DevHostConfig {
@@ -165,7 +197,25 @@ pub fn HostStateStore::prune_stale_slots(Self, max_age? : UInt32) -> Int32
 pub fn HostStateStore::remove(Self, String, String) -> Unit
 pub fn HostStateStore::set(Self, String, String, String, Bytes) -> Unit
 pub fn HostStateStore::set_epoch(Self, UInt32) -> Unit
+pub fn HostStateStore::snapshot_entries(Self, prefix? : String) -> Array[StateEntrySnapshot]
 pub fn HostStateStore::warnings(Self) -> Array[String]
+
+pub struct RewindBuffer {
+  capacity : Int32
+  // private fields
+}
+pub fn RewindBuffer::capture_png_at(Self, Int32, Int32, Int32, scale_factor? : Double) -> Bytes?
+pub fn RewindBuffer::list(Self) -> Array[RewindFrameMeta]
+pub fn RewindBuffer::new(capacity? : Int32) -> Self
+pub fn RewindBuffer::record(Self, @engine_core.HeadlessApp) -> Unit
+pub fn RewindBuffer::tree_at(Self, Int32) -> @engine_core.A11yTreeSnapshot?
+
+#derive(Eq, @debug.Debug)
+pub(all) struct RewindFrameMeta {
+  frame_index : Int32
+  timestamp_ms : Double
+  live_nodes : Int32
+}
 
 pub(all) enum ShadowBuildOutcome {
   Built(js_code~ : String, diff~ : HmrSourceDiff, gen~ : Int32)
@@ -185,6 +235,17 @@ pub struct ShadowHmrProject {
 pub fn ShadowHmrProject::inject_and_build(Self, String) -> ShadowBuildOutcome raise DevHostError
 pub fn ShadowHmrProject::js_output_path(Self) -> String
 pub fn ShadowHmrProject::new(String, String, module_path? : String, entry_fn? : String) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct StateEntrySnapshot {
+  instance_path : String
+  slot_key : String
+  type_tag : String
+  base_type : String
+  decoded_value : String
+  byte_len : Int32
+  last_epoch : UInt32
+}
 
 // Type aliases
 

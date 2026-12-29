@@ -153,6 +153,9 @@ pub const A11Y_STATE_LIVE_POLITE : UInt32 = 1U << 7
 pub const A11Y_STATE_LIVE_ASSERTIVE : UInt32 = 1U << 8
 
 ///|
+pub const A11Y_STATE_INVALID : UInt32 = 1U << 9
+
+///|
 /// Unique node identifier across Host and Guest.
 #derive(Eq, Hash, Debug)
 pub(all) struct NodeId {
@@ -1035,10 +1038,13 @@ pub(all) enum A11yAction {
   Focus
   Blur
   SetValue(value~ : String)
+  InsertText(text~ : String)
   SetTextSelection(anchor~ : Int32, focus~ : Int32)
   ScrollIntoView
   ScrollUp
   ScrollDown
+  Expand
+  Collapse
 }
 
 ///|

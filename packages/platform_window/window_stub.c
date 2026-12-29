@@ -17,6 +17,11 @@
 #include <locale.h>
 #include <poll.h>
 #include <stdio.h>
+#include <sys/eventfd.h>
+#include <unistd.h>
+#else
+#include <poll.h>
+#include <unistd.h>
 #endif
 
 static void kgy_event_clear(KgyQueuedEvent *ev) {
@@ -849,7 +854,15 @@ static void kgy_win_cleanup(KgyNativeWindow *win) {
     DestroyWindow(win->hwnd);
     win->hwnd = NULL;
   }
+  if (win->wake_event) {
+    CloseHandle(win->wake_event);
+    win->wake_event = NULL;
+  }
 #elif defined(__linux__)
+  if (win->wake_fd >= 0) {
+    close(win->wake_fd);
+    win->wake_fd = -1;
+  }
   if (win->x_display && g_kgy_x11.ok) {
     if (win->x_ic) {
       g_kgy_x11.XDestroyIC(win->x_ic);
@@ -920,6 +933,15 @@ KgyNativeWindow *kaguya_win_create(
   win->scale_factor = 1.0f;
   win->headless = headless ? 1 : 0;
   win->open = 1;
+#if defined(_WIN32)
+  win->wake_event = CreateEventW(NULL, FALSE, FALSE, NULL);
+#elif defined(__linux__)
+  win->wake_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+#else
+  win->wake_pipe[0] = -1;
+  win->wake_pipe[1] = -1;
+  (void)pipe(win->wake_pipe);
+#endif
 
 #if defined(_WIN32)
   if (!win->headless) {
@@ -1370,6 +1392,36 @@ int32_t kaguya_win_write_file(moonbit_bytes_t path_utf8, moonbit_bytes_t data) {
 }
 
 MOONBIT_FFI_EXPORT
+moonbit_bytes_t kaguya_win_read_file(moonbit_bytes_t path_utf8) {
+  int32_t plen = Moonbit_array_length(path_utf8);
+  if (plen <= 0) return moonbit_make_bytes(0, 0);
+  char *cpath = (char *)malloc((size_t)plen + 1);
+  if (!cpath) return moonbit_make_bytes(0, 0);
+  memcpy(cpath, path_utf8, (size_t)plen);
+  cpath[plen] = '\0';
+  FILE *f = fopen(cpath, "rb");
+  free(cpath);
+  if (!f) return moonbit_make_bytes(0, 0);
+  if (fseek(f, 0, SEEK_END) != 0) {
+    fclose(f);
+    return moonbit_make_bytes(0, 0);
+  }
+  long sz = ftell(f);
+  if (sz <= 0 || sz > 64 * 1024 * 1024) {
+    fclose(f);
+    return moonbit_make_bytes(0, 0);
+  }
+  rewind(f);
+  moonbit_bytes_t out = moonbit_make_bytes((int32_t)sz, 0);
+  size_t got = fread(out, 1, (size_t)sz, f);
+  fclose(f);
+  if ((long)got != sz) {
+    return moonbit_make_bytes(0, 0);
+  }
+  return out;
+}
+
+MOONBIT_FFI_EXPORT
 int32_t kaguya_win_present_count(KgyNativeWindow *win) {
   return win ? win->present_count : 0;
 }
@@ -1496,25 +1548,100 @@ moonbit_bytes_t kaguya_win_poll_event(KgyNativeWindow *win) {
 }
 
 MOONBIT_FFI_EXPORT
-void kaguya_win_wait_events(KgyNativeWindow *win, int32_t timeout_ms) {
-  if (!win || !win->open || win->headless) return;
-  int32_t ms = timeout_ms < 0 ? 0 : timeout_ms;
+void kaguya_win_wake(KgyNativeWindow *win) {
+  if (!win || !win->open) return;
+  win->wake_count++;
 #if defined(_WIN32)
+  if (win->wake_event) {
+    SetEvent(win->wake_event);
+  }
   if (win->hwnd) {
-    MsgWaitForMultipleObjects(0, NULL, FALSE, (DWORD)ms, QS_ALLINPUT);
+    PostMessageW(win->hwnd, WM_APP + 1, 0, 0);
   }
 #elif defined(__linux__)
-  if (win->x_display && g_kgy_x11.ok) {
-    if (g_kgy_x11.XPending(win->x_display) == 0) {
-      struct pollfd pfd;
-      pfd.fd = g_kgy_x11.XConnectionNumber(win->x_display);
-      pfd.events = POLLIN;
-      pfd.revents = 0;
-      (void)poll(&pfd, 1, ms);
+  if (win->wake_fd >= 0) {
+    uint64_t one = 1;
+    ssize_t ignored = write(win->wake_fd, &one, sizeof(one));
+    (void)ignored;
+  }
+#else
+  if (win->wake_pipe[1] >= 0) {
+    uint8_t b = 1;
+    ssize_t ignored = write(win->wake_pipe[1], &b, 1);
+    (void)ignored;
+  }
+#endif
+}
+
+MOONBIT_FFI_EXPORT
+int64_t kaguya_win_wake_os_handle(KgyNativeWindow *win) {
+  if (!win) return 0;
+#if defined(_WIN32)
+  return (int64_t)(uintptr_t)win->wake_event;
+#elif defined(__linux__)
+  return (int64_t)(win->wake_fd >= 0 ? win->wake_fd : 0);
+#else
+  return (int64_t)(win->wake_pipe[1] >= 0 ? win->wake_pipe[1] : 0);
+#endif
+}
+
+MOONBIT_FFI_EXPORT
+int32_t kaguya_win_wake_count(KgyNativeWindow *win) {
+  return win ? win->wake_count : 0;
+}
+
+MOONBIT_FFI_EXPORT
+void kaguya_win_wait_events(KgyNativeWindow *win, int32_t timeout_ms) {
+  if (!win || !win->open) return;
+  int32_t ms = timeout_ms < 0 ? 0 : timeout_ms;
+#if defined(_WIN32)
+  if (!win->headless && win->hwnd) {
+    if (win->wake_event) {
+      MsgWaitForMultipleObjects(1, &win->wake_event, FALSE, (DWORD)ms, QS_ALLINPUT);
+    } else {
+      MsgWaitForMultipleObjects(0, NULL, FALSE, (DWORD)ms, QS_ALLINPUT);
+    }
+  } else if (win->wake_event) {
+    WaitForSingleObject(win->wake_event, (DWORD)ms);
+  }
+#elif defined(__linux__)
+  struct pollfd pfds[2];
+  nfds_t nfds = 0;
+  int wake_idx = -1;
+  if (!win->headless && win->x_display && g_kgy_x11.ok) {
+    if (g_kgy_x11.XPending(win->x_display) > 0) return;
+    pfds[nfds].fd = g_kgy_x11.XConnectionNumber(win->x_display);
+    pfds[nfds].events = POLLIN;
+    pfds[nfds].revents = 0;
+    nfds++;
+  }
+  if (win->wake_fd >= 0) {
+    wake_idx = (int)nfds;
+    pfds[nfds].fd = win->wake_fd;
+    pfds[nfds].events = POLLIN;
+    pfds[nfds].revents = 0;
+    nfds++;
+  }
+  if (nfds > 0) {
+    (void)poll(pfds, nfds, ms);
+    if (wake_idx >= 0 && (pfds[wake_idx].revents & POLLIN)) {
+      uint64_t val = 0;
+      ssize_t ignored = read(win->wake_fd, &val, sizeof(val));
+      (void)ignored;
     }
   }
 #else
-  (void)ms;
+  if (win->wake_pipe[0] >= 0) {
+    struct pollfd pfd;
+    pfd.fd = win->wake_pipe[0];
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+    if (poll(&pfd, 1, ms) > 0 && (pfd.revents & POLLIN)) {
+      uint8_t drain[16];
+      ssize_t ignored = read(win->wake_pipe[0], drain, sizeof(drain));
+      (void)ignored;
+    }
+  }
 #endif
 }
 

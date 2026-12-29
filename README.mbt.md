@@ -13,7 +13,7 @@
 </p>
 
 <p>
-  <a href="./docs/README.md"><img src="https://img.shields.io/badge/Status-Phase%200--3%20Implemented-10B981?style=flat-square" alt="Status: Phase 0-3 Implemented" /></a>
+  <a href="./docs/README.md"><img src="https://img.shields.io/badge/Status-Phase%200--4%20Implemented-10B981?style=flat-square" alt="Status: Phase 0-4 Implemented" /></a>
   <a href="https://www.moonbitlang.com/"><img src="https://img.shields.io/badge/Language-MoonBit%20Native%20%2B%20JS-7C3AED?style=flat-square" alt="MoonBit Native + JS" /></a>
   <a href="https://github.com/unmbt/mbt-v8"><img src="https://img.shields.io/badge/Dev%20HMR-mbt--v8%20(V8Buffer)-0EA5E9?style=flat-square" alt="Dev HMR: mbt-v8" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-10B981?style=flat-square" alt="License: MIT" /></a>
@@ -172,44 +172,47 @@ moon test --target native -v && moon test --target js -v
 cd packages/dev_host_v8 && moon check --deny-warn --target native . && moon test --target native -v .
 ```
 
-### 2. Next: Agent-Native Automation & Optional `ui_mcp` (Phase 4 Roadmap)
+### 2. Agent-Native Automation & Optional `ui_mcp` (Phase 4 Implemented)
 
-Bypassing brittle OS accessibility APIs (AX / UIA / AT-SPI) and heavy browser protocols, **Phase 4** ([ADR-008](./docs/decisions/008-agent-native-automation-and-optional-ui-mcp.md)) brings two first-class workflows on top of Kaguya's existing `SetSemantics` / `A11yTreeSnapshot` / `HostStateStore` foundation:
+Bypassing brittle OS accessibility APIs (AX / UIA / AT-SPI) and heavy browser protocols, **Phase 4** ([ADR-008](./docs/decisions/008-agent-native-automation-and-optional-ui-mcp.md)) ships two first-class workflows on top of Kaguya's `SetSemantics` / `A11yTreeSnapshot` / `HostStateStore` foundation:
 
 - **Dev / Vibe Debugging (`Phase 4A` — Rune + MyGo synthesis)**:
-  - **Headless batch self-check**: `--tree`, `--snap <out.png>`, `--strip <out.png>` (horizontal keyframe filmstrip for spring animations), and deterministic virtual-clock `--script <steps.json>`.
-  - **Live Dev IPC + low-token `kaguya ctl` CLI**: Connect to a running `kaguya dev` window over local user-only JSONL IPC (UDS `0700/0600` on Linux/macOS, Named Pipe on Windows — **0 bytes linked into Release**):
+  - **Headless batch self-check (`cmd/kaguya_headless`)**: `--tree`, `--snap <out.png>`, `--strip <out.png>` (horizontal keyframe filmstrip for spring animations), and deterministic virtual-clock `--script <steps.json>`.
+  - **Live Dev IPC + low-token `kaguya_ctl` CLI (`packages/dev_host_v8/cmd/kaguya_ctl`)**: Connect to a running `kaguya_dev` window over local user-only JSONL IPC under `.unmbt/kaguya/` (UDS `0700/0600` on Linux/macOS, Named Pipe on Windows — **0 bytes linked into Release**):
 
 ```bash
-kaguya ctl list                                  # Discover running kaguya dev instances
-kaguya ctl snapshot -i                           # Compact interactive tree: @e1 [TextInput] "" key=todo-input
-kaguya ctl fill @e1 "Buy milk" --ime --settle    # Type via IME/TextInput, wait idle, print +/-/= diff only
-kaguya ctl press @e2 --settle                    # Click button (stale @eN rejected via generation NodeId)
-kaguya ctl state --component TodoApp             # Inspect live HostStateStore signals & reactive graph
-kaguya ctl errors                                # Read exact HMR compiler diagnostics / ErrorOverlay
-kaguya ctl screenshot /tmp/check.png             # Escalate to PNG only for final visual verification
+kaguya_ctl list                                  # Discover running kaguya_dev instances
+kaguya_ctl snapshot -i                           # Compact interactive tree: @e1 [TextInput] "" key=todo-input
+kaguya_ctl fill @e1 "Buy milk" --ime --settle    # Type via IME/TextInput, wait idle, print +/-/= diff only
+kaguya_ctl press @e2 --settle                    # Click button (stale @eN rejected via generation NodeId)
+kaguya_ctl state --component TodoApp             # Inspect live HostStateStore signals & reactive graph
+kaguya_ctl errors                                # Read exact HMR compiler diagnostics / ErrorOverlay
+kaguya_ctl screenshot /tmp/check.png             # Escalate to PNG only for final visual verification
 ```
 
-- **Agent-Native Release Apps (`Phase 4B` — Optional `packages/ui_mcp`)**:
-  - **Single-binary dual role**: The same Native Release binary runs either as the desktop GUI or as a thin `my_app --mcp-stdio` proxy (no window, no GPU, zero `stdout` pollution) talking over local IPC to the live GUI instance — multiple agents share one window without spawning duplicates or killing the app on disconnect.
+- **Agent-Native Release Apps (`Phase 4B` — Optional `packages/ui_mcp` + `packages/ui_mcp/native`, runnable example in [`cmd/mcp_todo_window`](./cmd/mcp_todo_window/main.mbt))**:
+  - **Single-binary dual role**: The same Native Release binary runs either as the desktop GUI or as a thin `mcp_todo_window --mcp-stdio` proxy (no window, no GPU, zero `stdout` pollution; also supports `--mcp-stdio --headless`) talking over local IPC to the live GUI instance — multiple agents share one window without spawning duplicates or killing the app on disconnect, and multi-account instances disambiguate via `--instance` or `kaguya_list_instances`/`kaguya_select_instance`.
   - **Two-tier capability model**: **Tier 1** business Tools & Resources bind directly to `Signal[T]` (and push `notifications/resources/updated` via `Effect`); **Tier 2** generic UI automation tools (`ui_snapshot` / `ui_act` / `ui_screenshot`) stay **Off by default** in Release unless explicitly opted in (`ReadOnly` / `Full`).
   - **Pay-for-what-you-use**: Apps that don't import `@ui_mcp` pay **0 bytes** in Release; apps that do still ship with **zero V8 dependency**.
 
 ```mbt nocheck
-// Planned Phase 4B opt-in API sketch (packages/ui_mcp)
-fn main {
-  let mcp = @ui_mcp.Server::new(name="kaguya-todo", version="0.1.0")
-  if mcp.maybe_run_stdio_proxy() {
-    return
-  }
-  let items = @kaguya.use_signal(initial_todos())
-  mcp.tool("add_todo", description="Add a todo item", schema=..., fn(args) {
-    items.update(fn(list) { push_todo(list, args.require_string("title")) })
-    @ui_mcp.text("Added")
-  })
-  mcp.enable_ui_tools(mode=@ui_mcp.UiToolMode::ReadOnly)
-  @kaguya.run_window(app=fn() { todo_view(items) }, mcp=Some(mcp))
+// Full runnable example: cmd/mcp_todo_window/main.mbt
+// 1) Launch GUI: moon run --target native cmd/mcp_todo_window -- --instance work
+// 2) MCP stdio proxy (connect live GUI or --headless):
+//    moon run --target native cmd/mcp_todo_window -- --mcp-stdio --instance work
+let mcp = @ui_mcp.Server::new(app_id="kaguya-todo", name="kaguya-todo", version="0.1.0")
+if @ui_mcp_native.maybe_run_stdio_proxy(mcp) {
+  return
 }
+let items = @kaguya.use_signal(initial_todos())
+mcp.tool("add_todo", description="Add a todo item", schema=..., (args) => {
+  items.update(fn(list) { push_todo(list, args.require_string("title")) })
+  @ui_mcp.text("Added")
+})
+mcp.resource("todo://list", description="Current todo items", fn() { encode_todos(items.peek()) })
+let _ = mcp.watch_resource("todo://list", fn() { ignore(items.get()) })
+mcp.enable_ui_tools(mode=@ui_mcp.UiToolMode::ReadOnly)
+@ui_mcp_native.run_window_with_mcp(app=fn() { todo_view(items) }, mcp~)
 ```
 
 ---
@@ -224,8 +227,8 @@ Kaguya enforces a strict 5-layer unidirectional dependency graph so dual-target 
 | **L2** | `packages/ui_protocol` | `native` + `js` | Single-source-of-truth `Opcode`, `Style` enums, Little-Endian binary Command Buffer codec, Event frames, `bridge_native.mbt` / `bridge_js.mbt` |
 | **L3** | `packages/ui_dsl` & `packages/ui_widgets` | `native` + `js` | Declarative primitives (`column`, `row`, `grid`, `group`, `text`, `text_dyn`, `show`, `for_each`, `component`, `with_semantics`), Theme tokens, standard widgets (`button`, `text_input`, `text_area`, `scroll_view`, `virtual_list`) |
 | **L4** | `packages/engine_core` & `packages/platform_window` | `native` only | SoA `NodeArena`, Dirty Bitmask & tight relayout boundaries, Flexbox/Grid, native text/IME, 120Hz springs, Uber-Quad GPU 2D + CPU fallback, A11y tree, Dev Inspector, **`HeadlessApp` + Virtual Clock** |
-| **L5** | `packages/dev_host_v8` & `packages/hmr_injector` | `native` (Dev only) | Line-preserving HMR injector, `ShadowHmrProject`, `mbt-v8` `V8Buffer` runtime, `HostStateStore`, subtree hot-swap, Error Overlay, silent Context recycling & *(Phase 4A)* Dev automation IPC |
-| **Opt** | `packages/ui_mcp` *(Phase 4B)* | `native` + `js` (contract) / `native` (IPC) | Optional Agent-Native MCP runtime: single-binary `--mcp-stdio` thin proxy, Tier 1 Signal-bound business Tools/Resources & opt-in Tier 2 UI Tools (**0B DCE cost when unused, 0 V8**) |
+| **L5** | `packages/dev_host_v8` & `packages/hmr_injector` | `native` (Dev only) | Line-preserving HMR injector, `ShadowHmrProject`, `mbt-v8` `V8Buffer` runtime, `HostStateStore` + decoded snapshots, subtree hot-swap, Error Overlay, silent Context recycling, `DevAutomationServer` JSONL IPC, `RewindBuffer` & `kaguya_ctl` CLI |
+| **Opt** | `packages/local_ipc`, `packages/ui_mcp` & `packages/ui_mcp/native` | `native` + `js` (contract) / `native` (IPC) | Optional Agent-Native MCP runtime & `.unmbt/kaguya/` local IPC: single-binary `--mcp-stdio` thin proxy, multi-instance disambiguation (`AMBIGUOUS_INSTANCE`), Tier 1 Signal-bound business Tools/Resources (`Effect` push) & opt-in Tier 2 UI Tools (**0B DCE cost when unused, 0 V8**) |
 
 ---
 
@@ -239,8 +242,8 @@ Kaguya follows a pragmatic, gated delivery plan (**SDD**) — closing the hardes
 | **Phase 1** | **Core Closed Loop (HMR + Native AOT)** | `ui_reactive` + `ui_dsl`, SoA Arena + Dirty Bitmask, Flexbox + 2D Software Rasterizer & PNG, `dev_host_v8` state-preserving subtree HMR + Error Overlay + **200-reload Context recycling & Release 0-V8 gate** | 🟢 `Done` |
 | **Phase 2 & 2.5** | **GPU 2D, Native Text & Zero-Boilerplate HMR** | Full Flexbox/2D Grid, 120Hz RK4 springs (**0 JS callbacks**), Windows (D3D11/GL3.3/GDI + ClearType/IMM32) & Linux (GLX/EGL/X11 + Fontconfig/FreeType2/XIM) GPU 2D + **0-diff GPU/CPU PNG parity**, line-preserving HMR injector (`/// @component`) + one-command `scripts/kaguya_dev.mbtx`, Linux ASan/LSan 0-leak CI | 🟢 `Done (Win + Linux)` |
 | **Phase 3** | **$O(\Delta)$ Hardening, Widgets, A11y & Inspector** | `NodeKind::Group`, `NODE_FLAG_TIGHT` (**3,000-row edit lays out 2 nodes**), analytical `erf` shadows + `ImageRGBA` + HiDPI two-edge snapping, HMR Epoch fencing + signal initial-value reset, `virtual_list` (100k rows `< 80` nodes), full `text_input`/`text_area`, Dev Inspector (`F12`), `SetSemantics` A11y tree + UIA/AT-SPI bridges | 🟢 `Done` |
-| **Phase 4A** | **Agent-Native Automation & `kaguya ctl`** | Unified `AutomationDispatcher` (`act`/`input`/`idle`), Rune-style headless batch CLI (`--tree`/`--snap`/`--strip`/`--script`), MyGo-style Dev JSONL IPC (UDS/Named Pipe + `state`/`errors`/`hmr_wait`/`rewind`) & low-token `kaguya ctl` CLI (`snapshot -i`, `@eN`, `--settle` diffs, `skill`) | 🟡 `Next` |
-| **Phase 4B** | **Release `ui_mcp` Runtime & Wake Primitives** | `NativeWindow::wake()` (0% idle CPU + GC-safe C byte queue), optional `packages/ui_mcp` single-binary `--mcp-stdio` proxy ↔ live GUI IPC, Tier 1 Signal Tools/Resources + `Effect` push, opt-in Tier 2 UI Tools (default `Off`), Dev V8 Guest Tool bridge | ⚪ `Planned` |
+| **Phase 4A** | **Agent-Native Automation & `kaguya ctl`** | Unified `AutomationDispatcher` (`act`/`input`/`idle`), Rune-style headless batch CLI (`cmd/kaguya_headless`: `--tree`/`--snap`/`--strip`/`--script`), MyGo-style Dev JSONL IPC (`.unmbt/kaguya/` Named Pipe/UDS + `state`/`errors`/`hmr_wait`/`rewind`) & low-token `kaguya_ctl` CLI (`list`, `use`, `snapshot -i`, `@eN`, `--settle` diffs, `skill`) | 🟢 `Done` |
+| **Phase 4B** | **Release `ui_mcp` Runtime & Wake Primitives** | `NativeWindow::wake()` (0% idle CPU + GC-safe C byte queue) & `run_window`, optional `packages/ui_mcp` + `packages/ui_mcp/native` single-binary `--mcp-stdio` proxy ↔ live GUI IPC, multi-account disambiguation (`AMBIGUOUS_INSTANCE` + `kaguya_list_instances`/`kaguya_select_instance`), Tier 1 Signal Tools/Resources + `Effect` push, opt-in Tier 2 UI Tools (default `Off`), Dev V8 Guest Tool bridge | 🟢 `Done` |
 
 ---
 

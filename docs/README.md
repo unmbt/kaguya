@@ -1,6 +1,6 @@
 # `kaguya`（辉夜）架构设计与 SDD 文档总览
 
-> 状态：**`Phase 0–3 Implemented / Phase 4 Proposed`（双模式协议、Push-Pull 响应式、保留式 SoA $O(\Delta)$ 引擎、Flexbox/2D Grid、Tier-1/Tier-2 原生文本与字形缓存、120Hz 动画轨道、Windows/Linux GPU 2D + Uber-Quad 解析阴影/ImageRGBA + GPU 回读 PNG、1:1 行号 HMR 注入器与 V8 15.9 细粒度热重载、虚拟列表、多行文本编辑、Dev Inspector 与无障碍语义树均已闭环验收；Phase 4 规划 Agent-Native 自动化、`kaguya ctl` Dev IPC 闭环与可选 `packages/ui_mcp`）**
+> 状态：**`Phase 0–4 Implemented`（双模式协议、Push-Pull 响应式、保留式 SoA $O(\Delta)$ 引擎、Flexbox/2D Grid、Tier-1/Tier-2 原生文本与字形缓存、120Hz 动画轨道、Windows/Linux GPU 2D + Uber-Quad 解析阴影/ImageRGBA + GPU 回读 PNG、1:1 行号 HMR 注入器与 V8 15.9 细粒度热重载、虚拟列表、多行文本编辑、Dev Inspector、无障碍语义树、Agent-Native `AutomationDispatcher` + `kaguya_headless` + Dev JSONL IPC / `kaguya_ctl` + `NativeWindow::wake()` 与可选 `packages/ui_mcp` 双角色运行时均已闭环验收）**
 >
 > **Kaguya（辉夜 / かぐや，`unmbt/kaguya`）** 是面向 **MoonBit** 的下一代高性能声明式跨平台 GUI 框架。它结合 **MoonBit Native / JS 双后端**与 [`unmbt/v8`](https://github.com/unmbt/mbt-v8)（`mbt-v8`），以一套纯 `.mbt` 业务代码同时实现 **Dev 态毫秒级组件热重载（不丢状态）** 与 **Release 态全原生零开销 AOT 静态链接**；并融合了 MyGo 的 Run-once 细粒度响应式、Rune 的 SoA 数据导向引擎与渲染线程弹簧动画、Flutter 的三层树与状态保留模型，以及原生 Headless + 虚拟时钟确定性测试能力。
 

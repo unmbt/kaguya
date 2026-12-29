@@ -126,12 +126,20 @@ pub using @ui_widgets {
 }
 
 ///|
-/// Re-export headless test host and offscreen rendering primitives.
+/// Re-export headless test host, automation dispatcher, and offscreen rendering primitives.
 pub using @engine_core {
   type A11yNode,
   type A11yTreeSnapshot,
   type A11yTreeUpdate,
+  type AutomationAct,
+  type AutomationActionResult,
+  type AutomationDispatcher,
+  type AutomationIdleResult,
+  type AutomationInput,
+  type AutomationRefEntry,
+  type AutomationSession,
   type BoxModelMetrics,
+  type CompactSnapshotLine,
   type DirtyHeatmapEntry,
   type ErrorOverlay,
   type FrameStats,
@@ -145,6 +153,7 @@ pub using @engine_core {
   type NodeArena,
   type PixelDiffResult,
   type Rect,
+  type ScriptRunReport,
   type ShapedParagraph,
   type TextCacheStats,
   a11y_role_name,
@@ -152,4 +161,5 @@ pub using @engine_core {
   diff_framebuffer,
   encode_png,
   format_dirty_mask,
+  stitch_horizontal_strip,
 }

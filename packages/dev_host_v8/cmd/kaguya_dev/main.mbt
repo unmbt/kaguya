@@ -12,6 +12,13 @@ priv struct CliConfig {
   mut height : Int32
   mut headless : Bool
   mut once : Bool
+  mut no_ipc : Bool
+  mut app_id : String
+  mut instance_id : String
+  mut display_name : String
+  mut emit_tree : Bool
+  mut strip_path : String?
+  mut script_path : String?
 }
 
 ///|
@@ -89,6 +96,13 @@ fn parse_cli() -> CliConfig {
     height: 440,
     headless: false,
     once: false,
+    no_ipc: false,
+    app_id: "kaguya_dev",
+    instance_id: "",
+    display_name: "",
+    emit_tree: false,
+    strip_path: None,
+    script_path: None,
   }
   let args = @env.args()
   let mut i = 1
@@ -113,9 +127,31 @@ fn parse_cli() -> CliConfig {
     } else if arg == "--mount" && i + 1 < args.length() {
       cfg.mount_expr = args[i + 1]
       i = i + 2
-    } else if arg == "--capture-png" && i + 1 < args.length() {
+    } else if (arg == "--capture-png" || arg == "--snap") &&
+      i + 1 < args.length() {
       cfg.capture_png = Some(args[i + 1])
       i = i + 2
+    } else if arg == "--strip" && i + 1 < args.length() {
+      cfg.strip_path = Some(args[i + 1])
+      i = i + 2
+    } else if arg == "--script" && i + 1 < args.length() {
+      cfg.script_path = Some(args[i + 1])
+      i = i + 2
+    } else if arg == "--tree" {
+      cfg.emit_tree = true
+      i = i + 1
+    } else if arg == "--app-id" && i + 1 < args.length() {
+      cfg.app_id = args[i + 1]
+      i = i + 2
+    } else if arg == "--instance" && i + 1 < args.length() {
+      cfg.instance_id = args[i + 1]
+      i = i + 2
+    } else if arg == "--display-name" && i + 1 < args.length() {
+      cfg.display_name = args[i + 1]
+      i = i + 2
+    } else if arg == "--no-ipc" {
+      cfg.no_ipc = true
+      i = i + 1
     } else if arg == "--width" && i + 1 < args.length() {
       cfg.width = parse_i32_or(args[i + 1], cfg.width)
       i = i + 2
@@ -187,24 +223,33 @@ fn apply_shadow_update(
   shadow : @dev_host_v8.ShadowHmrProject,
   mbt_path : String,
   mounted : Ref[Bool],
+  ipc_srv : @dev_host_v8.DevAutomationServer?,
 ) -> Unit {
   let src = @dev_host_v8.read_utf8_file(mbt_path) catch {
     err => {
+      let msg = format_dev_error(err)
       host.report_compile_error(
-        format_dev_error(err),
+        msg,
         location=mbt_path,
         details="Failed to read source file.",
       )
+      if ipc_srv is Some(s) {
+        s.record_hmr_failed(-1, mbt_path, msg)
+      }
       return
     }
   }
   let build_res = shadow.inject_and_build(src) catch {
     err => {
+      let msg = format_dev_error(err)
       host.report_compile_error(
-        format_dev_error(err),
+        msg,
         location=mbt_path,
         details="Shadow HMR workspace preparation failed.",
       )
+      if ipc_srv is Some(s) {
+        s.record_hmr_failed(-1, mbt_path, msg)
+      }
       return
     }
   }
@@ -216,6 +261,9 @@ fn apply_shadow_update(
         location=mbt_path,
         details=truncate_diag(diagnostics, 240),
       )
+      if ipc_srv is Some(s) {
+        s.record_hmr_failed(exit_code, mbt_path, diagnostics)
+      }
     }
     Built(js_code~, diff~, gen~) =>
       if !mounted.val {
@@ -232,6 +280,14 @@ fn apply_shadow_update(
         mounted.val = true
         host.clear_error_overlay()
         host.advance_frame()
+        if ipc_srv is Some(s) {
+          s.record_hmr_built(
+            gen,
+            0,
+            diff.body_changed_ids,
+            diff.signature_changed_ids,
+          )
+        }
         println(
           "[kaguya_dev] initial mount ok components=\{diff.injected.components.length()} nodes=\{host.app().live_node_count()}",
         )
@@ -254,6 +310,14 @@ fn apply_shadow_update(
             )
           @dev_host_v8.HmrOutcome::Applied(..) =>
             if swapped > 0 {
+              if ipc_srv is Some(s) {
+                s.record_hmr_built(
+                  gen,
+                  swapped,
+                  diff.body_changed_ids,
+                  diff.signature_changed_ids,
+                )
+              }
               println(
                 "[kaguya_dev] fine-grained V8 ESM HMR applied! swapped=\{swapped} body=\{diff.body_changed_ids.length()} sig=\{diff.signature_changed_ids.length()} nodes=\{host.app().live_node_count()} recycles=\{host.recycle_count()}",
               )
@@ -282,6 +346,14 @@ fn apply_shadow_update(
               }
               host.clear_error_overlay()
               host.advance_frame()
+              if ipc_srv is Some(s) {
+                s.record_hmr_built(
+                  gen,
+                  0,
+                  diff.body_changed_ids,
+                  diff.signature_changed_ids,
+                )
+              }
               println(
                 "[kaguya_dev] full context remount applied (HostStateStore preserved) nodes=\{host.app().live_node_count()}",
               )
@@ -289,6 +361,21 @@ fn apply_shadow_update(
         }
       }
   }
+}
+
+///|
+fn renderer_info_to_json_string(info : @platform_window.RendererInfo) -> String {
+  let m : Map[String, Json] = Map([])
+  m["backend_name"] = Json::string(info.backend_name)
+  m["gpu_adapter"] = Json::string(info.gpu_adapter)
+  m["is_gpu_accelerated"] = Json::boolean(info.is_gpu_accelerated)
+  m["fallback_reason"] = Json::string(info.fallback_reason)
+  m["atlas_width"] = Json::number(info.atlas_width.to_double())
+  m["atlas_height"] = Json::number(info.atlas_height.to_double())
+  m["atlas_glyph_count"] = Json::number(info.atlas_glyph_count.to_double())
+  m["last_quad_count"] = Json::number(info.last_quad_count.to_double())
+  m["last_frame_ms"] = Json::number(info.last_frame_ms.to_double())
+  Json::object(m).stringify()
 }
 
 ///|
@@ -315,6 +402,18 @@ fn main {
   let mut last_mbt_mtime : Int64 = -1L
   let mut last_bundle_mtime : Int64 = -1L
 
+  let ipc_srv : @dev_host_v8.DevAutomationServer? = if !cfg.no_ipc && !cfg.once {
+    let srv = @dev_host_v8.DevAutomationServer::start(
+      app_id=cfg.app_id,
+      instance_id=cfg.instance_id,
+      display_name=cfg.display_name,
+    )
+    println("[kaguya_dev] ipc listening endpoint=\{srv.endpoint()}")
+    Some(srv)
+  } else {
+    None
+  }
+
   match cfg.watch_mbt {
     Some(mbt_path) => {
       let shadow = @dev_host_v8.ShadowHmrProject::new(
@@ -325,7 +424,7 @@ fn main {
       )
       shadow_opt = Some(shadow)
       last_mbt_mtime = @dev_host_v8.file_mtime_ms(mbt_path)
-      apply_shadow_update(host, shadow, mbt_path, mounted)
+      apply_shadow_update(host, shadow, mbt_path, mounted, ipc_srv)
     }
     None =>
       if cfg.bundle_path is Some(bundle_path) {
@@ -346,6 +445,10 @@ fn main {
   let bg = @ui_protocol.Color::hex(0xF8FAFCU)
   host.app().set_scale_factor(win.scale_factor())
   let _ = win.render_and_present(host.app(), bg~)
+  if ipc_srv is Some(s) {
+    s.set_wake_handle(win.wake_os_handle())
+    s.record_frame(host.app())
+  }
   let info = win.renderer_info()
   let watch_desc = match cfg.watch_mbt {
     Some(p) => "watch=\{p}"
@@ -358,6 +461,37 @@ fn main {
   println(
     "[kaguya_dev] ready backend=\{@platform_window.platform_backend_name()} renderer=\{info.backend_name} gpu=\{info.is_gpu_accelerated} adapter=\"\{info.gpu_adapter}\" nodes=\{host.app().live_node_count()} \{watch_desc}",
   )
+
+  let dispatcher = @engine_core.AutomationDispatcher::new(host.app())
+  if cfg.script_path is Some(sp) {
+    if @platform_window.read_utf8_file(sp) is Some(script_src) {
+      let rep = dispatcher.run_script_json(script_src)
+      for t in rep.trees {
+        println(t)
+      }
+      for s in rep.snapshots {
+        println(s)
+      }
+      rep.png_outputs.each(fn(name, bytes) {
+        let _ = @platform_window.write_png_file(name, bytes)
+      })
+      println(
+        "[kaguya_dev] script ok=\{rep.ok} steps=\{rep.steps_executed} assertions=\{rep.assertions_passed}",
+      )
+    }
+  }
+  if cfg.emit_tree {
+    println(dispatcher.tree().to_accesskit_json())
+  }
+  if cfg.strip_path is Some(sp) {
+    let strip_png = dispatcher.render_keyframe_strip_png([
+      0.0, 32.0, 64.0, 128.0,
+    ])
+    let ok = @platform_window.write_png_file(sp, strip_png)
+    println(
+      "[kaguya_dev] strip ok=\{ok} bytes=\{strip_png.length()} path=\{sp}",
+    )
+  }
 
   if cfg.capture_png is Some(png_path) {
     if win.capture_png_bytes() is Some(png_bytes) {
@@ -377,6 +511,21 @@ fn main {
       if cur_scale != host.app().scale_factor() {
         host.app().set_scale_factor(cur_scale)
       }
+      if ipc_srv is Some(srv) {
+        let rinfo = renderer_info_to_json_string(win.renderer_info())
+        let handled = srv.poll_and_handle(host, renderer_info_json=rinfo, on_reload=fn() {
+          match (cfg.watch_mbt, shadow_opt) {
+            (Some(mbt_path), Some(shadow)) => {
+              apply_shadow_update(host, shadow, mbt_path, mounted, ipc_srv)
+              true
+            }
+            _ => false
+          }
+        })
+        if handled > 0 {
+          srv.record_frame(host.app())
+        }
+      }
       if !win.pump_frame(host.app(), bg~) {
         break
       }
@@ -391,8 +540,11 @@ fn main {
               println(
                 "[kaguya_dev] detected save on \{mbt_path}, rebuilding...",
               )
-              apply_shadow_update(host, shadow, mbt_path, mounted)
+              apply_shadow_update(host, shadow, mbt_path, mounted, ipc_srv)
               let _ = win.render_and_present(host.app(), bg~)
+              if ipc_srv is Some(srv) {
+                srv.record_frame(host.app())
+              }
             }
           }
           _ =>
@@ -403,6 +555,9 @@ fn main {
                 println("[kaguya_dev] hot-reloading \{bundle_path} ...")
                 load_or_reload_bundle(host, bundle_path, cfg.mount_expr, true)
                 let _ = win.render_and_present(host.app(), bg~)
+                if ipc_srv is Some(srv) {
+                  srv.record_frame(host.app())
+                }
               }
             }
         }
@@ -410,6 +565,9 @@ fn main {
     }
   }
 
+  if ipc_srv is Some(srv) {
+    srv.stop()
+  }
   win.close()
   host.dispose()
   @platform_window.clear_native_text_renderer()

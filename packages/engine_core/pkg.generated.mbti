@@ -133,6 +133,8 @@ pub fn shape_text(String, Float, weight? : @ui_protocol.FontWeight) -> ShapedPar
 
 pub fn snap_rect_to_physical(Rect, Float) -> Rect
 
+pub fn stitch_horizontal_strip(Array[Framebuffer], gap? : Int32, bg? : @ui_protocol.Color) -> Framebuffer
+
 // Errors
 #derive(Eq, @debug.Debug)
 pub(all) suberror HeadlessError {
@@ -143,6 +145,10 @@ pub(all) suberror HeadlessError {
 #derive(Eq, @debug.Debug)
 pub(all) struct A11yNode {
   id : @ui_protocol.NodeId
+  generation : UInt32
+  test_id : String
+  component_id : String
+  instance_path : String
   role : @ui_protocol.A11yRole
   label : String
   value : String
@@ -151,6 +157,9 @@ pub(all) struct A11yNode {
   children : Array[@ui_protocol.NodeId]
   state_bits : UInt32
   focused : Bool
+  hovered : Bool
+  pressed : Bool
+  expanded : Bool
   disabled : Bool
   read_only : Bool
   caret : Int32
@@ -167,6 +176,7 @@ pub(all) struct A11yTreeSnapshot {
 }
 pub fn A11yTreeSnapshot::dump(Self) -> String
 pub fn A11yTreeSnapshot::find_by_label(Self, String) -> A11yNode?
+pub fn A11yTreeSnapshot::find_by_test_id(Self, String) -> A11yNode?
 pub fn A11yTreeSnapshot::find_node(Self, @ui_protocol.NodeId) -> A11yNode?
 pub fn A11yTreeSnapshot::to_accesskit_json(Self) -> String
 
@@ -206,6 +216,102 @@ pub fn AnimationTrackArena::track_velocity(Self, Int32, Byte) -> Float?
 pub fn AnimationTrackArena::upsert(Self, Int32, UInt32, Byte, Float, Float, @ui_protocol.Transition) -> Bool
 
 #derive(Eq, @debug.Debug)
+pub(all) enum AutomationAct {
+  Press
+  Focus
+  Blur
+  SetValue(value~ : String)
+  InsertText(text~ : String)
+  SelectText(anchor~ : Int32, focus~ : Int32)
+  ScrollIntoView
+  ScrollUp
+  ScrollDown
+  Expand
+  Collapse
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct AutomationActionResult {
+  ok : Bool
+  code : String
+  message : String
+  target_id : @ui_protocol.NodeId?
+}
+
+pub struct AutomationDispatcher {
+  app : HeadlessApp
+}
+pub fn AutomationDispatcher::act(Self, AutomationTarget, AutomationAct, session? : AutomationSession?) -> AutomationActionResult
+pub fn AutomationDispatcher::app(Self) -> HeadlessApp
+pub fn AutomationDispatcher::capture_framebuffer(Self, bg? : @ui_protocol.Color) -> Framebuffer
+pub fn AutomationDispatcher::capture_png_bytes(Self, bg? : @ui_protocol.Color) -> Bytes
+pub fn AutomationDispatcher::idle(Self, max_frames? : Int32, step_ms? : Double) -> AutomationIdleResult
+pub fn AutomationDispatcher::input(Self, AutomationInput) -> AutomationActionResult
+pub fn AutomationDispatcher::new(HeadlessApp) -> Self
+pub fn AutomationDispatcher::render_keyframe_strip(Self, Array[Double], gap? : Int32, bg? : @ui_protocol.Color, gutter_bg? : @ui_protocol.Color) -> Framebuffer
+pub fn AutomationDispatcher::render_keyframe_strip_png(Self, Array[Double], gap? : Int32, bg? : @ui_protocol.Color, gutter_bg? : @ui_protocol.Color) -> Bytes
+pub fn AutomationDispatcher::run_script_json(Self, String, session? : AutomationSession?, bg? : @ui_protocol.Color) -> ScriptRunReport
+pub fn AutomationDispatcher::tree(Self) -> A11yTreeSnapshot
+
+#derive(Eq, @debug.Debug)
+pub(all) struct AutomationIdleResult {
+  settled : Bool
+  frames : Int32
+  elapsed_ms : Double
+  active_animations : Int32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum AutomationInput {
+  PointerMove(x~ : Float, y~ : Float)
+  PointerDown(x~ : Float, y~ : Float, button~ : Byte)
+  PointerUp(x~ : Float, y~ : Float, button~ : Byte)
+  Click(x~ : Float, y~ : Float)
+  Scroll(x~ : Float, y~ : Float, dx~ : Float, dy~ : Float)
+  KeyDown(key_code~ : UInt32, modifiers~ : Byte, repeat~ : Bool)
+  TypeText(content~ : String)
+  ImePreedit(preedit~ : String, cursor_start~ : Int32, cursor_end~ : Int32)
+  ImeCommit(content~ : String)
+  ImeCancel
+  FocusNext
+  FocusPrev
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct AutomationRefEntry {
+  ref_id : String
+  node_id : @ui_protocol.NodeId
+  generation : UInt32
+  test_id : String
+  role : String
+  label : String
+}
+
+pub struct AutomationSession {
+  mut instance_key : String
+  refs : Map[String, AutomationRefEntry]
+  mut last_lines : Array[CompactSnapshotLine]
+}
+pub fn AutomationSession::bind_instance(Self, String) -> Bool
+pub fn AutomationSession::diff_with_current(Self, A11yTreeSnapshot, interactive_only? : Bool) -> String
+pub fn AutomationSession::from_json_string(String) -> Self?
+pub fn AutomationSession::get_ref(Self, String) -> AutomationRefEntry?
+pub fn AutomationSession::instance_key(Self) -> String
+pub fn AutomationSession::new(instance_key? : String) -> Self
+pub fn AutomationSession::ref_count(Self) -> Int32
+pub fn AutomationSession::resolve_ref(Self, NodeArena, String) -> Result[@ui_protocol.NodeId, String]
+pub fn AutomationSession::snapshot(Self, A11yTreeSnapshot, interactive_only? : Bool) -> String
+pub fn AutomationSession::to_json_string(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) enum AutomationTarget {
+  NodeId(@ui_protocol.NodeId)
+  TestId(String)
+  Label(String)
+  Ref(String)
+}
+
+#derive(Eq, @debug.Debug)
 pub(all) struct BoxModelMetrics {
   content : Rect
   padding_box : Rect
@@ -214,6 +320,16 @@ pub(all) struct BoxModelMetrics {
   padding : @ui_protocol.Edge
   margin : @ui_protocol.Edge
   border_width : Float
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct CompactSnapshotLine {
+  ref_id : String
+  node_id : UInt32
+  generation : UInt32
+  test_id : String
+  signature : String
+  rendered : String
 }
 
 #derive(Eq, @debug.Debug)
@@ -346,6 +462,8 @@ pub fn HeadlessApp::apply_binary_batch(Self, Bytes) -> Int32 raise @ui_protocol.
 pub fn HeadlessApp::apply_command(Self, @ui_protocol.Command) -> Unit
 pub fn HeadlessApp::arena(Self) -> NodeArena
 pub fn HeadlessApp::build_display_list(Self) -> Array[DisplayOp]
+pub fn HeadlessApp::capture_offscreen_framebuffer(Self, bg? : @ui_protocol.Color) -> Framebuffer
+pub fn HeadlessApp::capture_offscreen_png_bytes(Self, bg? : @ui_protocol.Color) -> Bytes
 pub fn HeadlessApp::catch_up_clock(Self, Double) -> Unit
 pub fn HeadlessApp::click(Self, Float, Float) -> Bool
 pub fn HeadlessApp::click_by_id(Self, String) -> Unit raise HeadlessError
@@ -364,6 +482,7 @@ pub fn HeadlessApp::inspect_hover(Self, Float, Float) -> InspectedNodeInfo?
 pub fn HeadlessApp::inspect_node(Self, @ui_protocol.NodeId) -> InspectedNodeInfo?
 pub fn HeadlessApp::inspect_pick(Self, Float, Float) -> InspectedNodeInfo?
 pub fn HeadlessApp::inspector_config(Self) -> InspectorConfig
+pub fn HeadlessApp::is_idle(Self) -> Bool
 pub fn HeadlessApp::is_minimized(Self) -> Bool
 pub fn HeadlessApp::live_node_count(Self) -> Int32
 pub fn HeadlessApp::new(width? : Int32, height? : Int32, scale_factor? : Double) -> Self
@@ -597,6 +716,16 @@ pub(all) struct Rect {
 }
 pub fn Rect::contains(Self, Float, Float) -> Bool
 pub fn Rect::zero() -> Self
+
+pub struct ScriptRunReport {
+  ok : Bool
+  steps_executed : Int32
+  assertions_passed : Int32
+  failures : Array[String]
+  trees : Array[String]
+  snapshots : Array[String]
+  png_outputs : Map[String, Bytes]
+}
 
 #derive(Eq, @debug.Debug)
 pub(all) struct ShapedCluster {

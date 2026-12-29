@@ -443,3 +443,48 @@ test "native window A11y bridge syncs incremental AccessKit JSON, live announcem
   assert_eq(app.arena().focused_node_id(), Some(btn1))
   win.close()
 }
+
+///|
+test "NativeWindow::wake unblocks wait_events immediately and run_window drains external tasks cleanly" {
+  let win = @platform_window.NativeWindow::create(
+    config=@platform_window.WindowConfig::default(
+      title="Wake Test",
+      width=320,
+      height=200,
+      headless=true,
+    ),
+  )
+  assert_true(win.wake_os_handle() != 0L)
+  assert_eq(win.wake_count(), 0)
+  // Pre-signaling wake() must immediately unblock a long wait_events(timeout_ms=5000).
+  win.wake()
+  assert_eq(win.wake_count(), 1)
+  win.wait_events(timeout_ms=5000)
+  win.close()
+
+  // Verify run_window mounts declarative tree, executes on_external_tasks on main thread, and cleans up.
+  let external_ticks : Ref[Int32] = Ref(0)
+  let closed_flag : Ref[Bool] = Ref(false)
+  @platform_window.run_window(
+    title="Run Window Test",
+    width=300,
+    height=200,
+    headless=true,
+    idle_wait_ms=10,
+    app=fn() {
+      let label = @ui_reactive.use_signal("initial")
+      @ui_dsl.column(children=[
+        @ui_dsl.text_dyn(fn() { label.get() }, test_id=Some("rw-label")),
+      ])
+    },
+    on_ready=fn(w, _eng) { w.wake() },
+    on_external_tasks=fn(w, _eng) {
+      external_ticks.val = external_ticks.val + 1
+      w.close()
+      true
+    },
+    on_close=fn() { closed_flag.val = true },
+  )
+  assert_eq(external_ticks.val, 1)
+  assert_eq(closed_flag.val, true)
+}

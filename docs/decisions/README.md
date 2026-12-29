@@ -11,4 +11,4 @@
 | [ADR-005](005-retained-soa-engine-and-headless-first.md) | Run-once 细粒度响应式 + SoA 扁平 Arena + 位掩码脏更新 + 渲染线程弹簧动画 + Headless 优先 | `Accepted` |
 | [ADR-006](006-self-hosted-push-pull-ui-reactive.md) | 坚持自研零依赖 `ui_reactive` 并采用 Push-Pull 细粒度响应式内核（不直接依赖 `mizchi/signals`） | `Accepted` |
 | [ADR-007](007-engine-hardening-and-safety-invariants.md) | 引擎 $O(\Delta)$ 性能硬化、Uber-Quad 渲染精度与 HMR/响应式运行期安全不变量 | `Accepted` |
-| [ADR-008](008-agent-native-automation-and-optional-ui-mcp.md) | Agent-Native UI 自动化、Dev IPC 闭环与可选 `packages/ui_mcp` 双角色运行时 | `Proposed` |
+| [ADR-008](008-agent-native-automation-and-optional-ui-mcp.md) | Agent-Native UI 自动化、Dev IPC 闭环与可选 `packages/ui_mcp` 双角色运行时 | `Implemented` |

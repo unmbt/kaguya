@@ -189,6 +189,144 @@ pub fn HostStateStore::remove(
 }
 
 ///|
+/// Read-only decoded snapshot of a single persisted `HostStateStore` entry for Agent/Dev inspection.
+#derive(Eq, Debug)
+pub(all) struct StateEntrySnapshot {
+  instance_path : String
+  slot_key : String
+  type_tag : String
+  base_type : String
+  decoded_value : String
+  byte_len : Int32
+  last_epoch : UInt32
+}
+
+///|
+fn split_composite_state_key(composite : String) -> (String, String) {
+  let bytes = @utf8.encode(composite)
+  let len = bytes.length()
+  let mut split_at = -1
+  for i in 0..<(len - 1) {
+    if bytes[i] == b':' && bytes[i + 1] == b':' {
+      split_at = i
+    }
+  }
+  if split_at < 0 {
+    return ("", composite)
+  }
+  let left = @utf8.decode(bytes[:split_at]) catch { _ => "" }
+  let right = @utf8.decode(bytes[split_at + 2:]) catch { _ => "" }
+  (left, right)
+}
+
+///|
+fn decode_u32_le(data : Bytes) -> UInt32? {
+  if data.length() != 4 {
+    return None
+  }
+  Some(
+    data[0].to_uint() |
+    (data[1].to_uint() << 8) |
+    (data[2].to_uint() << 16) |
+    (data[3].to_uint() << 24),
+  )
+}
+
+///|
+fn decode_u64_le(data : Bytes) -> UInt64? {
+  if data.length() != 8 {
+    return None
+  }
+  let mut acc = 0UL
+  for shift in 0..<8 {
+    acc = acc | (data[shift].to_uint64() << (shift * 8))
+  }
+  Some(acc)
+}
+
+///|
+fn decode_payload_readable(base_type : String, payload : Bytes) -> String {
+  match base_type {
+    "Bool" =>
+      if payload.length() == 1 {
+        if payload[0] != b'\x00' {
+          "true"
+        } else {
+          "false"
+        }
+      } else {
+        "<invalid Bool len=\{payload.length()}>"
+      }
+    "Int32" =>
+      match decode_u32_le(payload) {
+        Some(u) => "\{u.reinterpret_as_int()}"
+        None => "<invalid Int32 len=\{payload.length()}>"
+      }
+    "Int64" =>
+      match decode_u64_le(payload) {
+        Some(u) => "\{u.reinterpret_as_int64()}"
+        None => "<invalid Int64 len=\{payload.length()}>"
+      }
+    "Double" =>
+      match decode_u64_le(payload) {
+        Some(u) => "\{u.reinterpret_as_double()}"
+        None => "<invalid Double len=\{payload.length()}>"
+      }
+    "String" =>
+      @utf8.decode(payload[:]) catch {
+        _ => "<invalid utf8 len=\{payload.length()}>"
+      }
+    "Bytes" => "<bytes len=\{payload.length()}>"
+    _ => {
+      let as_text = @utf8.decode(payload[:]) catch { _ => "" }
+      if as_text.length() > 0 {
+        as_text
+      } else {
+        "<binary type=\{base_type} len=\{payload.length()}>"
+      }
+    }
+  }
+}
+
+///|
+/// Return a read-only, type-decoded snapshot of persisted `HostStateStore` slots,
+/// optionally filtered by `prefix` (matching `instance_path` or `slot_key`).
+pub fn HostStateStore::snapshot_entries(
+  self : HostStateStore,
+  prefix~ : String = "",
+) -> Array[StateEntrySnapshot] {
+  let out : Array[StateEntrySnapshot] = []
+  self.entries.each(fn(composite, entry) {
+    let (instance_path, slot_key) = split_composite_state_key(composite)
+    if prefix.length() > 0 &&
+      !instance_path.contains(prefix) &&
+      !slot_key.contains(prefix) {
+      return
+    }
+    let btype = base_type_tag(entry.type_tag)
+    let decoded_value = decode_payload_readable(btype, entry.payload)
+    out.push({
+      instance_path,
+      slot_key,
+      type_tag: entry.type_tag,
+      base_type: btype,
+      decoded_value,
+      byte_len: entry.payload.length(),
+      last_epoch: entry.last_epoch,
+    })
+  })
+  out.sort_by(fn(a, b) {
+    let c1 = a.instance_path.compare(b.instance_path)
+    if c1 != 0 {
+      c1
+    } else {
+      a.slot_key.compare(b.slot_key)
+    }
+  })
+  out
+}
+
+///|
 /// Handle a wire request coming from Guest `globalThis.__host_state_op(op, byte_len)`.
 /// For `STATE_OP_GET`, writes found payload bytes into `evt_buf` and returns byte length (`>= 0`),
 /// `-1` on miss, `-2` on type mismatch, or `-3` on malformed request / overflow.

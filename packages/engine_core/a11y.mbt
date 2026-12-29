@@ -1,9 +1,15 @@
 ///|
 /// Immutable accessibility node synthesized from the retained `NodeArena`.
-/// Aligns with AccessKit, Windows UI Automation (UIA), and Linux AT-SPI semantics.
+/// Aligns with AccessKit, Windows UI Automation (UIA), and Linux AT-SPI semantics,
+/// and projects Kaguya's `test_id`, component metadata, generation, and interaction states
+/// for deterministic Agent automation.
 #derive(Eq, Debug)
 pub(all) struct A11yNode {
   id : @ui_protocol.NodeId
+  generation : UInt32
+  test_id : String
+  component_id : String
+  instance_path : String
   role : @ui_protocol.A11yRole
   label : String
   value : String
@@ -12,6 +18,9 @@ pub(all) struct A11yNode {
   children : Array[@ui_protocol.NodeId]
   state_bits : UInt32
   focused : Bool
+  hovered : Bool
+  pressed : Bool
+  expanded : Bool
   disabled : Bool
   read_only : Bool
   caret : Int32
@@ -94,8 +103,19 @@ fn a11y_json_escape(s : String) -> String {
 ///|
 fn write_a11y_node_json(sb : StringBuilder, n : A11yNode) -> Unit {
   sb.write_string(
-    "{\"id\":\{n.id.value},\"role\":\"\{a11y_role_name(n.role)}\"",
+    "{\"id\":\{n.id.value},\"generation\":\{n.generation},\"role\":\"\{a11y_role_name(n.role)}\"",
   )
+  if n.test_id.length() > 0 {
+    sb.write_string(",\"testId\":\"\{a11y_json_escape(n.test_id)}\"")
+  }
+  if n.component_id.length() > 0 {
+    sb.write_string(",\"componentId\":\"\{a11y_json_escape(n.component_id)}\"")
+  }
+  if n.instance_path.length() > 0 {
+    sb.write_string(
+      ",\"instancePath\":\"\{a11y_json_escape(n.instance_path)}\"",
+    )
+  }
   if n.label.length() > 0 {
     sb.write_string(",\"name\":\"\{a11y_json_escape(n.label)}\"")
   }
@@ -112,11 +132,26 @@ fn write_a11y_node_json(sb : StringBuilder, n : A11yNode) -> Unit {
   sb.write_string(
     ",\"bounds\":{\"x0\":\{x0},\"y0\":\{y0},\"x1\":\{x1},\"y1\":\{y1}}",
   )
+  if n.focused {
+    sb.write_string(",\"focused\":true")
+  }
+  if n.hovered {
+    sb.write_string(",\"hovered\":true")
+  }
+  if n.pressed {
+    sb.write_string(",\"pressed\":true")
+  }
+  if n.expanded {
+    sb.write_string(",\"expanded\":true")
+  }
   if n.disabled {
     sb.write_string(",\"disabled\":true")
   }
   if n.read_only {
     sb.write_string(",\"readOnly\":true")
+  }
+  if (n.state_bits & @ui_protocol.A11Y_STATE_INVALID) != 0U {
+    sb.write_string(",\"invalid\":true")
   }
   if (n.state_bits & @ui_protocol.A11Y_STATE_CHECKED) != 0U {
     sb.write_string(",\"toggled\":\"true\"")
@@ -231,6 +266,23 @@ pub fn A11yTreeSnapshot::find_by_label(
 }
 
 ///|
+/// Look up the first `A11yNode` matching `test_id`.
+pub fn A11yTreeSnapshot::find_by_test_id(
+  self : A11yTreeSnapshot,
+  test_id : String,
+) -> A11yNode? {
+  if test_id.length() == 0 {
+    return None
+  }
+  for n in self.nodes {
+    if n.test_id == test_id {
+      return Some(n)
+    }
+  }
+  None
+}
+
+///|
 /// Format the semantic accessibility tree as a deterministic indented snapshot string.
 pub fn A11yTreeSnapshot::dump(self : A11yTreeSnapshot) -> String {
   if self.nodes.length() == 0 {
@@ -250,6 +302,9 @@ pub fn A11yTreeSnapshot::dump(self : A11yTreeSnapshot) -> String {
         }
         sb.write_string(a11y_role_name(n.role))
         sb.write_string("#\{n.id.value}")
+        if n.test_id.length() > 0 {
+          sb.write_string(" @\{n.test_id}")
+        }
         if n.label.length() > 0 {
           sb.write_string(" name=\"\{n.label}\"")
         }
@@ -258,6 +313,15 @@ pub fn A11yTreeSnapshot::dump(self : A11yTreeSnapshot) -> String {
         }
         if n.focused {
           sb.write_string(" [focused]")
+        }
+        if n.hovered {
+          sb.write_string(" [hovered]")
+        }
+        if n.pressed {
+          sb.write_string(" [pressed]")
+        }
+        if n.expanded {
+          sb.write_string(" [expanded]")
         }
         if n.disabled {
           sb.write_string(" [disabled]")
@@ -384,6 +448,9 @@ fn NodeArena::emit_a11y_slot(
     (self.inter_state[slot].to_int() & INTER_DISABLED.to_int()) != 0
   let read_only = (state_bits & @ui_protocol.A11Y_STATE_READ_ONLY) != 0U
   let focused = self.focused_slot == slot
+  let hovered = (self.inter_state[slot].to_int() & INTER_HOVER.to_int()) != 0
+  let pressed = (self.inter_state[slot].to_int() & INTER_PRESSED.to_int()) != 0
+  let expanded = (state_bits & @ui_protocol.A11Y_STATE_EXPANDED) != 0U
   let label = match props {
     Some(p) =>
       match p.label {
@@ -458,17 +525,37 @@ fn NodeArena::emit_a11y_slot(
       role == @ui_protocol.A11yRole::MultilineTextInput
     ) {
     actions.push("set_value")
+    actions.push("insert_text")
     actions.push("set_text_selection")
   }
   if self.node_kind[slot] == @ui_protocol.NodeKind::Scroll {
     actions.push("scroll_up")
     actions.push("scroll_down")
   }
+  if !disabled && expanded {
+    actions.push("collapse")
+  }
+  let mut has_scroll_ancestor = false
+  let mut anc = self.parent[slot]
+  while anc != -1 && self.alive[anc] {
+    if self.node_kind[anc] == @ui_protocol.NodeKind::Scroll {
+      has_scroll_ancestor = true
+      break
+    }
+    anc = self.parent[anc]
+  }
+  if has_scroll_ancestor {
+    actions.push("scroll_into_view")
+  }
   let child_ids : Array[@ui_protocol.NodeId] = []
   let my_idx = out_nodes.length()
   // Reserve slot in pre-order before recursing so parent always precedes children.
   out_nodes.push({
     id: @ui_protocol.NodeId::new(self.slot_to_id[slot]),
+    generation: self.generations[slot],
+    test_id: self.test_id[slot],
+    component_id: self.component_id[slot],
+    instance_path: self.instance_path[slot],
     role,
     label,
     value,
@@ -477,6 +564,9 @@ fn NodeArena::emit_a11y_slot(
     children: child_ids,
     state_bits,
     focused,
+    hovered,
+    pressed,
+    expanded,
     disabled,
     read_only,
     caret,

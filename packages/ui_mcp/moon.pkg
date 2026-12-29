@@ -1,0 +1,17 @@
+import {
+  "moonbitlang/core/json",
+  "unmbt/kaguya/packages/engine_core",
+  "unmbt/kaguya/packages/ui_reactive",
+}
+
+import {
+  "unmbt/kaguya/packages/ui_protocol",
+} for "test"
+
+options(
+  targets: {
+    "bridge_native.mbt": [ "native" ],
+    "bridge_js.mbt": [ "js" ],
+    "bridge_wasm.mbt": [ "wasm", "wasm-gc" ],
+  },
+)

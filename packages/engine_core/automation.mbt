@@ -1,0 +1,1313 @@
+///|
+/// Target selector for semantic automation actions (`AutomationDispatcher::act`).
+#derive(Eq, Debug)
+pub(all) enum AutomationTarget {
+  NodeId(@ui_protocol.NodeId)
+  TestId(String)
+  Label(String)
+  Ref(String)
+}
+
+///|
+/// High-level semantic action layer (MyGo `act` paradigm) routed through the retained arena.
+#derive(Eq, Debug)
+pub(all) enum AutomationAct {
+  Press
+  Focus
+  Blur
+  SetValue(value~ : String)
+  InsertText(text~ : String)
+  SelectText(anchor~ : Int32, focus~ : Int32)
+  ScrollIntoView
+  ScrollUp
+  ScrollDown
+  Expand
+  Collapse
+}
+
+///|
+/// Low-level raw input layer (MyGo `input` paradigm) sharing the exact OS hit-testing & dispatch path.
+#derive(Eq, Debug)
+pub(all) enum AutomationInput {
+  PointerMove(x~ : Float, y~ : Float)
+  PointerDown(x~ : Float, y~ : Float, button~ : Byte)
+  PointerUp(x~ : Float, y~ : Float, button~ : Byte)
+  Click(x~ : Float, y~ : Float)
+  Scroll(x~ : Float, y~ : Float, dx~ : Float, dy~ : Float)
+  KeyDown(key_code~ : UInt32, modifiers~ : Byte, repeat~ : Bool)
+  TypeText(content~ : String)
+  ImePreedit(preedit~ : String, cursor_start~ : Int32, cursor_end~ : Int32)
+  ImeCommit(content~ : String)
+  ImeCancel
+  FocusNext
+  FocusPrev
+}
+
+///|
+/// Structured outcome returned by `AutomationDispatcher::act` and `AutomationDispatcher::input`.
+#derive(Eq, Debug)
+pub(all) struct AutomationActionResult {
+  ok : Bool
+  code : String
+  message : String
+  target_id : @ui_protocol.NodeId?
+}
+
+///|
+/// Structured outcome returned by `AutomationDispatcher::idle`.
+#derive(Eq, Debug)
+pub(all) struct AutomationIdleResult {
+  settled : Bool
+  frames : Int32
+  elapsed_ms : Double
+  active_animations : Int32
+}
+
+///|
+/// Session-level short-reference binding (`@e1`, `@e2`, ...) validated against
+/// `NodeArena` generational `NodeId` and `test_id` to prevent stale reference reuse.
+#derive(Eq, Debug)
+pub(all) struct AutomationRefEntry {
+  ref_id : String
+  node_id : @ui_protocol.NodeId
+  generation : UInt32
+  test_id : String
+  role : String
+  label : String
+}
+
+///|
+/// Single normalized line in a compact agent-oriented semantic snapshot.
+#derive(Eq, Debug)
+pub(all) struct CompactSnapshotLine {
+  ref_id : String
+  node_id : UInt32
+  generation : UInt32
+  test_id : String
+  signature : String
+  rendered : String
+}
+
+///|
+/// Per-session short-reference table and previous snapshot buffer for low-token `@eN`
+/// addressing and incremental `+ / - / / / =` semantic diffs.
+pub struct AutomationSession {
+  mut instance_key : String
+  refs : Map[String, AutomationRefEntry]
+  mut last_lines : Array[CompactSnapshotLine]
+}
+
+///|
+/// Create a new empty automation session optionally bound to `instance_key` (e.g. `app_id:pid`).
+pub fn AutomationSession::new(instance_key~ : String = "") -> AutomationSession {
+  { instance_key, refs: Map([]), last_lines: [], }
+}
+
+///|
+/// Return the instance key associated with this session.
+pub fn AutomationSession::instance_key(self : AutomationSession) -> String {
+  self.instance_key
+}
+
+///|
+/// Rebind the session to `instance_key`. If the key changed (e.g., process restarted or target switched),
+/// all existing `@eN` references are invalidated immediately to avoid stale cross-instance actions.
+pub fn AutomationSession::bind_instance(
+  self : AutomationSession,
+  instance_key : String,
+) -> Bool {
+  if self.instance_key == instance_key {
+    return false
+  }
+  self.instance_key = instance_key
+  self.refs.clear()
+  self.last_lines = []
+  true
+}
+
+///|
+/// Return the stored `AutomationRefEntry` for a short reference such as `@e1`.
+pub fn AutomationSession::get_ref(
+  self : AutomationSession,
+  ref_id : String,
+) -> AutomationRefEntry? {
+  self.refs.get(ref_id)
+}
+
+///|
+/// Return the number of active short references tracked in this session.
+pub fn AutomationSession::ref_count(self : AutomationSession) -> Int32 {
+  self.refs.length()
+}
+
+///|
+fn compact_role_name(role : @ui_protocol.A11yRole) -> String {
+  match role {
+    Window => "window"
+    GenericContainer => "container"
+    Group => "group"
+    Button => "button"
+    Text => "text"
+    TextInput => "textField"
+    MultilineTextInput => "textArea"
+    ScrollView => "scrollView"
+    List => "list"
+    ListItem => "listItem"
+    Image => "image"
+    Heading => "heading"
+    CheckBox => "checkBox"
+    Switch => "switch"
+    Link => "link"
+    Dialog => "dialog"
+    Alert => "alert"
+  }
+}
+
+///|
+fn is_interactive_node(n : A11yNode) -> Bool {
+  if n.actions.length() > 0 {
+    return true
+  }
+  match n.role {
+    Button
+    | TextInput
+    | MultilineTextInput
+    | CheckBox
+    | Switch
+    | Link
+    | ScrollView => true
+    _ => false
+  }
+}
+
+///|
+fn format_compact_node_body(n : A11yNode) -> String {
+  let sb = StringBuilder(capacity=96)
+  sb.write_string("[\{compact_role_name(n.role)}]")
+  if n.label.length() > 0 {
+    sb.write_string(" \"\{a11y_json_escape(n.label)}\"")
+  }
+  if n.value.length() > 0 ||
+    n.role == @ui_protocol.A11yRole::TextInput ||
+    n.role == @ui_protocol.A11yRole::MultilineTextInput {
+    sb.write_string(" value=\"\{a11y_json_escape(n.value)}\"")
+  }
+  if n.test_id.length() > 0 {
+    sb.write_string(" key=\{n.test_id}")
+  }
+  if n.focused {
+    sb.write_string(" [focused]")
+  }
+  if n.hovered {
+    sb.write_string(" [hovered]")
+  }
+  if n.pressed {
+    sb.write_string(" [pressed]")
+  }
+  if n.expanded {
+    sb.write_string(" [expanded]")
+  }
+  if (n.state_bits & @ui_protocol.A11Y_STATE_CHECKED) != 0U {
+    sb.write_string(" [checked]")
+  }
+  if n.disabled {
+    sb.write_string(" [disabled]")
+  }
+  if n.read_only {
+    sb.write_string(" [readonly]")
+  }
+  sb.to_string()
+}
+
+///|
+fn build_compact_lines(
+  tree : A11yTreeSnapshot,
+  interactive_only : Bool,
+) -> (Array[CompactSnapshotLine], Map[String, AutomationRefEntry]) {
+  let lines : Array[CompactSnapshotLine] = []
+  let refs : Map[String, AutomationRefEntry] = Map([])
+  let mut idx = 1
+  for n in tree.nodes {
+    let include_node = if interactive_only {
+      is_interactive_node(n)
+    } else {
+      n.role != @ui_protocol.A11yRole::Window &&
+      (
+        is_interactive_node(n) ||
+        n.label.length() > 0 ||
+        n.value.length() > 0 ||
+        n.test_id.length() > 0
+      )
+    }
+    if !include_node {
+      continue
+    }
+    let ref_id = "@e\{idx}"
+    idx = idx + 1
+    let body = format_compact_node_body(n)
+    let rendered = "\{ref_id} \{body}"
+    refs[ref_id] = {
+      ref_id,
+      node_id: n.id,
+      generation: n.generation,
+      test_id: n.test_id,
+      role: compact_role_name(n.role),
+      label: n.label,
+    }
+    lines.push({
+      ref_id,
+      node_id: n.id.value,
+      generation: n.generation,
+      test_id: n.test_id,
+      signature: body,
+      rendered,
+    })
+  }
+  (lines, refs)
+}
+
+///|
+/// Generate a compact single-line-per-element snapshot (`@e1 [button] "Add" key=todo-add`),
+/// refreshing the session's `@eN` reference table and baseline snapshot.
+pub fn AutomationSession::snapshot(
+  self : AutomationSession,
+  tree : A11yTreeSnapshot,
+  interactive_only~ : Bool = true,
+) -> String {
+  let (lines, refs) = build_compact_lines(tree, interactive_only)
+  self.refs.clear()
+  refs.each(fn(k, v) { self.refs[k] = v })
+  self.last_lines = lines
+  if lines.length() == 0 {
+    return "(no matching elements)"
+  }
+  let sb = StringBuilder(capacity=lines.length() * 48)
+  for i in 0..<lines.length() {
+    if i > 0 {
+      sb.write_char('\n')
+    }
+    sb.write_string(lines[i].rendered)
+  }
+  sb.to_string()
+}
+
+///|
+fn compact_identity_key(line : CompactSnapshotLine) -> String {
+  if line.test_id.length() > 0 {
+    "k:\{line.test_id}"
+  } else {
+    "n:\{line.node_id}:\{line.generation}"
+  }
+}
+
+///|
+/// Compute a compact semantic diff (`-` removed, `/` changed, `+` added, `=` unchanged context)
+/// between the session's previous snapshot and `tree`, then advance the session baseline to `tree`.
+pub fn AutomationSession::diff_with_current(
+  self : AutomationSession,
+  tree : A11yTreeSnapshot,
+  interactive_only~ : Bool = true,
+) -> String {
+  let prev = self.last_lines
+  let (next, refs) = build_compact_lines(tree, interactive_only)
+  self.refs.clear()
+  refs.each(fn(k, v) { self.refs[k] = v })
+  self.last_lines = next
+  if prev.length() == 0 {
+    let sb = StringBuilder(capacity=next.length() * 48)
+    for i in 0..<next.length() {
+      if i > 0 {
+        sb.write_char('\n')
+      }
+      sb.write_string("+ \{next[i].rendered}")
+    }
+    if next.length() == 0 {
+      return "(no changes)"
+    }
+    return sb.to_string()
+  }
+  let prev_by_key : Map[String, CompactSnapshotLine] = Map([])
+  for line in prev {
+    prev_by_key[compact_identity_key(line)] = line
+  }
+  let next_by_key : Map[String, CompactSnapshotLine] = Map([])
+  for line in next {
+    next_by_key[compact_identity_key(line)] = line
+  }
+  let out : Array[String] = []
+  let mut has_delta = false
+  for line in prev {
+    let k = compact_identity_key(line)
+    if !next_by_key.contains(k) {
+      out.push("- \{line.rendered}")
+      has_delta = true
+    }
+  }
+  for line in next {
+    let k = compact_identity_key(line)
+    match prev_by_key.get(k) {
+      None => {
+        out.push("+ \{line.rendered}")
+        has_delta = true
+      }
+      Some(old_line) =>
+        if old_line.signature != line.signature {
+          out.push("/ \{line.rendered}")
+          has_delta = true
+        } else {
+          out.push("= \{line.rendered}")
+        }
+    }
+  }
+  if !has_delta {
+    return "(no changes)"
+  }
+  let sb = StringBuilder(capacity=out.length() * 48)
+  for i in 0..<out.length() {
+    if i > 0 {
+      sb.write_char('\n')
+    }
+    sb.write_string(out[i])
+  }
+  sb.to_string()
+}
+
+///|
+/// Resolve a session short reference (`@e1`, `@e2`, ...) against the live `NodeArena`,
+/// rejecting stale references whose node disappeared, changed generation, or changed `test_id`.
+pub fn AutomationSession::resolve_ref(
+  self : AutomationSession,
+  arena : NodeArena,
+  ref_id : String,
+) -> Result[@ui_protocol.NodeId, String] {
+  match self.refs.get(ref_id) {
+    None =>
+      Err(
+        "STALE_REF: unknown reference '\{ref_id}'; run snapshot to refresh element references",
+      )
+    Some(entry) =>
+      match arena.slot_of(entry.node_id) {
+        None =>
+          Err(
+            "STALE_REF: reference '\{ref_id}' (node #\{entry.node_id.value}) no longer exists",
+          )
+        Some(slot) =>
+          if arena.generations[slot] != entry.generation {
+            Err(
+              "STALE_REF: reference '\{ref_id}' generation mismatch (expected \{entry.generation}, got \{arena.generations[slot]})",
+            )
+          } else if entry.test_id.length() > 0 &&
+            arena.test_id[slot] != entry.test_id {
+            Err(
+              "STALE_REF: reference '\{ref_id}' key mismatch (expected '\{entry.test_id}', got '\{arena.test_id[slot]}')",
+            )
+          } else {
+            Ok(entry.node_id)
+          }
+      }
+  }
+}
+
+///|
+/// Serialize this session (`instance_key`, `@eN` refs, and baseline snapshot lines) to JSON
+/// for cross-invocation persistence under `.unmbt/kaguya/sessions/`.
+pub fn AutomationSession::to_json_string(self : AutomationSession) -> String {
+  let refs_arr : Array[Json] = []
+  self.refs.each(fn(_k, entry) {
+    let obj : Map[String, Json] = Map([])
+    obj["ref_id"] = Json::string(entry.ref_id)
+    obj["node_id"] = Json::number(entry.node_id.value.to_double())
+    obj["generation"] = Json::number(entry.generation.to_double())
+    obj["test_id"] = Json::string(entry.test_id)
+    obj["role"] = Json::string(entry.role)
+    obj["label"] = Json::string(entry.label)
+    refs_arr.push(Json::object(obj))
+  })
+  let lines_arr : Array[Json] = []
+  for line in self.last_lines {
+    let obj : Map[String, Json] = Map([])
+    obj["ref_id"] = Json::string(line.ref_id)
+    obj["node_id"] = Json::number(line.node_id.to_double())
+    obj["generation"] = Json::number(line.generation.to_double())
+    obj["test_id"] = Json::string(line.test_id)
+    obj["signature"] = Json::string(line.signature)
+    obj["rendered"] = Json::string(line.rendered)
+    lines_arr.push(Json::object(obj))
+  }
+  let root : Map[String, Json] = Map([])
+  root["instance_key"] = Json::string(self.instance_key)
+  root["refs"] = Json::array(refs_arr)
+  root["last_lines"] = Json::array(lines_arr)
+  Json::object(root).stringify()
+}
+
+///|
+fn json_get_string(obj : Map[String, Json], key : String) -> String? {
+  match obj.get(key) {
+    Some(Json::String(s)) => Some(s)
+    _ => None
+  }
+}
+
+///|
+fn json_get_double(obj : Map[String, Json], key : String) -> Double? {
+  match obj.get(key) {
+    Some(Json::Number(n, ..)) => Some(n)
+    _ => None
+  }
+}
+
+///|
+fn json_get_bool(obj : Map[String, Json], key : String) -> Bool? {
+  match obj.get(key) {
+    Some(Json::True) => Some(true)
+    Some(Json::False) => Some(false)
+    _ => None
+  }
+}
+
+///|
+/// Deserialize a persisted `AutomationSession` from JSON.
+pub fn AutomationSession::from_json_string(raw : String) -> AutomationSession? {
+  let parsed = @json.parse(raw) catch { _ => return None }
+  match parsed {
+    Json::Object(root) => {
+      let instance_key = match json_get_string(root, "instance_key") {
+        Some(s) => s
+        None => ""
+      }
+      let session = AutomationSession::new(instance_key~)
+      if root.get("refs") is Some(Json::Array(arr)) {
+        for item in arr {
+          if item is Json::Object(o) {
+            let ref_id = json_get_string(o, "ref_id").unwrap_or("")
+            let nid = json_get_double(o, "node_id")
+              .unwrap_or(0.0)
+              .to_int()
+              .reinterpret_as_uint()
+            let gen = json_get_double(o, "generation")
+              .unwrap_or(0.0)
+              .to_int()
+              .reinterpret_as_uint()
+            let test_id = json_get_string(o, "test_id").unwrap_or("")
+            let role = json_get_string(o, "role").unwrap_or("")
+            let label = json_get_string(o, "label").unwrap_or("")
+            if ref_id.length() > 0 {
+              session.refs[ref_id] = {
+                ref_id,
+                node_id: @ui_protocol.NodeId::new(nid),
+                generation: gen,
+                test_id,
+                role,
+                label,
+              }
+            }
+          }
+        }
+      }
+      if root.get("last_lines") is Some(Json::Array(arr)) {
+        for item in arr {
+          if item is Json::Object(o) {
+            let ref_id = json_get_string(o, "ref_id").unwrap_or("")
+            let nid = json_get_double(o, "node_id")
+              .unwrap_or(0.0)
+              .to_int()
+              .reinterpret_as_uint()
+            let gen = json_get_double(o, "generation")
+              .unwrap_or(0.0)
+              .to_int()
+              .reinterpret_as_uint()
+            let test_id = json_get_string(o, "test_id").unwrap_or("")
+            let signature = json_get_string(o, "signature").unwrap_or("")
+            let rendered = json_get_string(o, "rendered").unwrap_or("")
+            if rendered.length() > 0 {
+              session.last_lines.push({
+                ref_id,
+                node_id: nid,
+                generation: gen,
+                test_id,
+                signature,
+                rendered,
+              })
+            }
+          }
+        }
+      }
+      Some(session)
+    }
+    _ => None
+  }
+}
+
+///|
+/// Unified automation executor shared by Headless batch CLI (`--tree`/`--snap`/`--strip`/`--script`),
+/// Dev online JSONL IPC (`kaguya ctl`), and optional Release `packages/ui_mcp` Tier 2 UI Tools.
+pub struct AutomationDispatcher {
+  app : HeadlessApp
+}
+
+///|
+/// Create an `AutomationDispatcher` bound to an existing `HeadlessApp`.
+pub fn AutomationDispatcher::new(app : HeadlessApp) -> AutomationDispatcher {
+  { app, }
+}
+
+///|
+/// Access the underlying `HeadlessApp`.
+pub fn AutomationDispatcher::app(self : AutomationDispatcher) -> HeadlessApp {
+  self.app
+}
+
+///|
+/// Build the current semantic accessibility/automation tree snapshot.
+pub fn AutomationDispatcher::tree(
+  self : AutomationDispatcher,
+) -> A11yTreeSnapshot {
+  self.app.a11y_tree()
+}
+
+///|
+/// Capture the current frame into an RGBA8 `Framebuffer` with minimized-window offscreen fallback.
+pub fn AutomationDispatcher::capture_framebuffer(
+  self : AutomationDispatcher,
+  bg~ : @ui_protocol.Color = @ui_protocol.Color::hex(0xF8FAFCU),
+) -> Framebuffer {
+  self.app.capture_offscreen_framebuffer(bg~)
+}
+
+///|
+/// Capture the current frame as deterministic PNG bytes with minimized-window offscreen fallback.
+pub fn AutomationDispatcher::capture_png_bytes(
+  self : AutomationDispatcher,
+  bg~ : @ui_protocol.Color = @ui_protocol.Color::hex(0xF8FAFCU),
+) -> Bytes {
+  self.app.capture_offscreen_png_bytes(bg~)
+}
+
+///|
+fn AutomationDispatcher::resolve_target(
+  self : AutomationDispatcher,
+  target : AutomationTarget,
+  session : AutomationSession?,
+) -> Result[@ui_protocol.NodeId, (String, String)] {
+  match target {
+    AutomationTarget::NodeId(id) =>
+      match self.app.arena().slot_of(id) {
+        Some(_) => Ok(id)
+        None => Err(("NOT_FOUND", "node #\{id.value} not found"))
+      }
+    AutomationTarget::TestId(tid) =>
+      match self.app.arena().node_id_by_test_id(tid) {
+        Some(id) => Ok(id)
+        None => Err(("NOT_FOUND", "test_id '\{tid}' not found"))
+      }
+    AutomationTarget::Label(label) => {
+      let tree = self.app.a11y_tree()
+      match tree.find_by_label(label) {
+        Some(n) => Ok(n.id)
+        None => Err(("NOT_FOUND", "node with label '\{label}' not found"))
+      }
+    }
+    AutomationTarget::Ref(ref_id) =>
+      match session {
+        None =>
+          Err(
+            (
+              "NO_SESSION",
+              "reference '\{ref_id}' requires an active AutomationSession",
+            ),
+          )
+        Some(sess) =>
+          match sess.resolve_ref(self.app.arena(), ref_id) {
+            Ok(id) => Ok(id)
+            Err(msg) => Err(("STALE_REF", msg))
+          }
+      }
+  }
+}
+
+///|
+/// Execute a high-level semantic action (`act`) on a resolved target node.
+pub fn AutomationDispatcher::act(
+  self : AutomationDispatcher,
+  target : AutomationTarget,
+  action : AutomationAct,
+  session~ : AutomationSession? = None,
+) -> AutomationActionResult {
+  let id = match self.resolve_target(target, session) {
+    Ok(v) => v
+    Err((code, message)) =>
+      return { ok: false, code, message, target_id: None, }
+  }
+  let a11y_action = match action {
+    AutomationAct::Press => @ui_protocol.A11yAction::Click
+    AutomationAct::Focus => @ui_protocol.A11yAction::Focus
+    AutomationAct::Blur => @ui_protocol.A11yAction::Blur
+    AutomationAct::SetValue(value~) => @ui_protocol.A11yAction::SetValue(value~)
+    AutomationAct::InsertText(text~) =>
+      @ui_protocol.A11yAction::InsertText(text~)
+    AutomationAct::SelectText(anchor~, focus~) =>
+      @ui_protocol.A11yAction::SetTextSelection(anchor~, focus~)
+    AutomationAct::ScrollIntoView => @ui_protocol.A11yAction::ScrollIntoView
+    AutomationAct::ScrollUp => @ui_protocol.A11yAction::ScrollUp
+    AutomationAct::ScrollDown => @ui_protocol.A11yAction::ScrollDown
+    AutomationAct::Expand => @ui_protocol.A11yAction::Expand
+    AutomationAct::Collapse => @ui_protocol.A11yAction::Collapse
+  }
+  let dispatched = self.app.dispatch_a11y_action(id, a11y_action)
+  if dispatched {
+    { ok: true, code: "OK", message: "action dispatched", target_id: Some(id), }
+  } else {
+    {
+      ok: false,
+      code: "ACTION_REJECTED",
+      message: "action rejected for node #\{id.value} (disabled, read-only, or unsupported)",
+      target_id: Some(id),
+    }
+  }
+}
+
+///|
+/// Execute a low-level raw input event (`input`) through the engine's exact hit-testing and event pipeline.
+pub fn AutomationDispatcher::input(
+  self : AutomationDispatcher,
+  evt : AutomationInput,
+) -> AutomationActionResult {
+  match evt {
+    AutomationInput::PointerMove(x~, y~) => {
+      let _ = self.app.pointer_move(x, y)
+      { ok: true, code: "OK", message: "pointer_move", target_id: None, }
+    }
+    AutomationInput::PointerDown(x~, y~, button~) => {
+      let _ = self.app.pointer_down(x, y, button~)
+      { ok: true, code: "OK", message: "pointer_down", target_id: None, }
+    }
+    AutomationInput::PointerUp(x~, y~, button~) => {
+      let _ = self.app.pointer_up(x, y, button~)
+      { ok: true, code: "OK", message: "pointer_up", target_id: None, }
+    }
+    AutomationInput::Click(x~, y~) => {
+      let hit = self.app.click(x, y)
+      {
+        ok: true,
+        code: "OK",
+        message: if hit {
+          "click dispatched"
+        } else {
+          "click missed interactive handler"
+        },
+        target_id: self.app.arena().focused_node_id(),
+      }
+    }
+    AutomationInput::Scroll(x~, y~, dx~, dy~) => {
+      let ok = self.app.scroll(x, y, dx, dy)
+      {
+        ok,
+        code: if ok {
+          "OK"
+        } else {
+          "NO_SCROLL_TARGET"
+        },
+        message: if ok {
+          "scroll dispatched"
+        } else {
+          "no scroll container at point"
+        },
+        target_id: None,
+      }
+    }
+    AutomationInput::KeyDown(key_code~, modifiers~, repeat~) => {
+      let ok = self.app.press_key(key_code, modifiers~, repeat~)
+      {
+        ok,
+        code: if ok {
+          "OK"
+        } else {
+          "NO_FOCUSED_HANDLER"
+        },
+        message: if ok {
+          "key_down dispatched"
+        } else {
+          "no focused key handler"
+        },
+        target_id: self.app.arena().focused_node_id(),
+      }
+    }
+    AutomationInput::TypeText(content~) => {
+      let ok = self.app.type_text(content)
+      {
+        ok,
+        code: if ok {
+          "OK"
+        } else {
+          "NO_FOCUSED_HANDLER"
+        },
+        message: if ok {
+          "type_text dispatched"
+        } else {
+          "no focused text handler"
+        },
+        target_id: self.app.arena().focused_node_id(),
+      }
+    }
+    AutomationInput::ImePreedit(preedit~, cursor_start~, cursor_end~) => {
+      let comp = self.app.ime_preedit(preedit, cursor_start~, cursor_end~)
+      match comp {
+        Some(c) =>
+          {
+            ok: true,
+            code: "OK",
+            message: "ime_preedit updated",
+            target_id: Some(c.node_id),
+          }
+        None =>
+          {
+            ok: false,
+            code: "NO_FOCUS",
+            message: "no focused node for ime_preedit",
+            target_id: None,
+          }
+      }
+    }
+    AutomationInput::ImeCommit(content~) => {
+      let ok = self.app.ime_commit(content)
+      {
+        ok,
+        code: if ok {
+          "OK"
+        } else {
+          "NO_FOCUSED_HANDLER"
+        },
+        message: if ok {
+          "ime_commit dispatched"
+        } else {
+          "no focused ime/text handler"
+        },
+        target_id: self.app.arena().focused_node_id(),
+      }
+    }
+    AutomationInput::ImeCancel => {
+      self.app.ime_cancel()
+      { ok: true, code: "OK", message: "ime_cancel", target_id: None, }
+    }
+    AutomationInput::FocusNext => {
+      let tid = self.app.focus_next()
+      { ok: tid is Some(_), code: "OK", message: "focus_next", target_id: tid, }
+    }
+    AutomationInput::FocusPrev => {
+      let tid = self.app.focus_prev()
+      { ok: tid is Some(_), code: "OK", message: "focus_prev", target_id: tid, }
+    }
+  }
+}
+
+///|
+/// Wait deterministically until the engine reaches idle (zero active animations, zero dirty bits,
+/// zero pending retired nodes) or `max_frames` is exhausted.
+pub fn AutomationDispatcher::idle(
+  self : AutomationDispatcher,
+  max_frames~ : Int32 = 240,
+  step_ms~ : Double = 8.333,
+) -> AutomationIdleResult {
+  let start_ms = self.app.virtual_time_ms()
+  let frames = self.app.settle(max_frames~, step_ms~)
+  let elapsed_ms = self.app.virtual_time_ms() - start_ms
+  {
+    settled: self.app.is_idle(),
+    frames,
+    elapsed_ms,
+    active_animations: self.app.active_animation_count(),
+  }
+}
+
+///|
+/// Horizontally stitch multiple `Framebuffer` keyframes into a single strip image
+/// with a subtle separator gutter (`gap` pixels) for multimodal animation inspection (`--strip`).
+pub fn stitch_horizontal_strip(
+  frames : Array[Framebuffer],
+  gap~ : Int32 = 8,
+  bg~ : @ui_protocol.Color = @ui_protocol.Color::hex(0x1E293BU),
+) -> Framebuffer {
+  if frames.length() == 0 {
+    return Framebuffer::new(1, 1, bg~)
+  }
+  let safe_gap = if gap < 0 { 0 } else { gap }
+  let mut total_w = 0
+  let mut max_h = 1
+  for i in 0..<frames.length() {
+    if i > 0 {
+      total_w = total_w + safe_gap
+    }
+    total_w = total_w + frames[i].width()
+    if frames[i].height() > max_h {
+      max_h = frames[i].height()
+    }
+  }
+  let out = Framebuffer::new(total_w, max_h, bg~)
+  let dst = out.raw_pixels()
+  let mut offset_x = 0
+  for i in 0..<frames.length() {
+    let f = frames[i]
+    let fw = f.width()
+    let fh = f.height()
+    let src = f.raw_pixels()
+    for y in 0..<fh {
+      let src_row = y * fw * 4
+      let dst_row = (y * total_w + offset_x) * 4
+      let row_bytes = fw * 4
+      for b in 0..<row_bytes {
+        dst[dst_row + b] = src[src_row + b]
+      }
+    }
+    offset_x = offset_x + fw + safe_gap
+  }
+  out
+}
+
+///|
+/// Step the virtual clock across `step_deltas_ms` (e.g. `[0.0, 32.0, 64.0, 128.0]`),
+/// capturing each keyframe offscreen and stitching them into a single horizontal strip.
+pub fn AutomationDispatcher::render_keyframe_strip(
+  self : AutomationDispatcher,
+  step_deltas_ms : Array[Double],
+  gap~ : Int32 = 8,
+  bg~ : @ui_protocol.Color = @ui_protocol.Color::hex(0xF8FAFCU),
+  gutter_bg~ : @ui_protocol.Color = @ui_protocol.Color::hex(0x1E293BU),
+) -> Framebuffer {
+  let deltas = if step_deltas_ms.length() == 0 { [0.0] } else { step_deltas_ms }
+  let frames : Array[Framebuffer] = []
+  for delta in deltas {
+    if delta > 0.0 {
+      self.app.advance(ms=delta)
+    }
+    frames.push(self.capture_framebuffer(bg~))
+  }
+  stitch_horizontal_strip(frames, gap~, bg=gutter_bg)
+}
+
+///|
+/// Capture a deterministic animation keyframe strip encoded directly as PNG bytes.
+pub fn AutomationDispatcher::render_keyframe_strip_png(
+  self : AutomationDispatcher,
+  step_deltas_ms : Array[Double],
+  gap~ : Int32 = 8,
+  bg~ : @ui_protocol.Color = @ui_protocol.Color::hex(0xF8FAFCU),
+  gutter_bg~ : @ui_protocol.Color = @ui_protocol.Color::hex(0x1E293BU),
+) -> Bytes {
+  encode_png(self.render_keyframe_strip(step_deltas_ms, gap~, bg~, gutter_bg~))
+}
+
+///|
+/// Deterministic report returned by `AutomationDispatcher::run_script_json`.
+pub struct ScriptRunReport {
+  ok : Bool
+  steps_executed : Int32
+  assertions_passed : Int32
+  failures : Array[String]
+  trees : Array[String]
+  snapshots : Array[String]
+  png_outputs : Map[String, Bytes]
+}
+
+///|
+fn parse_target_from_json(val : Json) -> AutomationTarget? {
+  match val {
+    Json::String(s) =>
+      if s.has_prefix("@e") {
+        Some(AutomationTarget::Ref(s))
+      } else if s.has_prefix("key=") {
+        let rest = s[4:].to_owned()
+        Some(AutomationTarget::TestId(rest))
+      } else {
+        Some(AutomationTarget::TestId(s))
+      }
+    Json::Number(n, ..) =>
+      Some(
+        AutomationTarget::NodeId(
+          @ui_protocol.NodeId::new(n.to_int().reinterpret_as_uint()),
+        ),
+      )
+    Json::Object(o) =>
+      if json_get_string(o, "ref") is Some(r) {
+        Some(AutomationTarget::Ref(r))
+      } else if json_get_string(o, "test_id") is Some(tid) {
+        Some(AutomationTarget::TestId(tid))
+      } else if json_get_string(o, "testId") is Some(tid) {
+        Some(AutomationTarget::TestId(tid))
+      } else if json_get_string(o, "label") is Some(lbl) {
+        Some(AutomationTarget::Label(lbl))
+      } else if json_get_double(o, "node_id") is Some(nid) {
+        Some(
+          AutomationTarget::NodeId(
+            @ui_protocol.NodeId::new(nid.to_int().reinterpret_as_uint()),
+          ),
+        )
+      } else if json_get_double(o, "nodeId") is Some(nid) {
+        Some(
+          AutomationTarget::NodeId(
+            @ui_protocol.NodeId::new(nid.to_int().reinterpret_as_uint()),
+          ),
+        )
+      } else {
+        None
+      }
+    _ => None
+  }
+}
+
+///|
+fn parse_action_from_obj(o : Map[String, Json]) -> AutomationAct? {
+  let name = match json_get_string(o, "action") {
+    Some(s) => s
+    None => return None
+  }
+  match name {
+    "press" | "click" => Some(AutomationAct::Press)
+    "focus" => Some(AutomationAct::Focus)
+    "blur" => Some(AutomationAct::Blur)
+    "set_value" | "setValue" =>
+      Some(
+        AutomationAct::SetValue(value=json_get_string(o, "value").unwrap_or("")),
+      )
+    "insert_text" | "insertText" =>
+      Some(
+        AutomationAct::InsertText(
+          text=json_get_string(o, "text").unwrap_or(
+            json_get_string(o, "value").unwrap_or(""),
+          ),
+        ),
+      )
+    "select_text" | "selectText" => {
+      let anchor = json_get_double(o, "anchor").unwrap_or(0.0).to_int()
+      let focus = json_get_double(o, "focus").unwrap_or(0.0).to_int()
+      Some(AutomationAct::SelectText(anchor~, focus~))
+    }
+    "scroll_into_view" | "scrollIntoView" => Some(AutomationAct::ScrollIntoView)
+    "scroll_up" | "scrollUp" => Some(AutomationAct::ScrollUp)
+    "scroll_down" | "scrollDown" => Some(AutomationAct::ScrollDown)
+    "expand" => Some(AutomationAct::Expand)
+    "collapse" => Some(AutomationAct::Collapse)
+    _ => None
+  }
+}
+
+///|
+fn parse_input_from_obj(o : Map[String, Json]) -> AutomationInput? {
+  let kind = match json_get_string(o, "kind") {
+    Some(s) => s
+    None => return None
+  }
+  let fx = Float::from_double(json_get_double(o, "x").unwrap_or(0.0))
+  let fy = Float::from_double(json_get_double(o, "y").unwrap_or(0.0))
+  match kind {
+    "pointer_move" | "pointerMove" =>
+      Some(AutomationInput::PointerMove(x=fx, y=fy))
+    "pointer_down" | "pointerDown" => {
+      let btn = json_get_double(o, "button").unwrap_or(0.0).to_int().to_byte()
+      Some(AutomationInput::PointerDown(x=fx, y=fy, button=btn))
+    }
+    "pointer_up" | "pointerUp" => {
+      let btn = json_get_double(o, "button").unwrap_or(0.0).to_int().to_byte()
+      Some(AutomationInput::PointerUp(x=fx, y=fy, button=btn))
+    }
+    "click" => Some(AutomationInput::Click(x=fx, y=fy))
+    "scroll" => {
+      let dx = Float::from_double(json_get_double(o, "dx").unwrap_or(0.0))
+      let dy = Float::from_double(json_get_double(o, "dy").unwrap_or(0.0))
+      Some(AutomationInput::Scroll(x=fx, y=fy, dx~, dy~))
+    }
+    "key_down" | "keyDown" => {
+      let code = json_get_double(o, "key_code")
+        .unwrap_or(json_get_double(o, "keyCode").unwrap_or(0.0))
+        .to_int()
+        .reinterpret_as_uint()
+      let mods = json_get_double(o, "modifiers")
+        .unwrap_or(0.0)
+        .to_int()
+        .to_byte()
+      let rep = json_get_bool(o, "repeat").unwrap_or(false)
+      Some(AutomationInput::KeyDown(key_code=code, modifiers=mods, repeat=rep))
+    }
+    "type_text" | "typeText" =>
+      Some(
+        AutomationInput::TypeText(
+          content=json_get_string(o, "text").unwrap_or(
+            json_get_string(o, "content").unwrap_or(""),
+          ),
+        ),
+      )
+    "ime_preedit" | "imePreedit" => {
+      let preedit = json_get_string(o, "preedit").unwrap_or("")
+      let cs = json_get_double(o, "cursor_start").unwrap_or(0.0).to_int()
+      let ce = json_get_double(o, "cursor_end").unwrap_or(0.0).to_int()
+      Some(
+        AutomationInput::ImePreedit(preedit~, cursor_start=cs, cursor_end=ce),
+      )
+    }
+    "ime_commit" | "imeCommit" =>
+      Some(
+        AutomationInput::ImeCommit(
+          content=json_get_string(o, "text").unwrap_or(
+            json_get_string(o, "content").unwrap_or(""),
+          ),
+        ),
+      )
+    "ime_cancel" | "imeCancel" => Some(AutomationInput::ImeCancel)
+    "focus_next" | "focusNext" => Some(AutomationInput::FocusNext)
+    "focus_prev" | "focusPrev" => Some(AutomationInput::FocusPrev)
+    _ => None
+  }
+}
+
+///|
+/// Execute a deterministic JSON automation script (`{"steps":[...]}` or `[...]`)
+/// on the virtual clock without requiring any display server (`--script` runner).
+pub fn AutomationDispatcher::run_script_json(
+  self : AutomationDispatcher,
+  script_json : String,
+  session~ : AutomationSession? = None,
+  bg~ : @ui_protocol.Color = @ui_protocol.Color::hex(0xF8FAFCU),
+) -> ScriptRunReport {
+  let active_session = match session {
+    Some(s) => s
+    None => AutomationSession::new()
+  }
+  let failures : Array[String] = []
+  let trees : Array[String] = []
+  let snapshots : Array[String] = []
+  let png_outputs : Map[String, Bytes] = Map([])
+  let parsed = @json.parse(script_json) catch {
+    err =>
+      return {
+        ok: false,
+        steps_executed: 0,
+        assertions_passed: 0,
+        failures: ["script JSON parse error: \{err}"],
+        trees,
+        snapshots,
+        png_outputs,
+      }
+  }
+  let steps : Array[Json] = match parsed {
+    Json::Array(arr) => arr
+    Json::Object(root) =>
+      match root.get("steps") {
+        Some(Json::Array(arr)) => arr
+        _ => {
+          failures.push("script root object must contain a 'steps' array")
+          return {
+            ok: false,
+            steps_executed: 0,
+            assertions_passed: 0,
+            failures,
+            trees,
+            snapshots,
+            png_outputs,
+          }
+        }
+      }
+    _ => {
+      failures.push("script root must be a JSON array or object with 'steps'")
+      return {
+        ok: false,
+        steps_executed: 0,
+        assertions_passed: 0,
+        failures,
+        trees,
+        snapshots,
+        png_outputs,
+      }
+    }
+  }
+
+  let mut steps_executed = 0
+  let mut assertions_passed = 0
+  for i in 0..<steps.length() {
+    match steps[i] {
+      Json::Object(o) => {
+        let op = json_get_string(o, "op").unwrap_or("")
+        steps_executed = steps_executed + 1
+        match op {
+          "act" => {
+            let target = match o.get("target") {
+              Some(t) => parse_target_from_json(t)
+              None => None
+            }
+            let action = parse_action_from_obj(o)
+            match (target, action) {
+              (Some(t), Some(a)) => {
+                let res = self.act(t, a, session=Some(active_session))
+                if !res.ok {
+                  failures.push(
+                    "step[\{i}] act failed: \{res.code} \{res.message}",
+                  )
+                }
+                if json_get_bool(o, "settle").unwrap_or(false) {
+                  let _ = self.idle()
+                }
+              }
+              _ =>
+                failures.push(
+                  "step[\{i}] act missing valid 'target' or 'action'",
+                )
+            }
+          }
+          "input" =>
+            match parse_input_from_obj(o) {
+              Some(ev) => {
+                let res = self.input(ev)
+                if !res.ok {
+                  failures.push(
+                    "step[\{i}] input failed: \{res.code} \{res.message}",
+                  )
+                }
+                if json_get_bool(o, "settle").unwrap_or(false) {
+                  let _ = self.idle()
+                }
+              }
+              None => failures.push("step[\{i}] input missing valid 'kind'")
+            }
+          "advance" => {
+            let ms = json_get_double(o, "ms").unwrap_or(16.666)
+            self.app.advance(ms~)
+          }
+          "settle" | "idle" => {
+            let max_frames = json_get_double(o, "max_frames")
+              .unwrap_or(240.0)
+              .to_int()
+            let step_ms = json_get_double(o, "step_ms").unwrap_or(8.333)
+            let res = self.idle(max_frames~, step_ms~)
+            if !res.settled &&
+              json_get_bool(o, "require_settled").unwrap_or(false) {
+              failures.push(
+                "step[\{i}] idle did not settle within \{max_frames} frames",
+              )
+            }
+          }
+          "tree" => trees.push(self.tree().to_accesskit_json())
+          "snapshot" => {
+            let interactive = json_get_bool(o, "interactive").unwrap_or(true)
+            let diff_mode = json_get_bool(o, "diff").unwrap_or(false)
+            let txt = if diff_mode {
+              active_session.diff_with_current(
+                self.tree(),
+                interactive_only=interactive,
+              )
+            } else {
+              active_session.snapshot(self.tree(), interactive_only=interactive)
+            }
+            snapshots.push(txt)
+          }
+          "snap" => {
+            let name = json_get_string(o, "name").unwrap_or("snap_\{i}.png")
+            png_outputs[name] = self.capture_png_bytes(bg~)
+          }
+          "strip" => {
+            let name = json_get_string(o, "name").unwrap_or("strip_\{i}.png")
+            let deltas : Array[Double] = []
+            if o.get("deltas_ms") is Some(Json::Array(arr)) {
+              for d in arr {
+                if d is Json::Number(v, ..) {
+                  deltas.push(v)
+                }
+              }
+            }
+            let gap = json_get_double(o, "gap").unwrap_or(8.0).to_int()
+            png_outputs[name] = self.render_keyframe_strip_png(
+              deltas,
+              gap~,
+              bg~,
+            )
+          }
+          "assert" => {
+            let tree = self.tree()
+            let node_opt : A11yNode? = if json_get_string(o, "test_id")
+              is Some(tid) {
+              tree.find_by_test_id(tid)
+            } else if json_get_string(o, "testId") is Some(tid) {
+              tree.find_by_test_id(tid)
+            } else if json_get_string(o, "label") is Some(lbl) {
+              tree.find_by_label(lbl)
+            } else {
+              None
+            }
+            let mut step_failed = false
+            if json_get_bool(o, "exists") is Some(expected_exists) {
+              let actual_exists = node_opt is Some(_)
+              if actual_exists != expected_exists {
+                failures.push(
+                  "step[\{i}] assert exists mismatch: expected \{expected_exists}, got \{actual_exists}",
+                )
+                step_failed = true
+              }
+            }
+            if json_get_string(o, "text_contains") is Some(needle) {
+              let dump = self.app.dump_tree()
+              if !dump.contains(needle) {
+                failures.push(
+                  "step[\{i}] assert text_contains failed: '\{needle}' not found in tree",
+                )
+                step_failed = true
+              }
+            }
+            match node_opt {
+              Some(n) => {
+                if json_get_string(o, "expected_label") is Some(el) &&
+                  n.label != el {
+                  failures.push(
+                    "step[\{i}] assert expected_label mismatch: expected '\{el}', got '\{n.label}'",
+                  )
+                  step_failed = true
+                }
+                if json_get_string(o, "value") is Some(ev) && n.value != ev {
+                  failures.push(
+                    "step[\{i}] assert value mismatch: expected '\{ev}', got '\{n.value}'",
+                  )
+                  step_failed = true
+                }
+                if json_get_bool(o, "focused") is Some(ef) && n.focused != ef {
+                  failures.push(
+                    "step[\{i}] assert focused mismatch: expected \{ef}, got \{n.focused}",
+                  )
+                  step_failed = true
+                }
+                if json_get_bool(o, "disabled") is Some(ed) && n.disabled != ed {
+                  failures.push(
+                    "step[\{i}] assert disabled mismatch: expected \{ed}, got \{n.disabled}",
+                  )
+                  step_failed = true
+                }
+                if json_get_bool(o, "expanded") is Some(ex) && n.expanded != ex {
+                  failures.push(
+                    "step[\{i}] assert expanded mismatch: expected \{ex}, got \{n.expanded}",
+                  )
+                  step_failed = true
+                }
+              }
+              None =>
+                if json_get_bool(o, "exists") is None &&
+                  json_get_string(o, "text_contains") is None {
+                  failures.push("step[\{i}] assert target node not found")
+                  step_failed = true
+                }
+            }
+            if !step_failed {
+              assertions_passed = assertions_passed + 1
+            }
+          }
+          _ => failures.push("step[\{i}] unknown op '\{op}'")
+        }
+      }
+      _ => failures.push("step[\{i}] must be a JSON object")
+    }
+  }
+  {
+    ok: failures.length() == 0,
+    steps_executed,
+    assertions_passed,
+    failures,
+    trees,
+    snapshots,
+    png_outputs,
+  }
+}

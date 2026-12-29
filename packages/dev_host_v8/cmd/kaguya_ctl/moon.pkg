@@ -1,0 +1,9 @@
+import {
+  "moonbitlang/core/env",
+  "moonbitlang/core/json",
+  "unmbt/kaguya/packages/local_ipc",
+}
+
+pkgtype(kind: "executable")
+
+supported_targets = "-all+native"

@@ -65,6 +65,8 @@ pub fn show(() -> Bool, fallback? : () -> @ui_dsl.Node, () -> @ui_dsl.Node) -> @
 
 pub fn snapshot_reactive_graph() -> @ui_reactive.ReactiveGraphSnapshot
 
+pub fn stitch_horizontal_strip(Array[@engine_core.Framebuffer], gap? : Int32, bg? : @ui_protocol.Color) -> @engine_core.Framebuffer
+
 pub fn take_diagnostics() -> Array[@ui_reactive.ReactiveDiagnostic]
 
 pub fn text(String, size? : Float, weight? : @ui_protocol.FontWeight, color? : @ui_protocol.Color, align? : @ui_protocol.TextAlign, test_id? : String?) -> @ui_dsl.Node
@@ -118,6 +120,20 @@ pub using @engine_core {type A11yTreeUpdate}
 
 pub using @ui_protocol {type Align}
 
+pub using @engine_core {type AutomationAct}
+
+pub using @engine_core {type AutomationActionResult}
+
+pub using @engine_core {type AutomationDispatcher}
+
+pub using @engine_core {type AutomationIdleResult}
+
+pub using @engine_core {type AutomationInput}
+
+pub using @engine_core {type AutomationRefEntry}
+
+pub using @engine_core {type AutomationSession}
+
 pub using @engine_core {type BoxModelMetrics}
 
 pub using @ui_protocol {type BoxShadow}
@@ -125,6 +141,8 @@ pub using @ui_protocol {type BoxShadow}
 pub using @ui_widgets {type ButtonVariant}
 
 pub using @ui_protocol {type Color}
+
+pub using @engine_core {type CompactSnapshotLine}
 
 pub using @ui_reactive {type Context}
 
@@ -185,6 +203,8 @@ pub using @ui_reactive {type ReactiveNodeSnapshot}
 pub using @ui_reactive {type ReactiveScope}
 
 pub using @engine_core {type Rect}
+
+pub using @engine_core {type ScriptRunReport}
 
 pub using @engine_core {type ShapedParagraph}
 

@@ -1,7 +1,9 @@
 import {
   "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/json",
   "unmbt/kaguya/packages/engine_core",
   "unmbt/kaguya/packages/hmr_injector",
+  "unmbt/kaguya/packages/local_ipc",
   "unmbt/kaguya/packages/ui_protocol",
   "unmbt/kaguya/packages/ui_reactive",
   "unmbt/v8",

@@ -1,6 +1,6 @@
 # ADR-008：Agent-Native UI 自动化、Dev IPC 闭环与可选 `packages/ui_mcp` 双角色运行时
 
-- **状态**：`Proposed`
+- **状态**：`Implemented`
 - **日期**：2026-12-29
 - **关联需求**：`REQ-KGY-AGENT-01` ~ `REQ-KGY-AGENT-04`, `REQ-KGY-MCP-01` ~ `REQ-KGY-MCP-03`
 

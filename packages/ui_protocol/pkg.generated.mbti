@@ -27,6 +27,8 @@ pub const A11Y_STATE_FOCUSABLE : UInt32 = 1
 
 pub const A11Y_STATE_HIDDEN : UInt32 = 64
 
+pub const A11Y_STATE_INVALID : UInt32 = 512
+
 pub const A11Y_STATE_LIVE_ASSERTIVE : UInt32 = 256
 
 pub const A11Y_STATE_LIVE_POLITE : UInt32 = 128
@@ -250,10 +252,13 @@ pub(all) enum A11yAction {
   Focus
   Blur
   SetValue(value~ : String)
+  InsertText(text~ : String)
   SetTextSelection(anchor~ : Int32, focus~ : Int32)
   ScrollIntoView
   ScrollUp
   ScrollDown
+  Expand
+  Collapse
 }
 
 #derive(Eq, @debug.Debug)
