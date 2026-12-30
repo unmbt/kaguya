@@ -641,6 +641,7 @@ pub fn HeadlessApp::confirmation_highlight_node(Self) -> @ui_protocol.NodeId?
 pub fn HeadlessApp::desktop_mocks(Self) -> HeadlessDesktopMocks
 pub fn HeadlessApp::dirty_heatmap_entries(Self) -> Array[DirtyHeatmapEntry]
 pub fn HeadlessApp::dispatch_a11y_action(Self, @ui_protocol.NodeId, @ui_protocol.A11yAction) -> Bool
+pub fn HeadlessApp::drop_files(Self, @ui_protocol.NodeId, Array[String], x? : Float, y? : Float) -> Bool
 pub fn HeadlessApp::dump_tree(Self) -> String
 pub fn HeadlessApp::end_async_task(Self) -> Unit
 pub fn HeadlessApp::error_overlay(Self) -> ErrorOverlay?
@@ -874,6 +875,8 @@ pub struct NodeArena {
   instance_path : Array[String]
   test_id : Array[String]
   event_handlers : Array[Map[Byte, UInt32]]
+  layout_observer_slots : Map[Int32, UInt32]
+  last_reported_layout : Map[Int32, Rect]
   scroll_x : Array[Double]
   scroll_y : Array[Double]
   layout_rect : Array[Rect]
@@ -909,6 +912,7 @@ pub fn NodeArena::clear(Self) -> Unit
 pub fn NodeArena::clear_focus(Self) -> Unit
 pub fn NodeArena::clear_ime_composition(Self) -> Unit
 pub fn NodeArena::clone_snapshot(Self) -> Self
+pub fn NodeArena::collect_layout_changes(Self) -> Array[(@ui_protocol.HandlerId, @ui_protocol.EventFrame)]
 pub fn NodeArena::compute_layout(Self, Float, Float) -> Unit
 pub fn NodeArena::compute_tight_layouts(Self) -> Int32
 pub fn NodeArena::create_node(Self, @ui_protocol.NodeId, @ui_protocol.NodeKind) -> Int32

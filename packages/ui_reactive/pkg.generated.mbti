@@ -129,7 +129,13 @@ pub fn[T : StateCodec] use_signal_retained(String, T, init_hash? : UInt64) -> Si
 
 pub fn[T : @json.ToJson + @json.FromJson] use_state(String, T, type_tag? : String, init_hash? : UInt64) -> Signal[T]
 
+pub fn[T : Eq] use_watch(() -> T, (T, T?) -> Unit, immediate? : Bool, once? : Bool) -> Effect
+
+pub fn[A : Eq, B : Eq] use_watch2(() -> A, () -> B, ((A, B), (A, B)?) -> Unit, immediate? : Bool, once? : Bool) -> Effect
+
 pub fn[R] with_context_snapshot(ContextSnapshot, () -> R) -> R
+
+pub fn[T] with_detached_scope(() -> T) -> (T, ReactiveScope)
 
 pub fn[T] with_instance_path(String, () -> T) -> T
 
@@ -211,12 +217,22 @@ pub struct ReactiveScope {
   id : UInt32
   mut parent : ReactiveScope?
   mut disposed : Bool
+  mut paused : Bool
   mut cleanups : Array[() -> Unit]
   mut children : Array[ReactiveScope]
   mut context_binders : Array[(UInt32) -> () -> Unit]
 }
 pub fn ReactiveScope::dispose(Self) -> Unit
-pub fn ReactiveScope::new() -> Self
+pub fn ReactiveScope::is_paused(Self) -> Bool
+pub fn ReactiveScope::new(detached? : Bool) -> Self
+pub fn ReactiveScope::pause(Self) -> Unit
+pub fn ReactiveScope::unpause(Self) -> Unit
+
+type ReadonlySignal[T]
+pub fn[T] ReadonlySignal::get(Self[T]) -> T
+pub fn[T] ReadonlySignal::peek(Self[T]) -> T
+pub fn[T] ReadonlySignal::slot_key(Self[T]) -> String?
+pub fn[T] ReadonlySignal::subscriber_count(Self[T]) -> Int32
 
 #derive(Eq, @debug.Debug)
 pub(all) struct ReconcileStats {
@@ -234,8 +250,10 @@ pub fn[K : Eq] Selector::peek(Self[K], K) -> Bool
 pub fn[K] Selector::tracked_key_count(Self[K]) -> Int32
 
 type Signal[T]
+pub fn[T] Signal::as_readonly(Self[T]) -> ReadonlySignal[T]
 pub fn[T] Signal::get(Self[T]) -> T
 pub fn[T] Signal::is_ephemeral(Self[T]) -> Bool
+pub fn[T : Eq, U : Eq] Signal::lens(Self[T], get~ : (T) -> U, set~ : (T, U) -> T) -> Self[U]
 pub fn[T] Signal::peek(Self[T]) -> T
 pub fn[T : Eq] Signal::set(Self[T], T, loc? : String) -> Unit
 pub fn[T] Signal::set_unchecked(Self[T], T, loc? : String) -> Unit

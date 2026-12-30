@@ -52,7 +52,7 @@ pub fn HeadlessApp::new(
   if !minimized {
     @ui_protocol.set_viewport_size(Float::from_int(w), Float::from_int(h))
   }
-  {
+  let app : HeadlessApp = {
     arena: NodeArena::new(),
     width: w,
     height: h,
@@ -75,6 +75,40 @@ pub fn HeadlessApp::new(
     event_dispatcher: fn(hid, evt) {
       let _ = @ui_protocol.dispatch_event(hid, evt)
     },
+  }
+  @ui_protocol.set_async_task_hooks(
+    Some(fn() { app.begin_async_task() }),
+    Some(fn() { app.end_async_task() }),
+  )
+  @ui_protocol.set_focus_hook(Some(fn(nid) { app.arena.set_focus(nid) }))
+  app
+}
+
+///|
+/// Simulate dropping OS files onto `target` at `(x, y)` in Headless mode.
+pub fn HeadlessApp::drop_files(
+  self : HeadlessApp,
+  target : @ui_protocol.NodeId,
+  paths : Array[String],
+  x~ : Float = 0.0,
+  y~ : Float = 0.0,
+) -> Bool {
+  match self.arena.slot_of(target) {
+    Some(slot) =>
+      match
+        self.arena.event_handlers[slot].get(
+          @ui_protocol.EventKind::FileDrop.to_byte(),
+        ) {
+        Some(hid) => {
+          (self.event_dispatcher)(
+            @ui_protocol.HandlerId::new(hid),
+            @ui_protocol.EventFrame::FileDrop(paths~, x~, y~),
+          )
+          true
+        }
+        None => false
+      }
+    None => false
   }
 }
 
@@ -941,6 +975,15 @@ pub fn HeadlessApp::advance(self : HeadlessApp, ms~ : Double = 16.666) -> Unit {
   if self.inspector.enabled {
     self.arena.decay_dirty_heatmap()
   }
+  if laid_out > 0 {
+    let layout_events = self.arena.collect_layout_changes()
+    for entry in layout_events {
+      let (hid, evt) = entry
+      (self.event_dispatcher)(hid, evt)
+    }
+    @ui_protocol.notify_post_layout()
+  }
+  @ui_protocol.notify_frame_step(ms)
 }
 
 ///|

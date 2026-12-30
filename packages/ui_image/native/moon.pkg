@@ -1,0 +1,12 @@
+import {
+  "moonbitlang/core/encoding/utf8",
+  "unmbt/kaguya/packages/ui_image",
+}
+
+pkgtype(kind: "library")
+
+supported_targets = "native"
+
+options(
+  "native-stub": [ "image_stub.c" ],
+)

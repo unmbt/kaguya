@@ -8,6 +8,8 @@ import {
 }
 
 // Values
+pub fn active_exiting_transition_count() -> Int32
+
 pub fn align(@ui_protocol.Align) -> StyleProp
 
 pub fn align_self(@ui_protocol.Align) -> StyleProp
@@ -15,6 +17,8 @@ pub fn align_self(@ui_protocol.Align) -> StyleProp
 pub fn animate(@ui_protocol.Transition) -> StyleProp
 
 pub fn animate_enter(Node, from_opacity? : Float, from_tx? : Float, from_ty? : Float, transition? : @ui_protocol.Transition) -> Unit
+
+pub fn animate_exit(Node, to_opacity? : Float, to_tx? : Float, to_ty? : Float, transition? : @ui_protocol.Transition) -> Unit
 
 pub fn bg(@ui_protocol.Color) -> StyleProp
 
@@ -60,6 +64,8 @@ pub fn flex_shrink(Float) -> StyleProp
 
 pub fn flex_wrap(@ui_protocol.FlexWrap) -> StyleProp
 
+pub fn flush_post_layout() -> Int32
+
 pub fn[T, K : Eq + Hash] for_each(() -> Array[T], key~ : (T) -> K, (T) -> Node, direction? : @ui_protocol.Direction, gap? : Float, test_id? : String, key_id? : (K) -> String) -> Node
 
 pub fn[T : Eq, K : Eq + Hash] for_each_reactive(() -> Array[T], key~ : (T) -> K, (K, @ui_reactive.Memo[T]) -> Node, direction? : @ui_protocol.Direction, gap? : Float, test_id? : String, key_id? : (K) -> String) -> Node
@@ -94,6 +100,8 @@ pub fn is_hmr_patch_mode() -> Bool
 
 pub fn justify(@ui_protocol.Justify) -> StyleProp
 
+pub fn keep_alive(() -> Bool, () -> Node, test_id? : String) -> Node
+
 pub fn layout_dyn(() -> @ui_protocol.LayoutStyle) -> StyleProp
 
 pub fn left(Float) -> StyleProp
@@ -112,7 +120,19 @@ pub fn min_height(@ui_protocol.Size) -> StyleProp
 
 pub fn min_width(@ui_protocol.Size) -> StyleProp
 
+pub fn next_frame(() -> Unit) -> Unit
+
 pub fn node_from_id(@ui_protocol.NodeId) -> Node
+
+pub fn on_activated(() -> Unit) -> Unit
+
+pub fn on_deactivated(() -> Unit) -> Unit
+
+pub fn on_file_drop(Node, (Array[String], Float, Float) -> Unit) -> Unit
+
+pub fn on_hmr_restore(() -> Unit) -> Unit
+
+pub fn on_mounted(() -> Unit) -> Unit
 
 pub fn opacity(Float) -> StyleProp
 
@@ -134,9 +154,13 @@ pub fn radius(Float) -> StyleProp
 
 pub fn radius_dyn(() -> Float) -> StyleProp
 
+pub fn register_boundary_resource(() -> ResourceStatus, retry? : () -> Unit) -> Unit
+
 pub fn register_hmr_component(String, UInt64, UInt64, () -> Unit) -> Unit
 
 pub fn reset_dsl_mounts() -> Unit
+
+pub fn resource_boundary(loading~ : () -> Node, error~ : (String, () -> Unit) -> Node, () -> Node, test_id? : String) -> Node
 
 pub fn right(Float) -> StyleProp
 
@@ -146,7 +170,7 @@ pub fn scroll_container(style? : Style, width? : @ui_protocol.Size, height? : @u
 
 pub fn shadow(@ui_protocol.BoxShadow) -> StyleProp
 
-pub fn show(() -> Bool, fallback? : () -> Node, () -> Node) -> Node
+pub fn show(() -> Bool, fallback? : () -> Node, exit_transition? : @ui_protocol.Transition, () -> Node) -> Node
 
 pub fn text(String, size? : Float, weight? : @ui_protocol.FontWeight, color? : @ui_protocol.Color, align? : @ui_protocol.TextAlign, animate? : @ui_protocol.Transition, test_id? : String) -> Node
 
@@ -168,9 +192,15 @@ pub fn theme_text_primary() -> @ui_protocol.Color
 
 pub fn theme_transition() -> @ui_protocol.Transition
 
+pub fn tick_exiting_transitions(Double) -> Int32
+
 pub fn top(Float) -> StyleProp
 
 pub fn transform_dyn(() -> @ui_protocol.Transform2D) -> StyleProp
+
+pub fn use_node_rect(Node) -> @ui_reactive.ReadonlySignal[NodeRect]
+
+pub fn[T] use_sortable_list(@ui_reactive.Signal[Array[T]]) -> SortableList[T]
 
 pub fn use_theme() -> ThemeTokens
 
@@ -200,6 +230,32 @@ pub struct Node {
   id : @ui_protocol.NodeId
 }
 pub fn Node::id(Self) -> @ui_protocol.NodeId
+
+#derive(Eq, @debug.Debug)
+pub(all) struct NodeRect {
+  x : Float
+  y : Float
+  width : Float
+  height : Float
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ResourceStatus {
+  Loading
+  Ready
+  Failed(String)
+}
+
+pub struct SortableList[T] {
+  items : @ui_reactive.Signal[Array[T]]
+  dragging_index : @ui_reactive.Signal[Int32?]
+  hover_index : @ui_reactive.Signal[Int32?]
+}
+pub fn[T] SortableList::begin_drag(Self[T], Int32) -> Unit
+pub fn[T] SortableList::cancel(Self[T]) -> Unit
+pub fn[T : Eq] SortableList::drop(Self[T]) -> Bool
+pub fn[T] SortableList::hover(Self[T], Int32) -> Unit
+pub fn[T : Eq] SortableList::move_item(Self[T], Int32, Int32) -> Bool
 
 type Style
 pub fn Style::card(elevated? : Bool) -> Self

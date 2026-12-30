@@ -8,6 +8,8 @@ import {
 }
 
 // Values
+pub fn compute_floating_position(anchor~ : @ui_dsl.NodeRect, floating_width~ : Float, floating_height~ : Float, viewport_width~ : Float, viewport_height~ : Float, placement? : FloatingPlacement, offset? : Float, padding? : Float, flip? : Bool, shift? : Bool) -> FloatingPosition
+
 pub fn handle_roving_key(UInt32, Int32, Int32, orientation? : NavOrientation, wrap? : Bool) -> RovingKeyAction
 
 pub fn headless_button(@ui_dsl.Node, String, disabled? : Bool, destructive? : Bool, bind_keyboard? : Bool, on_press? : () -> Unit) -> @ui_dsl.Node
@@ -30,9 +32,36 @@ pub fn roving_next_index(Int32, Int32, wrap? : Bool) -> Int32
 
 pub fn roving_prev_index(Int32, Int32, wrap? : Bool) -> Int32
 
+pub fn use_floating_anchor(@ui_dsl.Node, floating_width~ : Float, floating_height~ : Float, viewport_width? : Float, viewport_height? : Float, placement? : FloatingPlacement, offset? : Float, padding? : Float, flip? : Bool, shift? : Bool) -> @ui_reactive.Memo[FloatingPosition]
+
 // Errors
 
 // Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum FloatingPlacement {
+  Top
+  TopStart
+  TopEnd
+  Bottom
+  BottomStart
+  BottomEnd
+  Left
+  LeftStart
+  LeftEnd
+  Right
+  RightStart
+  RightEnd
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct FloatingPosition {
+  x : Float
+  y : Float
+  placement : FloatingPlacement
+  flipped : Bool
+  shifted : Bool
+}
+
 pub struct FocusTrapState {
   mut active : Bool
   mut focusable_ids : Array[String]

@@ -116,6 +116,8 @@ pub struct NodeArena {
   instance_path : Array[String]
   test_id : Array[String]
   event_handlers : Array[Map[Byte, UInt32]]
+  layout_observer_slots : Map[Int32, UInt32]
+  last_reported_layout : Map[Int32, Rect]
   scroll_x : Array[Double]
   scroll_y : Array[Double]
   layout_rect : Array[Rect]
@@ -175,6 +177,8 @@ pub fn NodeArena::new() -> NodeArena {
     instance_path: [],
     test_id: [],
     event_handlers: [],
+    layout_observer_slots: {},
+    last_reported_layout: {},
     scroll_x: [],
     scroll_y: [],
     layout_rect: [],
@@ -251,6 +255,8 @@ pub fn NodeArena::clone_snapshot(self : NodeArena) -> NodeArena {
     instance_path: self.instance_path.copy(),
     test_id: self.test_id.copy(),
     event_handlers,
+    layout_observer_slots: self.layout_observer_slots.copy(),
+    last_reported_layout: self.last_reported_layout.copy(),
     scroll_x: self.scroll_x.copy(),
     scroll_y: self.scroll_y.copy(),
     layout_rect: self.layout_rect.copy(),
@@ -401,6 +407,10 @@ pub fn NodeArena::restore_from(self : NodeArena, snap : NodeArena) -> Unit {
     self.event_handlers.push(copied)
   }
   self.scroll_x.clear()
+  self.layout_observer_slots.clear()
+  snap.layout_observer_slots.each(fn(k, v) { self.layout_observer_slots[k] = v })
+  self.last_reported_layout.clear()
+  snap.last_reported_layout.each(fn(k, v) { self.last_reported_layout[k] = v })
   for v in snap.scroll_x {
     self.scroll_x.push(v)
   }
@@ -1287,6 +1297,8 @@ fn NodeArena::recycle_subtree(self : NodeArena, slot : Int32) -> Unit {
   self.selection_end[slot] = 0
   self.test_id[slot] = ""
   self.event_handlers[slot].clear()
+  self.layout_observer_slots.remove(slot)
+  self.last_reported_layout.remove(slot)
   self.image_data.remove(slot)
   self.custom_animator_active.remove(slot)
   unregister_custom_animator(@ui_protocol.NodeId::new(raw_id))
@@ -1301,6 +1313,43 @@ fn NodeArena::recycle_subtree(self : NodeArena, slot : Int32) -> Unit {
   if self.root_slot == slot {
     self.root_slot = -1
   }
+}
+
+///|
+/// Collect `EventFrame::LayoutChanged` notifications for every alive node that opted in
+/// via `BindEvent(LayoutChanged)` whose computed layout `Rect` changed since the last report.
+/// Runs in O(observers) with zero work when no layout observers are registered.
+pub fn NodeArena::collect_layout_changes(
+  self : NodeArena,
+) -> Array[(@ui_protocol.HandlerId, @ui_protocol.EventFrame)] {
+  if self.layout_observer_slots.length() == 0 {
+    return []
+  }
+  let out : Array[(@ui_protocol.HandlerId, @ui_protocol.EventFrame)] = []
+  self.layout_observer_slots.each(fn(slot, hid) {
+    if slot >= 0 && slot < self.alive.length() && self.alive[slot] {
+      let rect = self.layout_rect[slot]
+      let changed = match self.last_reported_layout.get(slot) {
+        Some(prev) => prev != rect
+        None => true
+      }
+      if changed {
+        self.last_reported_layout[slot] = rect
+        out.push(
+          (
+            @ui_protocol.HandlerId::new(hid),
+            @ui_protocol.EventFrame::LayoutChanged(
+              x=rect.x,
+              y=rect.y,
+              width=rect.width,
+              height=rect.height,
+            ),
+          ),
+        )
+      }
+    }
+  })
+  out
 }
 
 ///|
@@ -2137,8 +2186,16 @@ pub fn NodeArena::apply_command(
       if self.slot_of(id) is Some(slot) {
         if handler_id.value == 0U {
           self.event_handlers[slot].remove(kind.to_byte())
+          if kind == @ui_protocol.EventKind::LayoutChanged {
+            self.layout_observer_slots.remove(slot)
+            self.last_reported_layout.remove(slot)
+          }
         } else {
           self.event_handlers[slot][kind.to_byte()] = handler_id.value
+          if kind == @ui_protocol.EventKind::LayoutChanged {
+            self.layout_observer_slots[slot] = handler_id.value
+            self.mark_dirty(slot, DIRTY_LAYOUT)
+          }
         }
         self.mark_dirty(slot, DIRTY_HIT_TEST)
       }

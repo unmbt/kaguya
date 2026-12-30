@@ -1149,6 +1149,22 @@ pub fn encode_event(event : EventFrame) -> Bytes {
       write_f32_le(buf, height)
       write_f32_le(buf, scale_factor)
     }
+    LayoutChanged(x~, y~, width~, height~) => {
+      buf.write_byte(EventKind::LayoutChanged.to_byte())
+      write_f32_le(buf, x)
+      write_f32_le(buf, y)
+      write_f32_le(buf, width)
+      write_f32_le(buf, height)
+    }
+    FileDrop(paths~, x~, y~) => {
+      buf.write_byte(EventKind::FileDrop.to_byte())
+      write_f32_le(buf, x)
+      write_f32_le(buf, y)
+      write_u32_le(buf, paths.length().reinterpret_as_uint())
+      for p in paths {
+        write_utf8_u32(buf, p)
+      }
+    }
   }
   buf.to_bytes()
 }
@@ -1202,6 +1218,23 @@ pub fn decode_event(data : Bytes) -> EventFrame raise ProtocolError {
       let height = reader.read_f32_le()
       let scale_factor = reader.read_f32_le()
       EventFrame::WindowResize(width~, height~, scale_factor~)
+    }
+    LayoutChanged => {
+      let x = reader.read_f32_le()
+      let y = reader.read_f32_le()
+      let width = reader.read_f32_le()
+      let height = reader.read_f32_le()
+      EventFrame::LayoutChanged(x~, y~, width~, height~)
+    }
+    FileDrop => {
+      let x = reader.read_f32_le()
+      let y = reader.read_f32_le()
+      let count = reader.read_u32_le().reinterpret_as_int()
+      let paths : Array[String] = []
+      for _ in 0..<count {
+        paths.push(reader.read_utf8_u32())
+      }
+      EventFrame::FileDrop(paths~, x~, y~)
     }
   }
 }

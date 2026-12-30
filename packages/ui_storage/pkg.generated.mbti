@@ -1,0 +1,78 @@
+// Generated file, DON'T EDIT IT
+package "unmbt/kaguya/packages/ui_storage"
+
+import {
+  "moonbitlang/core/debug",
+  "moonbitlang/core/json",
+  "unmbt/kaguya/packages/ui_reactive",
+}
+
+// Values
+pub fn active_storage_backend() -> String
+
+pub fn clear_storage_backend() -> Unit
+
+pub fn db_exec(String, params? : Array[DbValue], tables_affected? : Array[String]) -> Result[Int32, String]
+
+pub fn db_query(String, params? : Array[DbValue]) -> Result[Array[Array[DbValue]], String]
+
+pub fn notify_table_changed(String) -> Unit
+
+pub fn on_table_changed(String, () -> Unit) -> Unit
+
+pub fn pref_get(String) -> String?
+
+pub fn pref_keys() -> Array[String]
+
+pub fn pref_remove(String) -> Bool
+
+pub fn pref_set(String, String) -> Bool
+
+pub fn secure_delete(String, String) -> Bool
+
+pub fn secure_get(String, String) -> String?
+
+pub fn secure_set(String, String, String) -> Bool
+
+pub fn set_storage_backend(StorageBackend) -> Unit
+
+pub fn[T : Eq + @json.ToJson + @json.FromJson] use_persisted_state(String, T) -> @ui_reactive.Signal[T]
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum DbValue {
+  Null
+  Int(Int64)
+  Float(Double)
+  Text(String)
+  Blob(Bytes)
+}
+
+pub struct MockStorageBackend {
+  prefs : Map[String, String]
+  secrets : Map[String, String]
+  exec_log : Array[String]
+  query_stubs : Map[String, Array[Array[DbValue]]]
+}
+pub fn MockStorageBackend::install(Self) -> Unit
+pub fn MockStorageBackend::new() -> Self
+pub fn MockStorageBackend::stub_query(Self, String, Array[Array[DbValue]]) -> Unit
+
+pub(all) struct StorageBackend {
+  name : String
+  pref_get : (String) -> String?
+  pref_set : (String, String) -> Bool
+  pref_remove : (String) -> Bool
+  pref_keys : () -> Array[String]
+  secure_get : (String, String) -> String?
+  secure_set : (String, String, String) -> Bool
+  secure_delete : (String, String) -> Bool
+  db_exec : (String, Array[DbValue]) -> Result[Int32, String]
+  db_query : (String, Array[DbValue]) -> Result[Array[Array[DbValue]], String]
+}
+
+// Type aliases
+
+// Traits

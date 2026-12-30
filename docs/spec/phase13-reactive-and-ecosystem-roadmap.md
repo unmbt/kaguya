@@ -1,6 +1,6 @@
 # Kaguya 响应式完备化、应用生态拼图与工程闭环演进方案（Phase 13–15）
 
-> **文档状态**：`Proposed`（基于基线 `unmbt/kaguya` `v0.1.0` / commit `efb57e9` 全量源码核验定稿，承接已闭环的 Phase 0–12）
+> **文档状态**：`Phase 13–15 Implemented`（基于基线 `unmbt/kaguya` `v0.1.0` / commit `efb57e9` 全量源码核验定稿，承接已闭环的 Phase 0–12；Phase 13 响应式与生命周期完备化、Phase 14 业务数据流与状态/路由底座、Phase 15 桌面生产力组件/图片资源/表单国际化与分发闭环均已落地）
 >
 > **关联文档**：[SDD 规约](../sdd.md) · [Phase 10–12 演进方案](phase10-evolution-and-ai-native-roadmap.md) · [分阶段路线图与验收门禁](roadmap-and-acceptance.md) · [ADR 索引](../decisions/README.md)
 >
@@ -26,12 +26,12 @@
 
 | 阶段 | 核心交付模块 | 对标定位 | 双模式与引擎协同核心设计 | 未引入 Release 开销 | 优先级 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Phase 13** | `ui_reactive` + `ui_dsl` + `ui_protocol` 响应式与生命周期完备化 | SolidJS / Vue 3.5 响应式与生命周期（剔除 VDOM 重渲染） | `use_watch`、`detached`/`pause` Scope、`Signal::lens`、`on_mounted`/`next_frame`、退场弹簧动画接线、`<keep_alive>` + `DisplayMode::None`、`resource_boundary` | 核心极轻量（纯 MoonBit，零 C FFI） | **P0** |
-| **Phase 14A** | `packages/ui_store` | Pinia（HMR 保活） | 脱离组件 `instance_path` 的全局命名空间 `store:<id>`，依赖 `detached` Scope，直连 `CausalMutation` 与 `AgentActionJournal` | `0B` | **P0** |
-| **Phase 14B** | `packages/ui_net` + `packages/ui_storage` + `packages/ui_query` | `fetch`/WS/SSE + `shared_preferences`/Keychain/SQLite + TanStack Query | 裸 V8 走非阻塞宿主桥、Release 走系统原生栈；`UiChannel` 回主线程并经反转钩子联动 `pending_tasks`；可插拔对接 `unmbt/ciallo` | `0B` | **P0** |
-| **Phase 14C** | `packages/ui_router` | GoRouter + Vue Router + 桌面多标签 | MoonBit ADT 强类型路由，支持 `StackOutlet`（退场动画）、`NestedOutlet`、`WorkspaceTabRouter`（Keep-Alive + LRU），接入 `HostStateStore` 与可选 `ui_mcp` | `0B` | **P0** |
-| **Phase 15A** | `packages/ui_image` + `ui_base` 浮层碰撞引擎 + `ui_widgets`/`kaguya add` 扩容 | `cached_network_image` + Floating UI + Radix/Naive UI/Shadcn | 后台解码/预缩放 + 内存/磁盘 LRU 喂给 `image_rgba`；锚点 `flip`/`shift` 碰撞定位；补齐 20+ 高频桌面控件与源码复制模板 | 按需链接（未引入 `0B`） | **P1** |
-| **Phase 15B** | `packages/ui_form` + `packages/ui_i18n` + 系统拖拽/富剪贴板 + `kaguya bundle` 闭环 | React Hook Form + Vue I18n + 原生桌面分发 | 字段级 `Signal` 校验 + `A11Y_STATE_INVALID`；零重挂载多语言；文件拖入与 RGBA 剪贴板；三端打包产物与 `SignedUpdater` 清单联动 | 按需链接（未引入 `0B`） | **P2** |
+| **Phase 13** (`Implemented`) | `ui_reactive` + `ui_dsl` + `ui_protocol` 响应式与生命周期完备化 | SolidJS / Vue 3.5 响应式与生命周期（剔除 VDOM 重渲染） | `use_watch`/`use_watch2`、`detached`/`pause`/`unpause` Scope、`Signal::lens`/`ReadonlySignal`、`on_mounted`/`next_frame`、`use_node_rect`、退场弹簧动画接线、`<keep_alive>` + `DisplayMode::None`、`resource_boundary` | 核心极轻量（纯 MoonBit，零 C FFI） | **P0** |
+| **Phase 14A** (`Implemented`) | `packages/ui_store` | Pinia（HMR 保活） | 脱离组件 `instance_path` 的全局命名空间 `store:<id>`，依赖 `detached` Scope，直连 `CausalMutation` 与 `AgentActionJournal` | `0B` | **P0** |
+| **Phase 14B** (`Implemented`) | `packages/ui_net` + `packages/ui_storage` + `packages/ui_query` | `fetch`/WS/SSE + `shared_preferences`/Keychain/SQLite + TanStack Query | 裸 V8 走非阻塞宿主桥、Release 走系统原生栈；`UiChannel` 回主线程并经反转钩子联动 `pending_tasks`；可插拔对接 `unmbt/ciallo` | `0B` | **P0** |
+| **Phase 14C** (`Implemented`) | `packages/ui_router` | GoRouter + Vue Router + 桌面多标签 | MoonBit ADT 强类型路由，支持 `StackOutlet`（退场动画）、`NestedOutlet`、`WorkspaceTabRouter`（Keep-Alive + LRU），接入 `HostStateStore` 与可选 `ui_mcp` | `0B` | **P0** |
+| **Phase 15A** (`Implemented`) | `packages/ui_image` + `ui_base` 浮层碰撞引擎 + `ui_widgets`/`kaguya add` 扩容 | `cached_network_image` + Floating UI + Radix/Naive UI/Shadcn | 后台解码/预缩放 + 内存/磁盘 LRU 喂给 `image_rgba`；锚点 `flip`/`shift` 碰撞定位；补齐 16+ 高频桌面控件与 18 个源码复制模板 | 按需链接（未引入 `0B`） | **P1** |
+| **Phase 15B** (`Implemented`) | `packages/ui_form` + `packages/ui_i18n` + 系统拖拽/富剪贴板 + `kaguya bundle` 闭环 | React Hook Form + Vue I18n + 原生桌面分发 | 字段级 `Signal` 校验 + `A11Y_STATE_INVALID`；零重挂载多语言；文件拖入与 RGBA 剪贴板；三端打包产物与 `SignedUpdater` 清单联动 | 按需链接（未引入 `0B`） | **P2** |
 
 ---
 
@@ -58,8 +58,8 @@
 
 2. **`ReactiveScope` 独立作用域与暂停/恢复**：
    - 新增 `ReactiveScope::new(detached~ : Bool = false)` 与 `with_detached_scope(...)`：当全局 Store 在弹窗/临时组件内首次懒初始化时，不会错误挂载到父组件作用域下导致弹窗关闭后 Store 计算全部被 `dispose()`；
-   - 新增 `ReactiveScope::pause()` / `ReactiveScope::resume()` / `is_paused()`：暂停期间上游变更仅标记 `Dirty` 而不推入 `pending_effects` 队列，`resume()` 时在一个 `batch` 内一次性补刷脏 Effect，为 Keep-Alive 多标签页提供零后台开销底座；
-   - 新增依赖反转异步任务钩子：`set_async_task_hooks(on_begin, on_end)`、`begin_async_task()`、`end_async_task()`，供 `ui_query` 与 `HeadlessApp` / `dev_host_v8` 协同。
+   - 新增 `ReactiveScope::pause()` / `ReactiveScope::unpause()` / `is_paused()`（因 `resume` 为 MoonBit 保留关键字，采用 `unpause()`）：暂停期间上游变更仅标记 `Dirty` 而不推入 `pending_effects` 队列，`unpause()` 时在一个 `batch` 内一次性补刷脏 Effect，为 Keep-Alive 多标签页提供零后台开销底座；
+   - 在 `ui_protocol` 新增依赖反转异步任务钩子：`set_async_task_hooks(on_begin, on_end)`、`begin_async_task()`、`end_async_task()`（保持 `ui_reactive` 零外部包依赖），由 `HeadlessApp` 与 `dev_host_v8` 在初始化时注入。
 
 3. **字段透镜 `Signal::lens` 与只读视图 `ReadonlySignal[T]`**：
    - `Signal::lens(self, get~, set~)` 返回兼容现有 `ui_widgets` 全部输入控件签名的 `Signal[U]`，读走父级依赖追踪、写自动回流父级 `update`，彻底消除结构体配置表单拆分十几个零散 `use_state` 或手写同步 `Effect` 的痛点；

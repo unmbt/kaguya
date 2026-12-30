@@ -502,3 +502,26 @@ test "SetSemantics binary roundtrip encodes full and delta A11y properties" {
     @ui_protocol.Command::SetSemantics(id=n2, props=delta_props),
   )
 }
+
+///|
+test "Phase 13: DisplayMode::None and EventFrame::LayoutChanged binary roundtrip" {
+  let writer = @ui_protocol.CommandWriter::new()
+  let nid = @ui_protocol.NodeId::new(77U)
+  let style : @ui_protocol.LayoutStyle = {
+    ..@ui_protocol.LayoutStyle::empty(),
+    display: Some(@ui_protocol.DisplayMode::None),
+  }
+  writer.write_command(@ui_protocol.Command::SetLayoutStyle(id=nid, style~))
+  let (_, cmds) = @ui_protocol.decode_batch(writer.finish())
+  assert_eq(cmds.length(), 1)
+  assert_eq(cmds[0], @ui_protocol.Command::SetLayoutStyle(id=nid, style~))
+
+  let evt = @ui_protocol.EventFrame::LayoutChanged(
+    x=12.5,
+    y=24.0,
+    width=320.0,
+    height=64.0,
+  )
+  let bytes = @ui_protocol.encode_event(evt)
+  assert_eq(@ui_protocol.decode_event(bytes), evt)
+}

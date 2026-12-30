@@ -1,0 +1,6 @@
+import {
+  "moonbitlang/core/json",
+  "unmbt/kaguya/packages/ui_reactive",
+}
+
+pkgtype(kind: "library")

@@ -1,0 +1,30 @@
+// Generated file, DON'T EDIT IT
+package "unmbt/kaguya/packages/ui_i18n"
+
+import {
+  "unmbt/kaguya/packages/ui_dsl",
+  "unmbt/kaguya/packages/ui_protocol",
+  "unmbt/kaguya/packages/ui_reactive",
+}
+
+// Values
+
+// Errors
+
+// Types and methods
+pub struct I18nCatalog {
+  locale : @ui_reactive.Signal[String]
+  fallback_locale : String
+  // private fields
+}
+pub fn I18nCatalog::add_messages(Self, String, Map[String, String]) -> Unit
+pub fn I18nCatalog::current_locale(Self) -> String
+pub fn I18nCatalog::find_missing_keys(Self, reference_locale? : String) -> Array[(String, String)]
+pub fn I18nCatalog::new(locale? : String, fallback_locale? : String) -> Self
+pub fn I18nCatalog::set_locale(Self, String) -> Unit
+pub fn I18nCatalog::t(Self, String, params? : Map[String, String]) -> String
+pub fn I18nCatalog::t_node(Self, String, params? : Map[String, String], size? : Float, weight? : @ui_protocol.FontWeight, color? : @ui_protocol.Color, test_id? : String) -> @ui_dsl.Node
+
+// Type aliases
+
+// Traits

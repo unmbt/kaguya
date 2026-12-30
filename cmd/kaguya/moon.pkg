@@ -1,7 +1,9 @@
 import {
   "moonbitlang/core/encoding/utf8",
   "moonbitlang/core/env",
+  "moonbitlang/core/json",
   "unmbt/kaguya/packages/hmr_injector",
+  "unmbt/kaguya/packages/platform_shell",
 }
 
 pkgtype(kind: "executable")

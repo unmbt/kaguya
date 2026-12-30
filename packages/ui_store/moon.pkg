@@ -1,0 +1,5 @@
+import {
+  "unmbt/kaguya/packages/ui_reactive",
+}
+
+pkgtype(kind: "library")

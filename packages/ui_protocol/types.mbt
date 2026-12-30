@@ -495,11 +495,12 @@ pub fn Justify::from_byte(tag : Byte) -> Justify raise ProtocolError {
 }
 
 ///|
-/// Container layout algorithm mode (`Flex` or 2D `Grid`).
+/// Container layout algorithm mode (`Flex`, 2D `Grid`, or `None` to hide while preserving state).
 #derive(Eq, Debug)
 pub(all) enum DisplayMode {
   Flex
   Grid
+  None
 }
 
 ///|
@@ -508,6 +509,7 @@ pub fn DisplayMode::to_byte(self : DisplayMode) -> Byte {
   match self {
     Flex => b'\x00'
     Grid => b'\x01'
+    None => b'\x02'
   }
 }
 
@@ -517,6 +519,7 @@ pub fn DisplayMode::from_byte(tag : Byte) -> DisplayMode raise ProtocolError {
   match tag {
     b'\x00' => Flex
     b'\x01' => Grid
+    b'\x02' => None
     _ =>
       raise ProtocolError::InvalidEnumTag(kind="DisplayMode", tag=tag.to_int())
   }
@@ -1198,6 +1201,8 @@ pub(all) enum EventKind {
   ImeCommit
   FocusChange
   WindowResize
+  LayoutChanged
+  FileDrop
 }
 
 ///|
@@ -1215,6 +1220,8 @@ pub fn EventKind::to_byte(self : EventKind) -> Byte {
     ImeCommit => b'\x09'
     FocusChange => b'\x0A'
     WindowResize => b'\x0B'
+    LayoutChanged => b'\x0C'
+    FileDrop => b'\x0D'
   }
 }
 
@@ -1233,8 +1240,19 @@ pub fn EventKind::from_byte(tag : Byte) -> EventKind raise ProtocolError {
     b'\x09' => ImeCommit
     b'\x0A' => FocusChange
     b'\x0B' => WindowResize
+    b'\x0C' => LayoutChanged
+    b'\x0D' => FileDrop
     _ => raise ProtocolError::InvalidEnumTag(kind="EventKind", tag=tag.to_int())
   }
+}
+
+///|
+/// RGBA8 clipboard image payload for rich paste / screenshot workflows.
+#derive(Eq, Debug)
+pub(all) struct ClipboardImage {
+  width : Int32
+  height : Int32
+  rgba : Bytes
 }
 
 ///|
@@ -1255,6 +1273,8 @@ pub(all) enum EventFrame {
   Text(kind~ : EventKind, content~ : String)
   Focus(focused~ : Bool)
   WindowResize(width~ : Float, height~ : Float, scale_factor~ : Float)
+  LayoutChanged(x~ : Float, y~ : Float, width~ : Float, height~ : Float)
+  FileDrop(paths~ : Array[String], x~ : Float, y~ : Float)
 }
 
 ///|

@@ -1,0 +1,49 @@
+// Generated file, DON'T EDIT IT
+package "unmbt/kaguya/packages/ui_store"
+
+import {
+  "moonbitlang/core/debug",
+  "unmbt/kaguya/packages/ui_reactive",
+}
+
+// Values
+pub fn[T] define_store(String, () -> T) -> StoreDefinition[T]
+
+pub fn peek_store_actions() -> Array[StoreActionEvent]
+
+pub fn reset_all_stores() -> Unit
+
+pub fn set_store_action_observer(((StoreActionEvent) -> Unit)?) -> Unit
+
+pub fn set_store_undo_hook(((String, String, () -> Unit) -> Unit)?) -> Unit
+
+pub fn[R] store_action(String, String, () -> R) -> R
+
+pub fn[R] store_undoable_action(String, String, () -> R, () -> Unit) -> R
+
+pub fn take_store_actions() -> Array[StoreActionEvent]
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct StoreActionEvent {
+  store_id : String
+  action_name : String
+  seq : UInt64
+}
+
+pub struct StoreDefinition[T] {
+  id : String
+  setup : () -> T
+  mut instance : T?
+  mut scope : @ui_reactive.ReactiveScope?
+}
+pub fn[T] StoreDefinition::id(Self[T]) -> String
+pub fn[T] StoreDefinition::is_initialized(Self[T]) -> Bool
+pub fn[T] StoreDefinition::reset(Self[T]) -> Unit
+pub fn[T] StoreDefinition::use_store(Self[T]) -> T
+
+// Type aliases
+
+// Traits

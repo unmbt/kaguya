@@ -11,7 +11,11 @@ import {
 // Values
 pub fn accordion(@ui_reactive.Signal[Bool], title? : String, test_id? : String, children? : () -> Array[@ui_dsl.Node]) -> @ui_dsl.Node
 
+pub fn alert_dialog(@ui_reactive.Signal[Bool], title~ : String, description~ : String, confirm_label? : String, cancel_label? : String, destructive? : Bool, test_id? : String, on_confirm~ : () -> Unit, on_cancel? : () -> Unit) -> @ui_dsl.Node
+
 pub fn badge(String, variant? : BadgeVariant, test_id? : String) -> @ui_dsl.Node
+
+pub fn breadcrumb(Array[(String, () -> Unit)], separator? : String, test_id? : String) -> @ui_dsl.Node
 
 pub fn button(String, variant? : ButtonVariant, disabled? : Bool, destructive? : Bool, test_id? : String, on_click? : () -> Unit) -> @ui_dsl.Node
 
@@ -19,9 +23,27 @@ pub fn card(padding? : @ui_protocol.Edge, gap? : Float, width? : @ui_protocol.Si
 
 pub fn checkbox(@ui_reactive.Signal[Bool], label? : String, disabled? : Bool, test_id? : String, on_change? : (Bool) -> Unit) -> @ui_dsl.Node
 
+pub fn combobox(@ui_reactive.Signal[String], Array[(String, String)], placeholder? : String, test_id? : String, on_change? : (String) -> Unit) -> @ui_dsl.Node
+
+pub fn command_palette(@ui_reactive.Signal[Bool], Array[CommandItem], placeholder? : String, test_id? : String, on_close? : () -> Unit) -> @ui_dsl.Node
+
+pub fn context_menu(@ui_reactive.Signal[Bool], Array[MenuActionItem], anchor_x? : Float, anchor_y? : Float, test_id? : String) -> @ui_dsl.Node
+
+pub fn date_picker(@ui_reactive.Signal[String], placeholder? : String, test_id? : String, on_change? : (String) -> Unit) -> @ui_dsl.Node
+
 pub fn divider(vertical? : Bool, thickness? : Float, test_id? : String) -> @ui_dsl.Node
 
+pub fn drawer(@ui_reactive.Signal[Bool], title? : String, side? : DrawerSide, size? : Float, test_id? : String, on_close? : () -> Unit, children? : () -> Array[@ui_dsl.Node]) -> @ui_dsl.Node
+
+pub fn dropdown_menu(String, Array[MenuActionItem], open? : @ui_reactive.Signal[Bool], test_id? : String) -> @ui_dsl.Node
+
 pub fn modal(@ui_reactive.Signal[Bool], title? : String, width? : Float, animation? : ModalAnimation, close_on_backdrop? : Bool, test_id? : String, on_close? : () -> Unit, children? : () -> Array[@ui_dsl.Node]) -> @ui_dsl.Node
+
+pub fn number_input(@ui_reactive.Signal[Double], min? : Double, max? : Double, step? : Double, test_id? : String, on_change? : (Double) -> Unit) -> @ui_dsl.Node
+
+pub fn pagination(@ui_reactive.Signal[Int32], Int32, test_id? : String, on_change? : (Int32) -> Unit) -> @ui_dsl.Node
+
+pub fn popconfirm(String, String, confirm_label? : String, cancel_label? : String, test_id? : String, on_confirm~ : () -> Unit) -> @ui_dsl.Node
 
 pub fn progress_bar(() -> Float, max? : Float, width? : Float, height? : Float, label? : String, test_id? : String) -> @ui_dsl.Node
 
@@ -29,17 +51,29 @@ pub fn radio_group(@ui_reactive.Signal[String], Array[(String, String)], directi
 
 pub fn scroll_view(width? : @ui_protocol.Size, height? : @ui_protocol.Size, test_id? : String, children? : Array[@ui_dsl.Node]) -> @ui_dsl.Node
 
+pub fn segmented_control(@ui_reactive.Signal[String], Array[(String, String)], test_id? : String, on_change? : (String) -> Unit) -> @ui_dsl.Node
+
 pub fn select(@ui_reactive.Signal[String], Array[(String, String)], placeholder? : String, width? : Float, disabled? : Bool, test_id? : String, on_change? : (String) -> Unit) -> @ui_dsl.Node
 
+pub fn skeleton(width? : @ui_protocol.Size, height? : @ui_protocol.Size, radius? : Float, test_id? : String) -> @ui_dsl.Node
+
 pub fn slider(@ui_reactive.Signal[Float], min? : Float, max? : Float, step? : Float, width? : Float, label? : String, disabled? : Bool, test_id? : String, on_change? : (Float) -> Unit) -> @ui_dsl.Node
+
+pub fn split_pane(@ui_reactive.Signal[Float], () -> @ui_dsl.Node, () -> @ui_dsl.Node, vertical? : Bool, min_ratio? : Float, max_ratio? : Float, collapsed? : @ui_reactive.Signal[Bool], test_id? : String) -> @ui_dsl.Node
 
 pub fn switch_toggle(@ui_reactive.Signal[Bool], label? : String, disabled? : Bool, test_id? : String, on_change? : (Bool) -> Unit) -> @ui_dsl.Node
 
 pub fn tabs(@ui_reactive.Signal[String], Array[TabItem], test_id? : String, on_change? : (String) -> Unit) -> @ui_dsl.Node
 
+pub fn tag_input(@ui_reactive.Signal[Array[String]], placeholder? : String, test_id? : String, on_change? : (Array[String]) -> Unit) -> @ui_dsl.Node
+
 pub fn text_area(@ui_reactive.Signal[String], placeholder? : String, disabled? : Bool, read_only? : Bool, width? : @ui_protocol.Size, height? : @ui_protocol.Size, font_size? : Float, test_id? : String, on_submit? : (String) -> Unit) -> @ui_dsl.Node
 
 pub fn text_input(@ui_reactive.Signal[String], placeholder? : String, disabled? : Bool, read_only? : Bool, secret? : Bool, width? : @ui_protocol.Size, test_id? : String, on_submit? : (String) -> Unit) -> @ui_dsl.Node
+
+pub fn toast_host(ToastStore, test_id? : String) -> @ui_dsl.Node
+
+pub fn tooltip(String, @ui_dsl.Node, test_id? : String) -> @ui_dsl.Node
 
 pub fn virtual_list(() -> Int32, item_height~ : Float, viewport_height~ : Float, width? : @ui_protocol.Size, overscan? : Int32, label? : String, test_id? : String, on_agent_query? : (String) -> Array[Int32], (Int32) -> @ui_dsl.Node) -> @ui_dsl.Node
 
@@ -64,6 +98,32 @@ pub(all) enum ButtonVariant {
   Ghost
   Danger
 }
+
+pub(all) struct CommandItem {
+  id : String
+  label : String
+  shortcut : String
+  group : String
+  on_run : () -> Unit
+}
+pub fn CommandItem::new(id~ : String, label~ : String, shortcut? : String, group? : String, () -> Unit) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum DrawerSide {
+  Left
+  Right
+  Bottom
+}
+
+pub(all) struct MenuActionItem {
+  id : String
+  label : String
+  shortcut : String
+  disabled : Bool
+  destructive : Bool
+  on_select : () -> Unit
+}
+pub fn MenuActionItem::new(id~ : String, label~ : String, shortcut? : String, disabled? : Bool, destructive? : Bool, () -> Unit) -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) enum ModalAnimation {
@@ -132,6 +192,31 @@ pub(all) enum TextKeyAction {
   CursorMoved
   TextChanged
   Submit
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ToastItem {
+  id : Int32
+  title : String
+  description : String
+  variant : ToastVariant
+}
+
+pub struct ToastStore {
+  items : @ui_reactive.Signal[Array[ToastItem]]
+  // private fields
+}
+pub fn ToastStore::clear(Self) -> Unit
+pub fn ToastStore::dismiss(Self, Int32) -> Unit
+pub fn ToastStore::new() -> Self
+pub fn ToastStore::push(Self, String, description? : String, variant? : ToastVariant) -> Int32
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ToastVariant {
+  Info
+  Success
+  Warning
+  Danger
 }
 
 pub struct VirtualListState {

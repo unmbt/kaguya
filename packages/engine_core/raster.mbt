@@ -1897,6 +1897,9 @@ fn NodeArena::emit_display_slot(
   if slot < 0 || !self.alive[slot] {
     return
   }
+  if self.layout_style[slot].display == Some(@ui_protocol.DisplayMode::None) {
+    return
+  }
   if self.node_kind[slot] == @ui_protocol.NodeKind::Group {
     let mut child = self.first_child[slot]
     while child != -1 {

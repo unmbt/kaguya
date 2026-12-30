@@ -1,0 +1,54 @@
+// Generated file, DON'T EDIT IT
+package "unmbt/kaguya/packages/ui_query"
+
+import {
+  "moonbitlang/core/debug",
+  "unmbt/kaguya/packages/ui_reactive",
+}
+
+// Values
+pub fn default_query_client() -> QueryClient
+
+pub fn[In, Out : Eq, Ctx] use_mutation(mutator~ : (In, (Result[Out, String]) -> Unit) -> Unit, on_mutate~ : (In) -> Ctx, on_error? : (String, In, Ctx) -> Unit, on_success? : (Out, In, Ctx) -> Unit, on_settled? : () -> Unit, invalidate_prefixes? : Array[String], client? : QueryClient) -> MutationResult[In, Out]
+
+pub fn[T : Eq] use_query(key~ : () -> String, fetcher~ : (String, (Result[T, String]) -> Unit) -> Unit, client? : QueryClient, enabled? : () -> Bool, tables? : Array[String]) -> QueryResult[T]
+
+// Errors
+
+// Types and methods
+pub struct MutationResult[In, Out] {
+  data : @ui_reactive.ReadonlySignal[Out?]
+  status : @ui_reactive.ReadonlySignal[QueryStatus]
+  error : @ui_reactive.ReadonlySignal[String?]
+  mutate_fn : (In) -> Unit
+}
+pub fn[In, Out] MutationResult::mutate(Self[In, Out], In) -> Unit
+
+pub struct QueryClient {
+  version : @ui_reactive.Signal[UInt64]
+  invalidated_prefixes : Map[String, UInt64]
+}
+pub fn QueryClient::bind_table_invalidation(Self, String, String) -> Unit
+pub fn QueryClient::invalidate(Self, String) -> Unit
+pub fn QueryClient::new() -> Self
+
+pub struct QueryResult[T] {
+  data : @ui_reactive.ReadonlySignal[T?]
+  status : @ui_reactive.ReadonlySignal[QueryStatus]
+  error : @ui_reactive.ReadonlySignal[String?]
+  refetch_fn : () -> Unit
+}
+pub fn[T] QueryResult::is_loading(Self[T]) -> Bool
+pub fn[T] QueryResult::refetch(Self[T]) -> Unit
+
+#derive(Eq, @debug.Debug)
+pub(all) enum QueryStatus {
+  Idle
+  Loading
+  Success
+  Error(String)
+}
+
+// Type aliases
+
+// Traits

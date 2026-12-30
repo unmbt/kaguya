@@ -365,8 +365,13 @@ fn is_out_of_flow_position(style : @ui_protocol.LayoutStyle) -> Bool {
 }
 
 ///|
+fn is_display_none(style : @ui_protocol.LayoutStyle) -> Bool {
+  style.display == Some(@ui_protocol.DisplayMode::None)
+}
+
+///|
 /// Collect in-flow children of `slot`, transparently flattening `NodeKind::Group` nodes
-/// (analogous to CSS `display: contents`) and skipping `Absolute`/`Fixed` overlays.
+/// (analogous to CSS `display: contents`) and skipping `Absolute`/`Fixed` overlays and `DisplayMode::None` subtrees.
 fn NodeArena::collect_flow_children(
   self : NodeArena,
   slot : Int32,
@@ -374,7 +379,7 @@ fn NodeArena::collect_flow_children(
 ) -> Unit {
   let mut cur = self.first_child[slot]
   while cur != -1 {
-    if self.alive[cur] {
+    if self.alive[cur] && !is_display_none(self.layout_style[cur]) {
       if self.node_kind[cur] == @ui_protocol.NodeKind::Group {
         self.collect_flow_children(cur, out)
       } else if !is_out_of_flow_position(self.layout_style[cur]) {
@@ -386,7 +391,8 @@ fn NodeArena::collect_flow_children(
 }
 
 ///|
-/// Collect out-of-flow (`Absolute` / `Fixed`) children of `slot`, flattening `Group` wrappers.
+/// Collect out-of-flow (`Absolute` / `Fixed`) children of `slot`, flattening `Group` wrappers
+/// and skipping `DisplayMode::None` subtrees.
 fn NodeArena::collect_overlay_children(
   self : NodeArena,
   slot : Int32,
@@ -394,7 +400,7 @@ fn NodeArena::collect_overlay_children(
 ) -> Unit {
   let mut cur = self.first_child[slot]
   while cur != -1 {
-    if self.alive[cur] {
+    if self.alive[cur] && !is_display_none(self.layout_style[cur]) {
       if self.node_kind[cur] == @ui_protocol.NodeKind::Group {
         self.collect_overlay_children(cur, out)
       } else if is_out_of_flow_position(self.layout_style[cur]) {
@@ -501,6 +507,9 @@ fn NodeArena::measure_slot(
     return ((0.0 : Float), (0.0 : Float))
   }
   let style = self.layout_style[slot]
+  if is_display_none(style) {
+    return ((0.0 : Float), (0.0 : Float))
+  }
   if self.node_kind[slot] == @ui_protocol.NodeKind::Text {
     let wrap_limit : Float? = match style.width {
       Some(@ui_protocol.Size::Px(px)) if px > (0.0 : Float) => Some(px)
@@ -1277,6 +1286,15 @@ fn NodeArena::layout_slot(
     return
   }
   let style = self.layout_style[slot]
+  if is_display_none(style) {
+    self.layout_rect[slot] = {
+      x,
+      y,
+      width: (0.0 : Float),
+      height: (0.0 : Float),
+    }
+    return
+  }
   let pad = resolve_padding(style)
   let content_x = x + pad.left
   let content_y = y + pad.top

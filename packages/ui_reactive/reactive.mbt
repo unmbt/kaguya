@@ -92,6 +92,7 @@ priv struct ReactiveRuntime {
   tracked_signals : Map[UInt32, TrackedSignalEntry]
   tracked_subs : Map[UInt32, TrackedSubEntry]
   scope_owned_sources : Map[UInt32, Array[(SourceNode, String)]]
+  scope_owned_effects : Map[UInt32, Array[SubscriberNode]]
   exiting_scopes : Map[UInt32, Bool]
   deferred_exit_audits : Map[UInt32, Array[PendingDisposeAudit]]
 }
@@ -117,6 +118,7 @@ let runtime : ReactiveRuntime = {
   tracked_signals: {},
   tracked_subs: {},
   scope_owned_sources: {},
+  scope_owned_effects: {},
   exiting_scopes: {},
   deferred_exit_audits: {},
 }
@@ -302,19 +304,24 @@ pub struct ReactiveScope {
   id : UInt32
   mut parent : ReactiveScope?
   mut disposed : Bool
+  mut paused : Bool
   mut cleanups : Array[() -> Unit]
   mut children : Array[ReactiveScope]
   mut context_binders : Array[(UInt32) -> () -> Unit]
 }
 
 ///|
-/// Create a new reactive scope, attaching it to the current parent scope if active.
-pub fn ReactiveScope::new() -> ReactiveScope {
-  let parent = current_scope_opt()
+/// Create a new reactive scope.
+/// When `detached` is `false` (default), attaches to the current parent scope if active.
+/// When `detached` is `true`, creates an independent root scope that will not be disposed
+/// when the enclosing component scope unmounts (essential for lazily-initialized global stores).
+pub fn ReactiveScope::new(detached~ : Bool = false) -> ReactiveScope {
+  let parent = if detached { None } else { current_scope_opt() }
   let scope : ReactiveScope = {
     id: alloc_reactive_id(),
     parent,
     disposed: false,
+    paused: false,
     cleanups: [],
     children: [],
     context_binders: [],
@@ -332,6 +339,77 @@ pub fn ReactiveScope::new() -> ReactiveScope {
     p.children.push(scope)
   }
   scope
+}
+
+///|
+fn scope_is_effectively_paused(scope : ReactiveScope?) -> Bool {
+  let mut cur = scope
+  while cur is Some(sc) {
+    if sc.paused {
+      return true
+    }
+    cur = sc.parent
+  }
+  false
+}
+
+///|
+/// Return whether this scope (or any of its ancestor scopes) is currently paused.
+pub fn ReactiveScope::is_paused(self : ReactiveScope) -> Bool {
+  scope_is_effectively_paused(Some(self))
+}
+
+///|
+/// Pause this scope: upstream signal updates still mark effects `Dirty`/`Check`
+/// but will not schedule or execute them until `resume()` is called.
+pub fn ReactiveScope::pause(self : ReactiveScope) -> Unit {
+  if self.disposed {
+    return
+  }
+  self.paused = true
+}
+
+///|
+fn collect_dirty_effects_for_resume(scope : ReactiveScope) -> Unit {
+  if scope.disposed || scope.paused {
+    return
+  }
+  if runtime.scope_owned_effects.get(scope.id) is Some(effs) {
+    for eff in effs {
+      if !eff.disposed && eff.state != Clean {
+        enqueue_effect(eff)
+      }
+    }
+  }
+  for ch in scope.children {
+    collect_dirty_effects_for_resume(ch)
+  }
+}
+
+///|
+/// Unpause (resume) this scope and flush any effects that became dirty while paused in a single batch.
+pub fn ReactiveScope::unpause(self : ReactiveScope) -> Unit {
+  if self.disposed || !self.paused {
+    return
+  }
+  self.paused = false
+  if scope_is_effectively_paused(self.parent) {
+    return
+  }
+  batch(fn() { collect_dirty_effects_for_resume(self) })
+}
+
+///|
+fn register_scope_owned_effect(
+  scope : ReactiveScope?,
+  sub : SubscriberNode,
+) -> Unit {
+  if scope is Some(sc) {
+    match runtime.scope_owned_effects.get(sc.id) {
+      Some(list) => list.push(sub)
+      None => runtime.scope_owned_effects[sc.id] = [sub]
+    }
+  }
 }
 
 ///|
@@ -409,6 +487,8 @@ pub fn ReactiveScope::dispose(self : ReactiveScope) -> Unit {
     return
   }
   self.disposed = true
+  self.paused = false
+  runtime.scope_owned_effects.remove(self.id)
   let audits : Array[PendingDisposeAudit] = []
   if runtime.scope_owned_sources.get(self.id) is Some(owned) {
     runtime.scope_owned_sources.remove(self.id)
@@ -452,6 +532,18 @@ pub fn[T] with_scope(f : () -> T) -> (T, ReactiveScope) {
   let scope = ReactiveScope::new()
   runtime.scope_stack.push(scope)
   // Barrier so `on_cleanup` inside the newly opened scope attaches to `scope` rather than an outer effect run.
+  runtime.effect_cleanup_stack.push(None)
+  let result = f()
+  let _ = runtime.effect_cleanup_stack.pop()
+  let _ = runtime.scope_stack.pop()
+  (result, scope)
+}
+
+///|
+/// Run a closure within an independent detached `ReactiveScope` that outlives the current parent scope.
+pub fn[T] with_detached_scope(f : () -> T) -> (T, ReactiveScope) {
+  let scope = ReactiveScope::new(detached=true)
+  runtime.scope_stack.push(scope)
   runtime.effect_cleanup_stack.push(None)
   let result = f()
   let _ = runtime.effect_cleanup_stack.pop()
@@ -539,6 +631,7 @@ pub fn[R] with_context_snapshot(snapshot : ContextSnapshot, f : () -> R) -> R {
       id: alloc_reactive_id(),
       parent: current_scope_opt(),
       disposed: false,
+      paused: false,
       cleanups: [],
       children: [],
       context_binders: snapshot.binders.copy(),
@@ -689,6 +782,9 @@ fn enqueue_effect(sub : SubscriberNode) -> Unit {
   if sub.disposed {
     return
   }
+  if scope_is_effectively_paused(sub.owner_scope) {
+    return
+  }
   if runtime.pending_ids.contains(sub.id) {
     return
   }
@@ -770,7 +866,7 @@ fn flush_pending() -> Unit {
   while runtime.pending_effects.length() > 0 {
     let eff = runtime.pending_effects.remove(0)
     runtime.pending_ids.remove(eff.id)
-    if eff.disposed {
+    if eff.disposed || scope_is_effectively_paused(eff.owner_scope) {
       continue
     }
     if verify_needs_run(eff) {
@@ -806,13 +902,77 @@ pub fn batch(f : () -> Unit) -> Unit {
 }
 
 ///|
-/// Fine-grained writable reactive signal.
-struct Signal[T] {
+priv struct DirectSignal[T] {
   mut value : T
-  key : String?
-  ephemeral : Bool
   persist : ((T) -> Unit)?
   source : SourceNode
+}
+
+///|
+priv enum SignalBacking[T] {
+  Direct(DirectSignal[T])
+  Lens(
+    get~ : () -> T,
+    peek~ : () -> T,
+    set~ : (T, String) -> Unit,
+    set_unchecked~ : (T, String) -> Unit,
+    source~ : SourceNode,
+  )
+}
+
+///|
+/// Fine-grained writable reactive signal (supports direct storage or a two-way field lens).
+struct Signal[T] {
+  backing : SignalBacking[T]
+  key : String?
+  ephemeral : Bool
+}
+
+///|
+/// Read-only projection of a `Signal[T]` preventing external `.set()` / `.update()` mutations.
+struct ReadonlySignal[T] {
+  inner : Signal[T]
+}
+
+///|
+/// Wrap a writable `Signal[T]` into a read-only `ReadonlySignal[T]` view.
+pub fn[T] Signal::as_readonly(self : Signal[T]) -> ReadonlySignal[T] {
+  { inner: self, }
+}
+
+///|
+/// Read the current value of this read-only signal and register a reactive dependency.
+pub fn[T] ReadonlySignal::get(self : ReadonlySignal[T]) -> T {
+  self.inner.get()
+}
+
+///|
+/// Read the current value of this read-only signal without tracking a dependency.
+pub fn[T] ReadonlySignal::peek(self : ReadonlySignal[T]) -> T {
+  self.inner.peek()
+}
+
+///|
+/// Return the optional HMR slot key associated with the underlying signal.
+pub fn[T] ReadonlySignal::slot_key(self : ReadonlySignal[T]) -> String? {
+  self.inner.slot_key()
+}
+
+///|
+/// Return the number of active subscribers observing the underlying signal.
+pub fn[T] ReadonlySignal::subscriber_count(self : ReadonlySignal[T]) -> Int32 {
+  self.inner.subscriber_count()
+}
+
+///|
+fn[T] make_direct_signal(
+  value : T,
+  key : String?,
+  ephemeral : Bool,
+  persist : ((T) -> Unit)?,
+  source : SourceNode,
+) -> Signal[T] {
+  { backing: Direct({ value, persist, source, }), key, ephemeral, }
 }
 
 ///|
@@ -832,7 +992,7 @@ fn new_leaf_source() -> SourceNode {
 pub fn[T] use_signal(initial : T) -> Signal[T] {
   let source = new_leaf_source()
   register_tracked_signal(source, None)
-  { value: initial, key: None, ephemeral: false, persist: None, source, }
+  make_direct_signal(initial, None, false, None, source)
 }
 
 ///|
@@ -840,7 +1000,7 @@ pub fn[T] use_signal(initial : T) -> Signal[T] {
 pub fn[T] use_signal_keyed(key : String, initial : T) -> Signal[T] {
   let source = new_leaf_source()
   register_tracked_signal(source, Some(key))
-  { value: initial, key: Some(key), ephemeral: false, persist: None, source, }
+  make_direct_signal(initial, Some(key), false, None, source)
 }
 
 ///|
@@ -857,13 +1017,7 @@ pub fn[T : StateCodec] use_signal_retained(
   if !has_active_external_store() {
     let source = new_leaf_source()
     register_tracked_signal(source, Some(key))
-    return {
-      value: initial,
-      key: Some(key),
-      ephemeral: false,
-      persist: None,
-      source,
-    }
+    return make_direct_signal(initial, Some(key), false, None, source)
   }
   let path = current_instance_path()
   let base_tag = initial.state_type_tag()
@@ -888,15 +1042,15 @@ pub fn[T : StateCodec] use_signal_retained(
   }
   let source = new_leaf_source()
   register_tracked_signal(source, Some(key))
-  {
-    value: restored,
-    key: Some(key),
-    ephemeral: false,
-    persist: Some(fn(next) {
+  make_direct_signal(
+    restored,
+    Some(key),
+    false,
+    Some(fn(next) {
       external_state_set(path, key, type_tag, next.encode_state())
     }),
     source,
-  }
+  )
 }
 
 ///|
@@ -911,13 +1065,7 @@ pub fn[T : ToJson + @json.FromJson] use_signal_json(
   if !has_active_external_store() {
     let source = new_leaf_source()
     register_tracked_signal(source, Some(key))
-    return {
-      value: initial,
-      key: Some(key),
-      ephemeral: false,
-      persist: None,
-      source,
-    }
+    return make_direct_signal(initial, Some(key), false, None, source)
   }
   let path = current_instance_path()
   let full_tag = if init_hash != 0UL {
@@ -952,15 +1100,13 @@ pub fn[T : ToJson + @json.FromJson] use_signal_json(
   }
   let source = new_leaf_source()
   register_tracked_signal(source, Some(key))
-  {
-    value: restored,
-    key: Some(key),
-    ephemeral: false,
-    persist: Some(fn(next) {
-      external_state_set(path, key, full_tag, encode(next))
-    }),
+  make_direct_signal(
+    restored,
+    Some(key),
+    false,
+    Some(fn(next) { external_state_set(path, key, full_tag, encode(next)) }),
     source,
-  }
+  )
 }
 
 ///|
@@ -982,7 +1128,49 @@ pub fn[T : ToJson + @json.FromJson] use_state(
 pub fn[T] use_ephemeral(init : () -> T) -> Signal[T] {
   let source = new_leaf_source()
   register_tracked_signal(source, None)
-  { value: init(), key: None, ephemeral: true, persist: None, source, }
+  make_direct_signal(init(), None, true, None, source)
+}
+
+///|
+fn[T] Signal::source_node(self : Signal[T]) -> SourceNode {
+  match self.backing {
+    Direct(d) => d.source
+    Lens(source~, ..) => source
+  }
+}
+
+///|
+/// Create a two-way field lens `Signal[U]` derived from a parent `Signal[T]`.
+/// Reads delegate to `self.get()` (tracking the parent signal), and writes route back
+/// through `self.set(set(self.peek(), next))` with structural equality cutoff so existing
+/// `ui_widgets` inputs (`switch_toggle`, `text_input`, etc.) bind directly to struct fields.
+pub fn[T : Eq, U : Eq] Signal::lens(
+  self : Signal[T],
+  get~ : (T) -> U,
+  set~ : (T, U) -> T,
+) -> Signal[U] {
+  let parent = self
+  let source = parent.source_node()
+  {
+    backing: Lens(
+      get=fn() { get(parent.get()) },
+      peek=fn() { get(parent.peek()) },
+      set=fn(next_u, loc) {
+        let cur_t = parent.peek()
+        if get(cur_t) == next_u {
+          return
+        }
+        parent.set(set(cur_t, next_u), loc~)
+      },
+      set_unchecked=fn(next_u, loc) {
+        let cur_t = parent.peek()
+        parent.set(set(cur_t, next_u), loc~)
+      },
+      source~,
+    ),
+    key: parent.key,
+    ephemeral: parent.ephemeral,
+  }
 }
 
 ///|
@@ -990,24 +1178,32 @@ pub fn[T] use_ephemeral(init : () -> T) -> Signal[T] {
 /// When Dev/Headless diagnostics are enabled, warns if called directly inside a component scope
 /// without an active observer or `untracked(...)` wrapper.
 pub fn[T] Signal::get(self : Signal[T]) -> T {
-  if runtime.diagnostics_enabled &&
-    runtime.scope_stack.length() > 0 &&
-    runtime.tracking_stack.length() == 0 {
-    emit_diagnostic(
-      ReactiveDiagnostic::UntrackedRead(
-        instance_path=current_instance_path(),
-        slot_key=self.key,
-      ),
-    )
+  match self.backing {
+    Direct(d) => {
+      if runtime.diagnostics_enabled &&
+        runtime.scope_stack.length() > 0 &&
+        runtime.tracking_stack.length() == 0 {
+        emit_diagnostic(
+          ReactiveDiagnostic::UntrackedRead(
+            instance_path=current_instance_path(),
+            slot_key=self.key,
+          ),
+        )
+      }
+      track_source(d.source)
+      d.value
+    }
+    Lens(get~, ..) => get()
   }
-  track_source(self.source)
-  self.value
 }
 
 ///|
 /// Read the current value without tracking a reactive dependency.
 pub fn[T] Signal::peek(self : Signal[T]) -> T {
-  self.value
+  match self.backing {
+    Direct(d) => d.value
+    Lens(peek~, ..) => peek()
+  }
 }
 
 ///|
@@ -1025,7 +1221,7 @@ pub fn[T] Signal::is_ephemeral(self : Signal[T]) -> Bool {
 ///|
 /// Return the number of active subscribers currently observing this signal.
 pub fn[T] Signal::subscriber_count(self : Signal[T]) -> Int32 {
-  self.source.subscribers.length()
+  self.source_node().subscribers.length()
 }
 
 ///|
@@ -1059,24 +1255,29 @@ pub fn[T : Eq] Signal::set(
   next : T,
   loc~ : String = "",
 ) -> Unit {
-  if self.value == next {
-    return
-  }
-  let tracing = is_trace_enabled()
-  let before_runs = runtime.effect_runs_total
-  self.value = next
-  if self.persist is Some(save) {
-    save(next)
-  }
-  push_dirty(self.source)
-  flush_pending()
-  if tracing {
-    record_mutation_trace(
-      self.source.id,
-      self.key,
-      loc,
-      runtime.effect_runs_total - before_runs,
-    )
+  match self.backing {
+    Direct(d) => {
+      if d.value == next {
+        return
+      }
+      let tracing = is_trace_enabled()
+      let before_runs = runtime.effect_runs_total
+      d.value = next
+      if d.persist is Some(save) {
+        save(next)
+      }
+      push_dirty(d.source)
+      flush_pending()
+      if tracing {
+        record_mutation_trace(
+          d.source.id,
+          self.key,
+          loc,
+          runtime.effect_runs_total - before_runs,
+        )
+      }
+    }
+    Lens(set~, ..) => set(next, loc)
   }
 }
 
@@ -1087,21 +1288,26 @@ pub fn[T] Signal::set_unchecked(
   next : T,
   loc~ : String = "",
 ) -> Unit {
-  let tracing = is_trace_enabled()
-  let before_runs = runtime.effect_runs_total
-  self.value = next
-  if self.persist is Some(save) {
-    save(next)
-  }
-  push_dirty(self.source)
-  flush_pending()
-  if tracing {
-    record_mutation_trace(
-      self.source.id,
-      self.key,
-      loc,
-      runtime.effect_runs_total - before_runs,
-    )
+  match self.backing {
+    Direct(d) => {
+      let tracing = is_trace_enabled()
+      let before_runs = runtime.effect_runs_total
+      d.value = next
+      if d.persist is Some(save) {
+        save(next)
+      }
+      push_dirty(d.source)
+      flush_pending()
+      if tracing {
+        record_mutation_trace(
+          d.source.id,
+          self.key,
+          loc,
+          runtime.effect_runs_total - before_runs,
+        )
+      }
+    }
+    Lens(set_unchecked~, ..) => set_unchecked(next, loc)
   }
 }
 
@@ -1112,7 +1318,7 @@ pub fn[T : Eq] Signal::update(
   f : (T) -> T,
   loc~ : String = "",
 ) -> Unit {
-  self.set(f(self.value), loc~)
+  self.set(f(self.peek()), loc~)
 }
 
 ///|
@@ -1178,10 +1384,82 @@ pub fn use_effect(run : () -> Unit) -> Effect {
   }
   let effect : Effect = { sub, }
   register_tracked_sub(sub, "effect")
+  register_scope_owned_effect(owner_scope, sub)
   // Register disposal with enclosing effect run or enclosing ReactiveScope.
   on_cleanup(fn() { effect.dispose() })
-  execute(sub)
+  if !scope_is_effectively_paused(owner_scope) {
+    execute(sub)
+  }
   effect
+}
+
+///|
+/// Explicit watcher: tracks reactive dependencies ONLY inside `source`, runs `cb(next, prev)`
+/// inside an `untracked(...)` barrier (preventing accidental feedback loops), and binds any
+/// `on_cleanup` registered inside `cb` to the next invocation or disposal.
+/// Defaults to lazy (`immediate=false`), firing only when `source()` changes to a non-equal value.
+pub fn[T : Eq] use_watch(
+  source : () -> T,
+  cb : (T, T?) -> Unit,
+  immediate~ : Bool = false,
+  once~ : Bool = false,
+) -> Effect {
+  let memo = use_memo(source)
+  let prev : Ref[T?] = Ref(None)
+  let fired : Ref[Bool] = Ref(false)
+  let eff_ref : Ref[Effect?] = Ref(None)
+  let eff = use_effect(fn() {
+    if once && fired.val {
+      return
+    }
+    let next = memo.get()
+    match prev.val {
+      None => {
+        prev.val = Some(next)
+        if immediate {
+          fired.val = true
+          untracked(fn() { cb(next, None) })
+          if once {
+            memo.dispose()
+            if eff_ref.val is Some(e) {
+              e.dispose()
+            }
+          }
+        }
+      }
+      Some(old) =>
+        if old != next {
+          prev.val = Some(next)
+          fired.val = true
+          untracked(fn() { cb(next, Some(old)) })
+          if once {
+            memo.dispose()
+            if eff_ref.val is Some(e) {
+              e.dispose()
+            }
+          }
+        }
+    }
+  })
+  eff_ref.val = Some(eff)
+  if once && fired.val {
+    memo.dispose()
+    eff.dispose()
+  }
+  on_cleanup(fn() { memo.dispose() })
+  eff
+}
+
+///|
+/// Two-source explicit watcher convenience wrapper over `use_watch`.
+pub fn[A : Eq, B : Eq] use_watch2(
+  source_a : () -> A,
+  source_b : () -> B,
+  cb : ((A, B), (A, B)?) -> Unit,
+  immediate~ : Bool = false,
+  once~ : Bool = false,
+) -> Effect {
+  use_watch(fn() { (source_a(), source_b()) }, cb, immediate~, once~)
 }
 
 ///|

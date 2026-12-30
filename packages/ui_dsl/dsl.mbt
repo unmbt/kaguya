@@ -103,6 +103,7 @@ pub fn reset_dsl_mounts() -> Unit {
   dsl_runtime.next_tx_id = 1U
   dsl_runtime.swapping_component_id = None
   clear_shared_hmr_slots()
+  reset_lifecycle_runtime()
 }
 
 ///|
@@ -282,6 +283,7 @@ fn swap_mount_in_place(m : ComponentMount, render_fn : () -> Node) -> Unit {
   m.root_id = new_node.id
   m.scope = new_scope
   dsl_runtime.root_to_mount[new_node.id.value] = m
+  flush_hmr_restore_callbacks()
 }
 
 ///|
@@ -1161,9 +1163,12 @@ fn[K : Eq + Hash] resolve_stable_item_path(
 ///|
 /// Conditional mounting primitive with isolated `ReactiveScope` per branch.
 /// Backed by a transparent `NodeKind::Group` anchor so conditional branches never disturb parent Flex/Grid layout.
+/// When `exit_transition` is provided, leaving branches play their exit animation on the render thread
+/// (marked via `mark_scope_exiting` and paused) before removing the node and running `finish_scope_exit`.
 pub fn show(
   when : () -> Bool,
   fallback~ : () -> Node = fn() { group() },
+  exit_transition? : @ui_protocol.Transition,
   child : () -> Node,
 ) -> Node {
   let host_id = @ui_protocol.alloc_node_id()
@@ -1178,10 +1183,16 @@ pub fn show(
     if active_branch.val == Some(cond) {
       return
     }
+    let had_prev = active_branch.val is Some(_)
     active_branch.val = Some(cond)
-    if current_scope.val is Some(old_scope) {
-      old_scope.dispose()
-      current_scope.val = None
+    let defer_exit = had_prev && exit_transition is Some(_)
+    let prev_node_opt = current_node.val
+    let prev_scope_opt = current_scope.val
+    if !defer_exit {
+      if prev_scope_opt is Some(old_scope) {
+        old_scope.dispose()
+        current_scope.val = None
+      }
     }
     let branch_path = if cond {
       "\{base_path}/show#then"
@@ -1194,14 +1205,18 @@ pub fn show(
         @ui_reactive.with_context_snapshot(captured_ctx, render_branch)
       })
     })
-    match current_node.val {
-      Some(old_node) => {
+    match (prev_node_opt, prev_scope_opt, exit_transition) {
+      (Some(old_node), Some(old_scope), Some(tr)) if defer_exit => {
+        attach_child_to_parent(host_id, next_node.id)
+        enqueue_exiting_branch(old_node, old_scope, tr)
+      }
+      (Some(old_node), _, _) => {
         if dsl_runtime.root_to_mount.get(next_node.id.value) is Some(mount) {
           mount.parent_id = host_id
         }
         @ui_protocol.emit_replace_subtree(host_id, old_node.id, next_node.id)
       }
-      None => attach_child_to_parent(host_id, next_node.id)
+      (None, _, _) => attach_child_to_parent(host_id, next_node.id)
     }
     current_node.val = Some(next_node)
     current_scope.val = Some(next_scope)

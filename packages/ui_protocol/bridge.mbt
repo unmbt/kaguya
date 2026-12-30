@@ -25,11 +25,19 @@ priv struct BridgeState {
   mut clipboard_text : String
   mut clipboard_get_hook : (() -> String)?
   mut clipboard_set_hook : ((String) -> Unit)?
+  mut clipboard_image : ClipboardImage?
+  mut clipboard_img_get_hook : (() -> ClipboardImage?)?
+  mut clipboard_img_set_hook : ((ClipboardImage) -> Unit)?
+  mut focus_hook : ((NodeId) -> Unit)?
   mut last_pointer_x : Float
   mut last_pointer_y : Float
   mut has_last_pointer : Bool
   mut viewport_w : Float
   mut viewport_h : Float
+  mut async_task_begin_hook : (() -> Unit)?
+  mut async_task_end_hook : (() -> Unit)?
+  mut post_layout_hook : (() -> Unit)?
+  mut frame_step_hook : ((Double) -> Unit)?
 }
 
 ///|
@@ -46,11 +54,19 @@ let bridge_state : BridgeState = transport_shared_bridge_state({
   clipboard_text: "",
   clipboard_get_hook: None,
   clipboard_set_hook: None,
+  clipboard_image: None,
+  clipboard_img_get_hook: None,
+  clipboard_img_set_hook: None,
+  focus_hook: None,
   last_pointer_x: 0.0,
   last_pointer_y: 0.0,
   has_last_pointer: false,
   viewport_w: 800.0,
   viewport_h: 600.0,
+  async_task_begin_hook: None,
+  async_task_end_hook: None,
+  post_layout_hook: None,
+  frame_step_hook: None,
 })
 
 ///|
@@ -64,6 +80,7 @@ pub fn reset_bridge() -> Unit {
   bridge_state.handlers.clear()
   bridge_state.list_controllers.clear()
   bridge_state.clipboard_text = ""
+  bridge_state.clipboard_image = None
   bridge_state.has_last_pointer = false
 }
 
@@ -137,6 +154,63 @@ pub fn viewport_size() -> (Float, Float) {
 }
 
 ///|
+/// Register host hooks for tracking in-flight asynchronous tasks (used by `HeadlessApp` and `dev_host_v8`
+/// so pure dual-target packages such as `ui_query` can report pending async work without importing `engine_core`).
+pub fn set_async_task_hooks(
+  on_begin : (() -> Unit)?,
+  on_end : (() -> Unit)?,
+) -> Unit {
+  bridge_state.async_task_begin_hook = on_begin
+  bridge_state.async_task_end_hook = on_end
+}
+
+///|
+/// Signal that an asynchronous task has started (forwarded to the active host `pending_tasks` counter).
+pub fn begin_async_task() -> Unit {
+  if bridge_state.async_task_begin_hook is Some(f) {
+    f()
+  }
+}
+
+///|
+/// Signal that an asynchronous task has completed (forwarded to the active host `pending_tasks` counter).
+pub fn end_async_task() -> Unit {
+  if bridge_state.async_task_end_hook is Some(f) {
+    f()
+  }
+}
+
+///|
+/// Register a callback invoked by the engine immediately after layout completes in a frame
+/// (used by `ui_dsl` to drain `on_mounted` and `next_frame` callbacks deterministically).
+pub fn set_post_layout_hook(hook : (() -> Unit)?) -> Unit {
+  bridge_state.post_layout_hook = hook
+}
+
+///|
+/// Notify registered post-layout listeners that a layout pass has completed.
+pub fn notify_post_layout() -> Unit {
+  if bridge_state.post_layout_hook is Some(f) {
+    f()
+  }
+}
+
+///|
+/// Register a callback invoked by the engine after advancing a frame by `dt_ms`
+/// (used by `ui_dsl` to finalize timed exit transitions deterministically).
+pub fn set_frame_step_hook(hook : ((Double) -> Unit)?) -> Unit {
+  bridge_state.frame_step_hook = hook
+}
+
+///|
+/// Notify registered frame-step listeners that virtual/real frame time advanced by `dt_ms`.
+pub fn notify_frame_step(dt_ms : Double) -> Unit {
+  if bridge_state.frame_step_hook is Some(f) {
+    f(dt_ms)
+  }
+}
+
+///|
 /// Install a platform-native clipboard backend (e.g., Win32 or X11 clipboard).
 pub fn set_clipboard_backend(
   get_text : () -> String,
@@ -168,6 +242,56 @@ pub fn clipboard_set_text(text : String) -> Unit {
   bridge_state.clipboard_text = text
   if bridge_state.clipboard_set_hook is Some(f) {
     f(text)
+  }
+}
+
+///|
+/// Install a platform-native RGBA image clipboard backend.
+pub fn set_clipboard_image_backend(
+  get_image : () -> ClipboardImage?,
+  set_image : (ClipboardImage) -> Unit,
+) -> Unit {
+  bridge_state.clipboard_img_get_hook = Some(get_image)
+  bridge_state.clipboard_img_set_hook = Some(set_image)
+}
+
+///|
+/// Restore the built-in in-memory RGBA image clipboard.
+pub fn clear_clipboard_image_backend() -> Unit {
+  bridge_state.clipboard_img_get_hook = None
+  bridge_state.clipboard_img_set_hook = None
+}
+
+///|
+/// Read an RGBA8 image from the active clipboard backend, if present.
+pub fn clipboard_get_image() -> ClipboardImage? {
+  match bridge_state.clipboard_img_get_hook {
+    Some(f) => f()
+    None => bridge_state.clipboard_image
+  }
+}
+
+///|
+/// Write an RGBA8 image to the active clipboard backend.
+pub fn clipboard_set_image(img : ClipboardImage) -> Unit {
+  bridge_state.clipboard_image = Some(img)
+  if bridge_state.clipboard_img_set_hook is Some(f) {
+    f(img)
+  }
+}
+
+///|
+/// Register a host hook for programmatic focus requests (used by `ui_form`
+/// auto-focus on first invalid field and `on_mounted` focus helpers).
+pub fn set_focus_hook(hook : ((NodeId) -> Unit)?) -> Unit {
+  bridge_state.focus_hook = hook
+}
+
+///|
+/// Request programmatic focus on `node_id` via the active host focus hook.
+pub fn request_focus(node_id : NodeId) -> Unit {
+  if bridge_state.focus_hook is Some(f) {
+    f(node_id)
   }
 }
 

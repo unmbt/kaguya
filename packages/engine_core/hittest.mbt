@@ -38,6 +38,7 @@ fn sort_hit_overlays_desc(items : Array[HitOverlay]) -> Unit {
 
 ///|
 fn NodeArena::is_slot_hidden_for_hit(self : NodeArena, slot : Int32) -> Bool {
+  self.layout_style[slot].display == Some(@ui_protocol.DisplayMode::None) ||
   (self.slot_a11y_state_bits(slot) & @ui_protocol.A11Y_STATE_HIDDEN) != 0U
 }
 

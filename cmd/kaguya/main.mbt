@@ -268,9 +268,68 @@ fn component_registry_source(name : String) -> String? {
       Some(
         "///|\n/// Customizable copy-owned Dialog built on `@ui_base.headless_dialog`.\npub fn ui_dialog(\n  open : @ui_reactive.Signal[Bool],\n  title~ : String = \"Dialog\",\n  on_close~ : () -> Unit = fn() {  },\n  children~ : () -> Array[@ui_dsl.Node] = fn() { [] },\n) -> @ui_dsl.Node {\n  @ui_base.headless_dialog(open, title~, on_close~, render=fn(_trap, close) {\n    @ui_dsl.overlay(\n      style=@ui_dsl.Style::card(elevated=true),\n      position=@ui_protocol.PositionMode::Fixed,\n      z_index=500,\n      children=[\n        @ui_dsl.row(style=@ui_dsl.Style::row_between(), children=[\n          @ui_dsl.text(title, size=18.0),\n          @ui_widgets.button(\"Close\", variant=@ui_widgets.ButtonVariant::Ghost, on_click=close),\n        ]),\n        @ui_dsl.column(children=children()),\n      ],\n    )\n  })\n}\n",
       )
+    "split_pane" =>
+      Some(
+        "///|\n/// Customizable copy-owned SplitPane wrapper.\npub fn ui_split_pane(\n  ratio : @ui_reactive.Signal[Float],\n  first : () -> @ui_dsl.Node,\n  second : () -> @ui_dsl.Node,\n  vertical~ : Bool = false,\n  test_id? : String,\n) -> @ui_dsl.Node {\n  @ui_widgets.split_pane(ratio, first, second, vertical~, test_id?)\n}\n",
+      )
+    "drawer" =>
+      Some(
+        "///|\n/// Customizable copy-owned Drawer / Sheet.\npub fn ui_drawer(\n  open : @ui_reactive.Signal[Bool],\n  title~ : String = \"Panel\",\n  side~ : @ui_widgets.DrawerSide = @ui_widgets.DrawerSide::Right,\n  size~ : Float = 360.0,\n  test_id? : String,\n  children~ : () -> Array[@ui_dsl.Node] = fn() { [] },\n) -> @ui_dsl.Node {\n  @ui_widgets.drawer(open, title~, side~, size~, test_id?, children~)\n}\n",
+      )
+    "command_palette" =>
+      Some(
+        "///|\n/// Customizable copy-owned CommandPalette.\npub fn ui_command_palette(\n  open : @ui_reactive.Signal[Bool],\n  items : Array[@ui_widgets.CommandItem],\n  test_id? : String,\n) -> @ui_dsl.Node {\n  @ui_widgets.command_palette(open, items, test_id?)\n}\n",
+      )
+    "toast" =>
+      Some(
+        "///|\n/// Customizable copy-owned ToastHost.\npub fn ui_toast_host(store : @ui_widgets.ToastStore, test_id? : String) -> @ui_dsl.Node {\n  @ui_widgets.toast_host(store, test_id?)\n}\n",
+      )
+    "tooltip" =>
+      Some(
+        "///|\n/// Customizable copy-owned Tooltip.\npub fn ui_tooltip(text : String, trigger : @ui_dsl.Node, test_id? : String) -> @ui_dsl.Node {\n  @ui_widgets.tooltip(text, trigger, test_id?)\n}\n",
+      )
+    "dropdown_menu" =>
+      Some(
+        "///|\n/// Customizable copy-owned DropdownMenu.\npub fn ui_dropdown_menu(\n  label : String,\n  items : Array[@ui_widgets.MenuActionItem],\n  test_id? : String,\n) -> @ui_dsl.Node {\n  @ui_widgets.dropdown_menu(label, items, test_id?)\n}\n",
+      )
+    "alert_dialog" =>
+      Some(
+        "///|\n/// Customizable copy-owned AlertDialog.\npub fn ui_alert_dialog(\n  open : @ui_reactive.Signal[Bool],\n  title~ : String,\n  description~ : String,\n  destructive~ : Bool = true,\n  on_confirm~ : () -> Unit,\n) -> @ui_dsl.Node {\n  @ui_widgets.alert_dialog(open, title~, description~, destructive~, on_confirm~)\n}\n",
+      )
+    "combobox" =>
+      Some(
+        "///|\n/// Customizable copy-owned Combobox.\npub fn ui_combobox(\n  selected : @ui_reactive.Signal[String],\n  options : Array[(String, String)],\n  placeholder~ : String = \"Search...\",\n  test_id? : String,\n) -> @ui_dsl.Node {\n  @ui_widgets.combobox(selected, options, placeholder~, test_id?)\n}\n",
+      )
+    "tag_input" =>
+      Some(
+        "///|\n/// Customizable copy-owned TagInput.\npub fn ui_tag_input(\n  tags : @ui_reactive.Signal[Array[String]],\n  placeholder~ : String = \"Add tag...\",\n  test_id? : String,\n) -> @ui_dsl.Node {\n  @ui_widgets.tag_input(tags, placeholder~, test_id?)\n}\n",
+      )
+    "number_input" =>
+      Some(
+        "///|\n/// Customizable copy-owned NumberInput.\npub fn ui_number_input(\n  value : @ui_reactive.Signal[Double],\n  min~ : Double = 0.0,\n  max~ : Double = 100.0,\n  step~ : Double = 1.0,\n  test_id? : String,\n) -> @ui_dsl.Node {\n  @ui_widgets.number_input(value, min~, max~, step~, test_id?)\n}\n",
+      )
+    "segmented_control" =>
+      Some(
+        "///|\n/// Customizable copy-owned SegmentedControl.\npub fn ui_segmented_control(\n  selected : @ui_reactive.Signal[String],\n  options : Array[(String, String)],\n  test_id? : String,\n) -> @ui_dsl.Node {\n  @ui_widgets.segmented_control(selected, options, test_id?)\n}\n",
+      )
+    "breadcrumb" =>
+      Some(
+        "///|\n/// Customizable copy-owned Breadcrumb.\npub fn ui_breadcrumb(\n  items : Array[(String, () -> Unit)],\n  test_id? : String,\n) -> @ui_dsl.Node {\n  @ui_widgets.breadcrumb(items, test_id?)\n}\n",
+      )
+    "pagination" =>
+      Some(
+        "///|\n/// Customizable copy-owned Pagination.\npub fn ui_pagination(\n  page : @ui_reactive.Signal[Int32],\n  total_pages : Int32,\n  test_id? : String,\n) -> @ui_dsl.Node {\n  @ui_widgets.pagination(page, total_pages, test_id?)\n}\n",
+      )
+    "skeleton" =>
+      Some(
+        "///|\n/// Customizable copy-owned Skeleton.\npub fn ui_skeleton(\n  width~ : @ui_protocol.Size = @ui_protocol.Size::Px(160.0),\n  height~ : @ui_protocol.Size = @ui_protocol.Size::Px(16.0),\n  test_id? : String,\n) -> @ui_dsl.Node {\n  @ui_widgets.skeleton(width~, height~, test_id?)\n}\n",
+      )
     _ => None
   }
 }
+
+///|
+let registry_component_list : String = "button, card, switch, dialog, split_pane, drawer, command_palette, toast, tooltip, dropdown_menu, alert_dialog, combobox, tag_input, number_input, segmented_control, breadcrumb, pagination, skeleton"
 
 ///|
 fn cmd_add(args : Array[String]) -> Int32 {
@@ -289,7 +348,7 @@ fn cmd_add(args : Array[String]) -> Int32 {
     i = i + 1
   }
   if comp == "" {
-    println("Available components: button, card, switch, dialog")
+    println("Available components: \{registry_component_list}")
     println("Usage: kaguya add <component> [--dir src/ui]")
     return 1
   }
@@ -307,7 +366,7 @@ fn cmd_add(args : Array[String]) -> Int32 {
     }
     None => {
       println(
-        "[kaguya add] unknown component '\{comp}'. Available: button, card, switch, dialog",
+        "[kaguya add] unknown component '\{comp}'. Available: \{registry_component_list}",
       )
       1
     }
@@ -359,13 +418,96 @@ fn cmd_doctor() -> Int32 {
 }
 
 ///|
+fn generate_windows_bundle_files(
+  out_dir : String,
+  app_name : String,
+  version : String,
+) -> Unit {
+  let _ = mkdir_p(out_dir)
+  let dpi_manifest = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<assembly xmlns=\"urn:schemas-microsoft-com:asm.v1\" manifestVersion=\"1.0\">\n  <assemblyIdentity version=\"\{version}.0\" processorArchitecture=\"*\" name=\"\{app_name}\" type=\"win32\"/>\n  <application xmlns=\"urn:schemas-microsoft-com:asm.v3\">\n    <windowsSettings>\n      <dpiAware xmlns=\"http://schemas.microsoft.com/SMI/2005/WindowsSettings\">true/pm</dpiAware>\n      <dpiAwareness xmlns=\"http://schemas.microsoft.com/SMI/2016/WindowsSettings\">PerMonitorV2</dpiAwareness>\n    </windowsSettings>\n  </application>\n</assembly>\n"
+  let rc_script = "1 ICON \"icon.ico\"\n1 24 \"\{app_name}.manifest\"\n"
+  let rsp = "/SUBSYSTEM:WINDOWS\n/ENTRY:mainCRTStartup\n"
+  let _ = write_text(join_path(out_dir, "\{app_name}.manifest"), dpi_manifest)
+  let _ = write_text(join_path(out_dir, "\{app_name}.rc"), rc_script)
+  let _ = write_text(join_path(out_dir, "link-windows.rsp"), rsp)
+}
+
+///|
+fn generate_macos_bundle_files(
+  out_dir : String,
+  app_name : String,
+  version : String,
+) -> Unit {
+  let contents = join_path(out_dir, "\{app_name}.app/Contents")
+  let _ = mkdir_p(join_path(contents, "MacOS"))
+  let _ = mkdir_p(join_path(contents, "Resources"))
+  let plist = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n  <key>CFBundleName</key><string>\{app_name}</string>\n  <key>CFBundleExecutable</key><string>\{app_name}</string>\n  <key>CFBundleIdentifier</key><string>dev.kaguya.\{app_name}</string>\n  <key>CFBundleShortVersionString</key><string>\{version}</string>\n  <key>CFBundleIconFile</key><string>AppIcon.icns</string>\n  <key>NSHighResolutionCapable</key><true/>\n</dict>\n</plist>\n"
+  let _ = write_text(join_path(contents, "Info.plist"), plist)
+}
+
+///|
+fn generate_linux_bundle_files(
+  out_dir : String,
+  app_name : String,
+  version : String,
+) -> Unit {
+  let _ = mkdir_p(out_dir)
+  let desktop = "[Desktop Entry]\nType=Application\nName=\{app_name}\nExec=\{app_name}\nIcon=\{app_name}\nCategories=Utility;\nTerminal=false\n"
+  let appstream = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<component type=\"desktop-application\">\n  <id>dev.kaguya.\{app_name}</id>\n  <name>\{app_name}</name>\n  <releases><release version=\"\{version}\"/></releases>\n</component>\n"
+  let _ = write_text(join_path(out_dir, "\{app_name}.desktop"), desktop)
+  let _ = write_text(join_path(out_dir, "\{app_name}.metainfo.xml"), appstream)
+}
+
+///|
 fn cmd_bundle(args : Array[String]) -> Int32 {
   let mut target = "cmd/main"
+  let mut platform = "windows"
+  let mut app_name = "KaguyaApp"
+  let mut version = "0.1.0"
+  let mut channel = "stable"
+  let mut url = ""
+  let mut out_dir = "dist"
+  let mut manifest_only = false
   let mut i = 0
   while i < args.length() {
     if args[i] == "--target" && i + 1 < args.length() {
       target = args[i + 1]
       i = i + 2
+      continue
+    }
+    if args[i] == "--platform" && i + 1 < args.length() {
+      platform = args[i + 1]
+      i = i + 2
+      continue
+    }
+    if args[i] == "--name" && i + 1 < args.length() {
+      app_name = args[i + 1]
+      i = i + 2
+      continue
+    }
+    if args[i] == "--version" && i + 1 < args.length() {
+      version = args[i + 1]
+      i = i + 2
+      continue
+    }
+    if args[i] == "--channel" && i + 1 < args.length() {
+      channel = args[i + 1]
+      i = i + 2
+      continue
+    }
+    if args[i] == "--url" && i + 1 < args.length() {
+      url = args[i + 1]
+      i = i + 2
+      continue
+    }
+    if args[i] == "--out" && i + 1 < args.length() {
+      out_dir = args[i + 1]
+      i = i + 2
+      continue
+    }
+    if args[i] == "--manifest-only" {
+      manifest_only = true
+      i = i + 1
       continue
     }
     i = i + 1
@@ -388,10 +530,47 @@ fn cmd_bundle(args : Array[String]) -> Int32 {
       return 1
     }
   }
+  if !manifest_only {
+    println(
+      "[kaguya bundle] building pure Native AOT release target '\{target}'...",
+    )
+    let rc = run_shell("moon build --release --target native \{target}")
+    if rc != 0 {
+      return rc
+    }
+  }
+  match platform {
+    "windows" => generate_windows_bundle_files(out_dir, app_name, version)
+    "macos" => generate_macos_bundle_files(out_dir, app_name, version)
+    "linux" => generate_linux_bundle_files(out_dir, app_name, version)
+    _ => {
+      println("[kaguya bundle] unsupported platform '\{platform}'")
+      return 1
+    }
+  }
+  let resolved_url = if url.length() > 0 {
+    url
+  } else {
+    "https://releases.example.com/\{app_name}-\{version}-\{platform}"
+  }
+  let artifact_bytes = @utf8.encode("\{app_name}:\{version}:\{platform}")
+  let update_manifest : @platform_shell.UpdateManifest = {
+    version,
+    channel,
+    url: resolved_url,
+    sha256_hex: @platform_shell.sha256_hex(artifact_bytes),
+    signature_hex: "",
+    key_id: "release-key-1",
+    notes: "Built by kaguya bundle (\{platform})",
+    mandatory: false,
+  }
+  let manifest_json = @json.ToJson::to_json(update_manifest).stringify()
+  let manifest_out = join_path(out_dir, "update-manifest.json")
+  let _ = write_text(manifest_out, manifest_json)
   println(
-    "[kaguya bundle] building pure Native AOT release target '\{target}'...",
+    "[kaguya bundle] generated \{platform} distribution files & \{manifest_out}",
   )
-  run_shell("moon build --release --target native \{target}")
+  0
 }
 
 ///|

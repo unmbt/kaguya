@@ -375,6 +375,7 @@ fn NodeArena::slot_a11y_state_bits(self : NodeArena, slot : Int32) -> UInt32 {
 
 ///|
 fn NodeArena::slot_a11y_hidden(self : NodeArena, slot : Int32) -> Bool {
+  self.layout_style[slot].display == Some(@ui_protocol.DisplayMode::None) ||
   (self.slot_a11y_state_bits(slot) & @ui_protocol.A11Y_STATE_HIDDEN) != 0U
 }
 

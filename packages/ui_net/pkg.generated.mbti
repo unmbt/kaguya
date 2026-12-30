@@ -1,0 +1,142 @@
+// Generated file, DON'T EDIT IT
+package "unmbt/kaguya/packages/ui_net"
+
+import {
+  "moonbitlang/core/debug",
+  "moonbitlang/core/json",
+  "unmbt/kaguya/packages/ui_reactive",
+}
+
+// Values
+pub fn active_transport_name() -> String
+
+pub fn add_request_interceptor((HttpRequest) -> HttpRequest) -> Unit
+
+pub fn clear_net_transport() -> Unit
+
+pub fn clear_request_interceptors() -> Unit
+
+pub fn connect_ws(String, headers? : Map[String, String], on_message~ : (WsMessage) -> Unit) -> WsHandle
+
+pub fn fetch(HttpRequest, cancel? : CancelToken, on_complete~ : (Result[HttpResponse, NetError]) -> Unit) -> CancelToken
+
+pub fn fetch_stream(HttpRequest, cancel? : CancelToken, on_chunk~ : (Bytes) -> Unit, on_done? : (NetError?) -> Unit) -> StreamHandle
+
+pub fn set_net_transport(NetTransport) -> Unit
+
+// Errors
+
+// Types and methods
+pub struct CancelToken {
+  mut cancelled : Bool
+  listeners : Array[() -> Unit]
+}
+pub fn CancelToken::bind_to_scope(Self) -> Self
+pub fn CancelToken::cancel(Self) -> Unit
+pub fn CancelToken::is_cancelled(Self) -> Bool
+pub fn CancelToken::new() -> Self
+pub fn CancelToken::on_cancel(Self, () -> Unit) -> Unit
+
+#derive(Eq, @debug.Debug)
+pub(all) enum HttpMethod {
+  Get
+  Post
+  Put
+  Patch
+  Delete
+  Head
+  Options
+}
+pub fn HttpMethod::to_string(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) struct HttpRequest {
+  http_method : HttpMethod
+  url : String
+  headers : Map[String, String]
+  body : Bytes
+  timeout_ms : Int32
+}
+pub fn HttpRequest::get(String, headers? : Map[String, String], timeout_ms? : Int32) -> Self
+pub fn HttpRequest::post_json(String, String, headers? : Map[String, String], timeout_ms? : Int32) -> Self
+pub fn HttpRequest::with_header(Self, String, String) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct HttpResponse {
+  status : Int32
+  headers : Map[String, String]
+  body : Bytes
+}
+pub fn HttpResponse::is_ok(Self) -> Bool
+pub fn HttpResponse::text(Self) -> String
+pub fn HttpResponse::text_response(Int32, String, headers? : Map[String, String]) -> Self
+
+pub struct MockNetTransport {
+  routes : Map[String, Result[HttpResponse, NetError]]
+  stream_routes : Map[String, Array[Bytes]]
+  requests : Array[HttpRequest]
+  ws_sent_text : Array[String]
+  defer_responses : Bool
+  pending_completions : Array[() -> Unit]
+}
+pub fn MockNetTransport::flush_pending(Self) -> Int32
+pub fn MockNetTransport::install(Self) -> Unit
+pub fn MockNetTransport::new(defer_responses? : Bool) -> Self
+pub fn MockNetTransport::stub_error(Self, String, NetError) -> Unit
+pub fn MockNetTransport::stub_ok(Self, String, String, status? : Int32) -> Unit
+pub fn MockNetTransport::stub_stream(Self, String, Array[Bytes]) -> Unit
+
+pub struct NetClient {
+  base_url : String
+  default_headers : Map[String, String]
+  interceptors : Array[(HttpRequest) -> HttpRequest]
+}
+pub fn NetClient::add_interceptor(Self, (HttpRequest) -> HttpRequest) -> Unit
+pub fn[T : @json.FromJson] NetClient::get_json(Self, String, cancel? : CancelToken, on_complete~ : (Result[T, NetError]) -> Unit) -> CancelToken
+pub fn NetClient::new(base_url? : String, default_headers? : Map[String, String]) -> Self
+pub fn[Req : @json.ToJson, Res : @json.FromJson] NetClient::post_json(Self, String, Req, cancel? : CancelToken, on_complete~ : (Result[Res, NetError]) -> Unit) -> CancelToken
+
+#derive(Eq, @debug.Debug)
+pub(all) enum NetError {
+  Network(String)
+  Timeout
+  Cancelled
+  HttpStatus(Int32, String)
+  Decode(String)
+  Unsupported(String)
+}
+
+pub(all) struct NetTransport {
+  name : String
+  send : (HttpRequest, CancelToken, (Result[HttpResponse, NetError]) -> Unit) -> Unit
+  open_stream : (HttpRequest, CancelToken, @ui_reactive.UiChannel[Bytes], (NetError?) -> Unit) -> Unit
+  open_ws : (String, Map[String, String], @ui_reactive.UiChannel[WsMessage]) -> WsHandle
+}
+
+pub struct StreamHandle {
+  channel : @ui_reactive.UiChannel[Bytes]
+  cancel_token : CancelToken
+}
+pub fn StreamHandle::close(Self) -> Unit
+
+pub(all) struct WsHandle {
+  messages : @ui_reactive.UiChannel[WsMessage]
+  send_text_fn : (String) -> Bool
+  send_binary_fn : (Bytes) -> Bool
+  close_fn : () -> Unit
+}
+pub fn WsHandle::close(Self) -> Unit
+pub fn WsHandle::send_binary(Self, Bytes) -> Bool
+pub fn WsHandle::send_text(Self, String) -> Bool
+
+#derive(Eq, @debug.Debug)
+pub(all) enum WsMessage {
+  Text(String)
+  Binary(Bytes)
+  Closed(Int32, String)
+  Error(String)
+}
+
+// Type aliases
+
+// Traits

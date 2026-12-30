@@ -1,0 +1,13 @@
+// Generated file, DON'T EDIT IT
+package "unmbt/kaguya/packages/ui_image/native"
+
+// Values
+pub fn install_native_image_backend(cache_dir? : String) -> Unit
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

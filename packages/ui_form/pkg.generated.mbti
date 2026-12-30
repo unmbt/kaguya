@@ -1,0 +1,54 @@
+// Generated file, DON'T EDIT IT
+package "unmbt/kaguya/packages/ui_form"
+
+import {
+  "unmbt/kaguya/packages/ui_dsl",
+  "unmbt/kaguya/packages/ui_reactive",
+}
+
+// Values
+pub fn[T] compose_validators(Array[(T) -> String?]) -> (T) -> String?
+
+pub fn email_format(message? : String) -> (String) -> String?
+
+pub fn max_length(Int32, message? : String) -> (String) -> String?
+
+pub fn min_length(Int32, message? : String) -> (String) -> String?
+
+pub fn required(message? : String) -> (String) -> String?
+
+pub fn use_form() -> FormController
+
+// Errors
+
+// Types and methods
+pub struct FormController {
+  submitted_count : @ui_reactive.Signal[Int32]
+  // private fields
+}
+pub fn[T : Eq] FormController::field(Self, String, T, validator? : (T) -> String?, async_validator? : (T, (String?) -> Unit) -> Unit) -> FormField[T]
+pub fn FormController::field_names(Self) -> Array[String]
+pub fn FormController::is_dirty(Self) -> Bool
+pub fn FormController::is_valid(Self) -> Bool
+pub fn[T : Eq] FormController::register_signal(Self, String, @ui_reactive.Signal[T], T, validator? : (T) -> String?, async_validator? : (T, (String?) -> Unit) -> Unit) -> FormField[T]
+pub fn FormController::reset_all(Self) -> Unit
+pub fn FormController::submit(Self, () -> Unit) -> Bool
+pub fn FormController::validate_all(Self) -> Bool
+
+pub struct FormField[T] {
+  name : String
+  value : @ui_reactive.Signal[T]
+  error : @ui_reactive.Signal[String?]
+  touched : @ui_reactive.Signal[Bool]
+  dirty : @ui_reactive.Memo[Bool]
+  validating : @ui_reactive.Signal[Bool]
+  // private fields
+}
+pub fn[T] FormField::bind_node(Self[T], @ui_dsl.Node) -> @ui_dsl.Node
+pub fn[T] FormField::mark_touched(Self[T]) -> Unit
+pub fn[T : Eq] FormField::reset(Self[T]) -> Unit
+pub fn[T] FormField::validate(Self[T]) -> Bool
+
+// Type aliases
+
+// Traits

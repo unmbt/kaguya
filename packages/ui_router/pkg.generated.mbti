@@ -1,0 +1,69 @@
+// Generated file, DON'T EDIT IT
+package "unmbt/kaguya/packages/ui_router"
+
+import {
+  "moonbitlang/core/debug",
+  "moonbitlang/core/json",
+  "unmbt/kaguya/packages/ui_dsl",
+  "unmbt/kaguya/packages/ui_protocol",
+  "unmbt/kaguya/packages/ui_reactive",
+}
+
+// Values
+pub fn[R, B : Eq] nested_outlet(Router[R], match_branch~ : (R) -> B?, render~ : (B) -> @ui_dsl.Node, fallback? : () -> @ui_dsl.Node) -> @ui_dsl.Node
+
+pub fn[R : Eq] stack_outlet(Router[R], render~ : (R) -> @ui_dsl.Node, exit_transition? : @ui_protocol.Transition) -> @ui_dsl.Node
+
+pub fn[R, K : Eq + Hash] workspace_tab_outlet(TabWorkspace[R], key~ : (R) -> K, render~ : (R) -> @ui_dsl.Node) -> @ui_dsl.Node
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum GuardDecision[R] {
+  Allow
+  Deny
+  Redirect(R)
+}
+
+pub(all) struct RouteCodec[R] {
+  encode : (R) -> String
+  decode : (String) -> R?
+}
+
+pub struct Router[R] {
+  codec : RouteCodec[R]?
+  guards : Array[(R, R) -> GuardDecision[R]]
+  // private fields
+}
+pub fn[R : Eq] Router::back(Self[R]) -> Bool
+pub fn[R] Router::before_each(Self[R], (R, R) -> GuardDecision[R]) -> Unit
+pub fn[R] Router::can_go_back(Self[R]) -> Bool
+pub fn[R] Router::can_go_forward(Self[R]) -> Bool
+pub fn[R] Router::current(Self[R]) -> R
+pub fn[R] Router::current_peek(Self[R]) -> R
+pub fn[R] Router::current_url(Self[R]) -> String
+pub fn[R : @json.ToJson] Router::describe_current_json(Self[R]) -> String
+pub fn[R : Eq] Router::forward(Self[R]) -> Bool
+pub fn[R] Router::history_len(Self[R]) -> Int32
+pub fn[R : Eq] Router::navigate_undoable(Self[R], R) -> (() -> Unit)?
+pub fn[R : Eq] Router::navigate_url(Self[R], String) -> Bool
+pub fn[R : @json.ToJson + @json.FromJson] Router::new(R, codec? : RouteCodec[R], store_key? : String) -> Self[R]
+pub fn[R : Eq] Router::push(Self[R], R) -> Bool
+pub fn[R : Eq] Router::replace(Self[R], R) -> Bool
+
+pub struct TabWorkspace[R] {
+  tabs : @ui_reactive.Signal[Array[R]]
+  active_index : @ui_reactive.Signal[Int32]
+  max_kept_alive : Int32
+  lru_order : Array[Int32]
+}
+pub fn[R] TabWorkspace::activate_tab(Self[R], Int32) -> Bool
+pub fn[R] TabWorkspace::active_route(Self[R]) -> R?
+pub fn[R : Eq] TabWorkspace::close_tab(Self[R], Int32) -> Bool
+pub fn[R] TabWorkspace::new(initial_tabs? : Array[R], max_kept_alive? : Int32) -> Self[R]
+pub fn[R : Eq] TabWorkspace::open_tab(Self[R], R) -> Int32
+
+// Type aliases
+
+// Traits

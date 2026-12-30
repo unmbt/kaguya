@@ -1,0 +1,92 @@
+// Generated file, DON'T EDIT IT
+package "unmbt/kaguya/packages/ui_image"
+
+import {
+  "moonbitlang/core/debug",
+  "unmbt/kaguya/packages/ui_dsl",
+  "unmbt/kaguya/packages/ui_protocol",
+  "unmbt/kaguya/packages/ui_reactive",
+}
+
+// Values
+pub fn clear_embedded_assets() -> Unit
+
+pub fn clear_image_backend() -> Unit
+
+pub fn decode_image_bytes(Bytes, max_width? : Int32, max_height? : Int32) -> Result[DecodedImage, String]
+
+pub fn default_image_cache() -> ImageCache
+
+pub fn encode_krga(Bytes, width~ : Int32, height~ : Int32) -> Bytes
+
+pub fn get_embedded_asset(String) -> Bytes?
+
+pub fn image(ImageSource, width? : @ui_protocol.Size, height? : @ui_protocol.Size, max_decode_width? : Int32, max_decode_height? : Int32, fit? : ImageFit, radius? : Float, opacity? : Float, placeholder? : () -> @ui_dsl.Node, fallback? : (String) -> @ui_dsl.Node, cache? : ImageCache, test_id? : String) -> @ui_dsl.Node
+
+pub fn prescale_rgba(Bytes, Int32, Int32, Int32, Int32) -> DecodedImage
+
+pub fn register_embedded_asset(String, Bytes) -> Unit
+
+pub fn reset_default_image_cache(max_bytes? : Int32) -> Unit
+
+pub fn set_image_backend(ImageBackend) -> Unit
+
+pub fn use_image(ImageSource, max_decode_width? : Int32, max_decode_height? : Int32, cache? : ImageCache) -> @ui_reactive.ReadonlySignal[ImageStatus]
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct DecodedImage {
+  rgba : Bytes
+  width : Int32
+  height : Int32
+}
+pub fn DecodedImage::byte_size(Self) -> Int32
+
+pub(all) struct ImageBackend {
+  read_asset : (String) -> Bytes?
+  decode : (Bytes, Int32, Int32) -> Result[DecodedImage, String]
+  disk_read : (String) -> Bytes?
+  disk_write : (String, Bytes) -> Bool
+}
+
+pub struct ImageCache {
+  max_bytes : Int32
+  // private fields
+}
+pub fn ImageCache::clear(Self) -> Unit
+pub fn ImageCache::get(Self, String) -> DecodedImage?
+pub fn ImageCache::hits(Self) -> Int32
+pub fn ImageCache::len(Self) -> Int32
+pub fn ImageCache::misses(Self) -> Int32
+pub fn ImageCache::new(max_bytes? : Int32) -> Self
+pub fn ImageCache::put(Self, String, DecodedImage) -> Unit
+pub fn ImageCache::total_bytes(Self) -> Int32
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ImageFit {
+  Contain
+  Cover
+  Fill
+  ScaleDown
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ImageSource {
+  Asset(String)
+  Url(String)
+  Rgba(Bytes, width~ : Int32, height~ : Int32)
+  Encoded(Bytes)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ImageStatus {
+  Loading
+  Ready(DecodedImage)
+  Failed(String)
+}
+
+// Type aliases
+
+// Traits

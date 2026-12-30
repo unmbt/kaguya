@@ -1,0 +1,13 @@
+// Generated file, DON'T EDIT IT
+package "unmbt/kaguya/packages/ui_storage/native"
+
+// Values
+pub fn install_native_storage(app_name? : String) -> Unit
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

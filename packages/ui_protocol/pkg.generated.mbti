@@ -169,13 +169,21 @@ pub fn active_transport() -> String
 
 pub fn alloc_node_id() -> NodeId
 
+pub fn begin_async_task() -> Unit
+
 pub fn clear_batch_sink() -> Unit
 
 pub fn clear_clipboard_backend() -> Unit
 
+pub fn clear_clipboard_image_backend() -> Unit
+
 pub fn clear_direct_sink() -> Unit
 
+pub fn clipboard_get_image() -> ClipboardImage?
+
 pub fn clipboard_get_text() -> String
+
+pub fn clipboard_set_image(ClipboardImage) -> Unit
 
 pub fn clipboard_set_text(String) -> Unit
 
@@ -233,6 +241,8 @@ pub fn emit_set_visual(NodeId, VisualStyle) -> Unit
 
 pub fn encode_event(EventFrame) -> Bytes
 
+pub fn end_async_task() -> Unit
+
 pub fn flush_chunk() -> Int32
 
 pub fn flush_frame() -> Int32
@@ -243,11 +253,19 @@ pub fn install_event_bridge() -> Unit
 
 pub fn last_pointer_pos() -> (Float, Float)?
 
+pub fn notify_frame_step(Double) -> Unit
+
+pub fn notify_post_layout() -> Unit
+
 pub fn register_handler((EventFrame) -> Unit) -> HandlerId
 
 pub fn register_list_controller(NodeId, SemanticListController) -> Unit
 
+pub fn request_focus(NodeId) -> Unit
+
 pub fn reset_bridge() -> Unit
+
+pub fn set_async_task_hooks((() -> Unit)?, (() -> Unit)?) -> Unit
 
 pub fn set_auto_flush_threshold(Int32) -> Unit
 
@@ -255,7 +273,15 @@ pub fn set_batch_sink((Bytes) -> Int32) -> Unit
 
 pub fn set_clipboard_backend(() -> String, (String) -> Unit) -> Unit
 
+pub fn set_clipboard_image_backend(() -> ClipboardImage?, (ClipboardImage) -> Unit) -> Unit
+
 pub fn set_direct_sink((Command) -> Unit) -> Unit
+
+pub fn set_focus_hook(((NodeId) -> Unit)?) -> Unit
+
+pub fn set_frame_step_hook(((Double) -> Unit)?) -> Unit
+
+pub fn set_post_layout_hook((() -> Unit)?) -> Unit
 
 pub fn set_viewport_size(Float, Float) -> Unit
 
@@ -366,6 +392,13 @@ pub(all) struct BoxShadow {
 pub fn BoxShadow::new(offset_x? : Float, offset_y? : Float, blur? : Float, spread? : Float, color? : Color) -> Self
 
 #derive(Eq, @debug.Debug)
+pub(all) struct ClipboardImage {
+  width : Int32
+  height : Int32
+  rgba : Bytes
+}
+
+#derive(Eq, @debug.Debug)
 pub(all) struct Color {
   r : Byte
   g : Byte
@@ -425,6 +458,7 @@ pub fn Direction::to_byte(Self) -> Byte
 pub(all) enum DisplayMode {
   Flex
   Grid
+  None
 }
 pub fn DisplayMode::from_byte(Byte) -> Self raise ProtocolError
 pub fn DisplayMode::to_byte(Self) -> Byte
@@ -458,6 +492,8 @@ pub(all) enum EventFrame {
   Text(kind~ : EventKind, content~ : String)
   Focus(focused~ : Bool)
   WindowResize(width~ : Float, height~ : Float, scale_factor~ : Float)
+  LayoutChanged(x~ : Float, y~ : Float, width~ : Float, height~ : Float)
+  FileDrop(paths~ : Array[String], x~ : Float, y~ : Float)
 }
 
 #derive(Eq, @debug.Debug)
@@ -473,6 +509,8 @@ pub(all) enum EventKind {
   ImeCommit
   FocusChange
   WindowResize
+  LayoutChanged
+  FileDrop
 }
 pub fn EventKind::from_byte(Byte) -> Self raise ProtocolError
 pub fn EventKind::to_byte(Self) -> Byte
