@@ -5,6 +5,7 @@ import {
   "unmbt/kaguya",
   "unmbt/kaguya/packages/engine_core",
   "unmbt/kaguya/packages/platform_window",
+  "unmbt/kaguya/packages/platform_window/gui_app",
   "unmbt/kaguya/packages/ui_protocol",
   "unmbt/kaguya/packages/ui_reactive",
   "unmbt/kaguya/templates/sequencer",

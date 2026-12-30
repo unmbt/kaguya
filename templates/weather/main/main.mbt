@@ -8,6 +8,8 @@ priv struct WeatherCli {
   mut city : Int32
   mut headless : Bool
   mut renderer : @platform_window.RenderBackendPreference
+  mut window_frame : @platform_window.WindowFrameStyle
+  mut focused : Bool
 }
 
 ///|
@@ -33,6 +35,8 @@ fn parse_cli(args : Array[String]) -> WeatherCli {
     city: 0,
     headless: false,
     renderer: @platform_window.RenderBackendPreference::Auto,
+    window_frame: @platform_window.WindowFrameStyle::System,
+    focused: true,
   }
   let mut i = 1
   while i < args.length() {
@@ -62,6 +66,12 @@ fn parse_cli(args : Array[String]) -> WeatherCli {
       i = i + 1
     } else if a == "--cpu" {
       cfg.renderer = @platform_window.RenderBackendPreference::CpuSoftware
+      i = i + 1
+    } else if a == "--no-window-frame" {
+      cfg.window_frame = @platform_window.WindowFrameStyle::None
+      i = i + 1
+    } else if a == "--unfocused" {
+      cfg.focused = false
       i = i + 1
     } else {
       i = i + 1
@@ -182,6 +192,7 @@ fn load_skathi_textures(custom_dir : String?) -> @weather.WeatherTextures {
 
 ///|
 fn main {
+  @gui_app.enable_windows_gui_subsystem()
   let cli = parse_cli(@env.args())
   let textures = load_skathi_textures(cli.assets_dir)
   let has_day = textures.sky_day is Some(_) && textures.land_day is Some(_)
@@ -211,7 +222,12 @@ fn main {
     })
     let _ = engine.settle(max_frames=12, step_ms=16.667)
     let bg = state.blended.peek().bg_color()
-    let png = engine.render_png_bytes(bg~)
+    let png = @platform_window.render_frameless_png_bytes(
+      engine,
+      bg~,
+      frame=cli.window_frame,
+      focused=cli.focused,
+    )
     let wrote = @platform_window.write_png_file(out_path, png)
     println(
       "[kaguya weather] captured \{out_path} (\{png.length()} bytes, ok=\{wrote})",
@@ -247,6 +263,7 @@ fn main {
     headless=cli.headless,
     renderer=cli.renderer,
     title_bar_style=@platform_window.TitleBarStyle::Hidden,
+    window_frame=cli.window_frame,
     bg_provider=Some(fn() { state.blended.peek().bg_color() }),
     on_external_tasks=fn(_win, _app) {
       let now_ms = @platform_window.monotonic_ms()

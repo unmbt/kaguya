@@ -5,6 +5,8 @@ priv struct SequencerCli {
   mut headless : Bool
   mut paused : Bool
   mut renderer : @platform_window.RenderBackendPreference
+  mut window_frame : @platform_window.WindowFrameStyle
+  mut focused : Bool
 }
 
 ///|
@@ -15,6 +17,8 @@ fn parse_cli(args : Array[String]) -> SequencerCli {
     headless: false,
     paused: false,
     renderer: @platform_window.RenderBackendPreference::Auto,
+    window_frame: @platform_window.WindowFrameStyle::System,
+    focused: true,
   }
   let mut i = 1
   while i < args.length() {
@@ -40,6 +44,12 @@ fn parse_cli(args : Array[String]) -> SequencerCli {
     } else if a == "--cpu" {
       cfg.renderer = @platform_window.RenderBackendPreference::CpuSoftware
       i = i + 1
+    } else if a == "--no-window-frame" {
+      cfg.window_frame = @platform_window.WindowFrameStyle::None
+      i = i + 1
+    } else if a == "--unfocused" {
+      cfg.focused = false
+      i = i + 1
     } else {
       i = i + 1
     }
@@ -49,6 +59,7 @@ fn parse_cli(args : Array[String]) -> SequencerCli {
 
 ///|
 fn main {
+  @gui_app.enable_windows_gui_subsystem()
   let cli = parse_cli(@env.args())
   let state = @sequencer.SequencerState::new()
   state.load_pattern(cli.pattern_idx)
@@ -70,7 +81,12 @@ fn main {
       @sequencer.build_sequencer_app(state~, frameless=true)
     })
     let _ = engine.settle(max_frames=120, step_ms=8.333)
-    let png = engine.render_png_bytes(bg=@ui_protocol.Color::hex(0x0F0D0CU))
+    let png = @platform_window.render_frameless_png_bytes(
+      engine,
+      bg=@ui_protocol.Color::hex(0x0F0D0CU),
+      frame=cli.window_frame,
+      focused=cli.focused,
+    )
     let wrote = @platform_window.write_png_file(out_path, png)
     println(
       "[kaguya sk-16] captured \{out_path} (\{png.length()} bytes, ok=\{wrote})",
@@ -118,6 +134,7 @@ fn main {
     headless=cli.headless,
     renderer=cli.renderer,
     title_bar_style=@platform_window.TitleBarStyle::Hidden,
+    window_frame=cli.window_frame,
     bg=@ui_protocol.Color::hex(0x0F0D0CU),
     on_ready=fn(win, app) {
       active_win.val = Some(win)

@@ -5,6 +5,8 @@ priv struct PlayerCli {
   mut headless : Bool
   mut track_idx : Int32
   mut renderer : @platform_window.RenderBackendPreference
+  mut window_frame : @platform_window.WindowFrameStyle
+  mut focused : Bool
 }
 
 ///|
@@ -30,6 +32,8 @@ fn parse_cli(args : Array[String]) -> PlayerCli {
     headless: false,
     track_idx: 5,
     renderer: @platform_window.RenderBackendPreference::Auto,
+    window_frame: @platform_window.WindowFrameStyle::System,
+    focused: true,
   }
   let mut i = 1
   while i < args.length() {
@@ -45,6 +49,12 @@ fn parse_cli(args : Array[String]) -> PlayerCli {
       i = i + 1
     } else if a == "--cpu" {
       cfg.renderer = @platform_window.RenderBackendPreference::CpuSoftware
+      i = i + 1
+    } else if a == "--no-window-frame" {
+      cfg.window_frame = @platform_window.WindowFrameStyle::None
+      i = i + 1
+    } else if a == "--unfocused" {
+      cfg.focused = false
       i = i + 1
     } else if a == "--track" && i + 1 < args.length() {
       if parse_nonneg_int(args[i + 1]) is Some(idx) {
@@ -96,6 +106,7 @@ fn load_cover_art(custom_dir : String?) -> Map[String, (Bytes, Int32, Int32)] {
 
 ///|
 fn main {
+  @gui_app.enable_windows_gui_subsystem()
   let cli = parse_cli(@env.args())
   let dark_bg = @ui_protocol.Color::hex(0x17161EU)
   let _ = @ui_dsl.ThemeTokens::dark()
@@ -122,7 +133,12 @@ fn main {
       engine.advance(ms=16.667)
     }
     let diags = @ui_reactive.take_diagnostics()
-    let png = engine.render_png_bytes(bg=dark_bg)
+    let png = @platform_window.render_frameless_png_bytes(
+      engine,
+      bg=dark_bg,
+      frame=cli.window_frame,
+      focused=cli.focused,
+    )
     let wrote = @platform_window.write_png_file(out_path, png)
     println(
       "[kaguya player] captured \{out_path} (\{png.length()} bytes, covers=\{covers.length()}, ok=\{wrote}, diagnostics=\{diags.length()})",
@@ -148,6 +164,7 @@ fn main {
     headless=cli.headless,
     renderer=cli.renderer,
     title_bar_style=@platform_window.TitleBarStyle::Hidden,
+    window_frame=cli.window_frame,
     bg=dark_bg,
     on_ready=fn(win, _app) {
       win.set_dark_titlebar(true)

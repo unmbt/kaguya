@@ -1,0 +1,282 @@
+// Generated file, DON'T EDIT IT
+package "unmbt/kaguya/templates/fluidsim"
+
+import {
+  "moonbitlang/core/debug",
+  "unmbt/kaguya/packages/ui_dsl",
+  "unmbt/kaguya/packages/ui_reactive",
+}
+
+// Values
+pub const WORLD_HALF_X : Float = 2.75
+
+pub const WORLD_HALF_Z : Float = 2.10
+
+pub fn all_debug_views() -> Array[DebugView]
+
+pub fn bake_scene_terrain(SceneId, Int32, Int32) -> BakedTerrain
+
+pub fn build_fluidsim_app(state~ : FluidSimState, frameless? : Bool) -> @ui_dsl.Node
+
+pub fn clamp_f(Float, Float, Float) -> Float
+
+pub fn format_count(Int32) -> String
+
+pub fn format_fixed_1(Float) -> String
+
+pub fn format_fixed_2(Float) -> String
+
+pub fn lerp_f(Float, Float, Float) -> Float
+
+pub fn sample_sim_field(FixedArray[Float], Int32, Int32, Float, Float) -> Float
+
+pub fn sample_terrain_height(BakedTerrain, Float, Float) -> Float
+
+pub fn scene_water_level(SceneId) -> Float
+
+pub fn sim_cell_world_x(Int32, Int32) -> Float
+
+pub fn sim_cell_world_z(Int32, Int32) -> Float
+
+pub fn smoothstep_f(Float, Float, Float) -> Float
+
+pub fn svg_check() -> String
+
+pub fn svg_down() -> String
+
+pub fn svg_drain() -> String
+
+pub fn svg_keyboard() -> String
+
+pub fn svg_layers() -> String
+
+pub fn svg_obstacle() -> String
+
+pub fn svg_orbit() -> String
+
+pub fn svg_pause() -> String
+
+pub fn svg_play() -> String
+
+pub fn svg_pour() -> String
+
+pub fn svg_pull() -> String
+
+pub fn svg_reset() -> String
+
+pub fn svg_sliders() -> String
+
+pub fn svg_step() -> String
+
+pub fn svg_stir() -> String
+
+pub fn svg_tool(ToolKind) -> String
+
+pub fn svg_trash() -> String
+
+pub fn world_to_sim_u(Float) -> Float
+
+pub fn world_to_sim_v(Float) -> Float
+
+// Errors
+
+// Types and methods
+pub struct BakedTerrain {
+  width : Int32
+  height : Int32
+  h : FixedArray[Float]
+  nx : FixedArray[Float]
+  ny : FixedArray[Float]
+  nz : FixedArray[Float]
+  albedo_r : FixedArray[Float]
+  albedo_g : FixedArray[Float]
+  albedo_b : FixedArray[Float]
+  shadow : FixedArray[Float]
+  ao : FixedArray[Float]
+  kind : FixedArray[Byte]
+  wetness : FixedArray[Float]
+  roughness : FixedArray[Float]
+}
+
+pub struct CameraState {
+  mut yaw : Float
+  mut pitch : Float
+  mut dist : Float
+  mut target_x : Float
+  mut target_y : Float
+  mut target_z : Float
+}
+pub fn CameraState::for_scene(SceneId) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum DebugView {
+  Final
+  FluidDepth
+  SurfaceNormals
+  FoamMask
+  TerrainAlbedo
+  ShadowsAO
+}
+pub fn DebugView::from_string(String) -> Self
+pub fn DebugView::key(Self) -> String
+pub fn DebugView::kind_tag(Self) -> String
+pub fn DebugView::label(Self) -> String
+
+pub struct FluidSimState {
+  surface_id : UInt32
+  scene : @ui_reactive.Signal[SceneId]
+  tool : @ui_reactive.Signal[ToolKind]
+  paused : @ui_reactive.Signal[Bool]
+  debug_view : @ui_reactive.Signal[DebugView]
+  hdr : @ui_reactive.Signal[Bool]
+  quality : @ui_reactive.Signal[QualityLevel]
+  panel_open : @ui_reactive.Signal[Bool]
+  settings_tab : @ui_reactive.Signal[SettingsTab]
+  popover : @ui_reactive.Signal[PopoverKind]
+  time_scale : @ui_reactive.Signal[Float]
+  gravity : @ui_reactive.Signal[Float]
+  viscosity : @ui_reactive.Signal[Float]
+  tool_radius : @ui_reactive.Signal[Float]
+  tool_strength : @ui_reactive.Signal[Float]
+  emitter_on : @ui_reactive.Signal[Bool]
+  waves_on : @ui_reactive.Signal[Bool]
+  foam_amount : @ui_reactive.Signal[Float]
+  caustics_amount : @ui_reactive.Signal[Float]
+  refraction_amount : @ui_reactive.Signal[Float]
+  exposure : @ui_reactive.Signal[Float]
+  bloom_amount : @ui_reactive.Signal[Float]
+  sun_shadows : @ui_reactive.Signal[Bool]
+  fps : @ui_reactive.Signal[Float]
+  frame_ms : @ui_reactive.Signal[Float]
+  sim_ms : @ui_reactive.Signal[Float]
+  active_cells : @ui_reactive.Signal[Int32]
+  obstacle_count : @ui_reactive.Signal[Int32]
+  stage_timings : @ui_reactive.Signal[Array[StageTiming]]
+  frame_rev : @ui_reactive.Signal[Int32]
+  sim_w : Int32
+  sim_h : Int32
+  fluid_depth : FixedArray[Float]
+  fluid_vel_x : FixedArray[Float]
+  fluid_vel_z : FixedArray[Float]
+  fluid_foam : FixedArray[Float]
+  fluid_temp : FixedArray[Float]
+  fluid_bed : FixedArray[Float]
+  scratch_a : FixedArray[Float]
+  scratch_b : FixedArray[Float]
+  scratch_c : FixedArray[Float]
+  obstacles : Array[Obstacle]
+  camera : CameraState
+  mut terrain : BakedTerrain
+  bake_w : Int32
+  bake_h : Int32
+  mut render_w : Int32
+  mut render_h : Int32
+  fixed_render_size : Bool
+  mut pixel_buf : FixedArray[Byte]
+  mut sim_time : Float
+  mut wave_phase : Float
+  mut pointer_down : Bool
+  mut pointer_button : Byte
+  mut pointer_x : Float
+  mut pointer_y : Float
+  mut last_drag_x : Float
+  mut last_drag_y : Float
+  mut viewport_w : Float
+  mut viewport_h : Float
+  mut dirty_render : Bool
+  mut step_budget : Int32
+}
+pub fn FluidSimState::adjust_tool_radius(Self, Float) -> Unit
+pub fn FluidSimState::apply_tool_at_screen(Self, Float, Float, Float) -> Unit
+pub fn FluidSimState::apply_tool_at_world(Self, Float, Float, Float) -> Unit
+pub fn FluidSimState::clear_obstacles(Self) -> Unit
+pub fn FluidSimState::close_popovers(Self) -> Unit
+pub fn FluidSimState::cycle_debug_view(Self, Int32) -> Unit
+pub fn FluidSimState::handle_key(Self, UInt32, Byte, Bool) -> Bool
+pub fn FluidSimState::new(initial_scene? : SceneId, initial_quality? : QualityLevel, initial_panel_open? : Bool, initial_popover? : PopoverKind, initial_debug_view? : DebugView, render_w? : Int32, render_h? : Int32, bake_w? : Int32, bake_h? : Int32) -> Self
+pub fn FluidSimState::orbit_camera(Self, Float, Float) -> Unit
+pub fn FluidSimState::pan_camera(Self, Float, Float) -> Unit
+pub fn FluidSimState::raycast_world(Self, Float, Float) -> (Float, Float)?
+pub fn FluidSimState::render_frame(Self) -> Unit
+pub fn FluidSimState::reset_scene(Self) -> Unit
+pub fn FluidSimState::sample_water_surface_y(Self, Float, Float, Float) -> Float
+pub fn FluidSimState::seed_fluid_for_scene(Self, SceneId) -> Unit
+pub fn FluidSimState::set_debug_view(Self, DebugView) -> Unit
+pub fn FluidSimState::set_quality(Self, QualityLevel) -> Unit
+pub fn FluidSimState::set_scene(Self, SceneId, keep_camera? : Bool) -> Unit
+pub fn FluidSimState::set_tool(Self, ToolKind) -> Unit
+pub fn FluidSimState::step_once(Self) -> Unit
+pub fn FluidSimState::step_simulation(Self, Float) -> Unit
+pub fn FluidSimState::tick(Self, Float) -> Bool
+pub fn FluidSimState::toggle_hdr(Self) -> Unit
+pub fn FluidSimState::toggle_panel(Self) -> Unit
+pub fn FluidSimState::toggle_pause(Self) -> Unit
+pub fn FluidSimState::toggle_popover(Self, PopoverKind) -> Unit
+pub fn FluidSimState::zoom_camera(Self, Float) -> Unit
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Obstacle {
+  x : Float
+  y : Float
+  z : Float
+  radius : Float
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum PopoverKind {
+  None
+  Debugger
+  Shortcuts
+  Timings
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum QualityLevel {
+  Low
+  Medium
+  High
+  Ultra
+}
+pub fn QualityLevel::dimensions(Self) -> (Int32, Int32)
+pub fn QualityLevel::label(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) enum SceneId {
+  Water
+  Slime
+  Lava
+}
+pub fn SceneId::from_string(String) -> Self
+pub fn SceneId::key(Self) -> String
+pub fn SceneId::label(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) enum SettingsTab {
+  Fluid
+  Surface
+  Post
+}
+pub fn SettingsTab::label(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) struct StageTiming {
+  name : String
+  ms : Float
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ToolKind {
+  Orbit
+  Stir
+  Pull
+  Pour
+  Drain
+  Obstacle
+}
+pub fn ToolKind::key(Self) -> String
+pub fn ToolKind::label(Self) -> String
+pub fn ToolKind::shortcut(Self) -> String
+
+// Type aliases
+
+// Traits

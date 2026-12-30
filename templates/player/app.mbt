@@ -315,6 +315,7 @@ fn build_sidebar(state : PlayerState) -> @ui_dsl.Node {
             @ui_protocol.Color::hex(0xD6D0E4U)
           },
           align: @ui_protocol.TextAlign::Left,
+          monospace: false,
         }
       })
       let row_node = @ui_dsl.row(
@@ -658,6 +659,7 @@ fn build_playlist_panel(state : PlayerState) -> @ui_dsl.Node {
             @ui_protocol.Color::hex(0xEDEAF3U)
           },
           align: @ui_protocol.TextAlign::Left,
+          monospace: false,
         }
       })
 
