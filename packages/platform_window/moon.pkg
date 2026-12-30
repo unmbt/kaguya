@@ -8,6 +8,7 @@ import {
 
 import {
   "moonbitlang/core/env",
+  "unmbt/kaguya/packages/ui_shader",
 } for "test"
 
 pkgtype(kind: "library")

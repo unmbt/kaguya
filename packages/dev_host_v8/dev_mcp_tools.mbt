@@ -54,7 +54,8 @@ fn dev_known_api_packages() -> Array[String] {
   [
     "ui_reactive", "ui_protocol", "ui_dsl", "ui_base", "ui_widgets", "ui_table",
     "ui_markdown", "ui_editor", "ui_dynamic", "engine_core", "ui_mcp", "ui_mcp/widgets",
-    "ui_mcp/native", "platform_shell", "ui_svg", "ui_lottie", "ui_webview", "hmr_injector",
+    "ui_mcp/native", "platform_shell", "ui_svg", "ui_lottie", "ui_shader", "ui_gpu",
+    "ui_webview", "hmr_injector",
   ]
 }
 

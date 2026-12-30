@@ -7,6 +7,15 @@
 
 #if defined(_WIN32)
 #include <imm.h>
+#ifndef TME_NONCLIENT
+#define TME_NONCLIENT 0x00000010
+#endif
+#ifndef WM_NCMOUSELEAVE
+#define WM_NCMOUSELEAVE 0x02A2
+#endif
+#ifndef WM_MOUSELEAVE
+#define WM_MOUSELEAVE 0x02A3
+#endif
 #if defined(_MSC_VER)
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
@@ -91,6 +100,81 @@ typedef LONG(WINAPI *KgyRegOpenKeyExWFn)(HKEY, LPCWSTR, DWORD, REGSAM, PHKEY);
 typedef LONG(WINAPI *KgyRegQueryValueExWFn)(HKEY, LPCWSTR, LPDWORD, LPDWORD, LPBYTE, LPDWORD);
 typedef LONG(WINAPI *KgyRegCloseKeyFn)(HKEY);
 typedef HRESULT(WINAPI *KgyDwmSetWindowAttributeFn)(HWND, DWORD, LPCVOID, DWORD);
+typedef struct {
+  int cxLeftWidth;
+  int cxRightWidth;
+  int cyTopHeight;
+  int cyBottomHeight;
+} KgyDwmMargins;
+typedef HRESULT(WINAPI *KgyDwmExtendFrameIntoClientAreaFn)(HWND, const KgyDwmMargins *);
+
+static void kgy_win32_apply_frameless_dwm(HWND hwnd, int32_t title_bar_style, int32_t backdrop) {
+  if (!hwnd) return;
+  HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
+  if (!dwm) return;
+  KgyDwmSetWindowAttributeFn p_set_attr =
+    (KgyDwmSetWindowAttributeFn)(void *)GetProcAddress(dwm, "DwmSetWindowAttribute");
+  KgyDwmExtendFrameIntoClientAreaFn p_extend =
+    (KgyDwmExtendFrameIntoClientAreaFn)(void *)GetProcAddress(dwm, "DwmExtendFrameIntoClientArea");
+  if (title_bar_style != 0 && p_extend) {
+    /* 1px bottom margin preserves native DWM drop shadow and Win11 rounded corners on frameless windows. */
+    KgyDwmMargins m = (backdrop != 0) ? (KgyDwmMargins){ -1, -1, -1, -1 } : (KgyDwmMargins){ 0, 0, 0, 1 };
+    (void)p_extend(hwnd, &m);
+  }
+  if (p_set_attr) {
+    /* DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWCP_ROUND = 2 */
+    if (title_bar_style != 0) {
+      DWORD corner = 2;
+      (void)p_set_attr(hwnd, 33, &corner, sizeof(corner));
+    }
+    /* DWMWA_SYSTEMBACKDROP_TYPE = 38: 1=None, 2=Mica, 3=Acrylic */
+    DWORD sb = 1;
+    if (backdrop == 1) sb = 2;
+    else if (backdrop == 2) sb = 3;
+    (void)p_set_attr(hwnd, 38, &sb, sizeof(sb));
+  }
+  FreeLibrary(dwm);
+}
+
+static LRESULT kgy_win32_hit_test_frameless(KgyNativeWindow *win, HWND hwnd, LPARAM lp) {
+  POINT pt;
+  pt.x = (int)(short)LOWORD(lp);
+  pt.y = (int)(short)HIWORD(lp);
+  RECT wr;
+  if (!GetWindowRect(hwnd, &wr)) return HTCLIENT;
+  if (!IsZoomed(hwnd)) {
+    int bx = GetSystemMetrics(SM_CXSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+    int by = GetSystemMetrics(SM_CYSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+    if (bx < 6) bx = 6;
+    if (by < 6) by = 6;
+    int on_left = pt.x >= wr.left && pt.x < wr.left + bx;
+    int on_right = pt.x <= wr.right && pt.x > wr.right - bx;
+    int on_top = pt.y >= wr.top && pt.y < wr.top + by;
+    int on_bottom = pt.y <= wr.bottom && pt.y > wr.bottom - by;
+    if (on_top && on_left) return HTTOPLEFT;
+    if (on_top && on_right) return HTTOPRIGHT;
+    if (on_bottom && on_left) return HTBOTTOMLEFT;
+    if (on_bottom && on_right) return HTBOTTOMRIGHT;
+    if (on_left) return HTLEFT;
+    if (on_right) return HTRIGHT;
+    if (on_top) return HTTOP;
+    if (on_bottom) return HTBOTTOM;
+  }
+  POINT cpt = pt;
+  ScreenToClient(hwnd, &cpt);
+  float sc = win->scale_factor > 0.0f ? win->scale_factor : 1.0f;
+  float lx = (float)cpt.x / sc;
+  float ly = (float)cpt.y / sc;
+  for (int32_t i = 0; i < win->hit_region_count; i++) {
+    const KgyHitRegion *r = &win->hit_regions[i];
+    if (lx >= r->x && lx <= r->x + r->w && ly >= r->y && ly <= r->y + r->h) {
+      if (r->kind == 4) return HTMAXBUTTON;
+      if (r->kind == 1) return HTCAPTION;
+      return HTCLIENT;
+    }
+  }
+  return HTCLIENT;
+}
 
 static int32_t kgy_system_prefers_dark_theme(void) {
   HMODULE adv = LoadLibraryW(L"advapi32.dll");
@@ -278,6 +362,71 @@ static void kgy_push_wide_text(KgyNativeWindow *win, int32_t kind, const wchar_t
 static LRESULT CALLBACK kgy_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   KgyNativeWindow *win = (KgyNativeWindow *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
   switch (msg) {
+    case WM_NCCALCSIZE:
+      if (win && win->title_bar_style != 0 && wp == TRUE) {
+        if (IsZoomed(hwnd)) {
+          NCCALCSIZE_PARAMS *ncp = (NCCALCSIZE_PARAMS *)lp;
+          if (ncp) {
+            int fx = GetSystemMetrics(SM_CXSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+            int fy = GetSystemMetrics(SM_CYSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+            ncp->rgrc[0].left += fx;
+            ncp->rgrc[0].top += fy;
+            ncp->rgrc[0].right -= fx;
+            ncp->rgrc[0].bottom -= fy;
+          }
+        }
+        return 0;
+      }
+      break;
+    case WM_NCHITTEST:
+      if (win && win->title_bar_style != 0) {
+        return kgy_win32_hit_test_frameless(win, hwnd, lp);
+      }
+      break;
+    case WM_NCMOUSEMOVE:
+      if (win && win->title_bar_style != 0) {
+        POINT pt;
+        pt.x = (int)(short)LOWORD(lp);
+        pt.y = (int)(short)HIWORD(lp);
+        ScreenToClient(hwnd, &pt);
+        float sc = win->scale_factor > 0.0f ? win->scale_factor : 1.0f;
+        float x = (float)pt.x / sc;
+        float y = (float)pt.y / sc;
+        kgy_queue_push(win, KGY_EVT_PTR_MOVE, x, y, 0, kgy_win32_modifiers(), NULL, 0);
+        TRACKMOUSEEVENT tme;
+        memset(&tme, 0, sizeof(tme));
+        tme.cbSize = sizeof(tme);
+        tme.dwFlags = TME_LEAVE | TME_NONCLIENT;
+        tme.hwndTrack = hwnd;
+        TrackMouseEvent(&tme);
+      }
+      break;
+    case WM_NCLBUTTONDOWN:
+      if (win && win->title_bar_style != 0 && wp == HTMAXBUTTON) {
+        POINT pt;
+        pt.x = (int)(short)LOWORD(lp);
+        pt.y = (int)(short)HIWORD(lp);
+        ScreenToClient(hwnd, &pt);
+        float sc = win->scale_factor > 0.0f ? win->scale_factor : 1.0f;
+        float x = (float)pt.x / sc;
+        float y = (float)pt.y / sc;
+        kgy_queue_push(win, KGY_EVT_PTR_DOWN, x, y, 0, kgy_win32_modifiers(), NULL, 0);
+        return 0;
+      }
+      break;
+    case WM_NCLBUTTONUP:
+      if (win && win->title_bar_style != 0 && wp == HTMAXBUTTON) {
+        POINT pt;
+        pt.x = (int)(short)LOWORD(lp);
+        pt.y = (int)(short)HIWORD(lp);
+        ScreenToClient(hwnd, &pt);
+        float sc = win->scale_factor > 0.0f ? win->scale_factor : 1.0f;
+        float x = (float)pt.x / sc;
+        float y = (float)pt.y / sc;
+        kgy_queue_push(win, KGY_EVT_PTR_UP, x, y, 0, kgy_win32_modifiers(), NULL, 0);
+        return 0;
+      }
+      break;
     case WM_ERASEBKGND:
       if (win && (win->gpu.backend != KGY_RENDER_BACKEND_CPU ||
                   (win->bgra_buf && win->bgra_w > 0 && win->bgra_h > 0))) {
@@ -339,6 +488,7 @@ static LRESULT CALLBACK kgy_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
       return 0;
     case WM_SIZE:
       if (win) {
+        win->is_maximized = (wp == SIZE_MAXIMIZED) ? 1 : 0;
         int32_t phys_w = (int32_t)LOWORD(lp);
         int32_t phys_h = (int32_t)HIWORD(lp);
         if (phys_w > 0 && phys_h > 0) {
@@ -398,6 +548,40 @@ static LRESULT CALLBACK kgy_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
         float x = (float)(short)LOWORD(lp) / sc;
         float y = (float)(short)HIWORD(lp) / sc;
         kgy_queue_push(win, KGY_EVT_PTR_MOVE, x, y, 0, kgy_win32_modifiers(), NULL, 0);
+        TRACKMOUSEEVENT tme;
+        memset(&tme, 0, sizeof(tme));
+        tme.cbSize = sizeof(tme);
+        tme.dwFlags = TME_LEAVE;
+        tme.hwndTrack = hwnd;
+        TrackMouseEvent(&tme);
+      }
+      return 0;
+    case WM_MOUSELEAVE:
+    case WM_NCMOUSELEAVE:
+      if (win) {
+        POINT pt;
+        if (GetCursorPos(&pt) && WindowFromPoint(pt) == hwnd) {
+          POINT cpt = pt;
+          ScreenToClient(hwnd, &cpt);
+          RECT cr;
+          if (GetClientRect(hwnd, &cr) &&
+              cpt.x >= cr.left && cpt.x < cr.right &&
+              cpt.y >= cr.top && cpt.y < cr.bottom) {
+            float sc = win->scale_factor > 0.0f ? win->scale_factor : 1.0f;
+            kgy_queue_push(
+              win,
+              KGY_EVT_PTR_MOVE,
+              (float)cpt.x / sc,
+              (float)cpt.y / sc,
+              0,
+              kgy_win32_modifiers(),
+              NULL,
+              0
+            );
+            return 0;
+          }
+        }
+        kgy_queue_push(win, KGY_EVT_PTR_MOVE, -100.0f, -100.0f, 0, kgy_win32_modifiers(), NULL, 0);
       }
       return 0;
     case WM_MOUSEWHEEL:
@@ -1349,6 +1533,12 @@ static void kgy_win_cleanup(KgyNativeWindow *win) {
     win->bgra_buf = NULL;
     win->bgra_cap = 0;
   }
+  if (win->hit_regions) {
+    free(win->hit_regions);
+    win->hit_regions = NULL;
+    win->hit_region_count = 0;
+    win->hit_region_cap = 0;
+  }
 #if defined(_WIN32)
   if (win->hwnd) {
     SetWindowLongPtrW(win->hwnd, GWLP_USERDATA, 0);
@@ -1430,12 +1620,15 @@ moonbit_bytes_t kaguya_win_backend_name(void) {
 }
 
 MOONBIT_FFI_EXPORT
-KgyNativeWindow *kaguya_win_create(
+KgyNativeWindow *kaguya_win_create_ex(
   moonbit_bytes_t title_utf8,
   int32_t width,
   int32_t height,
   int32_t headless,
-  int32_t render_pref
+  int32_t render_pref,
+  int32_t title_bar_style,
+  int32_t transparent,
+  int32_t window_backdrop
 ) {
   KgyNativeWindow *win = (KgyNativeWindow *)moonbit_make_external_object(
     kgy_win_finalizer,
@@ -1446,6 +1639,12 @@ KgyNativeWindow *kaguya_win_create(
   win->height = height > 0 ? height : 600;
   win->scale_factor = 1.0f;
   win->headless = headless ? 1 : 0;
+  win->title_bar_style = title_bar_style;
+  win->transparent = transparent ? 1 : 0;
+  win->window_backdrop = window_backdrop;
+  win->titlebar_inset_left = 0.0f;
+  win->titlebar_height = (title_bar_style != 0) ? 38.0f : 0.0f;
+  win->effect_quality = 0;
   win->open = 1;
 #if defined(_WIN32)
   win->wake_event = CreateEventW(NULL, FALSE, FALSE, NULL);
@@ -1533,15 +1732,22 @@ KgyNativeWindow *kaguya_win_create(
     if (wtitle) free(wtitle);
     if (hwnd) {
       win->scale_factor = kgy_query_window_scale(hwnd);
+      SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)win);
+      win->hwnd = hwnd;
+      if (win->title_bar_style != 0 || win->window_backdrop != 0) {
+        kgy_win32_apply_frameless_dwm(hwnd, win->title_bar_style, win->window_backdrop);
+        SetWindowPos(
+          hwnd, NULL, 0, 0, 0, 0,
+          SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER
+        );
+      }
       RECT client_rc;
       if (GetClientRect(hwnd, &client_rc)) {
         win->width = client_rc.right - client_rc.left;
         win->height = client_rc.bottom - client_rc.top;
       }
-      SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)win);
       ShowWindow(hwnd, SW_SHOW);
       UpdateWindow(hwnd);
-      win->hwnd = hwnd;
     }
   }
 #elif defined(__linux__)
@@ -1631,6 +1837,16 @@ KgyNativeWindow *kaguya_win_create(
         if (wm_delete) {
           g_kgy_x11.XSetWMProtocols(dpy, xwin, &wm_delete, 1);
         }
+        if (win->title_bar_style != 0) {
+          KgyAtom motif = g_kgy_x11.XInternAtom(dpy, "_MOTIF_WM_HINTS", 0);
+          if (motif) {
+            unsigned long hints[5] = { 2UL /* MWM_HINTS_DECORATIONS */, 0UL, 0UL, 0UL, 0UL };
+            g_kgy_x11.XChangeProperty(
+              dpy, xwin, motif, motif, 32, KGY_X_PROP_MODE_REPLACE,
+              (const unsigned char *)hints, 5
+            );
+          }
+        }
         void *gc = g_kgy_x11.XCreateGC(dpy, xwin, 0UL, NULL);
         void *xim = g_kgy_x11.XOpenIM(dpy, NULL, NULL, NULL);
         void *xic = NULL;
@@ -1679,6 +1895,152 @@ KgyNativeWindow *kaguya_win_create(
   kgy_gpu_init(win, render_pref);
   kgy_a11y_init(win);
   return win;
+}
+
+MOONBIT_FFI_EXPORT
+KgyNativeWindow *kaguya_win_create(
+  moonbit_bytes_t title_utf8,
+  int32_t width,
+  int32_t height,
+  int32_t headless,
+  int32_t render_pref
+) {
+  return kaguya_win_create_ex(title_utf8, width, height, headless, render_pref, 0, 0, 0);
+}
+
+MOONBIT_FFI_EXPORT
+void kaguya_win_set_hit_regions(
+  KgyNativeWindow *win,
+  moonbit_bytes_t packed_bytes,
+  int32_t count
+) {
+  if (!win) return;
+  if (count <= 0) {
+    win->hit_region_count = 0;
+    return;
+  }
+  int32_t blen = (int32_t)Moonbit_array_length(packed_bytes);
+  if (blen < count * 20) {
+    count = blen / 20;
+  }
+  if (count <= 0) {
+    win->hit_region_count = 0;
+    return;
+  }
+  if (count > win->hit_region_cap) {
+    KgyHitRegion *next = (KgyHitRegion *)realloc(
+      win->hit_regions, (size_t)count * sizeof(KgyHitRegion)
+    );
+    if (!next) return;
+    win->hit_regions = next;
+    win->hit_region_cap = count;
+  }
+  const uint8_t *p = (const uint8_t *)packed_bytes;
+  for (int32_t i = 0; i < count; i++) {
+    const uint8_t *rec = p + (size_t)i * 20;
+    float x = 0.0f, y = 0.0f, w = 0.0f, h = 0.0f;
+    int32_t kind = 0;
+    memcpy(&x, rec + 0, 4);
+    memcpy(&y, rec + 4, 4);
+    memcpy(&w, rec + 8, 4);
+    memcpy(&h, rec + 12, 4);
+    memcpy(&kind, rec + 16, 4);
+    win->hit_regions[i].x = x;
+    win->hit_regions[i].y = y;
+    win->hit_regions[i].w = w;
+    win->hit_regions[i].h = h;
+    win->hit_regions[i].kind = kind;
+  }
+  win->hit_region_count = count;
+}
+
+MOONBIT_FFI_EXPORT
+void kaguya_win_minimize(KgyNativeWindow *win) {
+  if (!win || win->headless) return;
+#if defined(_WIN32)
+  if (win->hwnd) ShowWindow(win->hwnd, SW_MINIMIZE);
+#elif defined(__APPLE__)
+  kgy_macos_win_minimize(win);
+#else
+  (void)win;
+#endif
+}
+
+MOONBIT_FFI_EXPORT
+void kaguya_win_toggle_maximize(KgyNativeWindow *win) {
+  if (!win) return;
+  if (win->headless) {
+    win->is_maximized = win->is_maximized ? 0 : 1;
+    return;
+  }
+#if defined(_WIN32)
+  if (win->hwnd) {
+    ShowWindow(win->hwnd, IsZoomed(win->hwnd) ? SW_RESTORE : SW_MAXIMIZE);
+    win->is_maximized = IsZoomed(win->hwnd) ? 1 : 0;
+  }
+#elif defined(__APPLE__)
+  kgy_macos_win_toggle_maximize(win);
+#else
+  win->is_maximized = win->is_maximized ? 0 : 1;
+#endif
+}
+
+MOONBIT_FFI_EXPORT
+void kaguya_win_start_drag(KgyNativeWindow *win) {
+  if (!win || win->headless) return;
+#if defined(_WIN32)
+  if (win->hwnd) {
+    ReleaseCapture();
+    SendMessageW(win->hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+  }
+#elif defined(__APPLE__)
+  kgy_macos_win_start_drag(win);
+#else
+  (void)win;
+#endif
+}
+
+MOONBIT_FFI_EXPORT
+void kaguya_win_set_backdrop(KgyNativeWindow *win, int32_t backdrop) {
+  if (!win) return;
+  win->window_backdrop = backdrop;
+#if defined(_WIN32)
+  if (!win->headless && win->hwnd) {
+    kgy_win32_apply_frameless_dwm(win->hwnd, win->title_bar_style, backdrop);
+  }
+#endif
+}
+
+MOONBIT_FFI_EXPORT
+void kaguya_win_set_effect_quality(KgyNativeWindow *win, int32_t quality) {
+  if (!win) return;
+  win->effect_quality = quality < 0 ? 0 : (quality > 2 ? 2 : quality);
+}
+
+MOONBIT_FFI_EXPORT
+int32_t kaguya_win_is_maximized(KgyNativeWindow *win) {
+  if (!win) return 0;
+#if defined(_WIN32)
+  if (!win->headless && win->hwnd) {
+    win->is_maximized = IsZoomed(win->hwnd) ? 1 : 0;
+  }
+#endif
+  return win->is_maximized;
+}
+
+MOONBIT_FFI_EXPORT
+int32_t kaguya_win_is_fullscreen(KgyNativeWindow *win) {
+  return win ? win->is_fullscreen : 0;
+}
+
+MOONBIT_FFI_EXPORT
+float kaguya_win_titlebar_inset_left(KgyNativeWindow *win) {
+  return win ? win->titlebar_inset_left : 0.0f;
+}
+
+MOONBIT_FFI_EXPORT
+float kaguya_win_titlebar_height(KgyNativeWindow *win) {
+  return win ? win->titlebar_height : 0.0f;
 }
 
 MOONBIT_FFI_EXPORT
@@ -1933,6 +2295,138 @@ int32_t kaguya_win_gpu_rgba_atlas_upload(
 ) {
   int32_t len = Moonbit_array_length(rgba);
   return kgy_gpu_rgba_atlas_upload(win, x, y, w, h, (const uint8_t *)rgba, len);
+}
+
+MOONBIT_FFI_EXPORT
+int32_t kaguya_win_gpu_streaming_upload(
+  KgyNativeWindow *win,
+  uint32_t surface_id,
+  int32_t w,
+  int32_t h,
+  moonbit_bytes_t rgba
+) {
+  int32_t len = Moonbit_array_length(rgba);
+  return kgy_gpu_streaming_upload(win, surface_id, w, h, (const uint8_t *)rgba, len);
+}
+
+MOONBIT_FFI_EXPORT
+int32_t kaguya_win_gpu_register_effect(
+  KgyNativeWindow *win,
+  uint32_t effect_id,
+  moonbit_bytes_t hlsl_ps,
+  moonbit_bytes_t hlsl_upd_ps
+) {
+  int32_t ps_len = hlsl_ps ? (int32_t)Moonbit_array_length(hlsl_ps) : 0;
+  int32_t upd_len = hlsl_upd_ps ? (int32_t)Moonbit_array_length(hlsl_upd_ps) : 0;
+  return kgy_gpu_register_effect(
+    win,
+    effect_id,
+    ps_len > 0 ? (const char *)hlsl_ps : NULL,
+    ps_len,
+    upd_len > 0 ? (const char *)hlsl_upd_ps : NULL,
+    upd_len
+  );
+}
+
+MOONBIT_FFI_EXPORT
+int32_t kaguya_win_gpu_upload_effect_texture(
+  KgyNativeWindow *win,
+  uint32_t tex_id,
+  int32_t w,
+  int32_t h,
+  moonbit_bytes_t rgba,
+  int32_t repeat
+) {
+  int32_t len = rgba ? (int32_t)Moonbit_array_length(rgba) : 0;
+  return kgy_gpu_upload_effect_texture(win, tex_id, w, h, (const uint8_t *)rgba, len, repeat);
+}
+
+MOONBIT_FFI_EXPORT
+void kaguya_win_gpu_clear_custom_draws(KgyNativeWindow *win) {
+  kgy_gpu_clear_custom_draws(win);
+}
+
+MOONBIT_FFI_EXPORT
+int32_t kaguya_win_gpu_push_custom_draw(
+  KgyNativeWindow *win,
+  moonbit_bytes_t packed_cmd
+) {
+  if (!win || !packed_cmd) return 0;
+  int32_t len = (int32_t)Moonbit_array_length(packed_cmd);
+  if (len < 224) return 0;
+  const uint8_t *p = (const uint8_t *)packed_cmd;
+  KgyCustomEffectDrawCmd cmd;
+  memset(&cmd, 0, sizeof(cmd));
+  uint32_t flags = 0U;
+  memcpy(&cmd.node_id, p + 0, 4);
+  memcpy(&cmd.effect_id, p + 4, 4);
+  memcpy(&cmd.x, p + 8, 4);
+  memcpy(&cmd.y, p + 12, 4);
+  memcpy(&cmd.width, p + 16, 4);
+  memcpy(&cmd.height, p + 20, 4);
+  memcpy(&cmd.clip_x, p + 24, 4);
+  memcpy(&cmd.clip_y, p + 28, 4);
+  memcpy(&cmd.clip_w, p + 32, 4);
+  memcpy(&cmd.clip_h, p + 36, 4);
+  memcpy(&cmd.radius, p + 40, 4);
+  memcpy(&cmd.bleed, p + 44, 4);
+  memcpy(&cmd.scale, p + 48, 4);
+  memcpy(&cmd.time_s, p + 52, 4);
+  memcpy(&cmd.pointer_x, p + 56, 4);
+  memcpy(&cmd.pointer_y, p + 60, 4);
+  memcpy(&cmd.press, p + 64, 4);
+  memcpy(&cmd.release, p + 68, 4);
+  memcpy(&cmd.blur_px, p + 72, 4);
+  memcpy(&flags, p + 76, 4);
+  cmd.needs_backdrop = (flags & 1U) ? 1 : 0;
+  cmd.needs_history = (flags & 2U) ? 1 : 0;
+  memcpy(cmd.tex_ids, p + 80, 16);
+  memcpy(cmd.params, p + 96, 128);
+  return kgy_gpu_push_custom_draw(win, &cmd);
+}
+
+MOONBIT_FFI_EXPORT
+int32_t kaguya_win_cpu_streaming_upload(
+  KgyNativeWindow *win,
+  uint32_t surface_id,
+  int32_t w,
+  int32_t h,
+  moonbit_bytes_t rgba
+) {
+  int32_t len = Moonbit_array_length(rgba);
+  return kgy_cpu_streaming_upload(win, surface_id, w, h, (const uint8_t *)rgba, len);
+}
+
+MOONBIT_FFI_EXPORT
+uint64_t kaguya_win_device_generation(KgyNativeWindow *win) {
+  if (!win) return 1ULL;
+  if (win->gpu.device_generation == 0ULL) win->gpu.device_generation = 1ULL;
+  return win->gpu.device_generation;
+}
+
+MOONBIT_FFI_EXPORT
+uint64_t kaguya_win_shared_gpu_device(KgyNativeWindow *win) {
+  return kgy_gpu_shared_device_handle(win);
+}
+
+MOONBIT_FFI_EXPORT
+uint64_t kaguya_win_register_external_texture(
+  KgyNativeWindow *win,
+  uint64_t native_srv_or_tex,
+  int32_t w,
+  int32_t h
+) {
+  return kgy_gpu_register_external_texture(win, native_srv_or_tex, w, h);
+}
+
+MOONBIT_FFI_EXPORT
+void kaguya_win_unregister_external_texture(KgyNativeWindow *win, uint64_t handle) {
+  kgy_gpu_unregister_external_texture(win, handle);
+}
+
+MOONBIT_FFI_EXPORT
+uint64_t kaguya_win_simulate_device_reset(KgyNativeWindow *win) {
+  return kgy_gpu_simulate_device_reset(win);
 }
 
 MOONBIT_FFI_EXPORT

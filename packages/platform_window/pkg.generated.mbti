@@ -41,9 +41,11 @@ pub fn read_file_bytes(String) -> Bytes
 
 pub fn read_utf8_file(String) -> String?
 
-pub fn run_window(app~ : () -> @ui_dsl.Node, title? : String, width? : Int32, height? : Int32, headless? : Bool, renderer? : RenderBackendPreference, bg? : @ui_protocol.Color, bg_provider? : (() -> @ui_protocol.Color)?, idle_wait_ms? : Int32, on_ready? : (NativeWindow, @engine_core.HeadlessApp) -> Unit, on_external_tasks? : (NativeWindow, @engine_core.HeadlessApp) -> Bool, on_theme_change? : (Bool) -> Unit, on_close? : () -> Unit) -> Unit
+pub fn run_window(app~ : () -> @ui_dsl.Node, title? : String, width? : Int32, height? : Int32, headless? : Bool, renderer? : RenderBackendPreference, title_bar_style? : TitleBarStyle, transparent? : Bool, window_backdrop? : WindowBackdrop, bg? : @ui_protocol.Color, bg_provider? : (() -> @ui_protocol.Color)?, idle_wait_ms? : Int32, on_ready? : (NativeWindow, @engine_core.HeadlessApp) -> Unit, on_external_tasks? : (NativeWindow, @engine_core.HeadlessApp) -> Bool, on_theme_change? : (Bool) -> Unit, on_close? : () -> Unit) -> Unit
 
 pub fn system_prefers_dark_theme() -> Bool
+
+pub fn validate_hlsl_pixel_shader(String, entry_point? : String) -> Result[Int32, String]
 
 pub fn write_png_file(String, Bytes) -> Bool
 
@@ -89,28 +91,40 @@ pub fn NativeWindow::capture_framebuffer(Self) -> @engine_core.Framebuffer?
 pub fn NativeWindow::capture_png_bytes(Self) -> Bytes?
 pub fn NativeWindow::close(Self) -> Unit
 pub fn NativeWindow::create(config? : WindowConfig) -> Self
+pub fn NativeWindow::device_generation(Self) -> UInt64
 pub fn NativeWindow::force_cpu_fallback(Self, reason? : String) -> Unit
 pub fn NativeWindow::inject_a11y_action(Self, @ui_protocol.NodeId, @ui_protocol.A11yAction) -> Unit
 pub fn NativeWindow::inject_event(Self, WindowEvent) -> Unit
 pub fn NativeWindow::is_gpu_accelerated(Self) -> Bool
 pub fn NativeWindow::is_open(Self) -> Bool
+pub fn NativeWindow::minimize(Self) -> Unit
 pub fn NativeWindow::poll_a11y_action(Self) -> (@ui_protocol.NodeId, @ui_protocol.A11yAction)?
 pub fn NativeWindow::poll_event(Self) -> WindowEvent?
 pub fn NativeWindow::present_count(Self) -> Int32
 pub fn NativeWindow::present_framebuffer(Self, @engine_core.Framebuffer) -> Bool
 pub fn NativeWindow::pump_frame(Self, @engine_core.HeadlessApp, dt_ms? : Double, bg? : @ui_protocol.Color) -> Bool
+pub fn NativeWindow::register_external_texture(Self, native_handle~ : UInt64, width~ : Int32, height~ : Int32) -> (UInt64, UInt64)
 pub fn NativeWindow::render_and_present(Self, @engine_core.HeadlessApp, bg? : @ui_protocol.Color) -> Bool
 pub fn NativeWindow::renderer_info(Self) -> RendererInfo
 pub fn NativeWindow::run_loop(Self, @engine_core.HeadlessApp, bg? : @ui_protocol.Color, bg_provider? : (() -> @ui_protocol.Color)?, idle_wait_ms? : Int32, on_external_tasks? : () -> Bool, on_theme_change? : (Bool) -> Unit) -> Unit
 pub fn NativeWindow::scale_factor(Self) -> Double
 pub fn NativeWindow::set_dark_titlebar(Self, Bool) -> Unit
+pub fn NativeWindow::set_effect_quality(Self, @ui_protocol.EffectQuality) -> Unit
 pub fn NativeWindow::set_ime_candidate_rect(Self, @engine_core.Rect) -> Unit
 pub fn NativeWindow::set_vsync(Self, Bool) -> Unit
+pub fn NativeWindow::set_window_backdrop(Self, WindowBackdrop) -> Unit
+pub fn NativeWindow::shared_gpu_device_handle(Self) -> UInt64
+pub fn NativeWindow::simulate_device_reset(Self) -> UInt64
+pub fn NativeWindow::start_drag(Self) -> Unit
 pub fn NativeWindow::sync_a11y(Self, @engine_core.HeadlessApp) -> @engine_core.A11yTreeUpdate
+pub fn NativeWindow::sync_window_hit_regions(Self, @engine_core.HeadlessApp) -> Unit
+pub fn NativeWindow::toggle_maximize(Self) -> Unit
+pub fn NativeWindow::unregister_external_texture(Self, UInt64) -> Unit
 pub fn NativeWindow::wait_events(Self, timeout_ms? : Int32) -> Unit
 pub fn NativeWindow::wake(Self) -> Unit
 pub fn NativeWindow::wake_count(Self) -> Int32
 pub fn NativeWindow::wake_os_handle(Self) -> Int64
+pub fn NativeWindow::window_metrics(Self) -> @ui_protocol.WindowMetrics
 
 type RawWindow
 
@@ -139,14 +153,32 @@ pub(all) struct RendererInfo {
 }
 
 #derive(Eq, @debug.Debug)
+pub(all) enum TitleBarStyle {
+  Native
+  Hidden
+  HiddenInset
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum WindowBackdrop {
+  None
+  Mica
+  Acrylic
+  Vibrancy
+}
+
+#derive(Eq, @debug.Debug)
 pub(all) struct WindowConfig {
   title : String
   width : Int32
   height : Int32
   headless : Bool
   renderer : RenderBackendPreference
+  title_bar_style : TitleBarStyle
+  transparent : Bool
+  window_backdrop : WindowBackdrop
 }
-pub fn WindowConfig::default(title? : String, width? : Int32, height? : Int32, headless? : Bool, renderer? : RenderBackendPreference) -> Self
+pub fn WindowConfig::default(title? : String, width? : Int32, height? : Int32, headless? : Bool, renderer? : RenderBackendPreference, title_bar_style? : TitleBarStyle, transparent? : Bool, window_backdrop? : WindowBackdrop) -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) enum WindowEvent {

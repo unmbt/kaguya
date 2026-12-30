@@ -60,6 +60,7 @@ test "command batch round-trip across all opcodes" {
       z_index: Some(250),
     }),
     @ui_protocol.Command::SetVisualStyle(id=@ui_protocol.NodeId::new(1U), style={
+      ..@ui_protocol.VisualStyle::empty(),
       bg_color: Some(@ui_protocol.Color::rgba(17, 25, 54, 0.9)),
       radius: Some(10.0),
       opacity: Some(0.95),
@@ -524,4 +525,61 @@ test "Phase 13: DisplayMode::None and EventFrame::LayoutChanged binary roundtrip
   )
   let bytes = @ui_protocol.encode_event(evt)
   assert_eq(@ui_protocol.decode_event(bytes), evt)
+}
+
+///|
+test "Phase 17: FLIP VisualStyle metadata, SetTransformWithVelocity, and SetEffectParams roundtrip" {
+  let writer = @ui_protocol.CommandWriter::new()
+  let nid = @ui_protocol.NodeId::new(88U)
+  let vs : @ui_protocol.VisualStyle = {
+    ..@ui_protocol.VisualStyle::empty(),
+    animate_layout: Some(true),
+    shared_id: Some("album-cover"),
+    transition_delay_ms: Some(45.0),
+  }
+  let cmd_vs = @ui_protocol.Command::SetVisualStyle(id=nid, style=vs)
+  let cmd_vel = @ui_protocol.Command::SetTransformWithVelocity(
+    id=nid,
+    transform=@ui_protocol.Transform2D::translate(12.0, -8.0),
+    vx=1200.0,
+    vy=-340.0,
+    delay_ms=25.0,
+  )
+  let cmd_fx = @ui_protocol.Command::SetEffectParams(
+    id=nid,
+    effect_id=0x12345678U,
+    slot_offset=4,
+    values=[0.25, 0.5, 0.75, 1.0],
+  )
+  writer.write_command(cmd_vs)
+  writer.write_command(cmd_vel)
+  writer.write_command(cmd_fx)
+  let (_, cmds) = @ui_protocol.decode_batch(writer.finish())
+  assert_eq(cmds, [cmd_vs, cmd_vel, cmd_fx])
+}
+
+///|
+test "Phase 18: SetStreamingSurface and SetExternalTexture binary roundtrip" {
+  let writer = @ui_protocol.CommandWriter::new()
+  let n1 = @ui_protocol.NodeId::new(101U)
+  let n2 = @ui_protocol.NodeId::new(102U)
+  let c1 = @ui_protocol.Command::SetStreamingSurface(
+    id=n1,
+    surface_id=7U,
+    width=320,
+    height=200,
+    filter=@ui_protocol.FilterMode::Nearest,
+  )
+  let c2 = @ui_protocol.Command::SetExternalTexture(
+    id=n2,
+    handle=0x1122334455667788UL,
+    generation=42UL,
+    width=1920,
+    height=1080,
+    opacity=0.95,
+  )
+  writer.write_command(c1)
+  writer.write_command(c2)
+  let (_, cmds) = @ui_protocol.decode_batch(writer.finish())
+  assert_eq(cmds, [c1, c2])
 }

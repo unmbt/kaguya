@@ -70,6 +70,12 @@ fn write_u32_le(buf : Buffer, v : UInt32) -> Unit {
 }
 
 ///|
+fn write_u64_le(buf : Buffer, v : UInt64) -> Unit {
+  write_u32_le(buf, (v & 0xFFFFFFFFUL).to_uint())
+  write_u32_le(buf, ((v >> 32) & 0xFFFFFFFFUL).to_uint())
+}
+
+///|
 fn write_i32_le(buf : Buffer, v : Int32) -> Unit {
   write_u32_le(buf, v.reinterpret_as_uint())
 }
@@ -387,6 +393,39 @@ pub fn CommandWriter::write_command(
       if style.shadow is Some(_) {
         mask = mask | VISUAL_MASK_SHADOW
       }
+      if style.bg_gradient is Some(_) {
+        mask = mask | VISUAL_MASK_BG_GRADIENT
+      }
+      if style.border_gradient is Some(_) {
+        mask = mask | VISUAL_MASK_BORDER_GRADIENT
+      }
+      if style.inset_shadow is Some(_) {
+        mask = mask | VISUAL_MASK_INSET_SHADOW
+      }
+      if style.blend_mode is Some(_) {
+        mask = mask | VISUAL_MASK_BLEND_MODE
+      }
+      if style.clip_overflow is Some(_) {
+        mask = mask | VISUAL_MASK_CLIP_OVERFLOW
+      }
+      if style.effect is Some(_) {
+        mask = mask | VISUAL_MASK_EFFECT
+      }
+      if style.window_region is Some(_) {
+        mask = mask | VISUAL_MASK_WINDOW_REGION
+      }
+      if style.window_control is Some(_) {
+        mask = mask | VISUAL_MASK_WINDOW_CONTROL
+      }
+      if style.animate_layout is Some(_) {
+        mask = mask | VISUAL_MASK_ANIMATE_LAYOUT
+      }
+      if style.shared_id is Some(_) {
+        mask = mask | VISUAL_MASK_SHARED_ID
+      }
+      if style.transition_delay_ms is Some(_) {
+        mask = mask | VISUAL_MASK_TRANSITION_DELAY
+      }
       write_u32_le(self.buf, mask)
       if style.bg_color is Some(c) {
         write_u32_le(self.buf, c.to_rgba_u32())
@@ -409,6 +448,99 @@ pub fn CommandWriter::write_command(
         write_f32_le(self.buf, sh.blur)
         write_f32_le(self.buf, sh.spread)
         write_u32_le(self.buf, sh.color.to_rgba_u32())
+      }
+      if style.bg_gradient is Some(g) {
+        match g.kind {
+          Linear(angle_deg~) => {
+            self.buf.write_byte(b'\x00')
+            write_f32_le(self.buf, angle_deg)
+          }
+          Radial => {
+            self.buf.write_byte(b'\x01')
+            write_f32_le(self.buf, 0.0)
+          }
+        }
+        write_u32_le(self.buf, g.start_color.to_rgba_u32())
+        write_u32_le(self.buf, g.end_color.to_rgba_u32())
+      }
+      if style.border_gradient is Some(g) {
+        match g.kind {
+          Linear(angle_deg~) => {
+            self.buf.write_byte(b'\x00')
+            write_f32_le(self.buf, angle_deg)
+          }
+          Radial => {
+            self.buf.write_byte(b'\x01')
+            write_f32_le(self.buf, 0.0)
+          }
+        }
+        write_u32_le(self.buf, g.start_color.to_rgba_u32())
+        write_u32_le(self.buf, g.end_color.to_rgba_u32())
+      }
+      if style.inset_shadow is Some(sh) {
+        write_f32_le(self.buf, sh.offset_x)
+        write_f32_le(self.buf, sh.offset_y)
+        write_f32_le(self.buf, sh.blur)
+        write_f32_le(self.buf, sh.spread)
+        write_u32_le(self.buf, sh.color.to_rgba_u32())
+      }
+      if style.blend_mode is Some(bm) {
+        self.buf.write_byte(bm.to_byte())
+      }
+      if style.clip_overflow is Some(co) {
+        self.buf.write_byte(if co { b'\x01' } else { b'\x00' })
+      }
+      if style.effect is Some(eff) {
+        match eff {
+          None => self.buf.write_byte(b'\x00')
+          BackdropBlur(radius~, saturation~, tint~) => {
+            self.buf.write_byte(b'\x01')
+            write_f32_le(self.buf, radius)
+            write_f32_le(self.buf, saturation)
+            write_u32_le(self.buf, tint.to_rgba_u32())
+          }
+          FrostGlass(strength~, blur~, rim_intensity~, tint~) => {
+            self.buf.write_byte(b'\x02')
+            write_f32_le(self.buf, strength)
+            write_f32_le(self.buf, blur)
+            write_f32_le(self.buf, rim_intensity)
+            write_u32_le(self.buf, tint.to_rgba_u32())
+          }
+          JellyGlass(blur~, bevel~, depth~, tint~) => {
+            self.buf.write_byte(b'\x03')
+            write_f32_le(self.buf, blur)
+            write_f32_le(self.buf, bevel)
+            write_f32_le(self.buf, depth)
+            write_u32_le(self.buf, tint.to_rgba_u32())
+          }
+          OuterGlow(color~, radius~, strength~) => {
+            self.buf.write_byte(b'\x04')
+            write_u32_le(self.buf, color.to_rgba_u32())
+            write_f32_le(self.buf, radius)
+            write_f32_le(self.buf, strength)
+          }
+          CrtGlass(scanlines~, curvature~, vignette~) => {
+            self.buf.write_byte(b'\x05')
+            write_f32_le(self.buf, scanlines)
+            write_f32_le(self.buf, curvature)
+            write_f32_le(self.buf, vignette)
+          }
+        }
+      }
+      if style.window_region is Some(wr) {
+        self.buf.write_byte(wr.to_byte())
+      }
+      if style.window_control is Some(wc) {
+        self.buf.write_byte(wc.to_byte())
+      }
+      if style.animate_layout is Some(al) {
+        self.buf.write_byte(if al { b'\x01' } else { b'\x00' })
+      }
+      if style.shared_id is Some(sid) {
+        write_utf8_u16(self.buf, sid)
+      }
+      if style.transition_delay_ms is Some(d) {
+        write_f32_le(self.buf, d)
       }
     }
     SetTransform(id~, transform~) => {
@@ -442,6 +574,17 @@ pub fn CommandWriter::write_command(
           write_f32_le(self.buf, 0.0)
         }
       }
+    }
+    SetTransformWithVelocity(id~, transform~, vx~, vy~, delay_ms~) => {
+      self.write_cmd_prefix(Opcode::SetTransformWithVelocity, b'\x00', id)
+      write_f32_le(self.buf, transform.tx)
+      write_f32_le(self.buf, transform.ty)
+      write_f32_le(self.buf, transform.sx)
+      write_f32_le(self.buf, transform.sy)
+      write_f32_le(self.buf, transform.rotation)
+      write_f32_le(self.buf, vx)
+      write_f32_le(self.buf, vy)
+      write_f32_le(self.buf, delay_ms)
     }
     SetText(id~, content~) => {
       self.write_cmd_prefix(Opcode::SetText, b'\x00', id)
@@ -502,6 +645,35 @@ pub fn CommandWriter::write_command(
       if props.state_bits is Some(bits) {
         write_u32_le(self.buf, bits)
       }
+    }
+    SetEffectParams(id~, effect_id~, slot_offset~, values~) => {
+      self.write_cmd_prefix(Opcode::SetEffectParams, b'\x00', id)
+      write_u32_le(self.buf, effect_id)
+      write_u16_le(self.buf, slot_offset)
+      let count = if values.length() > EFFECT_PARAM_SLOTS {
+        EFFECT_PARAM_SLOTS
+      } else {
+        values.length()
+      }
+      write_u16_le(self.buf, count.to_uint16())
+      for i in 0..<count {
+        write_f32_le(self.buf, values[i])
+      }
+    }
+    SetStreamingSurface(id~, surface_id~, width~, height~, filter~) => {
+      self.write_cmd_prefix(Opcode::SetStreamingSurface, b'\x00', id)
+      write_u32_le(self.buf, surface_id)
+      write_i32_le(self.buf, width)
+      write_i32_le(self.buf, height)
+      self.buf.write_byte(filter.to_byte())
+    }
+    SetExternalTexture(id~, handle~, generation~, width~, height~, opacity~) => {
+      self.write_cmd_prefix(Opcode::SetExternalTexture, b'\x00', id)
+      write_u64_le(self.buf, handle)
+      write_u64_le(self.buf, generation)
+      write_i32_le(self.buf, width)
+      write_i32_le(self.buf, height)
+      write_f32_le(self.buf, opacity)
     }
     BindEvent(id~, kind~, handler_id~) => {
       self.write_cmd_prefix(Opcode::BindEvent, b'\x00', id)
@@ -959,6 +1131,143 @@ pub fn decode_batch(
         } else {
           None
         }
+        let bg_gradient : Gradient? = if (mask & VISUAL_MASK_BG_GRADIENT) != 0U {
+          let gtag = reader.read_u8()
+          let angle = reader.read_f32_le()
+          let start_color = Color::from_rgba_u32(reader.read_u32_le())
+          let end_color = Color::from_rgba_u32(reader.read_u32_le())
+          let kind = match gtag {
+            b'\x00' => GradientKind::Linear(angle_deg=angle)
+            b'\x01' => GradientKind::Radial
+            _ =>
+              raise ProtocolError::InvalidEnumTag(
+                kind="GradientKind",
+                tag=gtag.to_int(),
+              )
+          }
+          Some({ kind, start_color, end_color, })
+        } else {
+          None
+        }
+        let border_gradient : Gradient? = if (
+            mask & VISUAL_MASK_BORDER_GRADIENT
+          ) !=
+          0U {
+          let gtag = reader.read_u8()
+          let angle = reader.read_f32_le()
+          let start_color = Color::from_rgba_u32(reader.read_u32_le())
+          let end_color = Color::from_rgba_u32(reader.read_u32_le())
+          let kind = match gtag {
+            b'\x00' => GradientKind::Linear(angle_deg=angle)
+            b'\x01' => GradientKind::Radial
+            _ =>
+              raise ProtocolError::InvalidEnumTag(
+                kind="GradientKind",
+                tag=gtag.to_int(),
+              )
+          }
+          Some({ kind, start_color, end_color, })
+        } else {
+          None
+        }
+        let inset_shadow : BoxShadow? = if (mask & VISUAL_MASK_INSET_SHADOW) !=
+          0U {
+          let offset_x = reader.read_f32_le()
+          let offset_y = reader.read_f32_le()
+          let blur = reader.read_f32_le()
+          let spread = reader.read_f32_le()
+          let color = Color::from_rgba_u32(reader.read_u32_le())
+          Some({ offset_x, offset_y, blur, spread, color, })
+        } else {
+          None
+        }
+        let blend_mode = if (mask & VISUAL_MASK_BLEND_MODE) != 0U {
+          Some(BlendMode::from_byte(reader.read_u8()))
+        } else {
+          None
+        }
+        let clip_overflow = if (mask & VISUAL_MASK_CLIP_OVERFLOW) != 0U {
+          Some(reader.read_u8() != b'\x00')
+        } else {
+          None
+        }
+        let effect : VisualEffect? = if (mask & VISUAL_MASK_EFFECT) != 0U {
+          let etag = reader.read_u8()
+          match etag {
+            b'\x00' => Some(VisualEffect::None)
+            b'\x01' => {
+              let radius = reader.read_f32_le()
+              let saturation = reader.read_f32_le()
+              let tint = Color::from_rgba_u32(reader.read_u32_le())
+              Some(VisualEffect::BackdropBlur(radius~, saturation~, tint~))
+            }
+            b'\x02' => {
+              let strength = reader.read_f32_le()
+              let blur = reader.read_f32_le()
+              let rim_intensity = reader.read_f32_le()
+              let tint = Color::from_rgba_u32(reader.read_u32_le())
+              Some(
+                VisualEffect::FrostGlass(
+                  strength~,
+                  blur~,
+                  rim_intensity~,
+                  tint~,
+                ),
+              )
+            }
+            b'\x03' => {
+              let blur = reader.read_f32_le()
+              let bevel = reader.read_f32_le()
+              let depth = reader.read_f32_le()
+              let tint = Color::from_rgba_u32(reader.read_u32_le())
+              Some(VisualEffect::JellyGlass(blur~, bevel~, depth~, tint~))
+            }
+            b'\x04' => {
+              let color = Color::from_rgba_u32(reader.read_u32_le())
+              let radius = reader.read_f32_le()
+              let strength = reader.read_f32_le()
+              Some(VisualEffect::OuterGlow(color~, radius~, strength~))
+            }
+            b'\x05' => {
+              let scanlines = reader.read_f32_le()
+              let curvature = reader.read_f32_le()
+              let vignette = reader.read_f32_le()
+              Some(VisualEffect::CrtGlass(scanlines~, curvature~, vignette~))
+            }
+            _ =>
+              raise ProtocolError::InvalidEnumTag(
+                kind="VisualEffect",
+                tag=etag.to_int(),
+              )
+          }
+        } else {
+          None
+        }
+        let window_region = if (mask & VISUAL_MASK_WINDOW_REGION) != 0U {
+          Some(WindowRegion::from_byte(reader.read_u8()))
+        } else {
+          None
+        }
+        let window_control = if (mask & VISUAL_MASK_WINDOW_CONTROL) != 0U {
+          Some(WindowControl::from_byte(reader.read_u8()))
+        } else {
+          None
+        }
+        let animate_layout = if (mask & VISUAL_MASK_ANIMATE_LAYOUT) != 0U {
+          Some(reader.read_u8() != b'\x00')
+        } else {
+          None
+        }
+        let shared_id = if (mask & VISUAL_MASK_SHARED_ID) != 0U {
+          Some(reader.read_utf8_u16())
+        } else {
+          None
+        }
+        let transition_delay_ms = if (mask & VISUAL_MASK_TRANSITION_DELAY) != 0U {
+          Some(reader.read_f32_le())
+        } else {
+          None
+        }
         Command::SetVisualStyle(id=target_id, style={
           bg_color,
           radius,
@@ -966,6 +1275,17 @@ pub fn decode_batch(
           border_width,
           border_color,
           shadow,
+          bg_gradient,
+          border_gradient,
+          inset_shadow,
+          blend_mode,
+          clip_overflow,
+          effect,
+          window_region,
+          window_control,
+          animate_layout,
+          shared_id,
+          transition_delay_ms,
         })
       }
       SetTransform => {
@@ -1003,6 +1323,23 @@ pub fn decode_batch(
             )
         }
         Command::SetTransition(id=target_id, prop_bits~, transition~)
+      }
+      SetTransformWithVelocity => {
+        let tx = reader.read_f32_le()
+        let ty = reader.read_f32_le()
+        let sx = reader.read_f32_le()
+        let sy = reader.read_f32_le()
+        let rotation = reader.read_f32_le()
+        let vx = reader.read_f32_le()
+        let vy = reader.read_f32_le()
+        let delay_ms = reader.read_f32_le()
+        Command::SetTransformWithVelocity(
+          id=target_id,
+          transform={ tx, ty, sx, sy, rotation, },
+          vx~,
+          vy~,
+          delay_ms~,
+        )
       }
       SetText => {
         let content = reader.read_utf8_u32()
@@ -1077,6 +1414,53 @@ pub fn decode_batch(
           description,
           state_bits,
         })
+      }
+      SetEffectParams => {
+        let effect_id = reader.read_u32_le()
+        let slot_offset = reader.read_u16_le()
+        let count = reader.read_u16_le().to_int()
+        let values : Array[Float] = []
+        for _ in 0..<count {
+          values.push(reader.read_f32_le())
+        }
+        Command::SetEffectParams(
+          id=target_id,
+          effect_id~,
+          slot_offset~,
+          values~,
+        )
+      }
+      SetStreamingSurface => {
+        let surface_id = reader.read_u32_le()
+        let width = reader.read_i32_le()
+        let height = reader.read_i32_le()
+        let filter = FilterMode::from_byte(reader.read_u8())
+        Command::SetStreamingSurface(
+          id=target_id,
+          surface_id~,
+          width~,
+          height~,
+          filter~,
+        )
+      }
+      SetExternalTexture => {
+        let lo = reader.read_u32_le().to_uint64()
+        let hi = reader.read_u32_le().to_uint64()
+        let handle = lo | (hi << 32)
+        let glo = reader.read_u32_le().to_uint64()
+        let ghi = reader.read_u32_le().to_uint64()
+        let generation = glo | (ghi << 32)
+        let width = reader.read_i32_le()
+        let height = reader.read_i32_le()
+        let opacity = reader.read_f32_le()
+        Command::SetExternalTexture(
+          id=target_id,
+          handle~,
+          generation~,
+          width~,
+          height~,
+          opacity~,
+        )
       }
       BindEvent => {
         let kind = EventKind::from_byte(reader.read_u8())

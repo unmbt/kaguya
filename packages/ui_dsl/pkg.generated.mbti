@@ -16,13 +16,21 @@ pub fn align_self(@ui_protocol.Align) -> StyleProp
 
 pub fn animate(@ui_protocol.Transition) -> StyleProp
 
-pub fn animate_enter(Node, from_opacity? : Float, from_tx? : Float, from_ty? : Float, transition? : @ui_protocol.Transition) -> Unit
+pub fn animate_enter(Node, from_opacity? : Float, from_tx? : Float, from_ty? : Float, delay_ms? : Float, transition? : @ui_protocol.Transition) -> Unit
 
-pub fn animate_exit(Node, to_opacity? : Float, to_tx? : Float, to_ty? : Float, transition? : @ui_protocol.Transition) -> Unit
+pub fn animate_exit(Node, to_opacity? : Float, to_tx? : Float, to_ty? : Float, delay_ms? : Float, transition? : @ui_protocol.Transition) -> Unit
+
+pub fn animate_layout(enabled? : Bool) -> StyleProp
+
+pub fn apply_style_dynamics(Node, Style, @ui_protocol.VisualStyle) -> Unit
+
+pub fn backdrop_blur(radius? : Float, saturation? : Float, tint? : @ui_protocol.Color) -> StyleProp
 
 pub fn bg(@ui_protocol.Color) -> StyleProp
 
 pub fn bg_dyn(() -> @ui_protocol.Color) -> StyleProp
+
+pub fn bg_gradient(@ui_protocol.Gradient) -> StyleProp
 
 pub fn bg_opt_dyn(() -> @ui_protocol.Color?) -> StyleProp
 
@@ -34,6 +42,8 @@ pub fn bind_transform(Node, () -> @ui_protocol.Transform2D) -> Unit
 
 pub fn bind_visual_style(Node, () -> @ui_protocol.VisualStyle) -> Unit
 
+pub fn blend_mode(@ui_protocol.BlendMode) -> StyleProp
+
 pub fn border(Float, @ui_protocol.Color) -> StyleProp
 
 pub fn border_color(@ui_protocol.Color) -> StyleProp
@@ -42,13 +52,27 @@ pub fn border_color_dyn(() -> @ui_protocol.Color) -> StyleProp
 
 pub fn border_dyn(() -> (Float, @ui_protocol.Color)) -> StyleProp
 
+pub fn border_gradient(Float, @ui_protocol.Gradient) -> Style
+
+pub fn border_gradient_only(@ui_protocol.Gradient) -> StyleProp
+
 pub fn border_width(Float) -> StyleProp
 
 pub fn bottom(Float) -> StyleProp
 
 pub fn clear_bg() -> StyleProp
 
+pub fn clear_bg_gradient() -> StyleProp
+
+pub fn clear_border_gradient() -> StyleProp
+
+pub fn clear_effect() -> StyleProp
+
+pub fn clear_inset_shadow() -> StyleProp
+
 pub fn clear_shadow() -> StyleProp
+
+pub fn clip_overflow(enabled? : Bool) -> StyleProp
 
 pub fn column(style? : Style, gap? : Float, padding? : @ui_protocol.Edge, align? : @ui_protocol.Align, justify? : @ui_protocol.Justify, width? : @ui_protocol.Size, height? : @ui_protocol.Size, flex_grow? : Float, flex_shrink? : Float, flex_wrap? : @ui_protocol.FlexWrap, cross_gap? : Float, margin? : @ui_protocol.Edge, align_self? : @ui_protocol.Align, min_width? : @ui_protocol.Size, max_width? : @ui_protocol.Size, min_height? : @ui_protocol.Size, max_height? : @ui_protocol.Size, grid_column_span? : UInt16, grid_row_span? : UInt16, position? : @ui_protocol.PositionMode, top? : Float, right? : Float, bottom? : Float, left? : Float, z_index? : Int32, bg? : @ui_protocol.Color, radius? : Float, opacity? : Float, border_width? : Float, border_color? : @ui_protocol.Color, shadow? : @ui_protocol.BoxShadow, animate? : @ui_protocol.Transition, test_id? : String, children? : Array[Node]) -> Node
 
@@ -56,7 +80,11 @@ pub fn component(String, () -> Node, instance_path? : String) -> Node
 
 pub fn cross_gap(Float) -> StyleProp
 
+pub fn crt_glass(scanlines? : Float, curvature? : Float, vignette? : Float) -> StyleProp
+
 pub fn escape_instance_key(String) -> String
+
+pub fn external_gpu_viewport(handle~ : UInt64, generation~ : UInt64, source_width~ : Int32, source_height~ : Int32, opacity? : Float, style? : Style, width? : @ui_protocol.Size, height? : @ui_protocol.Size, radius? : Float, label? : String, test_id? : String, children? : Array[Node]) -> Node
 
 pub fn flex_grow(Float) -> StyleProp
 
@@ -64,11 +92,15 @@ pub fn flex_shrink(Float) -> StyleProp
 
 pub fn flex_wrap(@ui_protocol.FlexWrap) -> StyleProp
 
+pub fn fling_spring(Node, to_tx? : Float, to_ty? : Float, vx? : Float, vy? : Float, delay_ms? : Float, transition? : @ui_protocol.Transition) -> Unit
+
 pub fn flush_post_layout() -> Int32
 
-pub fn[T, K : Eq + Hash] for_each(() -> Array[T], key~ : (T) -> K, (T) -> Node, direction? : @ui_protocol.Direction, gap? : Float, test_id? : String, key_id? : (K) -> String) -> Node
+pub fn[T, K : Eq + Hash] for_each(() -> Array[T], key~ : (T) -> K, (T) -> Node, direction? : @ui_protocol.Direction, gap? : Float, stagger_ms? : Float, enter_ty? : Float, enter_transition? : @ui_protocol.Transition, test_id? : String, key_id? : (K) -> String) -> Node
 
 pub fn[T : Eq, K : Eq + Hash] for_each_reactive(() -> Array[T], key~ : (T) -> K, (K, @ui_reactive.Memo[T]) -> Node, direction? : @ui_protocol.Direction, gap? : Float, test_id? : String, key_id? : (K) -> String) -> Node
+
+pub fn frost_glass(strength? : Float, blur? : Float, rim_intensity? : Float, tint? : @ui_protocol.Color) -> StyleProp
 
 pub fn gap(Float) -> StyleProp
 
@@ -94,9 +126,13 @@ pub fn hot_swap_component(String, () -> Node) -> Int32
 
 pub fn image_rgba(Bytes, img_width~ : Int32, img_height~ : Int32, image_id? : UInt32, width? : @ui_protocol.Size, height? : @ui_protocol.Size, radius? : Float, opacity? : Float, shadow? : @ui_protocol.BoxShadow, test_id? : String) -> Node
 
+pub fn inset_shadow(@ui_protocol.BoxShadow) -> StyleProp
+
 pub fn install_hmr_apply_hook() -> Unit
 
 pub fn is_hmr_patch_mode() -> Bool
+
+pub fn jelly_glass(blur? : Float, bevel? : Float, depth? : Float, tint? : @ui_protocol.Color) -> StyleProp
 
 pub fn justify(@ui_protocol.Justify) -> StyleProp
 
@@ -138,6 +174,8 @@ pub fn opacity(Float) -> StyleProp
 
 pub fn opacity_dyn(() -> Float) -> StyleProp
 
+pub fn outer_glow(@ui_protocol.Color, radius? : Float, strength? : Float) -> StyleProp
+
 pub fn overlay(style? : Style, position? : @ui_protocol.PositionMode, top? : Float, right? : Float, bottom? : Float, left? : Float, z_index? : Int32, gap? : Float, padding? : @ui_protocol.Edge, align? : @ui_protocol.Align, justify? : @ui_protocol.Justify, width? : @ui_protocol.Size, height? : @ui_protocol.Size, bg? : @ui_protocol.Color, radius? : Float, opacity? : Float, border_width? : Float, border_color? : @ui_protocol.Color, shadow? : @ui_protocol.BoxShadow, animate? : @ui_protocol.Transition, test_id? : String, children? : Array[Node]) -> Node
 
 pub fn pad(Float) -> StyleProp
@@ -149,6 +187,8 @@ pub fn pad_xy(Float, Float) -> StyleProp
 pub fn position(@ui_protocol.PositionMode) -> StyleProp
 
 pub fn provide_theme(@ui_reactive.Signal[ThemeTokens], () -> Node) -> Node
+
+pub fn[T] provide_window_metrics(@ui_reactive.Signal[@ui_protocol.WindowMetrics], () -> T) -> T
 
 pub fn radius(Float) -> StyleProp
 
@@ -170,7 +210,11 @@ pub fn scroll_container(style? : Style, width? : @ui_protocol.Size, height? : @u
 
 pub fn shadow(@ui_protocol.BoxShadow) -> StyleProp
 
+pub fn shared_id(String) -> StyleProp
+
 pub fn show(() -> Bool, fallback? : () -> Node, exit_transition? : @ui_protocol.Transition, () -> Node) -> Node
+
+pub fn streaming_surface(surface_id~ : UInt32, source_width~ : Int32, source_height~ : Int32, filter? : @ui_protocol.FilterMode, style? : Style, width? : @ui_protocol.Size, height? : @ui_protocol.Size, radius? : Float, effect? : @ui_protocol.VisualEffect, label? : String, test_id? : String, children? : Array[Node]) -> Node
 
 pub fn text(String, size? : Float, weight? : @ui_protocol.FontWeight, color? : @ui_protocol.Color, align? : @ui_protocol.TextAlign, animate? : @ui_protocol.Transition, test_id? : String) -> Node
 
@@ -198,6 +242,8 @@ pub fn top(Float) -> StyleProp
 
 pub fn transform_dyn(() -> @ui_protocol.Transform2D) -> StyleProp
 
+pub fn transition_delay(Float) -> StyleProp
+
 pub fn use_node_rect(Node) -> @ui_reactive.ReadonlySignal[NodeRect]
 
 pub fn[T] use_sortable_list(@ui_reactive.Signal[Array[T]]) -> SortableList[T]
@@ -208,7 +254,13 @@ pub fn use_theme_peek() -> ThemeTokens
 
 pub fn use_theme_signal() -> @ui_reactive.Signal[ThemeTokens]?
 
+pub fn use_window_metrics() -> @ui_protocol.WindowMetrics
+
+pub fn use_window_metrics_peek() -> @ui_protocol.WindowMetrics
+
 pub fn visual_dyn(() -> @ui_protocol.VisualStyle) -> StyleProp
+
+pub fn visual_effect(@ui_protocol.VisualEffect) -> StyleProp
 
 pub fn w(Float) -> StyleProp
 
@@ -217,6 +269,14 @@ pub fn w_fill() -> StyleProp
 pub fn when(() -> Bool, Style, fallback? : Style) -> StyleProp
 
 pub fn width(@ui_protocol.Size) -> StyleProp
+
+pub fn window_control(@ui_protocol.WindowControl) -> StyleProp
+
+pub fn window_control_button(@ui_protocol.WindowControl, String, on_click? : () -> Unit, icon? : Node, width? : Float, height? : Float, style? : Style, test_id? : String) -> Node
+
+pub fn window_drag_region(height? : Float, respect_safe_area? : Bool, padding? : @ui_protocol.Edge, gap? : Float, align? : @ui_protocol.Align, justify? : @ui_protocol.Justify, bg? : @ui_protocol.Color, style? : Style, test_id? : String, children? : Array[Node]) -> Node
+
+pub fn window_region(@ui_protocol.WindowRegion) -> StyleProp
 
 pub fn with_semantics(Node, role? : @ui_protocol.A11yRole, label? : String, value? : String, description? : String, state_bits? : UInt32) -> Node
 
@@ -306,6 +366,21 @@ pub enum StyleProp {
   Border(Float, @ui_protocol.Color)
   Shadow(@ui_protocol.BoxShadow)
   ClearShadow
+  BgGradient(@ui_protocol.Gradient)
+  ClearBgGradient
+  BorderGradient(@ui_protocol.Gradient)
+  ClearBorderGradient
+  InsetShadow(@ui_protocol.BoxShadow)
+  ClearInsetShadow
+  BlendMode(@ui_protocol.BlendMode)
+  ClipOverflow(Bool)
+  Effect(@ui_protocol.VisualEffect)
+  ClearEffect
+  WindowRegion(@ui_protocol.WindowRegion)
+  WindowControl(@ui_protocol.WindowControl)
+  AnimateLayout(Bool)
+  SharedId(String)
+  TransitionDelay(Float)
   Animate(@ui_protocol.Transition)
   BgDyn(() -> @ui_protocol.Color)
   BgOptDyn(() -> @ui_protocol.Color?)

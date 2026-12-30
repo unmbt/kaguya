@@ -1,6 +1,6 @@
 # Kaguya 视觉表现力跃升、着色器特效与图形管线演进方案（Phase 16–18）
 
-> **文档状态**：`Proposed`（基于 `unmbt/kaguya` commit `2a9a4ee` + Phase 13–15 本地已落地工作树全量源码核验，并对照参考仓库 `D:\project\bun\skathi` 及其 6 个官方旗舰模板 `skathi-player` / `skathi-draw` / `skathi-weather` / `skathi-sequencer` / `skathi-rv32` / `skathi-fluidsim` 实证校准；**本阶段仅冻结方案与路线图，暂未动工编码**）
+> **文档状态**：`Wave 1–3 (Phase 16–18) All Implemented`（基于 `unmbt/kaguya` 全量源码核验，并对照参考仓库 `D:\project\bun\skathi` 及其 6 个官方旗舰模板 `skathi-player` / `skathi-draw` / `skathi-weather` / `skathi-sequencer` / `skathi-rv32` / `skathi-fluidsim` 实证校准；**Wave 1 / Phase 16A–16D、Wave 2 / Phase 17A–17B 与 Wave 3 / Phase 18A–18C 已全部落地并通过全目标测试、实机 HLSL 编译、Release `0B` 隔离与 Showcase 视觉验收**）
 >
 > **关联文档**：[SDD 规约](../sdd.md) · [Phase 13–15 演进方案](phase13-reactive-and-ecosystem-roadmap.md) · [保留式引擎与渲染管线](../architecture/retained-engine-and-rendering.md) · [ADR-014 多线程 Tile CPU 与 Flip Model](../decisions/014-multithreaded-tile-cpu-rasterizer-and-flip-model.md) · [渲染性能基准](../benchmarks.md)
 >
@@ -54,15 +54,15 @@
 
 | 阶段 | 核心交付模块 | 解决的核心卡点 | 核心包影响 / 未引入 Release 增量 | 优先级 |
 | :--- | :--- | :--- | :--- | :--- |
-| **Phase 16A** | 无边框沉浸窗口、继承式拖拽区与系统材质 | 6 大案例均无传统白/黑标题栏；安全区、Snap Layout 与拖拽防误触 | 核心轻量增量（`platform_window` / `ui_protocol` / `ui_dsl`） | **P0** |
-| **Phase 16B** | 核心 `GpuQuad` 紧凑升级（`80B → 96B`）与真旋转/圆角裁剪 | 单纯色 `VisualStyle` 无渐变填充/渐变细描边/内阴影/加法混合；`Transform2D.rotation` 未接入绘制 | 核心零新增依赖（五端光栅同步，保留 10k 字形高速路径） | **P0** |
-| **Phase 16C** | 后端无关多 Pass 离屏帧图（`KgyGpuFramePlan`）与按需 Dual Kawase Blur | 无 `Backdrop`（模糊+清晰双视图）、无 `Content` 捕获、无 `History` Ping-Pong，缺脏矩形扩张护栏 | 无特效帧 `0` 离屏分配、`0` 性能回退 | **P0** |
-| **Phase 16D** | 内置参数化视觉特效（`frost` / `jelly_glass` / `glow` / `noise` / `crt`）与三档 `EffectQuality` | 无需用户写 Shader 即可一键做出毛玻璃、折射高光边、霓虹外溢与 CRT 屏幕 | 内置轻量着色器源码字符串（零外部工具链） | **P0** |
-| **Phase 17A** | 独立可选包 `packages/ui_shader`（受限 `EffectIR` + 四端转译 + 软解释器） | 极光、雨雪闪电、环形 FFT 频谱、SDF 旋钮/鼓垫等可编程 2D 节点着色器 | **未引入 `0B`**（纯 MoonBit 双端包，120Hz 零 V8 回调） | **P1** |
-| **Phase 17B** | 空间物理编排动效（FLIP `shared_id` / `animate_layout`、手势速度注入弹簧、`stagger`、特效插值） | 布局重排与跨状态共享元素飞跃、iOS/macOS 级甩动惯性回弹、歌单交错进退场 | 核心极轻量（复用现有 `AnimationTrackArena` 解析弹簧） | **P1** |
-| **Phase 18A** | `StreamingSurface` 独立高频动态纹理通道 | 模拟器、视频播放器、大尺寸高频动态帧绕开共享 `u_rgba_atlas` 与货架淘汰 | 核心轻量增量（按需分配纹理，未用 `0` 显存） | **P2** |
-| **Phase 18B** | `ExternalGpuTexture` & `SharedGpuDevice` 零拷贝桥（含 `device_generation` 丢失保护） | 外部 3D / Compute / 专业绘板纹理零回读合成到 Kaguya UI 节点树任意层级 | 核心极薄 C 句柄表（未用 `0` 开销） | **P2** |
-| **Phase 18C** | 独立可选包 `packages/ui_gpu`（Render/Compute 管线与多图层 MSAA 画布基础） | 专业绘画工作台（`skathi-draw` 级）与 3D 物理粒子仿真（`skathi-fluidsim` 级） | **未引入 `0B`**（独立子模块/可选原生包） | **P2** |
+| **Phase 16A** (`Implemented`) | 无边框沉浸窗口、继承式拖拽区与系统材质 | 6 大案例均无传统白/黑标题栏；安全区、Snap Layout 与拖拽防误触 | 核心轻量增量（`platform_window` / `ui_protocol` / `ui_dsl`） | **P0** |
+| **Phase 16B** (`Implemented`) | 核心 `GpuQuad` 紧凑升级（`80B → 96B`）与真旋转/圆角裁剪 | 单纯色 `VisualStyle` 无渐变填充/渐变细描边/内阴影/加法混合；`Transform2D.rotation` 未接入绘制 | 核心零新增依赖（五端光栅同步，保留 10k 字形高速路径） | **P0** |
+| **Phase 16C** (`Implemented`) | 后端无关多 Pass 离屏帧图（`KgyGpuFramePlan`）与按需 Dual Kawase Blur | 无 `Backdrop`（模糊+清晰双视图）、无 `Content` 捕获、无 `History` Ping-Pong，缺脏矩形扩张护栏 | 无特效帧 `0` 离屏分配、`0` 性能回退 | **P0** |
+| **Phase 16D** (`Implemented`) | 内置参数化视觉特效（`frost` / `jelly_glass` / `glow` / `noise` / `crt`）与三档 `EffectQuality` | 无需用户写 Shader 即可一键做出毛玻璃、折射高光边、霓虹外溢与 CRT 屏幕 | 内置轻量着色器源码字符串（零外部工具链） | **P0** |
+| **Phase 17A** (`Implemented`) | 独立可选包 `packages/ui_shader`（受限 `EffectIR` + 四端转译 + 软解释器） | 极光、雨雪闪电、环形 FFT 频谱、SDF 旋钮/鼓垫等可编程 2D 节点着色器 | **未引入 `0B`**（纯 MoonBit 双端包，120Hz 零 V8 回调） | **P1** |
+| **Phase 17B** (`Implemented`) | 空间物理编排动效（FLIP `shared_id` / `animate_layout`、手势速度注入弹簧、`stagger`、特效插值） | 布局重排与跨状态共享元素飞跃、iOS/macOS 级甩动惯性回弹、歌单交错进退场 | 核心极轻量（复用现有 `AnimationTrackArena` 解析弹簧） | **P1** |
+| **Phase 18A** (`Implemented`) | `StreamingSurface` 独立高频动态纹理通道 | 模拟器、视频播放器、大尺寸高频动态帧绕开共享 `u_rgba_atlas` 与货架淘汰 | 核心轻量增量（按需分配纹理，未用 `0` 显存） | **P2** |
+| **Phase 18B** (`Implemented`) | `ExternalGpuTexture` & `SharedGpuDevice` 零拷贝桥（含 `device_generation` 丢失保护） | 外部 3D / Compute / 专业绘板纹理零回读合成到 Kaguya UI 节点树任意层级 | 核心极薄 C 句柄表（未用 `0` 开销） | **P2** |
+| **Phase 18C** (`Implemented`) | 独立可选包 `packages/ui_gpu`（Render/Compute 管线与多图层 MSAA 画布基础） | 专业绘画工作台（`skathi-draw` 级）与 3D 物理粒子仿真（`skathi-fluidsim` 级） | **未引入 `0B`**（独立子模块/可选纯 MoonBit 包） | **P2** |
 
 ---
 

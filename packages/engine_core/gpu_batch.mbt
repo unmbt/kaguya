@@ -1,11 +1,12 @@
 ///|
-/// Byte stride of one packed `GpuQuad` instance (5 x `vec4<f32>` = 80 bytes, 16-byte aligned):
+/// Byte stride of one packed `GpuQuad` instance (6 x `vec4<f32>` = 96 bytes, 16-byte aligned):
 ///   offset  0..15: rect   (x, y, width, height) in physical pixels
 ///   offset 16..31: clip   (x, y, width, height) in physical pixels
-///   offset 32..47: color  (r, g, b, a) in normalized 0.0..1.0
-///   offset 48..63: uv     (u0, v0, u1, v1) normalized atlas coordinates
-///   offset 64..79: params (radius, stroke_width, kind, reserved)
-pub const GPU_QUAD_STRIDE_BYTES : Int32 = 80
+///   offset 32..47: color  (r, g, b, a) primary/start color in normalized 0.0..1.0
+///   offset 48..63: uv     atlas UV (kinds 2,4) or (rot_rad, clip_r, param2, param3)
+///   offset 64..79: params (radius, stroke_or_blur, kind, flags)
+///   offset 80..95: aux    gradient end color (kinds 0,1) or (rot_rad, clip_r, 0, 0) (kinds 2,4)
+pub const GPU_QUAD_STRIDE_BYTES : Int32 = 96
 
 ///|
 pub const GPU_QUAD_KIND_FILL_RECT : Float = 0.0
@@ -21,6 +22,39 @@ pub const GPU_QUAD_KIND_BOX_SHADOW : Float = 3.0
 
 ///|
 pub const GPU_QUAD_KIND_IMAGE_RGBA : Float = 4.0
+
+///|
+pub const GPU_QUAD_KIND_INSET_SHADOW : Float = 5.0
+
+///|
+pub const GPU_QUAD_KIND_OUTER_GLOW : Float = 6.0
+
+///|
+pub const GPU_QUAD_KIND_BACKDROP_EFFECT : Float = 7.0
+
+///|
+pub const GPU_QUAD_KIND_BEGIN_CONTENT : Float = 8.0
+
+///|
+pub const GPU_QUAD_KIND_END_CONTENT : Float = 9.0
+
+///|
+pub const GPU_QUAD_KIND_STREAMING_SURFACE : Float = 10.0
+
+///|
+pub const GPU_QUAD_KIND_EXTERNAL_TEXTURE : Float = 11.0
+
+///|
+pub const GPU_QUAD_KIND_CUSTOM_EFFECT : Float = 12.0
+
+///|
+pub const GPU_QUAD_FLAG_ADDITIVE : Float = 1.0
+
+///|
+pub const GPU_QUAD_FLAG_ROUNDED_CLIP : Float = 2.0
+
+///|
+pub const GPU_QUAD_FLAG_ROTATED : Float = 4.0
 
 ///|
 /// Rectangular 8-bit grayscale glyph bitmap delta to upload into the R8 GPU Glyph Atlas texture.
@@ -45,6 +79,17 @@ pub(all) struct GpuRgbaAtlasUpload {
 }
 
 ///|
+/// Independent high-frequency dynamic texture upload for a `StreamingSurface` (never enters `u_rgba_atlas`).
+#derive(Eq, Debug)
+pub(all) struct GpuStreamingUpload {
+  surface_id : UInt32
+  revision : UInt32
+  width : Int32
+  height : Int32
+  rgba : Bytes
+}
+
+///|
 /// Maximum disjoint scissor damage rectangles emitted per GPU frame.
 pub const MAX_DAMAGE_RECTS : Int32 = 8
 
@@ -63,6 +108,35 @@ pub(all) struct DamageRect {
 }
 
 ///|
+/// Per-instance GPU draw descriptor for a `DisplayOp::DrawCustomEffect` (`Kind 12`) shader pass.
+#derive(Eq, Debug)
+pub(all) struct GpuCustomEffectDraw {
+  node_id : UInt32
+  effect_id : UInt32
+  x : Float
+  y : Float
+  width : Float
+  height : Float
+  clip_x : Float
+  clip_y : Float
+  clip_w : Float
+  clip_h : Float
+  radius : Float
+  bleed : Float
+  scale : Float
+  time_s : Float
+  pointer_x : Float
+  pointer_y : Float
+  press : Float
+  release : Float
+  blur_px : Float
+  needs_backdrop : Bool
+  needs_history : Bool
+  params : Array[Float]
+  tex_ids : Array[UInt32]
+}
+
+///|
 /// Compiled GPU 2D frame payload produced from a `DisplayList`, ready for any GPU API
 /// (Direct3D 11, OpenGL 3.3 Core, OpenGL ES 3.0, or future Metal/WebGPU).
 pub(all) struct GpuFrameBatch {
@@ -73,6 +147,7 @@ pub(all) struct GpuFrameBatch {
   quad_count : Int32
   damage_rects : Array[DamageRect]
   is_full_damage : Bool
+  has_offscreen_passes : Bool
   atlas_width : Int32
   atlas_height : Int32
   atlas_reset : Bool
@@ -83,6 +158,11 @@ pub(all) struct GpuFrameBatch {
   rgba_atlas_reset : Bool
   rgba_atlas_uploads : Array[GpuRgbaAtlasUpload]
   rgba_atlas_image_count : Int32
+  streaming_uploads : Array[GpuStreamingUpload]
+  skipped_stale_external_textures : Int32
+  custom_effect_defs : Array[GpuCustomEffectDef]
+  custom_effect_textures : Array[GpuCustomEffectTexture]
+  custom_effect_draws : Array[GpuCustomEffectDraw]
 }
 
 ///|
@@ -144,6 +224,9 @@ pub struct GpuSceneCompiler {
   priv mut last_raster_epoch : Int32
   priv entries : Map[String, AtlasGlyphSlot]
   priv rgba_entries : Map[String, AtlasImageSlot]
+  priv streaming_revisions : Map[UInt32, UInt32]
+  priv uploaded_effect_ids : Map[UInt32, Bool]
+  priv uploaded_effect_tex_ids : Map[UInt32, Bool]
   priv text_cache : TextLayoutCache
   priv ascii_glyph_cache : Map[UInt64, FixedArray[AtlasGlyphSlot?]]
   priv mut has_color_glyphs : Bool
@@ -188,6 +271,9 @@ pub fn GpuSceneCompiler::new(
     last_raster_epoch: native_glyph_rasterizer_epoch(),
     entries: Map([]),
     rgba_entries: Map([]),
+    streaming_revisions: Map([]),
+    uploaded_effect_ids: Map([]),
+    uploaded_effect_tex_ids: Map([]),
     text_cache: TextLayoutCache::new(max_entries=1024),
     ascii_glyph_cache: Map([]),
     has_color_glyphs: false,
@@ -216,6 +302,8 @@ pub fn GpuSceneCompiler::reset_atlas(self : GpuSceneCompiler) -> Unit {
   self.rgba_atlas_dirty_reset = true
   self.text_cache.clear()
   self.ascii_glyph_cache.clear()
+  self.uploaded_effect_ids.clear()
+  self.uploaded_effect_tex_ids.clear()
   self.has_color_glyphs = false
   self.has_prev_frame = false
 }
@@ -295,7 +383,7 @@ fn GpuSceneCompiler::ensure_quad_capacity(
 }
 
 ///|
-fn GpuSceneCompiler::push_quad(
+fn GpuSceneCompiler::push_quad_ex(
   self : GpuSceneCompiler,
   index : Int32,
   rect : Rect,
@@ -309,31 +397,50 @@ fn GpuSceneCompiler::push_quad(
   radius : Float,
   stroke_width : Float,
   kind : Float,
+  flags : Float,
+  aux0 : Float,
+  aux1 : Float,
+  aux2 : Float,
+  aux3 : Float,
+  allow_zero_alpha : Bool,
 ) -> Int32 {
-  let cull_rect = if kind >= (2.5 : Float) && kind < (3.5 : Float) {
-    let pad = Float::from_int(
-      ((3.0 : Float) * max_f32((0.0 : Float), stroke_width) + (1.999 : Float)).to_int(),
-    )
-    (
+  let is_control = kind >= (7.5 : Float)
+  if !is_control {
+    let mut pad : Float = 0.0
+    if kind >= (2.5 : Float) && kind < (3.5 : Float) {
+      pad = Float::from_int(
+        ((3.0 : Float) * max_f32((0.0 : Float), stroke_width) + (1.999 : Float)).to_int(),
+      )
+    } else if kind >= (5.5 : Float) && kind < (6.5 : Float) {
+      pad = max_f32((0.0 : Float), v1) + (2.0 : Float)
+    }
+    let rot_pad : Float = if (flags.to_int() & 4) != 0 {
+      (rect.width + rect.height) * (0.5 : Float) + (2.0 : Float)
+    } else {
+      0.0
+    }
+    let total_pad = pad + rot_pad
+    let cull_rect : Rect = if total_pad > (0.0 : Float) {
       {
-        x: rect.x - pad,
-        y: rect.y - pad,
-        width: rect.width + pad * (2.0 : Float),
-        height: rect.height + pad * (2.0 : Float),
-      } : Rect)
-  } else {
-    rect
-  }
-  let visible = intersect_rect(cull_rect, clip)
-  if visible.width <= (0.0 : Float) || visible.height <= (0.0 : Float) {
-    return index
+        x: rect.x - total_pad,
+        y: rect.y - total_pad,
+        width: rect.width + total_pad * (2.0 : Float),
+        height: rect.height + total_pad * (2.0 : Float),
+      }
+    } else {
+      rect
+    }
+    let visible = intersect_rect(cull_rect, clip)
+    if visible.width <= (0.0 : Float) || visible.height <= (0.0 : Float) {
+      return index
+    }
   }
   let eff_alpha = clamp_f32(
     opacity * (Float::from_int(color.a.to_int()) / (255.0 : Float)),
     0.0,
     1.0,
   )
-  if eff_alpha <= (0.001 : Float) {
+  if !allow_zero_alpha && !is_control && eff_alpha <= (0.001 : Float) {
     return index
   }
   let next_count = index + 1
@@ -375,8 +482,35 @@ fn GpuSceneCompiler::push_quad(
   write_f32_le_fixed(self.quad_buf, base + 64, radius)
   write_f32_le_fixed(self.quad_buf, base + 68, stroke_width)
   write_f32_le_fixed(self.quad_buf, base + 72, kind)
-  write_f32_le_fixed(self.quad_buf, base + 76, 0.0)
+  write_f32_le_fixed(self.quad_buf, base + 76, flags)
+  // a_aux
+  write_f32_le_fixed(self.quad_buf, base + 80, aux0)
+  write_f32_le_fixed(self.quad_buf, base + 84, aux1)
+  write_f32_le_fixed(self.quad_buf, base + 88, aux2)
+  write_f32_le_fixed(self.quad_buf, base + 92, aux3)
   next_count
+}
+
+///|
+fn GpuSceneCompiler::push_quad(
+  self : GpuSceneCompiler,
+  index : Int32,
+  rect : Rect,
+  clip : Rect,
+  color : @ui_protocol.Color,
+  opacity : Float,
+  u0 : Float,
+  v0 : Float,
+  u1 : Float,
+  v1 : Float,
+  radius : Float,
+  stroke_width : Float,
+  kind : Float,
+) -> Int32 {
+  self.push_quad_ex(
+    index, rect, clip, color, opacity, u0, v0, u1, v1, radius, stroke_width, kind,
+    0.0, 0.0, 0.0, 0.0, 0.0, false,
+  )
 }
 
 ///|
@@ -782,12 +916,19 @@ fn extract_quad_damage_rect(
   let ch = read_f32_le_fixed(buf, off + 28)
   let stroke = read_f32_le_fixed(buf, off + 68)
   let kind = read_f32_le_fixed(buf, off + 72)
-  let pad : Float = if kind >= (2.5 : Float) && kind < (3.5 : Float) {
+  let flags = read_f32_le_fixed(buf, off + 76).to_int()
+  let mut pad : Float = if kind >= (2.5 : Float) && kind < (3.5 : Float) {
     Float::from_int(
       ((3.0 : Float) * max_f32((0.0 : Float), stroke) + (2.0 : Float)).to_int(),
     )
+  } else if kind >= (5.5 : Float) && kind < (6.5 : Float) {
+    let bleed = read_f32_le_fixed(buf, off + 60)
+    max_f32((0.0 : Float), bleed) + (2.0 : Float)
   } else {
     (2.0 : Float)
+  }
+  if (flags & 4) != 0 {
+    pad = pad + (rw + rh) * (0.5 : Float)
   }
   let x0_f = max_f32(rx - pad, cx)
   let y0_f = max_f32(ry - pad, cy)
@@ -1046,64 +1187,329 @@ pub fn GpuSceneCompiler::compile(
     width: Float::from_int(phys_w),
     height: Float::from_int(phys_h),
   }
-  let clip_stack : Array[Rect] = [root_clip]
+  let clip_stack : Array[(Rect, Float)] = [(root_clip, 0.0)]
+  let rot_stack : Array[Float] = [0.0]
+  let blend_stack : Array[@ui_protocol.BlendMode] = [
+    @ui_protocol.BlendMode::Normal,
+  ]
+  let content_stack : Array[(Rect, Float, @ui_protocol.VisualEffect, Float)] = []
   let uploads : Array[GpuAtlasUpload] = []
   let rgba_uploads : Array[GpuRgbaAtlasUpload] = []
+  let streaming_uploads : Array[GpuStreamingUpload] = []
+  let custom_effect_defs : Array[GpuCustomEffectDef] = []
+  let custom_effect_textures : Array[GpuCustomEffectTexture] = []
+  let custom_effect_draws : Array[GpuCustomEffectDraw] = []
+  let mut skipped_stale_external = 0
   let mut quad_count = 0
+  let mut has_offscreen_passes = false
   let has_native_raster = native_glyph_rasterizer.val is Some(_)
 
   for op in ops {
-    let cur_clip = clip_stack[clip_stack.length() - 1]
+    let (cur_clip, cur_clip_r) = clip_stack[clip_stack.length() - 1]
+    let cur_rot = rot_stack[rot_stack.length() - 1]
+    let cur_add = blend_stack[blend_stack.length() - 1] ==
+      @ui_protocol.BlendMode::Additive
+    let mut base_flags : Float = 0.0
+    if cur_add {
+      base_flags = base_flags + GPU_QUAD_FLAG_ADDITIVE
+    }
+    if cur_clip_r > (0.01 : Float) {
+      base_flags = base_flags + GPU_QUAD_FLAG_ROUNDED_CLIP
+    }
+    if cur_rot > (0.0001 : Float) || cur_rot < (-0.0001 : Float) {
+      base_flags = base_flags + GPU_QUAD_FLAG_ROTATED
+    }
     match op {
       FillRoundedRect(rect~, radius~, color~, opacity~) =>
-        quad_count = self.push_quad(
+        quad_count = self.push_quad_ex(
           quad_count,
           scale_rect(rect, s),
           cur_clip,
           color,
           opacity,
-          0.0,
-          0.0,
+          cur_rot,
+          cur_clip_r,
           0.0,
           0.0,
           radius * s,
           0.0,
           GPU_QUAD_KIND_FILL_RECT,
+          base_flags,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          false,
         )
+      FillGradientRect(rect~, radius~, gradient~, opacity~) => {
+        let (gtype, gang) : (Float, Float) = match gradient.kind {
+          Linear(angle_deg~) =>
+            (
+              1.0,
+              Float::from_double(angle_deg.to_double() * 0.017453292519943295),
+            )
+          Radial => (2.0, 0.0)
+        }
+        let end_a = clamp_f32(
+          opacity *
+          (Float::from_int(gradient.end_color.a.to_int()) / (255.0 : Float)),
+          0.0,
+          1.0,
+        )
+        quad_count = self.push_quad_ex(
+          quad_count,
+          scale_rect(rect, s),
+          cur_clip,
+          gradient.start_color,
+          opacity,
+          cur_rot,
+          cur_clip_r,
+          gang,
+          gtype,
+          radius * s,
+          0.0,
+          GPU_QUAD_KIND_FILL_RECT,
+          base_flags,
+          Float::from_int(gradient.end_color.r.to_int()) / (255.0 : Float),
+          Float::from_int(gradient.end_color.g.to_int()) / (255.0 : Float),
+          Float::from_int(gradient.end_color.b.to_int()) / (255.0 : Float),
+          end_a,
+          end_a > (0.001 : Float),
+        )
+      }
       StrokeRoundedRect(rect~, radius~, width~, color~, opacity~) =>
         if width > (0.0 : Float) {
-          quad_count = self.push_quad(
+          quad_count = self.push_quad_ex(
             quad_count,
             scale_rect(rect, s),
             cur_clip,
             color,
             opacity,
-            0.0,
-            0.0,
+            cur_rot,
+            cur_clip_r,
             0.0,
             0.0,
             radius * s,
             width * s,
             GPU_QUAD_KIND_STROKE_RECT,
+            base_flags,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            false,
+          )
+        }
+      StrokeGradientRect(rect~, radius~, width~, gradient~, opacity~) =>
+        if width > (0.0 : Float) {
+          let (gtype, gang) : (Float, Float) = match gradient.kind {
+            Linear(angle_deg~) =>
+              (
+                1.0,
+                Float::from_double(angle_deg.to_double() * 0.017453292519943295),
+              )
+            Radial => (2.0, 0.0)
+          }
+          let end_a = clamp_f32(
+            opacity *
+            (Float::from_int(gradient.end_color.a.to_int()) / (255.0 : Float)),
+            0.0,
+            1.0,
+          )
+          quad_count = self.push_quad_ex(
+            quad_count,
+            scale_rect(rect, s),
+            cur_clip,
+            gradient.start_color,
+            opacity,
+            cur_rot,
+            cur_clip_r,
+            gang,
+            gtype,
+            radius * s,
+            width * s,
+            GPU_QUAD_KIND_STROKE_RECT,
+            base_flags,
+            Float::from_int(gradient.end_color.r.to_int()) / (255.0 : Float),
+            Float::from_int(gradient.end_color.g.to_int()) / (255.0 : Float),
+            Float::from_int(gradient.end_color.b.to_int()) / (255.0 : Float),
+            end_a,
+            end_a > (0.001 : Float),
           )
         }
       BoxShadow(rect~, radius~, blur~, color~, opacity~) => {
         let sigma = max_f32((0.0 : Float), blur * (0.5 : Float) * s)
-        quad_count = self.push_quad(
+        quad_count = self.push_quad_ex(
           quad_count,
           scale_rect(rect, s),
           cur_clip,
           color,
+          opacity,
+          cur_rot,
+          cur_clip_r,
+          0.0,
+          0.0,
+          radius * s,
+          sigma,
+          GPU_QUAD_KIND_BOX_SHADOW,
+          base_flags,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          false,
+        )
+      }
+      InsetShadow(
+        rect~,
+        radius~,
+        blur~,
+        offset_x~,
+        offset_y~,
+        spread~,
+        color~,
+        opacity~,
+      ) => {
+        let sigma = max_f32((0.0 : Float), blur * (0.5 : Float) * s)
+        quad_count = self.push_quad_ex(
+          quad_count,
+          scale_rect(rect, s),
+          cur_clip,
+          color,
+          opacity,
+          cur_rot,
+          cur_clip_r,
+          offset_x * s,
+          offset_y * s,
+          radius * s,
+          sigma,
+          GPU_QUAD_KIND_INSET_SHADOW,
+          base_flags,
+          spread * s,
+          0.0,
+          0.0,
+          0.0,
+          false,
+        )
+      }
+      OuterGlow(rect~, radius~, glow_radius~, strength~, color~, opacity~) => {
+        let gr = max_f32((0.0 : Float), glow_radius * s)
+        let bleed = gr * (2.5 : Float) + (2.0 : Float)
+        quad_count = self.push_quad_ex(
+          quad_count,
+          scale_rect(rect, s),
+          cur_clip,
+          color,
+          opacity,
+          cur_rot,
+          cur_clip_r,
+          strength,
+          bleed,
+          radius * s,
+          gr,
+          GPU_QUAD_KIND_OUTER_GLOW,
+          base_flags,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          false,
+        )
+      }
+      BackdropEffect(rect~, radius~, effect~, opacity~) => {
+        let (mode, blur_px, p1, p2, tint) : (
+          Float,
+          Float,
+          Float,
+          Float,
+          @ui_protocol.Color,
+        ) = match effect {
+          BackdropBlur(radius=br, saturation~, tint~) =>
+            (0.0, br * s, saturation, 0.0, tint)
+          FrostGlass(strength~, blur=br, rim_intensity~, tint~) =>
+            (1.0, br * s, strength, rim_intensity, tint)
+          JellyGlass(blur=br, bevel~, depth~, tint~) =>
+            (2.0, br * s, bevel * s, depth * s, tint)
+          _ => (-1.0, 0.0, 0.0, 0.0, @ui_protocol.Color::rgba(0, 0, 0, 0.0))
+        }
+        if mode >= (0.0 : Float) {
+          has_offscreen_passes = true
+          quad_count = self.push_quad_ex(
+            quad_count,
+            scale_rect(rect, s),
+            cur_clip,
+            tint,
+            opacity,
+            mode,
+            p1,
+            p2,
+            cur_clip_r,
+            radius * s,
+            blur_px,
+            GPU_QUAD_KIND_BACKDROP_EFFECT,
+            base_flags,
+            s,
+            opacity,
+            0.0,
+            0.0,
+            true,
+          )
+        }
+      }
+      BeginContentCapture(rect~, radius~, effect~, opacity~) => {
+        let sr = scale_rect(rect, s)
+        has_offscreen_passes = true
+        content_stack.push((sr, radius * s, effect, opacity))
+        quad_count = self.push_quad_ex(
+          quad_count,
+          sr,
+          cur_clip,
+          @ui_protocol.Color::rgb(255, 255, 255),
           opacity,
           0.0,
           0.0,
           0.0,
           0.0,
           radius * s,
-          sigma,
-          GPU_QUAD_KIND_BOX_SHADOW,
+          0.0,
+          GPU_QUAD_KIND_BEGIN_CONTENT,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          true,
         )
       }
+      EndContentCapture =>
+        if content_stack.pop() is Some((sr, cr, eff, op_)) {
+          let (scanlines, curvature, vignette) : (Float, Float, Float) = match
+            eff {
+            CrtGlass(scanlines~, curvature~, vignette~) =>
+              (scanlines, curvature, vignette)
+            _ => (200.0, 0.6, 0.65)
+          }
+          quad_count = self.push_quad_ex(
+            quad_count,
+            sr,
+            cur_clip,
+            @ui_protocol.Color::rgb(255, 255, 255),
+            op_,
+            scanlines,
+            curvature,
+            vignette,
+            cur_clip_r,
+            cr,
+            0.0,
+            GPU_QUAD_KIND_END_CONTENT,
+            base_flags,
+            s,
+            0.0,
+            0.0,
+            0.0,
+            true,
+          )
+        }
       DrawImageRgba(
         rect~,
         radius~,
@@ -1143,7 +1549,7 @@ pub fn GpuSceneCompiler::compile(
             )
         }
         if slot.width > 0 && slot.height > 0 {
-          quad_count = self.push_quad(
+          quad_count = self.push_quad_ex(
             quad_count,
             scale_rect(rect, s),
             cur_clip,
@@ -1156,6 +1562,216 @@ pub fn GpuSceneCompiler::compile(
             radius * s,
             0.0,
             GPU_QUAD_KIND_IMAGE_RGBA,
+            base_flags,
+            cur_rot,
+            cur_clip_r,
+            0.0,
+            0.0,
+            false,
+          )
+        }
+      }
+      DrawStreamingSurface(
+        rect~,
+        radius~,
+        surface_id~,
+        revision~,
+        img_width~,
+        img_height~,
+        filter~,
+        rgba~,
+        opacity~,
+      ) => {
+        if self.streaming_revisions.get(surface_id) != Some(revision) {
+          self.streaming_revisions[surface_id] = revision
+          let premul = premultiply_rgba_bytes(img_width, img_height, rgba)
+          streaming_uploads.push({
+            surface_id,
+            revision,
+            width: img_width,
+            height: img_height,
+            rgba: premul,
+          })
+        }
+        has_offscreen_passes = true
+        let filter_tag : Float = match filter {
+          @ui_protocol.FilterMode::Nearest => 1.0
+          @ui_protocol.FilterMode::Linear => 0.0
+        }
+        quad_count = self.push_quad_ex(
+          quad_count,
+          scale_rect(rect, s),
+          cur_clip,
+          @ui_protocol.Color::rgb(255, 255, 255),
+          opacity,
+          0.0,
+          0.0,
+          1.0,
+          1.0,
+          radius * s,
+          filter_tag,
+          GPU_QUAD_KIND_STREAMING_SURFACE,
+          base_flags,
+          cur_rot,
+          cur_clip_r,
+          Float::reinterpret_from_uint(surface_id),
+          0.0,
+          true,
+        )
+      }
+      DrawExternalTexture(
+        rect~,
+        radius~,
+        handle~,
+        generation~,
+        width=_,
+        height=_,
+        opacity~,
+      ) =>
+        if is_external_texture_generation_valid(generation) {
+          has_offscreen_passes = true
+          let h_lo = (handle & 0xFFFFFFFFUL).to_uint()
+          let h_hi = ((handle >> 32) & 0xFFFFFFFFUL).to_uint()
+          quad_count = self.push_quad_ex(
+            quad_count,
+            scale_rect(rect, s),
+            cur_clip,
+            @ui_protocol.Color::rgb(255, 255, 255),
+            opacity,
+            0.0,
+            0.0,
+            1.0,
+            1.0,
+            radius * s,
+            0.0,
+            GPU_QUAD_KIND_EXTERNAL_TEXTURE,
+            base_flags,
+            cur_rot,
+            cur_clip_r,
+            Float::reinterpret_from_uint(h_lo),
+            Float::reinterpret_from_uint(h_hi),
+            true,
+          )
+        } else {
+          skipped_stale_external = skipped_stale_external + 1
+        }
+      DrawCustomEffect(
+        node_id~,
+        effect_id~,
+        x~,
+        y~,
+        width~,
+        height~,
+        radius~,
+        bleed~,
+        opacity~,
+        needs_backdrop~,
+        needs_history~,
+      ) => {
+        let sr = scale_rect({ x, y, width, height, }, s)
+        let phys_bleed = max_f32((0.0 : Float), bleed * s)
+        let cull_rect : Rect = if phys_bleed > (0.0 : Float) {
+          {
+            x: sr.x - phys_bleed,
+            y: sr.y - phys_bleed,
+            width: sr.width + phys_bleed * (2.0 : Float),
+            height: sr.height + phys_bleed * (2.0 : Float),
+          }
+        } else {
+          sr
+        }
+        let vis = intersect_rect(cull_rect, cur_clip)
+        if vis.width > (0.0 : Float) && vis.height > (0.0 : Float) {
+          if self.uploaded_effect_ids.get(effect_id) != Some(true) {
+            if get_gpu_effect_def(effect_id) is Some(def) {
+              self.uploaded_effect_ids[effect_id] = true
+              custom_effect_defs.push(def)
+            }
+          }
+          let (
+            eff_params,
+            eff_time_s,
+            eff_ptr_x,
+            eff_ptr_y,
+            eff_press,
+            eff_release,
+            eff_tex_ids,
+          ) = match get_gpu_effect_node(@ui_protocol.NodeId::new(node_id)) {
+            Some(st) =>
+              (
+                st.params,
+                st.time_s,
+                st.pointer_x,
+                st.pointer_y,
+                st.press,
+                st.release,
+                st.tex_ids,
+              )
+            None =>
+              (
+                [],
+                (0.0 : Float),
+                (0.0 : Float),
+                (0.0 : Float),
+                (0.0 : Float),
+                (0.0 : Float),
+                [],
+              )
+          }
+          for tid in eff_tex_ids {
+            if tid != 0U && self.uploaded_effect_tex_ids.get(tid) != Some(true) {
+              if get_gpu_effect_texture(tid) is Some(tex) {
+                self.uploaded_effect_tex_ids[tid] = true
+                custom_effect_textures.push(tex)
+              }
+            }
+          }
+          let draw_idx = custom_effect_draws.length()
+          custom_effect_draws.push({
+            node_id,
+            effect_id,
+            x: sr.x,
+            y: sr.y,
+            width: sr.width,
+            height: sr.height,
+            clip_x: cur_clip.x,
+            clip_y: cur_clip.y,
+            clip_w: cur_clip.width,
+            clip_h: cur_clip.height,
+            radius: radius * s,
+            bleed: phys_bleed,
+            scale: s,
+            time_s: eff_time_s,
+            pointer_x: eff_ptr_x,
+            pointer_y: eff_ptr_y,
+            press: eff_press,
+            release: eff_release,
+            blur_px: (18.0 : Float) * s,
+            needs_backdrop,
+            needs_history,
+            params: eff_params,
+            tex_ids: eff_tex_ids,
+          })
+          has_offscreen_passes = true
+          quad_count = self.push_quad_ex(
+            quad_count,
+            sr,
+            cur_clip,
+            @ui_protocol.Color::rgb(255, 255, 255),
+            opacity,
+            0.0,
+            0.0,
+            1.0,
+            1.0,
+            radius * s,
+            phys_bleed,
+            GPU_QUAD_KIND_CUSTOM_EFFECT,
+            base_flags,
+            cur_rot,
+            cur_clip_r,
+            Float::reinterpret_from_uint(draw_idx.reinterpret_as_uint()),
+            0.0,
+            true,
           )
         }
       }
@@ -1376,7 +1992,7 @@ pub fn GpuSceneCompiler::compile(
                   height: Float::from_int(slot.height),
                 }
               }
-              quad_count = self.push_quad(
+              quad_count = self.push_quad_ex(
                 quad_count,
                 qrect,
                 cur_clip,
@@ -1389,6 +2005,12 @@ pub fn GpuSceneCompiler::compile(
                 0.0,
                 0.0,
                 GPU_QUAD_KIND_GLYPH,
+                base_flags,
+                cur_rot,
+                cur_clip_r,
+                0.0,
+                0.0,
+                false,
               )
             }
             rel_x = rel_x + cluster.advance
@@ -1397,12 +2019,20 @@ pub fn GpuSceneCompiler::compile(
         }
       }
       PushClip(rect~) =>
-        clip_stack.push(intersect_rect(cur_clip, scale_rect(rect, s)))
+        clip_stack.push((intersect_rect(cur_clip, scale_rect(rect, s)), 0.0))
+      PushRoundedClip(rect~, radius~) =>
+        clip_stack.push(
+          (intersect_rect(cur_clip, scale_rect(rect, s)), radius * s),
+        )
       PopClip => if clip_stack.length() > 1 { let _ = clip_stack.pop() }
+      PushRotation(cx=_, cy=_, angle~) => rot_stack.push(cur_rot + angle)
+      PopRotation => if rot_stack.length() > 1 { let _ = rot_stack.pop() }
+      PushBlendMode(mode~) => blend_stack.push(mode)
+      PopBlendMode => if blend_stack.length() > 1 { let _ = blend_stack.pop() }
     }
   }
 
-  let (damage_rects, is_full_damage) = self.compute_swapchain_damage(
+  let (raw_damage_rects, raw_is_full_damage) = self.compute_swapchain_damage(
     phys_w,
     phys_h,
     bg,
@@ -1411,6 +2041,12 @@ pub fn GpuSceneCompiler::compile(
     rgba_reset_flag.val,
     buffer_age,
   )
+  let (damage_rects, is_full_damage) = if has_offscreen_passes {
+    let full_dr : DamageRect = { x: 0, y: 0, width: phys_w, height: phys_h, }
+    ([full_dr], true)
+  } else {
+    (raw_damage_rects, raw_is_full_damage)
+  }
 
   {
     phys_width: phys_w,
@@ -1420,6 +2056,7 @@ pub fn GpuSceneCompiler::compile(
     quad_count,
     damage_rects,
     is_full_damage,
+    has_offscreen_passes,
     atlas_width: self.atlas_width,
     atlas_height: self.atlas_height,
     atlas_reset: atlas_reset_flag.val,
@@ -1430,5 +2067,10 @@ pub fn GpuSceneCompiler::compile(
     rgba_atlas_reset: rgba_reset_flag.val,
     rgba_atlas_uploads: rgba_uploads,
     rgba_atlas_image_count: self.rgba_entries.length(),
+    streaming_uploads,
+    skipped_stale_external_textures: skipped_stale_external,
+    custom_effect_defs,
+    custom_effect_textures,
+    custom_effect_draws,
   }
 }

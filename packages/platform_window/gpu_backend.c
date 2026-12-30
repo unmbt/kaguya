@@ -179,12 +179,17 @@ typedef ptrdiff_t KgyGLintptr;
 #define KGY_GL_R8                    0x8229
 #define KGY_GL_TEXTURE0              0x84C0
 #define KGY_GL_TEXTURE1              0x84C1
+#define KGY_GL_TEXTURE2              0x84C2
+#define KGY_GL_TEXTURE3              0x84C3
+#define KGY_GL_TEXTURE4              0x84C4
 #define KGY_GL_ARRAY_BUFFER          0x8892
 #define KGY_GL_STREAM_DRAW           0x88E0
 #define KGY_GL_FRAGMENT_SHADER       0x8B30
 #define KGY_GL_VERTEX_SHADER         0x8B31
 #define KGY_GL_COMPILE_STATUS        0x8B81
 #define KGY_GL_LINK_STATUS           0x8B82
+#define KGY_GL_FRAMEBUFFER           0x8D40
+#define KGY_GL_COLOR_ATTACHMENT0     0x8CE0
 #define KGY_GL_COLOR_BUFFER_BIT      0x00004000
 
 typedef struct {
@@ -218,6 +223,7 @@ typedef struct {
   void (KGY_GLAPI *glUseProgram)(KgyGLuint);
   KgyGLint (KGY_GLAPI *glGetUniformLocation)(KgyGLuint, const KgyGLchar *);
   void (KGY_GLAPI *glUniform2f)(KgyGLint, KgyGLfloat, KgyGLfloat);
+  void (KGY_GLAPI *glUniform4f)(KgyGLint, KgyGLfloat, KgyGLfloat, KgyGLfloat, KgyGLfloat);
   void (KGY_GLAPI *glUniform1i)(KgyGLint, KgyGLint);
   void (KGY_GLAPI *glGenVertexArrays)(KgyGLsizei, KgyGLuint *);
   void (KGY_GLAPI *glDeleteVertexArrays)(KgyGLsizei, const KgyGLuint *);
@@ -230,7 +236,13 @@ typedef struct {
   void (KGY_GLAPI *glEnableVertexAttribArray)(KgyGLuint);
   void (KGY_GLAPI *glVertexAttribPointer)(KgyGLuint, KgyGLint, KgyGLenum, KgyGLboolean, KgyGLsizei, const void *);
   void (KGY_GLAPI *glVertexAttribDivisor)(KgyGLuint, KgyGLuint);
+  void (KGY_GLAPI *glDrawArrays)(KgyGLenum, KgyGLint, KgyGLsizei);
   void (KGY_GLAPI *glDrawArraysInstanced)(KgyGLenum, KgyGLint, KgyGLsizei, KgyGLsizei);
+  void (KGY_GLAPI *glCopyTexSubImage2D)(KgyGLenum, KgyGLint, KgyGLint, KgyGLint, KgyGLint, KgyGLint, KgyGLsizei, KgyGLsizei);
+  void (KGY_GLAPI *glGenFramebuffers)(KgyGLsizei, KgyGLuint *);
+  void (KGY_GLAPI *glDeleteFramebuffers)(KgyGLsizei, const KgyGLuint *);
+  void (KGY_GLAPI *glBindFramebuffer)(KgyGLenum, KgyGLuint);
+  void (KGY_GLAPI *glFramebufferTexture2D)(KgyGLenum, KgyGLenum, KgyGLenum, KgyGLuint, KgyGLint);
   void (KGY_GLAPI *glFinish)(void);
   void (KGY_GLAPI *glReadPixels)(KgyGLint, KgyGLint, KgyGLsizei, KgyGLsizei, KgyGLenum, KgyGLenum, void *);
 } KgyGlFns;
@@ -239,7 +251,10 @@ typedef struct {
   KgyGlFns fn;
   int is_gles;
   KgyGLuint program;
+  KgyGLuint kawase_down_prog;
+  KgyGLuint kawase_up_prog;
   KgyGLuint vao;
+  KgyGLuint empty_vao;
   KgyGLuint vbo;
   int32_t vbo_cap_bytes;
   KgyGLuint atlas_tex;
@@ -248,9 +263,33 @@ typedef struct {
   KgyGLuint rgba_tex;
   int32_t rgba_w;
   int32_t rgba_h;
+  struct {
+    uint32_t id;
+    int32_t w;
+    int32_t h;
+    KgyGLuint tex;
+  } streams[KGY_MAX_STREAM_SURFACES];
+  uint64_t device_generation;
+  KgyExternalTexEntry ext_textures[KGY_MAX_EXT_TEXTURES];
+  KgyGLuint raw_tex;
+  KgyGLuint kawase_a_tex;
+  KgyGLuint kawase_b_tex;
+  KgyGLuint content_tex;
+  KgyGLuint fbo_a;
+  KgyGLuint fbo_b;
+  KgyGLuint fbo_content;
+  int32_t off_w;
+  int32_t off_h;
   KgyGLint u_viewport;
   KgyGLint u_atlas;
   KgyGLint u_rgba_atlas;
+  KgyGLint u_backdrop_raw;
+  KgyGLint u_backdrop_blur;
+  KgyGLint u_content_tex;
+  KgyGLint u_kdown_step;
+  KgyGLint u_kdown_src;
+  KgyGLint u_kup_step;
+  KgyGLint u_kup_src;
 #if defined(_WIN32)
   HMODULE gl_mod;
   HDC hdc;
@@ -269,18 +308,62 @@ typedef struct {
 #endif
 } KgyGlBackend;
 
+static const char *KGY_GLSL_KAWASE_VS =
+  "out vec2 v_uv;\n"
+  "void main() {\n"
+  "  vec2 p = vec2((gl_VertexID == 1) ? 3.0 : -1.0, (gl_VertexID == 2) ? 3.0 : -1.0);\n"
+  "  gl_Position = vec4(p, 0.0, 1.0);\n"
+  "  v_uv = (p + vec2(1.0)) * 0.5;\n"
+  "}\n";
+
+static const char *KGY_GLSL_KAWASE_DOWN_FS =
+  "uniform vec4 u_step;\n"
+  "uniform sampler2D u_src;\n"
+  "in vec2 v_uv;\n"
+  "out vec4 frag_color;\n"
+  "void main() {\n"
+  "  vec2 hp = u_step.xy * u_step.z;\n"
+  "  vec4 sum = texture(u_src, v_uv) * 4.0;\n"
+  "  sum += texture(u_src, v_uv + vec2(-hp.x, -hp.y));\n"
+  "  sum += texture(u_src, v_uv + vec2( hp.x, -hp.y));\n"
+  "  sum += texture(u_src, v_uv + vec2(-hp.x,  hp.y));\n"
+  "  sum += texture(u_src, v_uv + vec2( hp.x,  hp.y));\n"
+  "  frag_color = sum * 0.125;\n"
+  "}\n";
+
+static const char *KGY_GLSL_KAWASE_UP_FS =
+  "uniform vec4 u_step;\n"
+  "uniform sampler2D u_src;\n"
+  "in vec2 v_uv;\n"
+  "out vec4 frag_color;\n"
+  "void main() {\n"
+  "  vec2 hp = u_step.xy * u_step.z;\n"
+  "  vec4 sum = texture(u_src, v_uv + vec2(-hp.x * 2.0, 0.0));\n"
+  "  sum += texture(u_src, v_uv + vec2(-hp.x,  hp.y)) * 2.0;\n"
+  "  sum += texture(u_src, v_uv + vec2(0.0,  hp.y * 2.0));\n"
+  "  sum += texture(u_src, v_uv + vec2( hp.x,  hp.y)) * 2.0;\n"
+  "  sum += texture(u_src, v_uv + vec2( hp.x * 2.0, 0.0));\n"
+  "  sum += texture(u_src, v_uv + vec2( hp.x, -hp.y)) * 2.0;\n"
+  "  sum += texture(u_src, v_uv + vec2(0.0, -hp.y * 2.0));\n"
+  "  sum += texture(u_src, v_uv + vec2(-hp.x, -hp.y)) * 2.0;\n"
+  "  frag_color = sum / 12.0;\n"
+  "}\n";
+
 static const char *KGY_GLSL_VS_BODY =
   "layout(location = 0) in vec4 a_rect;\n"
   "layout(location = 1) in vec4 a_clip;\n"
   "layout(location = 2) in vec4 a_color;\n"
   "layout(location = 3) in vec4 a_uv;\n"
   "layout(location = 4) in vec4 a_params;\n"
-  "uniform vec2 u_viewport;\n"
+  "layout(location = 5) in vec4 a_aux;\n"
+  "uniform vec4 u_viewport;\n"
   "out vec4 v_rect;\n"
   "out vec4 v_clip;\n"
   "out vec4 v_color;\n"
-  "out vec2 v_uv;\n"
+  "out vec4 v_uv;\n"
   "out vec4 v_params;\n"
+  "out vec4 v_aux;\n"
+  "out vec2 v_texuv;\n"
   "void main() {\n"
   "  vec2 c = vec2(0.0, 0.0);\n"
   "  int vid = gl_VertexID % 6;\n"
@@ -288,33 +371,45 @@ static const char *KGY_GLSL_VS_BODY =
   "  else if (vid == 2 || vid == 4) c = vec2(1.0, 1.0);\n"
   "  else if (vid == 5) c = vec2(0.0, 1.0);\n"
   "  float kind = a_params.z;\n"
-  "  vec2 pad = vec2(0.0, 0.0);\n"
+  "  int flags = int(a_params.w + 0.5);\n"
+  "  float pad = 0.0;\n"
   "  if (kind >= 2.5 && kind < 3.5) {\n"
-  "    float sh_pad = ceil(3.0 * max(a_params.y, 0.0)) + 1.0;\n"
-  "    pad = vec2(sh_pad, sh_pad);\n"
+  "    pad = ceil(3.0 * max(a_params.y, 0.0)) + 1.0;\n"
+  "  } else if (kind >= 5.5 && kind < 6.5) {\n"
+  "    pad = max(a_uv.w, 0.0) + 2.0;\n"
   "  } else if (kind < 1.5 && (kind >= 0.5 || a_params.x > 0.01)) {\n"
-  "    pad = vec2(1.0, 1.0);\n"
+  "    pad = 1.0;\n"
   "  }\n"
-  "  vec2 px = (a_rect.xy - pad) + c * (a_rect.zw + pad * 2.0);\n"
-  "  vec2 vp = max(u_viewport, vec2(1.0, 1.0));\n"
+  "  if ((flags & 4) != 0) {\n"
+  "    pad += (a_rect.z + a_rect.w) * 0.5 + 2.0;\n"
+  "  }\n"
+  "  vec2 px = (a_rect.xy - vec2(pad)) + c * (a_rect.zw + vec2(pad * 2.0));\n"
+  "  vec2 vp = max(u_viewport.xy, vec2(1.0, 1.0));\n"
   "  vec2 ndc = vec2((px.x / vp.x) * 2.0 - 1.0, 1.0 - (px.y / vp.y) * 2.0);\n"
   "  gl_Position = vec4(ndc, 0.0, 1.0);\n"
   "  v_rect = a_rect;\n"
   "  v_clip = a_clip;\n"
   "  v_color = a_color;\n"
-  "  v_uv = mix(a_uv.xy, a_uv.zw, c);\n"
+  "  v_uv = a_uv;\n"
   "  v_params = a_params;\n"
+  "  v_aux = a_aux;\n"
+  "  v_texuv = mix(a_uv.xy, a_uv.zw, c);\n"
   "}\n";
 
 static const char *KGY_GLSL_FS_BODY =
-  "uniform vec2 u_viewport;\n"
+  "uniform vec4 u_viewport;\n"
   "uniform sampler2D u_atlas;\n"
   "uniform sampler2D u_rgba_atlas;\n"
+  "uniform sampler2D u_backdrop_raw;\n"
+  "uniform sampler2D u_backdrop_blur;\n"
+  "uniform sampler2D u_content_tex;\n"
   "in vec4 v_rect;\n"
   "in vec4 v_clip;\n"
   "in vec4 v_color;\n"
-  "in vec2 v_uv;\n"
+  "in vec4 v_uv;\n"
   "in vec4 v_params;\n"
+  "in vec4 v_aux;\n"
+  "in vec2 v_texuv;\n"
   "out vec4 frag_color;\n"
   "float kgy_erf(float x) {\n"
   "  float s = sign(x);\n"
@@ -322,6 +417,18 @@ static const char *KGY_GLSL_FS_BODY =
   "  float t = 1.0 + (0.278393 + (0.230389 + (0.000972 + 0.078108 * a) * a) * a) * a;\n"
   "  float t2 = t * t;\n"
   "  return s - s / (t2 * t2);\n"
+  "}\n"
+  "float kgy_rbox_sdf(vec2 p, vec4 rect, float radius) {\n"
+  "  vec2 hs = rect.zw * 0.5;\n"
+  "  vec2 center = rect.xy + hs;\n"
+  "  float r = clamp(radius, 0.0, min(hs.x, hs.y));\n"
+  "  vec2 q = abs(p - center) - (hs - vec2(r));\n"
+  "  return length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - r;\n"
+  "}\n"
+  "float kgy_hash12(vec2 p) {\n"
+  "  vec3 p3 = fract(vec3(p.xyx) * 0.1031);\n"
+  "  p3 += dot(p3, p3.yzx + 33.33);\n"
+  "  return fract((p3.x + p3.y) * p3.z);\n"
   "}\n"
   "float kgy_box_shadow(vec2 p, vec4 rect, float radius, float sigma) {\n"
   "  vec2 half_sz = rect.zw * 0.5;\n"
@@ -363,22 +470,138 @@ static const char *KGY_GLSL_FS_BODY =
   "  return clamp(acc, 0.0, 1.0);\n"
   "}\n"
   "void main() {\n"
-  "  vec2 p = vec2(gl_FragCoord.x, u_viewport.y - gl_FragCoord.y);\n"
+  "  vec2 vp = max(u_viewport.xy, vec2(1.0, 1.0));\n"
+  "  vec2 p = vec2(gl_FragCoord.x, vp.y - gl_FragCoord.y);\n"
   "  if (p.x < v_clip.x || p.y < v_clip.y || p.x > v_clip.x + v_clip.z || p.y > v_clip.y + v_clip.w) {\n"
   "    discard;\n"
   "  }\n"
   "  float kind = v_params.z;\n"
-  "  if (kind >= 3.5) {\n"
-  "    float mask = 1.0;\n"
-  "    if (v_params.x > 0.01) {\n"
-  "      vec2 half_sz = v_rect.zw * 0.5;\n"
-  "      vec2 center = v_rect.xy + half_sz;\n"
-  "      float r = clamp(v_params.x, 0.0, min(half_sz.x, half_sz.y));\n"
-  "      vec2 q = abs(p - center) - (half_sz - vec2(r));\n"
-  "      float d = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - r;\n"
-  "      mask = clamp(0.5 - d, 0.0, 1.0);\n"
+  "  int flags = int(v_params.w + 0.5);\n"
+  "  float cm = 1.0;\n"
+  "  if ((flags & 2) != 0) {\n"
+  "    float cr = (kind >= 1.5 && kind < 2.5) || (kind >= 3.5 && kind < 4.5) || (kind >= 9.5) ? v_aux.y : ((kind >= 6.5) ? v_uv.w : v_uv.y);\n"
+  "    if (cr > 0.01) {\n"
+  "      cm = clamp(0.5 - kgy_rbox_sdf(p, v_clip, cr), 0.0, 1.0);\n"
+  "      if (cm <= 0.001) discard;\n"
   "    }\n"
-  "    vec4 tex = texture(u_rgba_atlas, v_uv);\n"
+  "  }\n"
+  "  vec2 lp = p;\n"
+  "  if ((flags & 4) != 0) {\n"
+  "    float ang = (kind >= 1.5 && kind < 2.5) || (kind >= 3.5 && kind < 4.5) || (kind >= 9.5) ? v_aux.x : v_uv.x;\n"
+  "    vec2 ctr = v_rect.xy + v_rect.zw * 0.5;\n"
+  "    vec2 d = p - ctr;\n"
+  "    float cs = cos(ang); float sn = sin(ang);\n"
+  "    lp = ctr + vec2(d.x * cs + d.y * sn, -d.x * sn + d.y * cs);\n"
+  "  }\n"
+  "  float qual = u_viewport.z;\n"
+  "  if (kind >= 8.5 && kind < 9.5) {\n"
+  "    float d = kgy_rbox_sdf(lp, v_rect, v_params.x);\n"
+  "    float cov = clamp(0.5 - d, 0.0, 1.0) * cm * v_color.a;\n"
+  "    if (cov <= 0.001) discard;\n"
+  "    vec2 loc = (lp - v_rect.xy) / max(v_rect.zw, vec2(1.0));\n"
+  "    if (qual >= 1.5) {\n"
+  "      vec2 sp = v_rect.xy + loc * v_rect.zw;\n"
+  "      vec4 ctex = texture(u_content_tex, vec2(sp.x / vp.x, 1.0 - sp.y / vp.y));\n"
+  "      frag_color = vec4(ctex.rgb * cov, ctex.a * cov);\n"
+  "      return;\n"
+  "    }\n"
+  "    vec2 cc = loc - vec2(0.5);\n"
+  "    float k = (qual < 0.5) ? (0.16 * v_uv.y) : 0.0;\n"
+  "    float r2 = dot(cc, cc);\n"
+  "    vec2 bent = cc * (1.0 + k * r2) / (1.0 + k * 0.25) + vec2(0.5);\n"
+  "    if (bent.x < 0.0 || bent.x > 1.0 || bent.y < 0.0 || bent.y > 1.0) {\n"
+  "      frag_color = vec4(0.0, 0.0, 0.0, cov);\n"
+  "      return;\n"
+  "    }\n"
+  "    vec2 sp = v_rect.xy + bent * v_rect.zw;\n"
+  "    vec3 rgb = texture(u_content_tex, vec2(sp.x / vp.x, 1.0 - sp.y / vp.y)).rgb;\n"
+  "    float rows = max(1.0, v_uv.x);\n"
+  "    float vis = clamp(v_rect.w / rows / 1.5 - 1.0, 0.0, 1.0);\n"
+  "    float gap = 0.5 - 0.5 * cos(6.2831853 * bent.y * rows);\n"
+  "    float vig = v_uv.z;\n"
+  "    rgb *= 1.0 + vig * vis * (0.1 - 0.34 * (1.0 - gap));\n"
+  "    rgb *= max(0.0, 1.0 - vig * 0.7 * r2);\n"
+  "    vec2 lamp = cc - vec2(-0.2, -0.34);\n"
+  "    rgb += vec3(0.9, 0.95, 1.0) * exp(-dot(lamp, lamp) * 9.0) * 0.035 * vig;\n"
+  "    frag_color = vec4(rgb * cov, cov);\n"
+  "    return;\n"
+  "  }\n"
+  "  if (kind >= 6.5 && kind < 7.5) {\n"
+  "    float d = kgy_rbox_sdf(lp, v_rect, v_params.x);\n"
+  "    float op = max(v_aux.y, 0.001);\n"
+  "    float cov = clamp(0.5 - d, 0.0, 1.0) * cm * op;\n"
+  "    if (cov <= 0.001) discard;\n"
+  "    float ta = clamp(v_color.a / op, 0.0, 1.0);\n"
+  "    if (qual >= 1.5) {\n"
+  "      float a_min = ta * cov;\n"
+  "      frag_color = vec4(v_color.rgb * a_min, a_min);\n"
+  "      return;\n"
+  "    }\n"
+  "    float mode = v_uv.x; float p1 = v_uv.y; float p2 = v_uv.z;\n"
+  "    float sc = max(v_aux.x, 0.5);\n"
+  "    vec2 suv = vec2(p.x / vp.x, 1.0 - p.y / vp.y);\n"
+  "    vec3 bg_rgb = texture(u_backdrop_blur, suv).rgb;\n"
+  "    if (mode > 1.5 && qual < 0.5) {\n"
+  "      vec2 grad = vec2(dFdx(d), -dFdy(d));\n"
+  "      vec2 nrm = grad / max(length(grad), 0.0001);\n"
+  "      float edge = 1.0 - clamp(-d / max(p1, 1.0), 0.0, 1.0);\n"
+  "      vec2 shift = vec2(nrm.x, -nrm.y) * (p2 * edge * edge) / vp;\n"
+  "      bg_rgb.r = texture(u_backdrop_blur, clamp(suv + shift * 1.12, 0.001, 0.999)).r;\n"
+  "      bg_rgb.g = texture(u_backdrop_blur, clamp(suv + shift, 0.001, 0.999)).g;\n"
+  "      bg_rgb.b = texture(u_backdrop_blur, clamp(suv + shift * 0.88, 0.001, 0.999)).b;\n"
+  "    } else if (mode < 0.5 && abs(p1 - 1.0) > 0.001) {\n"
+  "      float luma = dot(bg_rgb, vec3(0.299, 0.587, 0.114));\n"
+  "      bg_rgb = clamp(mix(vec3(luma), bg_rgb, p1), 0.0, 1.0);\n"
+  "    }\n"
+  "    vec3 col = bg_rgb * (1.0 - ta) + v_color.rgb * ta;\n"
+  "    if (mode > 0.5 && mode < 1.5) {\n"
+  "      if (qual < 0.5) col += (kgy_hash12(p) - 0.5) * (0.06 * p1);\n"
+  "      float rim = exp(-pow((d + 0.8 * sc) / max(0.7 * sc, 0.5), 2.0)) * p2;\n"
+  "      col += vec3(rim);\n"
+  "    } else if (mode > 1.5) {\n"
+  "      float rim = exp(-pow((d + 0.8 * sc) / max(0.7 * sc, 0.5), 2.0)) * 0.28;\n"
+  "      vec2 loc = (lp - v_rect.xy) / max(v_rect.zw, vec2(1.0));\n"
+  "      float t = dot(loc, vec2(0.7, 0.45));\n"
+  "      vec3 rainbow = vec3(0.86, 0.78, 0.92) + vec3(0.14, 0.14, 0.10) * cos(6.28318 * (t + vec3(0.0, 0.33, 0.67)));\n"
+  "      col += rainbow * rim;\n"
+  "    }\n"
+  "    col = clamp(col, 0.0, 1.0);\n"
+  "    frag_color = vec4(col * cov, cov);\n"
+  "    return;\n"
+  "  }\n"
+  "  if (kind >= 5.5 && kind < 6.5) {\n"
+  "    float d = kgy_rbox_sdf(lp, v_rect, v_params.x);\n"
+  "    float falloff = max(1.0, v_params.y * 0.45);\n"
+  "    float halo = exp(-max(d, 0.0) / falloff) * v_uv.z * cm;\n"
+  "    float a = clamp(v_color.a * halo, 0.0, 1.0);\n"
+  "    if (a <= 0.001) discard;\n"
+  "    frag_color = vec4(v_color.rgb * a, a);\n"
+  "    return;\n"
+  "  }\n"
+  "  if (kind >= 4.5 && kind < 5.5) {\n"
+  "    float d = kgy_rbox_sdf(lp, v_rect, v_params.x);\n"
+  "    float inside = clamp(0.5 - d, 0.0, 1.0);\n"
+  "    if (inside <= 0.001) discard;\n"
+  "    float sp = v_aux.x;\n"
+  "    vec4 ir = vec4(v_rect.x + v_uv.z + sp, v_rect.y + v_uv.w + sp, max(0.0, v_rect.z - sp * 2.0), max(0.0, v_rect.w - sp * 2.0));\n"
+  "    float cov = (1.0 - kgy_box_shadow(lp, ir, max(0.0, v_params.x - sp), v_params.y)) * inside * cm;\n"
+  "    float a = v_color.a * cov;\n"
+  "    if (a <= 0.001) discard;\n"
+  "    frag_color = vec4(v_color.rgb * a, a);\n"
+  "    return;\n"
+  "  }\n"
+  "  if ((kind >= 3.5 && kind < 4.5) || kind >= 9.5) {\n"
+  "    float mask = cm;\n"
+  "    if (v_params.x > 0.01) {\n"
+  "      mask *= clamp(0.5 - kgy_rbox_sdf(lp, v_rect, v_params.x), 0.0, 1.0);\n"
+  "    }\n"
+  "    vec2 tuv = v_texuv;\n"
+  "    if ((flags & 4) != 0) {\n"
+  "      vec2 loc = (lp - v_rect.xy) / max(v_rect.zw, vec2(1.0));\n"
+  "      if (loc.x < 0.0 || loc.x > 1.0 || loc.y < 0.0 || loc.y > 1.0) discard;\n"
+  "      tuv = mix(v_uv.xy, v_uv.zw, loc);\n"
+  "    }\n"
+  "    vec4 tex = texture(u_rgba_atlas, tuv);\n"
   "    float scale = v_color.a * mask;\n"
   "    float out_a = tex.a * scale;\n"
   "    if (out_a <= 0.001) discard;\n"
@@ -386,28 +609,42 @@ static const char *KGY_GLSL_FS_BODY =
   "    return;\n"
   "  }\n"
   "  float cov = 1.0;\n"
+  "  vec4 use_col = v_color;\n"
   "  if (kind >= 2.5) {\n"
-  "    cov = kgy_box_shadow(p, v_rect, v_params.x, v_params.y);\n"
+  "    cov = kgy_box_shadow(lp, v_rect, v_params.x, v_params.y) * cm;\n"
   "  } else if (kind >= 1.5) {\n"
-  "    cov = texture(u_atlas, v_uv).r;\n"
+  "    vec2 tuv = v_texuv;\n"
+  "    if ((flags & 4) != 0) {\n"
+  "      vec2 loc = (lp - v_rect.xy) / max(v_rect.zw, vec2(1.0));\n"
+  "      if (loc.x < 0.0 || loc.x > 1.0 || loc.y < 0.0 || loc.y > 1.0) discard;\n"
+  "      tuv = mix(v_uv.xy, v_uv.zw, loc);\n"
+  "    }\n"
+  "    cov = texture(u_atlas, tuv).r * cm;\n"
   "  } else {\n"
-  "    vec2 half_sz = v_rect.zw * 0.5;\n"
-  "    vec2 center = v_rect.xy + half_sz;\n"
-  "    float r = clamp(v_params.x, 0.0, min(half_sz.x, half_sz.y));\n"
-  "    vec2 q = abs(p - center) - (half_sz - vec2(r));\n"
-  "    float d = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - r;\n"
+  "    float d = kgy_rbox_sdf(lp, v_rect, v_params.x);\n"
   "    if (kind < 0.5) {\n"
-  "      cov = (r <= 0.01) ? 1.0 : clamp(0.5 - d, 0.0, 1.0);\n"
+  "      cov = ((v_params.x <= 0.01 && (flags & 4) == 0) ? 1.0 : clamp(0.5 - d, 0.0, 1.0)) * cm;\n"
   "    } else {\n"
   "      float sw = v_params.y;\n"
   "      float outer = clamp(0.5 - d, 0.0, 1.0);\n"
   "      float inner = clamp(d + sw + 0.5, 0.0, 1.0);\n"
-  "      cov = min(outer, inner);\n"
+  "      cov = min(outer, inner) * cm;\n"
+  "    }\n"
+  "    if (v_uv.w > 0.5) {\n"
+  "      vec2 loc = (lp - v_rect.xy) / max(v_rect.zw, vec2(1.0));\n"
+  "      float t = 0.0;\n"
+  "      if (v_uv.w < 1.5) {\n"
+  "        vec2 gdir = vec2(cos(v_uv.z), sin(v_uv.z));\n"
+  "        t = clamp(dot(loc - vec2(0.5), gdir) + 0.5, 0.0, 1.0);\n"
+  "      } else {\n"
+  "        t = clamp(length((loc - vec2(0.5)) * 2.0), 0.0, 1.0);\n"
+  "      }\n"
+  "      use_col = mix(v_color, v_aux, t);\n"
   "    }\n"
   "  }\n"
-  "  float a = v_color.a * cov;\n"
+  "  float a = use_col.a * cov;\n"
   "  if (a <= 0.001) discard;\n"
-  "  frag_color = vec4(v_color.rgb * a, a);\n"
+  "  frag_color = vec4(use_col.rgb * a, a);\n"
   "}\n";
 
 static KgyGLuint kgy_gl_compile_shader(KgyGlFns *fn, KgyGLenum type, const char *header, const char *body) {
@@ -457,14 +694,50 @@ static int kgy_gl_init_pipeline(KgyGlBackend *gl) {
   gl->u_viewport = gl->fn.glGetUniformLocation(prog, "u_viewport");
   gl->u_atlas = gl->fn.glGetUniformLocation(prog, "u_atlas");
   gl->u_rgba_atlas = gl->fn.glGetUniformLocation(prog, "u_rgba_atlas");
+  gl->u_backdrop_raw = gl->fn.glGetUniformLocation(prog, "u_backdrop_raw");
+  gl->u_backdrop_blur = gl->fn.glGetUniformLocation(prog, "u_backdrop_blur");
+  gl->u_content_tex = gl->fn.glGetUniformLocation(prog, "u_content_tex");
 
+  /* Optional Dual Kawase blur programs */
+  KgyGLuint kvs = kgy_gl_compile_shader(&gl->fn, KGY_GL_VERTEX_SHADER, hdr, KGY_GLSL_KAWASE_VS);
+  KgyGLuint kdfs = kgy_gl_compile_shader(&gl->fn, KGY_GL_FRAGMENT_SHADER, hdr, KGY_GLSL_KAWASE_DOWN_FS);
+  KgyGLuint kufs = kgy_gl_compile_shader(&gl->fn, KGY_GL_FRAGMENT_SHADER, hdr, KGY_GLSL_KAWASE_UP_FS);
+  if (kvs && kdfs) {
+    KgyGLuint kp = gl->fn.glCreateProgram();
+    gl->fn.glAttachShader(kp, kvs);
+    gl->fn.glAttachShader(kp, kdfs);
+    gl->fn.glLinkProgram(kp);
+    KgyGLint ok = 0; gl->fn.glGetProgramiv(kp, KGY_GL_LINK_STATUS, &ok);
+    if (ok) {
+      gl->kawase_down_prog = kp;
+      gl->u_kdown_step = gl->fn.glGetUniformLocation(kp, "u_step");
+      gl->u_kdown_src = gl->fn.glGetUniformLocation(kp, "u_src");
+    } else gl->fn.glDeleteProgram(kp);
+  }
+  if (kvs && kufs) {
+    KgyGLuint kp = gl->fn.glCreateProgram();
+    gl->fn.glAttachShader(kp, kvs);
+    gl->fn.glAttachShader(kp, kufs);
+    gl->fn.glLinkProgram(kp);
+    KgyGLint ok = 0; gl->fn.glGetProgramiv(kp, KGY_GL_LINK_STATUS, &ok);
+    if (ok) {
+      gl->kawase_up_prog = kp;
+      gl->u_kup_step = gl->fn.glGetUniformLocation(kp, "u_step");
+      gl->u_kup_src = gl->fn.glGetUniformLocation(kp, "u_src");
+    } else gl->fn.glDeleteProgram(kp);
+  }
+  if (kvs) gl->fn.glDeleteShader(kvs);
+  if (kdfs) gl->fn.glDeleteShader(kdfs);
+  if (kufs) gl->fn.glDeleteShader(kufs);
+
+  gl->fn.glGenVertexArrays(1, &gl->empty_vao);
   gl->fn.glGenVertexArrays(1, &gl->vao);
   gl->fn.glGenBuffers(1, &gl->vbo);
   gl->fn.glBindVertexArray(gl->vao);
   gl->fn.glBindBuffer(KGY_GL_ARRAY_BUFFER, gl->vbo);
   gl->vbo_cap_bytes = KGY_GPU_QUAD_STRIDE * 256;
   gl->fn.glBufferData(KGY_GL_ARRAY_BUFFER, gl->vbo_cap_bytes, NULL, KGY_GL_STREAM_DRAW);
-  for (KgyGLuint loc = 0; loc < 5; loc++) {
+  for (KgyGLuint loc = 0; loc < 6; loc++) {
     gl->fn.glEnableVertexAttribArray(loc);
     gl->fn.glVertexAttribPointer(
       loc,
@@ -506,8 +779,71 @@ static int kgy_gl_init_pipeline(KgyGlBackend *gl) {
   return 1;
 }
 
+static void kgy_gl_release_offscreen(KgyGlBackend *gl) {
+  if (!gl) return;
+  if (gl->fn.glDeleteFramebuffers) {
+    if (gl->fbo_a) { gl->fn.glDeleteFramebuffers(1, &gl->fbo_a); gl->fbo_a = 0; }
+    if (gl->fbo_b) { gl->fn.glDeleteFramebuffers(1, &gl->fbo_b); gl->fbo_b = 0; }
+    if (gl->fbo_content) { gl->fn.glDeleteFramebuffers(1, &gl->fbo_content); gl->fbo_content = 0; }
+  }
+  if (gl->fn.glDeleteTextures) {
+    if (gl->raw_tex) { gl->fn.glDeleteTextures(1, &gl->raw_tex); gl->raw_tex = 0; }
+    if (gl->kawase_a_tex) { gl->fn.glDeleteTextures(1, &gl->kawase_a_tex); gl->kawase_a_tex = 0; }
+    if (gl->kawase_b_tex) { gl->fn.glDeleteTextures(1, &gl->kawase_b_tex); gl->kawase_b_tex = 0; }
+    if (gl->content_tex) { gl->fn.glDeleteTextures(1, &gl->content_tex); gl->content_tex = 0; }
+  }
+  gl->off_w = 0;
+  gl->off_h = 0;
+}
+
+static void kgy_gl_alloc_rgba_tex(KgyGlBackend *gl, KgyGLuint *tex, int32_t w, int32_t h) {
+  gl->fn.glGenTextures(1, tex);
+  gl->fn.glBindTexture(KGY_GL_TEXTURE_2D, *tex);
+  gl->fn.glTexParameteri(KGY_GL_TEXTURE_2D, KGY_GL_TEXTURE_MIN_FILTER, KGY_GL_LINEAR);
+  gl->fn.glTexParameteri(KGY_GL_TEXTURE_2D, KGY_GL_TEXTURE_MAG_FILTER, KGY_GL_LINEAR);
+  gl->fn.glTexParameteri(KGY_GL_TEXTURE_2D, KGY_GL_TEXTURE_WRAP_S, KGY_GL_CLAMP_TO_EDGE);
+  gl->fn.glTexParameteri(KGY_GL_TEXTURE_2D, KGY_GL_TEXTURE_WRAP_T, KGY_GL_CLAMP_TO_EDGE);
+  gl->fn.glTexImage2D(KGY_GL_TEXTURE_2D, 0, KGY_GL_RGBA8, w > 0 ? w : 1, h > 0 ? h : 1, 0, KGY_GL_RGBA, KGY_GL_UNSIGNED_BYTE, NULL);
+}
+
+static int kgy_gl_ensure_offscreen(KgyGlBackend *gl, int32_t w, int32_t h) {
+  if (!gl->fn.glGenFramebuffers || !gl->fn.glBindFramebuffer || !gl->fn.glFramebufferTexture2D || !gl->fn.glCopyTexSubImage2D) {
+    return 0;
+  }
+  if (gl->off_w == w && gl->off_h == h && gl->raw_tex && gl->fbo_a && gl->fbo_b && gl->fbo_content) {
+    return 1;
+  }
+  kgy_gl_release_offscreen(gl);
+  int32_t hw = w > 1 ? (w / 2) : 1;
+  int32_t hh = h > 1 ? (h / 2) : 1;
+  int32_t qw = hw > 1 ? (hw / 2) : 1;
+  int32_t qh = hh > 1 ? (hh / 2) : 1;
+  kgy_gl_alloc_rgba_tex(gl, &gl->raw_tex, w, h);
+  kgy_gl_alloc_rgba_tex(gl, &gl->kawase_a_tex, hw, hh);
+  kgy_gl_alloc_rgba_tex(gl, &gl->kawase_b_tex, qw, qh);
+  kgy_gl_alloc_rgba_tex(gl, &gl->content_tex, w, h);
+  gl->fn.glGenFramebuffers(1, &gl->fbo_a);
+  gl->fn.glBindFramebuffer(KGY_GL_FRAMEBUFFER, gl->fbo_a);
+  gl->fn.glFramebufferTexture2D(KGY_GL_FRAMEBUFFER, KGY_GL_COLOR_ATTACHMENT0, KGY_GL_TEXTURE_2D, gl->kawase_a_tex, 0);
+  gl->fn.glGenFramebuffers(1, &gl->fbo_b);
+  gl->fn.glBindFramebuffer(KGY_GL_FRAMEBUFFER, gl->fbo_b);
+  gl->fn.glFramebufferTexture2D(KGY_GL_FRAMEBUFFER, KGY_GL_COLOR_ATTACHMENT0, KGY_GL_TEXTURE_2D, gl->kawase_b_tex, 0);
+  gl->fn.glGenFramebuffers(1, &gl->fbo_content);
+  gl->fn.glBindFramebuffer(KGY_GL_FRAMEBUFFER, gl->fbo_content);
+  gl->fn.glFramebufferTexture2D(KGY_GL_FRAMEBUFFER, KGY_GL_COLOR_ATTACHMENT0, KGY_GL_TEXTURE_2D, gl->content_tex, 0);
+  gl->fn.glBindFramebuffer(KGY_GL_FRAMEBUFFER, 0);
+  gl->fn.glBindTexture(KGY_GL_TEXTURE_2D, 0);
+  gl->off_w = w;
+  gl->off_h = h;
+  return 1;
+}
+
 static void kgy_gl_destroy_pipeline(KgyGlBackend *gl) {
   if (!gl) return;
+  kgy_gl_release_offscreen(gl);
+  if (gl->kawase_down_prog && gl->fn.glDeleteProgram) { gl->fn.glDeleteProgram(gl->kawase_down_prog); gl->kawase_down_prog = 0; }
+  if (gl->kawase_up_prog && gl->fn.glDeleteProgram) { gl->fn.glDeleteProgram(gl->kawase_up_prog); gl->kawase_up_prog = 0; }
+  if (gl->empty_vao && gl->fn.glDeleteVertexArrays) { gl->fn.glDeleteVertexArrays(1, &gl->empty_vao); gl->empty_vao = 0; }
   if (gl->rgba_tex && gl->fn.glDeleteTextures) {
     gl->fn.glDeleteTextures(1, &gl->rgba_tex);
     gl->rgba_tex = 0;
@@ -592,6 +928,46 @@ static int32_t kgy_gl_rgba_atlas_upload(
   return 1;
 }
 
+static void kgy_gl_set_instance_base(KgyGlBackend *gl, int32_t base_instance) {
+  size_t base_off = (size_t)base_instance * (size_t)KGY_GPU_QUAD_STRIDE;
+  for (KgyGLuint loc = 0; loc < 6; loc++) {
+    gl->fn.glVertexAttribPointer(
+      loc,
+      4,
+      KGY_GL_FLOAT,
+      KGY_GL_FALSE,
+      KGY_GPU_QUAD_STRIDE,
+      (const void *)(uintptr_t)(base_off + (size_t)loc * 16U)
+    );
+  }
+}
+
+static void kgy_gl_kawase_pass(
+  KgyGlBackend *gl,
+  KgyGLuint src_tex,
+  KgyGLuint dst_fbo,
+  KgyGLuint prog,
+  KgyGLint u_step,
+  KgyGLint u_src,
+  int32_t dst_w,
+  int32_t dst_h,
+  float inv_w,
+  float inv_h,
+  float offset
+) {
+  if (!prog || !gl->fn.glDrawArrays || !gl->fn.glUniform4f) return;
+  gl->fn.glBindFramebuffer(KGY_GL_FRAMEBUFFER, dst_fbo);
+  gl->fn.glViewport(0, 0, dst_w, dst_h);
+  gl->fn.glDisable(KGY_GL_BLEND);
+  gl->fn.glUseProgram(prog);
+  gl->fn.glUniform4f(u_step, inv_w, inv_h, offset, 0.0f);
+  gl->fn.glActiveTexture(KGY_GL_TEXTURE0);
+  gl->fn.glBindTexture(KGY_GL_TEXTURE_2D, src_tex);
+  gl->fn.glUniform1i(u_src, 0);
+  gl->fn.glBindVertexArray(gl->empty_vao);
+  gl->fn.glDrawArrays(KGY_GL_TRIANGLES, 0, 3);
+}
+
 static void kgy_gl_draw_quads_damaged(
   KgyGlBackend *gl,
   int32_t phys_w,
@@ -604,8 +980,23 @@ static void kgy_gl_draw_quads_damaged(
   int32_t quad_count,
   const int32_t (*damage_rects)[4],
   int32_t damage_count,
-  int32_t damage_full
+  int32_t damage_full,
+  int32_t effect_quality
 ) {
+  int has_special = 0;
+  if (quad_count > 0 && quad_bytes) {
+    for (int32_t i = 0; i < quad_count; i++) {
+      const uint8_t *qp = quad_bytes + (size_t)i * KGY_GPU_QUAD_STRIDE;
+      float k = 0.0f, fl = 0.0f;
+      memcpy(&k, qp + 72, 4);
+      memcpy(&fl, qp + 76, 4);
+      if (k >= 6.5f || (((int)(fl + 0.5f)) & 1) != 0) {
+        has_special = 1;
+        break;
+      }
+    }
+  }
+
   gl->fn.glViewport(0, 0, phys_w, phys_h);
   gl->fn.glDisable(KGY_GL_DEPTH_TEST);
   gl->fn.glDisable(KGY_GL_CULL_FACE);
@@ -614,12 +1005,14 @@ static void kgy_gl_draw_quads_damaged(
   gl->fn.glBlendFuncSeparate(KGY_GL_ONE, KGY_GL_ONE_MINUS_SRC_ALPHA, KGY_GL_ONE, KGY_GL_ONE_MINUS_SRC_ALPHA);
   gl->fn.glClearColor(bg_r, bg_g, bg_b, bg_a);
 
-  int use_partial = (!damage_full && damage_rects && damage_count > 0 && gl->fn.glScissor != NULL);
+  int use_partial = (!has_special && !damage_full && damage_rects && damage_count > 0 && gl->fn.glScissor != NULL);
 
   if (quad_count > 0 && quad_bytes) {
     int32_t byte_len = quad_count * KGY_GPU_QUAD_STRIDE;
     gl->fn.glUseProgram(gl->program);
-    gl->fn.glUniform2f(gl->u_viewport, (float)phys_w, (float)phys_h);
+    if (gl->fn.glUniform4f) {
+      gl->fn.glUniform4f(gl->u_viewport, (float)phys_w, (float)phys_h, (float)effect_quality, 0.0f);
+    }
     gl->fn.glActiveTexture(KGY_GL_TEXTURE0);
     gl->fn.glBindTexture(KGY_GL_TEXTURE_2D, gl->atlas_tex);
     gl->fn.glUniform1i(gl->u_atlas, 0);
@@ -635,35 +1028,177 @@ static void kgy_gl_draw_quads_damaged(
       gl->fn.glBufferData(KGY_GL_ARRAY_BUFFER, new_cap, NULL, KGY_GL_STREAM_DRAW);
       gl->vbo_cap_bytes = new_cap;
     } else {
-      /* Buffer orphaning avoids GPU/CPU sync stalls on rapid 120Hz updates. */
       gl->fn.glBufferData(KGY_GL_ARRAY_BUFFER, gl->vbo_cap_bytes, NULL, KGY_GL_STREAM_DRAW);
     }
     gl->fn.glBufferSubData(KGY_GL_ARRAY_BUFFER, 0, byte_len, quad_bytes);
+    kgy_gl_set_instance_base(gl, 0);
   }
 
-  if (use_partial) {
-    gl->fn.glEnable(KGY_GL_SCISSOR_TEST);
-    for (int32_t i = 0; i < damage_count; i++) {
-      int32_t dx = damage_rects[i][0];
-      int32_t dy = damage_rects[i][1];
-      int32_t dw = damage_rects[i][2];
-      int32_t dh = damage_rects[i][3];
-      if (dw <= 0 || dh <= 0) continue;
-      int32_t gl_y = phys_h - (dy + dh);
-      if (gl_y < 0) gl_y = 0;
-      gl->fn.glScissor(dx, gl_y, dw, dh);
+  if (!has_special) {
+    if (use_partial) {
+      gl->fn.glEnable(KGY_GL_SCISSOR_TEST);
+      for (int32_t i = 0; i < damage_count; i++) {
+        int32_t dx = damage_rects[i][0];
+        int32_t dy = damage_rects[i][1];
+        int32_t dw = damage_rects[i][2];
+        int32_t dh = damage_rects[i][3];
+        if (dw <= 0 || dh <= 0) continue;
+        int32_t gl_y = phys_h - (dy + dh);
+        if (gl_y < 0) gl_y = 0;
+        gl->fn.glScissor(dx, gl_y, dw, dh);
+        gl->fn.glClear(KGY_GL_COLOR_BUFFER_BIT);
+        if (quad_count > 0 && quad_bytes) {
+          gl->fn.glDrawArraysInstanced(KGY_GL_TRIANGLES, 0, 6, quad_count);
+        }
+      }
+      gl->fn.glDisable(KGY_GL_SCISSOR_TEST);
+    } else {
+      gl->fn.glDisable(KGY_GL_SCISSOR_TEST);
       gl->fn.glClear(KGY_GL_COLOR_BUFFER_BIT);
       if (quad_count > 0 && quad_bytes) {
         gl->fn.glDrawArraysInstanced(KGY_GL_TRIANGLES, 0, 6, quad_count);
       }
     }
-    gl->fn.glDisable(KGY_GL_SCISSOR_TEST);
   } else {
     gl->fn.glDisable(KGY_GL_SCISSOR_TEST);
     gl->fn.glClear(KGY_GL_COLOR_BUFFER_BIT);
-    if (quad_count > 0 && quad_bytes) {
-      gl->fn.glDrawArraysInstanced(KGY_GL_TRIANGLES, 0, 6, quad_count);
+    KgyGLuint cur_fbo = 0;
+    int32_t i = 0;
+    while (i < quad_count) {
+      const uint8_t *qp = quad_bytes + (size_t)i * KGY_GPU_QUAD_STRIDE;
+      float k = 0.0f, fl = 0.0f, blur_px = 0.0f;
+      memcpy(&blur_px, qp + 68, 4);
+      memcpy(&k, qp + 72, 4);
+      memcpy(&fl, qp + 76, 4);
+      if (k >= 6.5f && k < 7.5f) {
+        if (effect_quality < 2 && kgy_gl_ensure_offscreen(gl, phys_w, phys_h)) {
+          gl->fn.glBindFramebuffer(KGY_GL_FRAMEBUFFER, cur_fbo);
+          gl->fn.glActiveTexture(KGY_GL_TEXTURE2);
+          gl->fn.glBindTexture(KGY_GL_TEXTURE_2D, gl->raw_tex);
+          gl->fn.glCopyTexSubImage2D(KGY_GL_TEXTURE_2D, 0, 0, 0, 0, 0, phys_w, phys_h);
+          int32_t hw = phys_w > 1 ? (phys_w / 2) : 1;
+          int32_t hh = phys_h > 1 ? (phys_h / 2) : 1;
+          int32_t qw = hw > 1 ? (hw / 2) : 1;
+          int32_t qh = hh > 1 ? (hh / 2) : 1;
+          float off1 = blur_px * 0.22f; if (off1 < 1.0f) off1 = 1.0f; if (off1 > 6.0f) off1 = 6.0f;
+          kgy_gl_kawase_pass(gl, gl->raw_tex, gl->fbo_a, gl->kawase_down_prog, gl->u_kdown_step, gl->u_kdown_src, hw, hh, 1.0f / (float)phys_w, 1.0f / (float)phys_h, off1);
+          if (effect_quality == 0 && blur_px > 5.0f) {
+            float off2 = blur_px * 0.28f; if (off2 < 1.5f) off2 = 1.5f; if (off2 > 8.0f) off2 = 8.0f;
+            kgy_gl_kawase_pass(gl, gl->kawase_a_tex, gl->fbo_b, gl->kawase_down_prog, gl->u_kdown_step, gl->u_kdown_src, qw, qh, 1.0f / (float)hw, 1.0f / (float)hh, off2);
+            kgy_gl_kawase_pass(gl, gl->kawase_b_tex, gl->fbo_a, gl->kawase_up_prog, gl->u_kup_step, gl->u_kup_src, hw, hh, 1.0f / (float)qw, 1.0f / (float)qh, off2);
+          }
+          gl->fn.glBindFramebuffer(KGY_GL_FRAMEBUFFER, cur_fbo);
+          gl->fn.glViewport(0, 0, phys_w, phys_h);
+          gl->fn.glEnable(KGY_GL_BLEND);
+          gl->fn.glBlendFuncSeparate(KGY_GL_ONE, KGY_GL_ONE_MINUS_SRC_ALPHA, KGY_GL_ONE, KGY_GL_ONE_MINUS_SRC_ALPHA);
+          gl->fn.glUseProgram(gl->program);
+          if (gl->fn.glUniform4f) gl->fn.glUniform4f(gl->u_viewport, (float)phys_w, (float)phys_h, (float)effect_quality, 0.0f);
+          gl->fn.glActiveTexture(KGY_GL_TEXTURE2); gl->fn.glBindTexture(KGY_GL_TEXTURE_2D, gl->raw_tex); gl->fn.glUniform1i(gl->u_backdrop_raw, 2);
+          gl->fn.glActiveTexture(KGY_GL_TEXTURE3); gl->fn.glBindTexture(KGY_GL_TEXTURE_2D, gl->kawase_a_tex); gl->fn.glUniform1i(gl->u_backdrop_blur, 3);
+        }
+        gl->fn.glBindVertexArray(gl->vao);
+        gl->fn.glBindBuffer(KGY_GL_ARRAY_BUFFER, gl->vbo);
+        kgy_gl_set_instance_base(gl, i);
+        gl->fn.glDrawArraysInstanced(KGY_GL_TRIANGLES, 0, 6, 1);
+        i++;
+      } else if (k >= 7.5f && k < 8.5f) {
+        if (kgy_gl_ensure_offscreen(gl, phys_w, phys_h)) {
+          cur_fbo = gl->fbo_content;
+          gl->fn.glBindFramebuffer(KGY_GL_FRAMEBUFFER, cur_fbo);
+          gl->fn.glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+          gl->fn.glClear(KGY_GL_COLOR_BUFFER_BIT);
+        }
+        i++;
+      } else if (k >= 8.5f && k < 9.5f) {
+        cur_fbo = 0;
+        if (gl->fn.glBindFramebuffer) gl->fn.glBindFramebuffer(KGY_GL_FRAMEBUFFER, 0);
+        gl->fn.glViewport(0, 0, phys_w, phys_h);
+        gl->fn.glEnable(KGY_GL_BLEND);
+        gl->fn.glBlendFuncSeparate(KGY_GL_ONE, KGY_GL_ONE_MINUS_SRC_ALPHA, KGY_GL_ONE, KGY_GL_ONE_MINUS_SRC_ALPHA);
+        gl->fn.glUseProgram(gl->program);
+        gl->fn.glActiveTexture(KGY_GL_TEXTURE4); gl->fn.glBindTexture(KGY_GL_TEXTURE_2D, gl->content_tex); gl->fn.glUniform1i(gl->u_content_tex, 4);
+        gl->fn.glBindVertexArray(gl->vao);
+        gl->fn.glBindBuffer(KGY_GL_ARRAY_BUFFER, gl->vbo);
+        kgy_gl_set_instance_base(gl, i);
+        gl->fn.glDrawArraysInstanced(KGY_GL_TRIANGLES, 0, 6, 1);
+        i++;
+      } else if (k >= 9.5f && k < 10.5f) {
+        uint32_t sid = 0U;
+        float filter_tag = 0.0f;
+        memcpy(&sid, qp + 88, 4);
+        memcpy(&filter_tag, qp + 68, 4);
+        KgyGLuint stex = 0U;
+        for (int32_t s = 0; s < KGY_MAX_STREAM_SURFACES; s++) {
+          if (gl->streams[s].id == sid && gl->streams[s].tex) { stex = gl->streams[s].tex; break; }
+        }
+        if (stex) {
+          gl->fn.glEnable(KGY_GL_BLEND);
+          gl->fn.glBlendFuncSeparate(KGY_GL_ONE, KGY_GL_ONE_MINUS_SRC_ALPHA, KGY_GL_ONE, KGY_GL_ONE_MINUS_SRC_ALPHA);
+          gl->fn.glUseProgram(gl->program);
+          gl->fn.glActiveTexture(KGY_GL_TEXTURE1);
+          gl->fn.glBindTexture(KGY_GL_TEXTURE_2D, stex);
+          KgyGLint flt = filter_tag > 0.5f ? 0x2600 /* GL_NEAREST */ : 0x2601 /* GL_LINEAR */;
+          gl->fn.glTexParameteri(KGY_GL_TEXTURE_2D, KGY_GL_TEXTURE_MIN_FILTER, flt);
+          gl->fn.glTexParameteri(KGY_GL_TEXTURE_2D, KGY_GL_TEXTURE_MAG_FILTER, flt);
+          gl->fn.glBindVertexArray(gl->vao);
+          gl->fn.glBindBuffer(KGY_GL_ARRAY_BUFFER, gl->vbo);
+          kgy_gl_set_instance_base(gl, i);
+          gl->fn.glDrawArraysInstanced(KGY_GL_TRIANGLES, 0, 6, 1);
+          gl->fn.glBindTexture(KGY_GL_TEXTURE_2D, gl->rgba_tex);
+        }
+        i++;
+      } else if (k >= 10.5f) {
+        uint32_t h_lo = 0U, h_hi = 0U;
+        memcpy(&h_lo, qp + 88, 4);
+        memcpy(&h_hi, qp + 92, 4);
+        uint64_t h = (uint64_t)h_lo | ((uint64_t)h_hi << 32);
+        KgyGLuint etex = 0U;
+        for (int32_t e = 0; e < KGY_MAX_EXT_TEXTURES; e++) {
+          if (gl->ext_textures[e].in_use &&
+              gl->ext_textures[e].handle == h &&
+              gl->ext_textures[e].generation == gl->device_generation &&
+              gl->ext_textures[e].native_ptr != 0ULL) {
+            etex = (KgyGLuint)(gl->ext_textures[e].native_ptr & 0xFFFFFFFFULL);
+            break;
+          }
+        }
+        if (etex) {
+          gl->fn.glEnable(KGY_GL_BLEND);
+          gl->fn.glBlendFuncSeparate(KGY_GL_ONE, KGY_GL_ONE_MINUS_SRC_ALPHA, KGY_GL_ONE, KGY_GL_ONE_MINUS_SRC_ALPHA);
+          gl->fn.glUseProgram(gl->program);
+          gl->fn.glActiveTexture(KGY_GL_TEXTURE1);
+          gl->fn.glBindTexture(KGY_GL_TEXTURE_2D, etex);
+          gl->fn.glBindVertexArray(gl->vao);
+          gl->fn.glBindBuffer(KGY_GL_ARRAY_BUFFER, gl->vbo);
+          kgy_gl_set_instance_base(gl, i);
+          gl->fn.glDrawArraysInstanced(KGY_GL_TRIANGLES, 0, 6, 1);
+          gl->fn.glBindTexture(KGY_GL_TEXTURE_2D, gl->rgba_tex);
+        }
+        i++;
+      } else {
+        int add = (((int)(fl + 0.5f)) & 1) != 0;
+        int32_t run_start = i;
+        i++;
+        while (i < quad_count) {
+          const uint8_t *np = quad_bytes + (size_t)i * KGY_GPU_QUAD_STRIDE;
+          float nk = 0.0f, nfl = 0.0f;
+          memcpy(&nk, np + 72, 4);
+          memcpy(&nfl, np + 76, 4);
+          if (nk >= 6.5f || ((((int)(nfl + 0.5f)) & 1) != 0) != add) break;
+          i++;
+        }
+        gl->fn.glEnable(KGY_GL_BLEND);
+        if (add) gl->fn.glBlendFuncSeparate(KGY_GL_ONE, KGY_GL_ONE, KGY_GL_ONE, KGY_GL_ONE);
+        else gl->fn.glBlendFuncSeparate(KGY_GL_ONE, KGY_GL_ONE_MINUS_SRC_ALPHA, KGY_GL_ONE, KGY_GL_ONE_MINUS_SRC_ALPHA);
+        gl->fn.glUseProgram(gl->program);
+        gl->fn.glBindVertexArray(gl->vao);
+        gl->fn.glBindBuffer(KGY_GL_ARRAY_BUFFER, gl->vbo);
+        kgy_gl_set_instance_base(gl, run_start);
+        gl->fn.glDrawArraysInstanced(KGY_GL_TRIANGLES, 0, 6, i - run_start);
+      }
     }
+    if (gl->fn.glBindFramebuffer) gl->fn.glBindFramebuffer(KGY_GL_FRAMEBUFFER, 0);
+    kgy_gl_set_instance_base(gl, 0);
   }
 
   if (quad_count > 0 && quad_bytes) {
@@ -682,9 +1217,10 @@ static void kgy_gl_draw_quads(
   float bg_b,
   float bg_a,
   const uint8_t *quad_bytes,
-  int32_t quad_count
+  int32_t quad_count,
+  int32_t effect_quality
 ) {
-  kgy_gl_draw_quads_damaged(gl, phys_w, phys_h, bg_r, bg_g, bg_b, bg_a, quad_bytes, quad_count, NULL, 0, 1);
+  kgy_gl_draw_quads_damaged(gl, phys_w, phys_h, bg_r, bg_g, bg_b, bg_a, quad_bytes, quad_count, NULL, 0, 1, effect_quality);
 }
 
 static int32_t kgy_gl_readback_rgba(
@@ -697,6 +1233,7 @@ static int32_t kgy_gl_readback_rgba(
   float bg_a,
   const uint8_t *quad_bytes,
   int32_t quad_count,
+  int32_t effect_quality,
   uint8_t **out_rgba
 ) {
   if (!gl || !out_rgba || w <= 0 || h <= 0) return 0;
@@ -708,7 +1245,7 @@ static int32_t kgy_gl_readback_rgba(
     free(flipped);
     return 0;
   }
-  kgy_gl_draw_quads(gl, w, h, bg_r, bg_g, bg_b, bg_a, quad_bytes, quad_count);
+  kgy_gl_draw_quads(gl, w, h, bg_r, bg_g, bg_b, bg_a, quad_bytes, quad_count, effect_quality);
   gl->fn.glFinish();
   gl->fn.glPixelStorei(KGY_GL_PACK_ALIGNMENT, 1);
   gl->fn.glReadPixels(0, 0, w, h, KGY_GL_RGBA, KGY_GL_UNSIGNED_BYTE, raw);
@@ -904,6 +1441,7 @@ static int kgy_win32_gl_try_init(KgyNativeWindow *win, char *err_out, size_t err
   KGY_LOAD_WGL(glUseProgram);
   KGY_LOAD_WGL(glGetUniformLocation);
   KGY_LOAD_WGL(glUniform2f);
+  KGY_LOAD_WGL(glUniform4f);
   KGY_LOAD_WGL(glUniform1i);
   KGY_LOAD_WGL(glGenVertexArrays);
   KGY_LOAD_WGL(glDeleteVertexArrays);
@@ -916,7 +1454,13 @@ static int kgy_win32_gl_try_init(KgyNativeWindow *win, char *err_out, size_t err
   KGY_LOAD_WGL(glEnableVertexAttribArray);
   KGY_LOAD_WGL(glVertexAttribPointer);
   KGY_LOAD_WGL(glVertexAttribDivisor);
+  KGY_LOAD_WGL(glDrawArrays);
   KGY_LOAD_WGL(glDrawArraysInstanced);
+  KGY_LOAD_WGL(glCopyTexSubImage2D);
+  *(void **)(&gl->fn.glGenFramebuffers) = kgy_wgl_load_sym(gl_mod, wgl_get, "glGenFramebuffers");
+  *(void **)(&gl->fn.glDeleteFramebuffers) = kgy_wgl_load_sym(gl_mod, wgl_get, "glDeleteFramebuffers");
+  *(void **)(&gl->fn.glBindFramebuffer) = kgy_wgl_load_sym(gl_mod, wgl_get, "glBindFramebuffer");
+  *(void **)(&gl->fn.glFramebufferTexture2D) = kgy_wgl_load_sym(gl_mod, wgl_get, "glFramebufferTexture2D");
   KGY_LOAD_WGL(glFinish);
   KGY_LOAD_WGL(glReadPixels);
   #undef KGY_LOAD_WGL
@@ -1213,6 +1757,7 @@ static int kgy_linux_load_gl_fns(KgyGlBackend *gl, int is_egl, char *err_out, si
   KGY_LOAD_LGL(glUseProgram);
   KGY_LOAD_LGL(glGetUniformLocation);
   KGY_LOAD_LGL(glUniform2f);
+  KGY_LOAD_LGL(glUniform4f);
   KGY_LOAD_LGL(glUniform1i);
   KGY_LOAD_LGL(glGenVertexArrays);
   KGY_LOAD_LGL(glDeleteVertexArrays);
@@ -1225,7 +1770,13 @@ static int kgy_linux_load_gl_fns(KgyGlBackend *gl, int is_egl, char *err_out, si
   KGY_LOAD_LGL(glEnableVertexAttribArray);
   KGY_LOAD_LGL(glVertexAttribPointer);
   KGY_LOAD_LGL(glVertexAttribDivisor);
+  KGY_LOAD_LGL(glDrawArrays);
   KGY_LOAD_LGL(glDrawArraysInstanced);
+  KGY_LOAD_LGL(glCopyTexSubImage2D);
+  *(void **)(&gl->fn.glGenFramebuffers) = get_proc("glGenFramebuffers");
+  *(void **)(&gl->fn.glDeleteFramebuffers) = get_proc("glDeleteFramebuffers");
+  *(void **)(&gl->fn.glBindFramebuffer) = get_proc("glBindFramebuffer");
+  *(void **)(&gl->fn.glFramebufferTexture2D) = get_proc("glFramebufferTexture2D");
   KGY_LOAD_LGL(glFinish);
   KGY_LOAD_LGL(glReadPixels);
   #undef KGY_LOAD_LGL
@@ -1465,6 +2016,8 @@ static void kgy_set_cpu_fallback_state(KgyNativeWindow *win, const char *reason)
 void kgy_gpu_init(KgyNativeWindow *win, int32_t requested_pref) {
   if (!win) return;
   memset(&win->gpu, 0, sizeof(win->gpu));
+  win->gpu.device_generation = 1ULL;
+  win->gpu.next_ext_handle = 1ULL;
   win->gpu.vsync = 1;
   const char *vsync_env = getenv("KAGUYA_VSYNC");
   if (vsync_env && (vsync_env[0] == '0' || vsync_env[0] == 'f' || vsync_env[0] == 'F' ||
@@ -1796,6 +2349,227 @@ int32_t kgy_gpu_rgba_atlas_upload(
   return ok;
 }
 
+#if defined(_WIN32) || defined(__linux__)
+static int32_t kgy_gl_streaming_upload(
+  KgyGlBackend *gl,
+  uint32_t surface_id,
+  int32_t w,
+  int32_t h,
+  const uint8_t *rgba
+) {
+  if (!gl || surface_id == 0U || w <= 0 || h <= 0 || !rgba) return 0;
+  int32_t slot = -1;
+  for (int32_t i = 0; i < KGY_MAX_STREAM_SURFACES; i++) {
+    if (gl->streams[i].id == surface_id) { slot = i; break; }
+  }
+  if (slot < 0) {
+    for (int32_t i = 0; i < KGY_MAX_STREAM_SURFACES; i++) {
+      if (gl->streams[i].id == 0U) { slot = i; break; }
+    }
+  }
+  if (slot < 0) return 0;
+  if (!gl->streams[slot].tex) {
+    gl->fn.glGenTextures(1, &gl->streams[slot].tex);
+  }
+  if (!gl->streams[slot].tex) return 0;
+  gl->fn.glActiveTexture(KGY_GL_TEXTURE1);
+  gl->fn.glBindTexture(KGY_GL_TEXTURE_2D, gl->streams[slot].tex);
+  gl->fn.glPixelStorei(KGY_GL_UNPACK_ALIGNMENT, 4);
+  if (gl->streams[slot].w != w || gl->streams[slot].h != h || gl->streams[slot].id != surface_id) {
+    gl->fn.glTexParameteri(KGY_GL_TEXTURE_2D, KGY_GL_TEXTURE_WRAP_S, KGY_GL_CLAMP_TO_EDGE);
+    gl->fn.glTexParameteri(KGY_GL_TEXTURE_2D, KGY_GL_TEXTURE_WRAP_T, KGY_GL_CLAMP_TO_EDGE);
+    gl->fn.glTexImage2D(KGY_GL_TEXTURE_2D, 0, KGY_GL_RGBA8, w, h, 0, KGY_GL_RGBA, KGY_GL_UNSIGNED_BYTE, rgba);
+    gl->streams[slot].id = surface_id;
+    gl->streams[slot].w = w;
+    gl->streams[slot].h = h;
+  } else {
+    gl->fn.glTexSubImage2D(KGY_GL_TEXTURE_2D, 0, 0, 0, w, h, KGY_GL_RGBA, KGY_GL_UNSIGNED_BYTE, rgba);
+  }
+  gl->fn.glBindTexture(KGY_GL_TEXTURE_2D, gl->rgba_tex);
+  return 1;
+}
+#endif
+
+static void kgy_gpu_sync_ext_entries(KgyNativeWindow *win) {
+  if (!win || !win->gpu.impl) return;
+#if defined(_WIN32)
+  if (win->gpu.backend == KGY_RENDER_BACKEND_WIN32_D3D11) {
+    kgy_d3d11_sync_ext_table((KgyD3D11Backend *)win->gpu.impl, win->gpu.device_generation, win->gpu.ext_textures, KGY_MAX_EXT_TEXTURES);
+  } else if (win->gpu.backend == KGY_RENDER_BACKEND_WIN32_OPENGL3) {
+    KgyGlBackend *gl = (KgyGlBackend *)win->gpu.impl;
+    gl->device_generation = win->gpu.device_generation;
+    memcpy(gl->ext_textures, win->gpu.ext_textures, sizeof(gl->ext_textures));
+  }
+#elif defined(__linux__)
+  if (win->gpu.backend == KGY_RENDER_BACKEND_LINUX_GLX_OPENGL3 ||
+      win->gpu.backend == KGY_RENDER_BACKEND_LINUX_EGL_GLES3) {
+    KgyGlBackend *gl = (KgyGlBackend *)win->gpu.impl;
+    gl->device_generation = win->gpu.device_generation;
+    memcpy(gl->ext_textures, win->gpu.ext_textures, sizeof(gl->ext_textures));
+  }
+#endif
+}
+
+int32_t kgy_gpu_streaming_upload(
+  KgyNativeWindow *win,
+  uint32_t surface_id,
+  int32_t w,
+  int32_t h,
+  const uint8_t *rgba,
+  int32_t rgba_len
+) {
+  if (!win || !win->gpu.impl || win->gpu.backend == KGY_RENDER_BACKEND_CPU) return 0;
+  if (!rgba || w <= 0 || h <= 0 || rgba_len < w * h * 4) return 0;
+  int32_t ok = 0;
+#if defined(_WIN32)
+  if (win->gpu.backend == KGY_RENDER_BACKEND_WIN32_D3D11) {
+    ok = kgy_d3d11_streaming_upload((KgyD3D11Backend *)win->gpu.impl, surface_id, w, h, rgba);
+  } else if (win->gpu.backend == KGY_RENDER_BACKEND_WIN32_OPENGL3) {
+    KgyGlBackend *gl = (KgyGlBackend *)win->gpu.impl;
+    gl->wglMakeCurrent(gl->hdc, gl->hglrc);
+    ok = kgy_gl_streaming_upload(gl, surface_id, w, h, rgba);
+  }
+#elif defined(__linux__)
+  if (win->gpu.backend == KGY_RENDER_BACKEND_LINUX_GLX_OPENGL3) {
+    KgyGlBackend *gl = (KgyGlBackend *)win->gpu.impl;
+    g_kgy_glx.glXMakeCurrent(win->x_display, win->x_window, gl->glx_ctx);
+    ok = kgy_gl_streaming_upload(gl, surface_id, w, h, rgba);
+  } else if (win->gpu.backend == KGY_RENDER_BACKEND_LINUX_EGL_GLES3) {
+    KgyGlBackend *gl = (KgyGlBackend *)win->gpu.impl;
+    g_kgy_egl.eglMakeCurrent(gl->egl_display, gl->egl_surface, gl->egl_surface, gl->egl_ctx);
+    ok = kgy_gl_streaming_upload(gl, surface_id, w, h, rgba);
+  }
+#endif
+  return ok;
+}
+
+int32_t kgy_gpu_register_effect(
+  KgyNativeWindow *win,
+  uint32_t effect_id,
+  const char *hlsl_ps,
+  int32_t hlsl_ps_len,
+  const char *hlsl_upd_ps,
+  int32_t hlsl_upd_len
+) {
+  if (!win || !win->gpu.impl) return 0;
+#if defined(_WIN32)
+  if (win->gpu.backend == KGY_RENDER_BACKEND_WIN32_D3D11) {
+    return kgy_d3d11_register_effect(
+      (KgyD3D11Backend *)win->gpu.impl,
+      effect_id,
+      hlsl_ps,
+      hlsl_ps_len,
+      hlsl_upd_ps,
+      hlsl_upd_len
+    );
+  }
+#else
+  (void)effect_id; (void)hlsl_ps; (void)hlsl_ps_len;
+  (void)hlsl_upd_ps; (void)hlsl_upd_len;
+#endif
+  return 0;
+}
+
+int32_t kgy_gpu_upload_effect_texture(
+  KgyNativeWindow *win,
+  uint32_t tex_id,
+  int32_t w,
+  int32_t h,
+  const uint8_t *rgba,
+  int32_t rgba_len,
+  int32_t repeat
+) {
+  if (!win || !win->gpu.impl || !rgba || w <= 0 || h <= 0 || rgba_len < w * h * 4) return 0;
+#if defined(_WIN32)
+  if (win->gpu.backend == KGY_RENDER_BACKEND_WIN32_D3D11) {
+    return kgy_d3d11_upload_effect_texture(
+      (KgyD3D11Backend *)win->gpu.impl,
+      tex_id,
+      w,
+      h,
+      rgba,
+      repeat
+    );
+  }
+#else
+  (void)tex_id; (void)w; (void)h; (void)rgba; (void)rgba_len; (void)repeat;
+#endif
+  return 0;
+}
+
+void kgy_gpu_clear_custom_draws(KgyNativeWindow *win) {
+  if (!win || !win->gpu.impl) return;
+#if defined(_WIN32)
+  if (win->gpu.backend == KGY_RENDER_BACKEND_WIN32_D3D11) {
+    kgy_d3d11_begin_custom_draws((KgyD3D11Backend *)win->gpu.impl);
+  }
+#endif
+}
+
+int32_t kgy_gpu_push_custom_draw(KgyNativeWindow *win, const KgyCustomEffectDrawCmd *cmd) {
+  if (!win || !win->gpu.impl || !cmd) return 0;
+#if defined(_WIN32)
+  if (win->gpu.backend == KGY_RENDER_BACKEND_WIN32_D3D11) {
+    return kgy_d3d11_push_custom_draw((KgyD3D11Backend *)win->gpu.impl, cmd);
+  }
+#endif
+  return 0;
+}
+
+uint64_t kgy_gpu_shared_device_handle(KgyNativeWindow *win) {
+  if (!win || !win->gpu.impl) return 0ULL;
+#if defined(_WIN32)
+  if (win->gpu.backend == KGY_RENDER_BACKEND_WIN32_D3D11) {
+    return kgy_d3d11_device_ptr((KgyD3D11Backend *)win->gpu.impl);
+  }
+#endif
+  return (uint64_t)(uintptr_t)win->gpu.impl;
+}
+
+uint64_t kgy_gpu_register_external_texture(
+  KgyNativeWindow *win,
+  uint64_t native_srv_or_tex,
+  int32_t w,
+  int32_t h
+) {
+  if (!win || w <= 0 || h <= 0) return 0ULL;
+  if (win->gpu.device_generation == 0ULL) win->gpu.device_generation = 1ULL;
+  if (win->gpu.next_ext_handle == 0ULL) win->gpu.next_ext_handle = 1ULL;
+  int32_t slot = -1;
+  for (int32_t i = 0; i < KGY_MAX_EXT_TEXTURES; i++) {
+    if (!win->gpu.ext_textures[i].in_use) { slot = i; break; }
+  }
+  if (slot < 0) return 0ULL;
+  uint64_t handle = win->gpu.next_ext_handle++;
+  win->gpu.ext_textures[slot].handle = handle;
+  win->gpu.ext_textures[slot].generation = win->gpu.device_generation;
+  win->gpu.ext_textures[slot].native_ptr = native_srv_or_tex;
+  win->gpu.ext_textures[slot].width = w;
+  win->gpu.ext_textures[slot].height = h;
+  win->gpu.ext_textures[slot].in_use = 1;
+  kgy_gpu_sync_ext_entries(win);
+  return handle;
+}
+
+void kgy_gpu_unregister_external_texture(KgyNativeWindow *win, uint64_t handle) {
+  if (!win || handle == 0ULL) return;
+  for (int32_t i = 0; i < KGY_MAX_EXT_TEXTURES; i++) {
+    if (win->gpu.ext_textures[i].in_use && win->gpu.ext_textures[i].handle == handle) {
+      win->gpu.ext_textures[i].in_use = 0;
+      win->gpu.ext_textures[i].native_ptr = 0ULL;
+    }
+  }
+  kgy_gpu_sync_ext_entries(win);
+}
+
+uint64_t kgy_gpu_simulate_device_reset(KgyNativeWindow *win) {
+  if (!win) return 1ULL;
+  if (win->gpu.device_generation == 0ULL) win->gpu.device_generation = 1ULL;
+  win->gpu.device_generation++;
+  kgy_gpu_sync_ext_entries(win);
+  return win->gpu.device_generation;
+}
+
 static int32_t kgy_gpu_render_impl(
   KgyNativeWindow *win,
   int32_t phys_w,
@@ -1821,11 +2595,11 @@ static int32_t kgy_gpu_render_impl(
   int32_t dcount = use_full ? 0 : win->gpu.damage_count;
 #if defined(_WIN32)
   if (win->gpu.backend == KGY_RENDER_BACKEND_WIN32_D3D11) {
-    ok = kgy_d3d11_render((KgyD3D11Backend *)win->gpu.impl, target_w, target_h, bg_r, bg_g, bg_b, bg_a, quad_bytes, quad_count, drects, dcount, use_full, win->gpu.vsync);
+    ok = kgy_d3d11_render((KgyD3D11Backend *)win->gpu.impl, target_w, target_h, bg_r, bg_g, bg_b, bg_a, quad_bytes, quad_count, drects, dcount, use_full, win->gpu.vsync, win->effect_quality);
   } else if (win->gpu.backend == KGY_RENDER_BACKEND_WIN32_OPENGL3) {
     KgyGlBackend *gl = (KgyGlBackend *)win->gpu.impl;
     if (gl->wglMakeCurrent(gl->hdc, gl->hglrc)) {
-      kgy_gl_draw_quads_damaged(gl, target_w, target_h, bg_r, bg_g, bg_b, bg_a, quad_bytes, quad_count, drects, dcount, use_full);
+      kgy_gl_draw_quads_damaged(gl, target_w, target_h, bg_r, bg_g, bg_b, bg_a, quad_bytes, quad_count, drects, dcount, use_full, win->effect_quality);
       ok = SwapBuffers(gl->hdc) ? 1 : 0;
     }
   }
@@ -1833,14 +2607,14 @@ static int32_t kgy_gpu_render_impl(
   if (win->gpu.backend == KGY_RENDER_BACKEND_LINUX_GLX_OPENGL3) {
     KgyGlBackend *gl = (KgyGlBackend *)win->gpu.impl;
     if (g_kgy_glx.glXMakeCurrent(win->x_display, win->x_window, gl->glx_ctx)) {
-      kgy_gl_draw_quads_damaged(gl, target_w, target_h, bg_r, bg_g, bg_b, bg_a, quad_bytes, quad_count, drects, dcount, use_full);
+      kgy_gl_draw_quads_damaged(gl, target_w, target_h, bg_r, bg_g, bg_b, bg_a, quad_bytes, quad_count, drects, dcount, use_full, win->effect_quality);
       g_kgy_glx.glXSwapBuffers(win->x_display, win->x_window);
       ok = 1;
     }
   } else if (win->gpu.backend == KGY_RENDER_BACKEND_LINUX_EGL_GLES3) {
     KgyGlBackend *gl = (KgyGlBackend *)win->gpu.impl;
     if (g_kgy_egl.eglMakeCurrent(gl->egl_display, gl->egl_surface, gl->egl_surface, gl->egl_ctx)) {
-      kgy_gl_draw_quads_damaged(gl, target_w, target_h, bg_r, bg_g, bg_b, bg_a, quad_bytes, quad_count, drects, dcount, use_full);
+      kgy_gl_draw_quads_damaged(gl, target_w, target_h, bg_r, bg_g, bg_b, bg_a, quad_bytes, quad_count, drects, dcount, use_full, win->effect_quality);
       ok = g_kgy_egl.eglSwapBuffers(gl->egl_display, gl->egl_surface) ? 1 : 0;
     }
   }
@@ -1959,6 +2733,7 @@ int32_t kgy_gpu_readback_rgba(
           w, h,
           win->gpu.last_bg[0], win->gpu.last_bg[1], win->gpu.last_bg[2], win->gpu.last_bg[3],
           win->gpu.last_quads, win->gpu.last_quads_count,
+          win->effect_quality,
           out_rgba)) {
       *out_w = w;
       *out_h = h;
@@ -1973,6 +2748,7 @@ int32_t kgy_gpu_readback_rgba(
           gl, w, h,
           win->gpu.last_bg[0], win->gpu.last_bg[1], win->gpu.last_bg[2], win->gpu.last_bg[3],
           win->gpu.last_quads, win->gpu.last_quads_count,
+          win->effect_quality,
           out_rgba)) {
       *out_w = w;
       *out_h = h;
@@ -1988,6 +2764,7 @@ int32_t kgy_gpu_readback_rgba(
           gl, w, h,
           win->gpu.last_bg[0], win->gpu.last_bg[1], win->gpu.last_bg[2], win->gpu.last_bg[3],
           win->gpu.last_quads, win->gpu.last_quads_count,
+          win->effect_quality,
           out_rgba)) {
       *out_w = w;
       *out_h = h;
@@ -2002,6 +2779,7 @@ int32_t kgy_gpu_readback_rgba(
           gl, w, h,
           win->gpu.last_bg[0], win->gpu.last_bg[1], win->gpu.last_bg[2], win->gpu.last_bg[3],
           win->gpu.last_quads, win->gpu.last_quads_count,
+          win->effect_quality,
           out_rgba)) {
       *out_w = w;
       *out_h = h;

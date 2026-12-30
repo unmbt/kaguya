@@ -1161,3 +1161,307 @@ test "native multithreaded tile CPU rasterizer matches engine_core across all pr
   win.close()
   @platform_window.clear_native_text_renderer()
 }
+
+///|
+test "phase16: frameless WindowConfig, hit-region sync, maximize toggle, and 96B CPU/Headless parity" {
+  let app = @engine_core.HeadlessApp::new(width=320, height=220)
+  let root = @ui_protocol.NodeId::new(1U)
+  let bar = @ui_protocol.NodeId::new(2U)
+  let max_btn = @ui_protocol.NodeId::new(3U)
+  let grad_card = @ui_protocol.NodeId::new(4U)
+  let frost_card = @ui_protocol.NodeId::new(5U)
+  for
+    pair in [
+      (root, @ui_protocol.NodeKind::Box),
+      (bar, @ui_protocol.NodeKind::Box),
+      (max_btn, @ui_protocol.NodeKind::Box),
+      (grad_card, @ui_protocol.NodeKind::Box),
+      (frost_card, @ui_protocol.NodeKind::Box),
+    ] {
+    app.apply_command(
+      @ui_protocol.Command::CreateNode(
+        id=pair.0,
+        kind=pair.1,
+        flags=b'\x00',
+        component_slot_id=0U,
+      ),
+    )
+  }
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=root, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Fill),
+      height: Some(@ui_protocol.Size::Fill),
+      direction: Some(@ui_protocol.Direction::Column),
+      gap: Some(12.0),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=bar, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Fill),
+      height: Some(@ui_protocol.Size::Px(36.0)),
+      direction: Some(@ui_protocol.Direction::Row),
+      justify: Some(@ui_protocol.Justify::End),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetVisualStyle(id=bar, style={
+      ..@ui_protocol.VisualStyle::empty(),
+      bg_color: Some(@ui_protocol.Color::hex(0x0F172AU)),
+      window_region: Some(@ui_protocol.WindowRegion::Drag),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=max_btn, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Px(36.0)),
+      height: Some(@ui_protocol.Size::Px(28.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetVisualStyle(id=max_btn, style={
+      ..@ui_protocol.VisualStyle::empty(),
+      bg_color: Some(@ui_protocol.Color::hex(0x334155U)),
+      window_region: Some(@ui_protocol.WindowRegion::NoDrag),
+      window_control: Some(@ui_protocol.WindowControl::Maximize),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=grad_card, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Px(200.0)),
+      height: Some(@ui_protocol.Size::Px(70.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetVisualStyle(id=grad_card, style={
+      ..@ui_protocol.VisualStyle::empty(),
+      radius: Some(12.0),
+      bg_gradient: Some(
+        @ui_protocol.Gradient::linear(
+          @ui_protocol.Color::hex(0x6366F1U),
+          @ui_protocol.Color::hex(0xEC4899U),
+          angle_deg=25.0,
+        ),
+      ),
+      border_width: Some(1.5),
+      border_gradient: Some(
+        @ui_protocol.Gradient::linear(
+          @ui_protocol.Color::rgba(255, 255, 255, 0.75),
+          @ui_protocol.Color::rgba(255, 255, 255, 0.1),
+          angle_deg=135.0,
+        ),
+      ),
+      inset_shadow: Some(
+        @ui_protocol.BoxShadow::new(
+          offset_y=2.0,
+          blur=6.0,
+          color=@ui_protocol.Color::rgba(0, 0, 0, 0.35),
+        ),
+      ),
+      effect: Some(
+        @ui_protocol.VisualEffect::OuterGlow(
+          color=@ui_protocol.Color::hex(0xEC4899U),
+          radius=10.0,
+          strength=0.65,
+        ),
+      ),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=frost_card, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      position: Some(@ui_protocol.PositionMode::Absolute),
+      top: Some(72.0),
+      left: Some(60.0),
+      width: Some(@ui_protocol.Size::Px(140.0)),
+      height: Some(@ui_protocol.Size::Px(64.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetVisualStyle(id=frost_card, style={
+      ..@ui_protocol.VisualStyle::empty(),
+      radius: Some(12.0),
+      effect: Some(
+        @ui_protocol.VisualEffect::FrostGlass(
+          strength=0.5,
+          blur=8.0,
+          rim_intensity=0.35,
+          tint=@ui_protocol.Color::rgba(15, 23, 42, 0.4),
+        ),
+      ),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=bar, child=max_btn, index=-1),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=bar, index=-1),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=grad_card, index=-1),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=frost_card, index=-1),
+  )
+  app.advance()
+
+  let win = @platform_window.NativeWindow::create(
+    config=@platform_window.WindowConfig::default(
+      title="Frameless Wave1",
+      width=320,
+      height=220,
+      headless=true,
+      renderer=@platform_window.RenderBackendPreference::CpuSoftware,
+      title_bar_style=@platform_window.TitleBarStyle::Hidden,
+      transparent=true,
+      window_backdrop=@platform_window.WindowBackdrop::Mica,
+    ),
+  )
+  let m0 = win.window_metrics()
+  assert_eq(m0.is_maximized, false)
+  assert_true(m0.titlebar_height >= (36.0 : Float))
+  win.toggle_maximize()
+  assert_eq(win.window_metrics().is_maximized, true)
+  win.toggle_maximize()
+  assert_eq(win.window_metrics().is_maximized, false)
+
+  // Render 96B materials + frost backdrop through C multithreaded tile CPU rasterizer and verify parity!
+  assert_true(win.render_and_present(app))
+  let ref_fb = app.render_framebuffer()
+  let cap_fb = win.capture_framebuffer().unwrap()
+  let diff = @engine_core.diff_framebuffer(cap_fb, ref_fb, tolerance=3)
+  assert_eq(diff.dimension_mismatch, false)
+  assert_eq(diff.different_pixels, 0)
+  win.close()
+}
+
+///|
+test "phase17a: real D3DCompile validation of all 5 generated ui_shader HLSL 5.0 shaders" {
+  let presets = [
+    @ui_shader.aurora_effect(),
+    @ui_shader.spectrum_effect(),
+    @ui_shader.weather_pane_effect(),
+    @ui_shader.knob_effect(),
+    @ui_shader.pad_effect(),
+  ]
+  for def in presets {
+    let hlsl = @ui_shader.compile_effect(def, @ui_shader.EffectTarget::Hlsl50)
+    match
+      @platform_window.validate_hlsl_pixel_shader(hlsl, entry_point="ps_effect") {
+      Ok(bytes) => assert_true(bytes > 0 || bytes == -1)
+      Err(diag) => fail("HLSL compile failed for \{def.name}: \{diag}")
+    }
+  }
+  let spec_upd = @ui_shader.compile_effect(
+    @ui_shader.spectrum_effect(),
+    @ui_shader.EffectTarget::Hlsl50,
+    update_pass=true,
+  )
+  match
+    @platform_window.validate_hlsl_pixel_shader(
+      spec_upd,
+      entry_point="ps_effect_update",
+    ) {
+    Ok(bytes) => assert_true(bytes > 0 || bytes == -1)
+    Err(diag) => fail("HLSL update pass compile failed: \{diag}")
+  }
+}
+
+///|
+test "phase18: NativeWindow StreamingSurface CPU upload, ExternalGpuTexture registration, and device_generation reset" {
+  @engine_core.clear_streaming_surfaces()
+  @engine_core.clear_external_textures()
+  let app = @engine_core.HeadlessApp::new(width=200, height=140)
+  let root = @ui_protocol.NodeId::new(1U)
+  let surf_node = @ui_protocol.NodeId::new(2U)
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=root,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=surf_node,
+      kind=@ui_protocol.NodeKind::Custom,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=root, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Fill),
+      height: Some(@ui_protocol.Size::Fill),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=surf_node, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Px(120.0)),
+      height: Some(@ui_protocol.Size::Px(80.0)),
+    }),
+  )
+  let sid = @engine_core.alloc_streaming_surface_id()
+  let px = FixedArray::make(16 * 16 * 4, b'\xFF')
+  for i in 0..<(16 * 16) {
+    px[i * 4] = b'\x30'
+    px[i * 4 + 1] = b'\xC0'
+    px[i * 4 + 2] = b'\xF0'
+  }
+  let _ = @engine_core.update_streaming_surface(
+    sid,
+    16,
+    16,
+    Bytes::from_array(px),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetStreamingSurface(
+      id=surf_node,
+      surface_id=sid,
+      width=16,
+      height=16,
+      filter=@ui_protocol.FilterMode::Nearest,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=surf_node, index=-1),
+  )
+  app.advance()
+
+  let win = @platform_window.NativeWindow::create(
+    config=@platform_window.WindowConfig::default(
+      title="Wave3 Surface",
+      width=200,
+      height=140,
+      headless=true,
+      renderer=@platform_window.RenderBackendPreference::CpuSoftware,
+    ),
+  )
+  assert_true(win.render_and_present(app))
+  let cap = win.capture_framebuffer().unwrap()
+  // Verify the cyan streaming surface rendered into the native CPU framebuffer!
+  let sample_off = (40 * 200 + 60) * 4
+  assert_true(cap.pixels[sample_off + 2].to_int() > 200)
+
+  // Verify ExternalGpuTexture handle registration & device_generation reset propagation
+  let g0 = win.device_generation()
+  let (h, h_gen) = win.register_external_texture(
+    native_handle=0xCAFEBABEUL,
+    width=64,
+    height=64,
+  )
+  assert_true(h != 0UL)
+  assert_eq(h_gen, g0)
+  let g1 = win.simulate_device_reset()
+  assert_eq(g1, g0 + 1UL)
+  assert_eq(@engine_core.current_device_generation(), g1)
+  win.unregister_external_texture(h)
+  win.close()
+  @engine_core.clear_streaming_surfaces()
+  @engine_core.clear_external_textures()
+}

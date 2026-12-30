@@ -601,7 +601,9 @@ fn required_scope_for_dev_method(
     | "dev_export_wbtest"
     | "dev_query_api"
     | "dev_matrix_audit"
-    | "dev_diff_visual" => @local_ipc.IpcTokenScope::ReadOnly
+    | "dev_diff_visual"
+    | "effects_list"
+    | "quality_get" => @local_ipc.IpcTokenScope::ReadOnly
     _ => @local_ipc.IpcTokenScope::Control
   }
 }
@@ -1544,6 +1546,88 @@ pub fn DevAutomationServer::handle_jsonl_line(
       } else {
         Json::null()
       }
+      ok_response(req_id, Json::object(res))
+    }
+    "effects_list" => {
+      let list = @engine_core.list_active_effects()
+      let arr : Array[Json] = []
+      for item in list {
+        let o : Map[String, Json] = Map([])
+        o["node_id"] = Json::number(item.node_id.to_double())
+        o["test_id"] = Json::string(item.test_id)
+        o["name"] = Json::string(item.name)
+        o["clock_mode"] = Json::string(item.clock_mode)
+        o["active"] = Json::boolean(item.active)
+        o["params"] = Json::array(
+          item.params.map(fn(v) { Json::number(v.to_double()) }),
+        )
+        arr.push(Json::object(o))
+      }
+      let res : Map[String, Json] = Map([])
+      res["count"] = Json::number(arr.length().to_double())
+      res["effects"] = Json::array(arr)
+      ok_response(req_id, Json::object(res))
+    }
+    "effects_set" => {
+      let target = match dev_j_str(params, "target") {
+        Some(t) if t.length() > 0 => t
+        _ =>
+          return err_response(
+            req_id, "INVALID_PARAMS", "effects_set requires non-empty 'target'",
+          )
+      }
+      let slot = match dev_j_num(params, "slot") {
+        Some(n) => n.to_int()
+        None =>
+          return err_response(
+            req_id, "INVALID_PARAMS", "effects_set requires numeric 'slot'",
+          )
+      }
+      let value = match dev_j_num(params, "value") {
+        Some(v) => Float::from_double(v)
+        None =>
+          return err_response(
+            req_id, "INVALID_PARAMS", "effects_set requires numeric 'value'",
+          )
+      }
+      let ok = @engine_core.set_active_effect_param(target, slot, value)
+      if ok {
+        app.advance(ms=0.0)
+      }
+      let res : Map[String, Json] = Map([])
+      res["ok"] = Json::boolean(ok)
+      res["target"] = Json::string(target)
+      res["slot"] = Json::number(slot.to_double())
+      res["value"] = Json::number(value.to_double())
+      ok_response(req_id, Json::object(res))
+    }
+    "quality_get" => {
+      let q_label = match app.effect_quality() {
+        @ui_protocol.EffectQuality::Auto => "auto"
+        @ui_protocol.EffectQuality::Full => "full"
+        @ui_protocol.EffectQuality::Reduced => "reduced"
+        @ui_protocol.EffectQuality::Minimal => "minimal"
+      }
+      let res : Map[String, Json] = Map([])
+      res["quality"] = Json::string(q_label)
+      res["tier"] = Json::number(app.resolved_effect_quality_tier().to_double())
+      ok_response(req_id, Json::object(res))
+    }
+    "quality_set" => {
+      let raw_tier = dev_j_str(params, "tier").unwrap_or(
+        dev_j_str(params, "quality").unwrap_or("auto"),
+      )
+      let next_q = match raw_tier {
+        "full" | "Full" | "0" => @ui_protocol.EffectQuality::Full
+        "reduced" | "Reduced" | "1" => @ui_protocol.EffectQuality::Reduced
+        "minimal" | "Minimal" | "2" => @ui_protocol.EffectQuality::Minimal
+        _ => @ui_protocol.EffectQuality::Auto
+      }
+      app.set_effect_quality(next_q)
+      app.advance(ms=0.0)
+      let res : Map[String, Json] = Map([])
+      res["quality"] = Json::string(raw_tier)
+      res["tier"] = Json::number(app.resolved_effect_quality_tier().to_double())
       ok_response(req_id, Json::object(res))
     }
     _ =>

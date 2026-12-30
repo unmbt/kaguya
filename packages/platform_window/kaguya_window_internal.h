@@ -45,7 +45,7 @@
 #define KGY_RENDER_BACKEND_LINUX_EGL_GLES3   4
 #define KGY_RENDER_BACKEND_MACOS_METAL       5
 
-#define KGY_GPU_QUAD_STRIDE 80
+#define KGY_GPU_QUAD_STRIDE 96
 
 typedef struct {
   int32_t kind;
@@ -56,6 +56,48 @@ typedef struct {
   char *text;
   int32_t text_len;
 } KgyQueuedEvent;
+
+#define KGY_MAX_STREAM_SURFACES  32
+#define KGY_MAX_EXT_TEXTURES     32
+#define KGY_MAX_CUSTOM_EFFECTS   64
+#define KGY_MAX_CUSTOM_TEXTURES  64
+#define KGY_MAX_HISTORY_SLOTS    32
+#define KGY_MAX_CUSTOM_DRAWS     256
+
+typedef struct {
+  uint32_t node_id;
+  uint32_t effect_id;
+  float x;
+  float y;
+  float width;
+  float height;
+  float clip_x;
+  float clip_y;
+  float clip_w;
+  float clip_h;
+  float radius;
+  float bleed;
+  float scale;
+  float time_s;
+  float pointer_x;
+  float pointer_y;
+  float press;
+  float release;
+  float blur_px;
+  int32_t needs_backdrop;
+  int32_t needs_history;
+  float params[32];
+  uint32_t tex_ids[4];
+} KgyCustomEffectDrawCmd;
+
+typedef struct {
+  uint64_t handle;
+  uint64_t generation;
+  uint64_t native_ptr;
+  int32_t width;
+  int32_t height;
+  int32_t in_use;
+} KgyExternalTexEntry;
 
 typedef struct {
   int32_t backend;
@@ -80,6 +122,9 @@ typedef struct {
   int32_t damage_count;
   int32_t damage_full;
   int32_t vsync;
+  uint64_t device_generation;
+  uint64_t next_ext_handle;
+  KgyExternalTexEntry ext_textures[KGY_MAX_EXT_TEXTURES];
   void *impl;
 } KgyGpuState;
 
@@ -145,6 +190,14 @@ typedef struct {
 #endif
 } KgyA11yState;
 
+typedef struct {
+  float x;
+  float y;
+  float w;
+  float h;
+  int32_t kind; /* 1=Drag, 2=NoDrag, 3=Minimize, 4=Maximize, 5=Close */
+} KgyHitRegion;
+
 typedef struct KgyCpuRasterState KgyCpuRasterState;
 
 typedef struct {
@@ -153,6 +206,17 @@ typedef struct {
   int32_t width;
   int32_t height;
   float scale_factor;
+  int32_t title_bar_style; /* 0=Native, 1=Hidden, 2=HiddenInset */
+  int32_t transparent;
+  int32_t window_backdrop; /* 0=None, 1=Mica, 2=Acrylic, 3=Vibrancy */
+  int32_t is_maximized;
+  int32_t is_fullscreen;
+  float titlebar_inset_left;
+  float titlebar_height;
+  int32_t effect_quality; /* 0=Full, 1=Reduced, 2=Minimal */
+  KgyHitRegion *hit_regions;
+  int32_t hit_region_count;
+  int32_t hit_region_cap;
   uint8_t *bgra_buf;
   int32_t bgra_cap;
   int32_t bgra_w;
@@ -240,6 +304,27 @@ int32_t kgy_d3d11_atlas_reset(KgyD3D11Backend *d, int32_t w, int32_t h);
 int32_t kgy_d3d11_atlas_upload(KgyD3D11Backend *d, int32_t x, int32_t y, int32_t w, int32_t h, const uint8_t *alpha);
 int32_t kgy_d3d11_rgba_atlas_reset(KgyD3D11Backend *d, int32_t w, int32_t h);
 int32_t kgy_d3d11_rgba_atlas_upload(KgyD3D11Backend *d, int32_t x, int32_t y, int32_t w, int32_t h, const uint8_t *rgba);
+int32_t kgy_d3d11_streaming_upload(KgyD3D11Backend *d, uint32_t surface_id, int32_t w, int32_t h, const uint8_t *rgba);
+int32_t kgy_d3d11_register_effect(
+  KgyD3D11Backend *d,
+  uint32_t effect_id,
+  const char *hlsl_ps,
+  int32_t hlsl_ps_len,
+  const char *hlsl_upd_ps,
+  int32_t hlsl_upd_len
+);
+int32_t kgy_d3d11_upload_effect_texture(
+  KgyD3D11Backend *d,
+  uint32_t tex_id,
+  int32_t w,
+  int32_t h,
+  const uint8_t *rgba,
+  int32_t repeat
+);
+void kgy_d3d11_begin_custom_draws(KgyD3D11Backend *d);
+int32_t kgy_d3d11_push_custom_draw(KgyD3D11Backend *d, const KgyCustomEffectDrawCmd *cmd);
+uint64_t kgy_d3d11_device_ptr(KgyD3D11Backend *d);
+void kgy_d3d11_sync_ext_table(KgyD3D11Backend *d, uint64_t device_gen, const KgyExternalTexEntry *entries, int32_t count);
 int32_t kgy_d3d11_render(
   KgyD3D11Backend *d,
   int32_t phys_w,
@@ -253,7 +338,8 @@ int32_t kgy_d3d11_render(
   const int32_t (*damage_rects)[4],
   int32_t damage_count,
   int32_t damage_full,
-  int32_t vsync
+  int32_t vsync,
+  int32_t effect_quality
 );
 int32_t kgy_d3d11_readback_rgba(
   KgyD3D11Backend *d,
@@ -265,6 +351,7 @@ int32_t kgy_d3d11_readback_rgba(
   float bg_a,
   const uint8_t *quad_bytes,
   int32_t quad_count,
+  int32_t effect_quality,
   uint8_t **out_rgba
 );
 #endif
@@ -307,6 +394,9 @@ int kgy_a11y_win32_handle_getobject(
 int32_t kgy_macos_a11y_clients_active(KgyNativeWindow *win);
 void kgy_macos_a11y_notify_update(KgyNativeWindow *win, int32_t focus_changed);
 void kgy_macos_a11y_announce(KgyNativeWindow *win, const char *msg_utf8, int32_t assertive);
+void kgy_macos_win_minimize(KgyNativeWindow *win);
+void kgy_macos_win_toggle_maximize(KgyNativeWindow *win);
+void kgy_macos_win_start_drag(KgyNativeWindow *win);
 #endif
 void kgy_gpu_resize(KgyNativeWindow *win, int32_t phys_w, int32_t phys_h);
 int32_t kgy_gpu_atlas_reset(KgyNativeWindow *win, int32_t atlas_w, int32_t atlas_h);
@@ -329,6 +419,50 @@ int32_t kgy_gpu_rgba_atlas_upload(
   const uint8_t *rgba,
   int32_t rgba_len
 );
+int32_t kgy_gpu_streaming_upload(
+  KgyNativeWindow *win,
+  uint32_t surface_id,
+  int32_t w,
+  int32_t h,
+  const uint8_t *rgba,
+  int32_t rgba_len
+);
+int32_t kgy_gpu_register_effect(
+  KgyNativeWindow *win,
+  uint32_t effect_id,
+  const char *hlsl_ps,
+  int32_t hlsl_ps_len,
+  const char *hlsl_upd_ps,
+  int32_t hlsl_upd_len
+);
+int32_t kgy_gpu_upload_effect_texture(
+  KgyNativeWindow *win,
+  uint32_t tex_id,
+  int32_t w,
+  int32_t h,
+  const uint8_t *rgba,
+  int32_t rgba_len,
+  int32_t repeat
+);
+void kgy_gpu_clear_custom_draws(KgyNativeWindow *win);
+int32_t kgy_gpu_push_custom_draw(KgyNativeWindow *win, const KgyCustomEffectDrawCmd *cmd);
+int32_t kgy_cpu_streaming_upload(
+  KgyNativeWindow *win,
+  uint32_t surface_id,
+  int32_t w,
+  int32_t h,
+  const uint8_t *rgba,
+  int32_t rgba_len
+);
+uint64_t kgy_gpu_shared_device_handle(KgyNativeWindow *win);
+uint64_t kgy_gpu_register_external_texture(
+  KgyNativeWindow *win,
+  uint64_t native_srv_or_tex,
+  int32_t w,
+  int32_t h
+);
+void kgy_gpu_unregister_external_texture(KgyNativeWindow *win, uint64_t handle);
+uint64_t kgy_gpu_simulate_device_reset(KgyNativeWindow *win);
 int32_t kgy_gpu_render_quads(
   KgyNativeWindow *win,
   int32_t phys_w,

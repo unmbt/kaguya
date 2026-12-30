@@ -935,6 +935,78 @@ fn main {
         }
       }
     }
+    "effects" => {
+      let sub = if opts.positional.length() >= 2 {
+        opts.positional[1]
+      } else {
+        "list"
+      }
+      match sub {
+        "list" =>
+          match rpc("effects_list", Map([])) {
+            Ok(res) => println(res.stringify(indent=2))
+            Err(msg) => {
+              println("ERROR: \{msg}")
+              abort("effects list failed")
+            }
+          }
+        "set" => {
+          if opts.positional.length() < 5 {
+            println(
+              "ERROR: usage: kaguya_ctl effects set <target> <slot> <value>",
+            )
+            abort("missing effects set args")
+          }
+          let params : Map[String, Json] = Map([])
+          params["target"] = Json::string(opts.positional[2])
+          match parse_double_opt(opts.positional[3]) {
+            Some(s) => params["slot"] = Json::number(s)
+            None => {
+              println("ERROR: invalid slot '\{opts.positional[3]}'")
+              abort("invalid slot")
+            }
+          }
+          match parse_double_opt(opts.positional[4]) {
+            Some(v) => params["value"] = Json::number(v)
+            None => {
+              println("ERROR: invalid value '\{opts.positional[4]}'")
+              abort("invalid value")
+            }
+          }
+          match rpc("effects_set", params) {
+            Ok(res) => println(res.stringify(indent=2))
+            Err(msg) => {
+              println("ERROR: \{msg}")
+              abort("effects set failed")
+            }
+          }
+        }
+        _ => {
+          println("ERROR: usage: kaguya_ctl effects <list|set ...>")
+          abort("unknown effects subcommand")
+        }
+      }
+    }
+    "quality" =>
+      if opts.positional.length() >= 2 {
+        let params : Map[String, Json] = Map([])
+        params["tier"] = Json::string(opts.positional[1])
+        match rpc("quality_set", params) {
+          Ok(res) => println(res.stringify(indent=2))
+          Err(msg) => {
+            println("ERROR: \{msg}")
+            abort("quality set failed")
+          }
+        }
+      } else {
+        match rpc("quality_get", Map([])) {
+          Ok(res) => println(res.stringify(indent=2))
+          Err(msg) => {
+            println("ERROR: \{msg}")
+            abort("quality get failed")
+          }
+        }
+      }
     _ => {
       println("ERROR: unknown command '\{cmd}'")
       abort("unknown command")

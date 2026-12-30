@@ -485,6 +485,7 @@ fn build_container(
     @ui_protocol.Size::Auto,
   )
   let eff_visual : @ui_protocol.VisualStyle = {
+    ..s_visual,
     bg_color: opt_override(bg, s_visual.bg_color),
     radius: opt_override(radius, s_visual.radius),
     opacity: opt_override(opacity, s_visual.opacity),
@@ -798,6 +799,7 @@ pub fn grid(
     None => None
   }
   let eff_visual : @ui_protocol.VisualStyle = {
+    ..s_visual,
     bg_color: opt_override(bg, s_visual.bg_color),
     radius: opt_override(radius, s_visual.radius),
     opacity: opt_override(opacity, s_visual.opacity),
@@ -894,6 +896,7 @@ pub fn scroll_container(
     None => None
   }
   let eff_visual : @ui_protocol.VisualStyle = {
+    ..s_visual,
     bg_color: opt_override(bg, s_visual.bg_color),
     radius: opt_override(radius, s_visual.radius),
     opacity: s_visual.opacity,
@@ -1232,13 +1235,16 @@ pub fn show(
 
 ///|
 /// Keyed list reconciliation primitive with per-item `ReactiveScope`, stable key-based HMR paths,
-/// full context forwarding, and LIS-based minimal DOM reordering.
+/// full context forwarding, optional `stagger_ms` staggered enter animations, and LIS-based minimal DOM reordering.
 pub fn[T, K : Eq + Hash] for_each(
   items : () -> Array[T],
   key~ : (T) -> K,
   render : (T) -> Node,
   direction~ : @ui_protocol.Direction = @ui_protocol.Direction::Column,
   gap~ : Float = 0.0,
+  stagger_ms~ : Float = 0.0,
+  enter_ty~ : Float = 12.0,
+  enter_transition? : @ui_protocol.Transition,
   test_id? : String,
   key_id? : (K) -> String,
 ) -> Node {
@@ -1325,6 +1331,23 @@ pub fn[T, K : Eq + Hash] for_each(
             },
           )
           mounted[k] = (new_node, new_scope)
+          if stagger_ms > (0.0 : Float) {
+            let tr = match enter_transition {
+              Some(t) => t
+              None =>
+                @ui_protocol.Transition::spring_duration(
+                  duration_s=0.26,
+                  bounce=0.12,
+                )
+            }
+            animate_enter(
+              new_node,
+              from_opacity=0.0,
+              from_ty=enter_ty,
+              delay_ms=Float::from_int(idx) * stagger_ms,
+              transition=tr,
+            )
+          }
           (new_node, false)
         }
       }

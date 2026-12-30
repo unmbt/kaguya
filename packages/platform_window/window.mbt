@@ -91,6 +91,47 @@ pub(all) struct A11yBridgeInfo {
 }
 
 ///|
+/// Frameless / custom titlebar style for native desktop windows.
+#derive(Eq, Debug)
+pub(all) enum TitleBarStyle {
+  /// Standard OS titlebar chrome.
+  Native
+  /// Full-bleed frameless window; application draws its own titlebar and caption buttons.
+  Hidden
+  /// Frameless full-size content view preserving macOS traffic lights on the left (`titlebar_inset_left`).
+  HiddenInset
+}
+
+///|
+fn TitleBarStyle::to_c_tag(self : TitleBarStyle) -> Int32 {
+  match self {
+    Native => 0
+    Hidden => 1
+    HiddenInset => 2
+  }
+}
+
+///|
+/// OS-native compositor window backdrop material (zero-shader lightweight option where supported).
+#derive(Eq, Debug)
+pub(all) enum WindowBackdrop {
+  None
+  Mica
+  Acrylic
+  Vibrancy
+}
+
+///|
+fn WindowBackdrop::to_c_tag(self : WindowBackdrop) -> Int32 {
+  match self {
+    None => 0
+    Mica => 1
+    Acrylic => 2
+    Vibrancy => 3
+  }
+}
+
+///|
 /// Configuration for creating a cross-platform native interactive window shell.
 #derive(Eq, Debug)
 pub(all) struct WindowConfig {
@@ -102,6 +143,12 @@ pub(all) struct WindowConfig {
   headless : Bool
   /// Preferred GPU/CPU rendering strategy (defaults to `Auto` with automatic CPU fallback).
   renderer : RenderBackendPreference
+  /// Native vs frameless titlebar chrome (`Native` by default).
+  title_bar_style : TitleBarStyle
+  /// Whether the window surface allows transparent compositing (`false` by default).
+  transparent : Bool
+  /// Optional OS compositor backdrop material (`None` by default).
+  window_backdrop : WindowBackdrop
 }
 
 ///|
@@ -112,8 +159,20 @@ pub fn WindowConfig::default(
   height~ : Int32 = 600,
   headless~ : Bool = false,
   renderer~ : RenderBackendPreference = RenderBackendPreference::Auto,
+  title_bar_style~ : TitleBarStyle = TitleBarStyle::Native,
+  transparent~ : Bool = false,
+  window_backdrop~ : WindowBackdrop = WindowBackdrop::None,
 ) -> WindowConfig {
-  { title, width, height, headless, renderer, }
+  {
+    title,
+    width,
+    height,
+    headless,
+    renderer,
+    title_bar_style,
+    transparent,
+    window_backdrop,
+  }
 }
 
 ///|
@@ -147,13 +206,63 @@ extern "c" fn c_backend_name() -> Bytes = "kaguya_win_backend_name"
 
 ///|
 #borrow(title_utf8)
-extern "c" fn c_win_create(
+extern "c" fn c_win_create_ex(
   title_utf8 : Bytes,
   width : Int32,
   height : Int32,
   headless : Bool,
   render_pref : Int32,
-) -> RawWindow = "kaguya_win_create"
+  title_bar_style : Int32,
+  transparent : Bool,
+  window_backdrop : Int32,
+) -> RawWindow = "kaguya_win_create_ex"
+
+///|
+#borrow(win, packed)
+extern "c" fn c_win_set_hit_regions(
+  win : RawWindow,
+  packed : Bytes,
+  count : Int32,
+) -> Unit = "kaguya_win_set_hit_regions"
+
+///|
+#borrow(win)
+extern "c" fn c_win_minimize(win : RawWindow) -> Unit = "kaguya_win_minimize"
+
+///|
+#borrow(win)
+extern "c" fn c_win_toggle_maximize(win : RawWindow) -> Unit = "kaguya_win_toggle_maximize"
+
+///|
+#borrow(win)
+extern "c" fn c_win_start_drag(win : RawWindow) -> Unit = "kaguya_win_start_drag"
+
+///|
+#borrow(win)
+extern "c" fn c_win_set_backdrop(win : RawWindow, backdrop : Int32) -> Unit = "kaguya_win_set_backdrop"
+
+///|
+#borrow(win)
+extern "c" fn c_win_set_effect_quality(
+  win : RawWindow,
+  quality : Int32,
+) -> Unit = "kaguya_win_set_effect_quality"
+
+///|
+#borrow(win)
+extern "c" fn c_win_is_maximized(win : RawWindow) -> Int32 = "kaguya_win_is_maximized"
+
+///|
+#borrow(win)
+extern "c" fn c_win_is_fullscreen(win : RawWindow) -> Int32 = "kaguya_win_is_fullscreen"
+
+///|
+#borrow(win)
+extern "c" fn c_win_titlebar_inset_left(win : RawWindow) -> Float = "kaguya_win_titlebar_inset_left"
+
+///|
+#borrow(win)
+extern "c" fn c_win_titlebar_height(win : RawWindow) -> Float = "kaguya_win_titlebar_height"
 
 ///|
 #borrow(win)
@@ -674,19 +783,125 @@ pub struct NativeWindow {
 pub fn NativeWindow::create(
   config~ : WindowConfig = WindowConfig::default(),
 ) -> NativeWindow {
-  let raw = c_win_create(
+  let raw = c_win_create_ex(
     @utf8.encode(config.title),
     config.width,
     config.height,
     config.headless,
     config.renderer.to_c_tag(),
+    config.title_bar_style.to_c_tag(),
+    config.transparent,
+    config.window_backdrop.to_c_tag(),
   )
+  if c_win_render_backend_id(raw) == 1 {
+    @engine_core.set_gpu_custom_effects_active(true)
+  }
   {
     raw,
     gpu_compiler: @engine_core.GpuSceneCompiler::new(),
     last_pointer_x: 0.0,
     last_pointer_y: 0.0,
   }
+}
+
+///|
+/// Minimize this native window.
+pub fn NativeWindow::minimize(self : NativeWindow) -> Unit {
+  c_win_minimize(self.raw)
+}
+
+///|
+/// Toggle between maximized and restored states.
+pub fn NativeWindow::toggle_maximize(self : NativeWindow) -> Unit {
+  c_win_toggle_maximize(self.raw)
+}
+
+///|
+/// Begin an OS-native interactive window drag (used by frameless drag regions).
+pub fn NativeWindow::start_drag(self : NativeWindow) -> Unit {
+  c_win_start_drag(self.raw)
+}
+
+///|
+/// Update the OS compositor backdrop material (`None`, `Mica`, `Acrylic`, `Vibrancy`).
+pub fn NativeWindow::set_window_backdrop(
+  self : NativeWindow,
+  backdrop : WindowBackdrop,
+) -> Unit {
+  c_win_set_backdrop(self.raw, backdrop.to_c_tag())
+}
+
+///|
+/// Override the GPU/CPU visual effect quality tier (`Auto`, `Full`, `Reduced`, `Minimal`).
+pub fn NativeWindow::set_effect_quality(
+  self : NativeWindow,
+  quality : @ui_protocol.EffectQuality,
+) -> Unit {
+  let tier = match quality {
+    Auto | Full => 0
+    Reduced => 1
+    Minimal => 2
+  }
+  c_win_set_effect_quality(self.raw, tier)
+}
+
+///|
+/// Query current OS window chrome metrics (titlebar safe-area insets and maximize/fullscreen flags).
+pub fn NativeWindow::window_metrics(
+  self : NativeWindow,
+) -> @ui_protocol.WindowMetrics {
+  {
+    titlebar_inset_left: c_win_titlebar_inset_left(self.raw),
+    titlebar_height: c_win_titlebar_height(self.raw),
+    is_maximized: c_win_is_maximized(self.raw) != 0,
+    is_fullscreen: c_win_is_fullscreen(self.raw) != 0,
+  }
+}
+
+///|
+/// Synchronize flattened frameless drag & caption control regions from `app` to the OS window shell
+/// so Win32 `WM_NCHITTEST` (including Win11 Snap Layout `HTMAXBUTTON`) runs synchronously with zero GC callbacks.
+pub fn NativeWindow::sync_window_hit_regions(
+  self : NativeWindow,
+  app : @engine_core.HeadlessApp,
+) -> Unit {
+  let regions = app.window_hit_regions()
+  let n = regions.length()
+  if n == 0 {
+    c_win_set_hit_regions(self.raw, Bytes::make(0, b'\x00'), 0)
+    return
+  }
+  let buf = FixedArray::make(n * 20, b'\x00')
+  for i in 0..<n {
+    let r = regions[i]
+    let kind : Int32 = match r.control {
+      Minimize => 3
+      Maximize => 4
+      Close => 5
+      None =>
+        match r.region {
+          Drag => 1
+          NoDrag => 2
+          Inherit => 0
+        }
+    }
+    let vals : Array[UInt32] = [
+      r.rect.x.reinterpret_as_uint(),
+      r.rect.y.reinterpret_as_uint(),
+      r.rect.width.reinterpret_as_uint(),
+      r.rect.height.reinterpret_as_uint(),
+      kind.reinterpret_as_uint(),
+    ]
+    for k in 0..<5 {
+      let u = vals[k]
+      let off = i * 20 + k * 4
+      buf[off] = (u & 0xFFU).to_byte()
+      buf[off + 1] = ((u >> 8) & 0xFFU).to_byte()
+      buf[off + 2] = ((u >> 16) & 0xFFU).to_byte()
+      buf[off + 3] = ((u >> 24) & 0xFFU).to_byte()
+    }
+  }
+  c_win_set_hit_regions(self.raw, Bytes::from_array(buf), n)
 }
 
 ///|
@@ -724,6 +939,9 @@ pub fn NativeWindow::force_cpu_fallback(
   self : NativeWindow,
   reason~ : String = "manually switched to CPU software rasterizer",
 ) -> Unit {
+  if c_win_render_backend_id(self.raw) == 1 {
+    @engine_core.set_gpu_custom_effects_active(false)
+  }
   c_win_force_cpu_fallback(self.raw, @utf8.encode(reason))
   self.gpu_compiler.reset_atlas()
 }
@@ -779,6 +997,8 @@ pub fn NativeWindow::render_and_present(
     app.viewport_height() <= 0 {
     return true
   }
+  self.sync_window_hit_regions(app)
+  c_win_set_effect_quality(self.raw, app.resolved_effect_quality_tier())
   let ops = app.build_display_list()
   if self.is_gpu_accelerated() {
     let batch = self.gpu_compiler.compile(
@@ -834,6 +1054,51 @@ pub fn NativeWindow::render_and_present(
       }
     }
     if gpu_ok {
+      for sup in batch.streaming_uploads {
+        if !c_win_gpu_streaming_upload(
+            self.raw,
+            sup.surface_id,
+            sup.width,
+            sup.height,
+            sup.rgba,
+          ) {
+          gpu_ok = false
+          break
+        }
+      }
+    }
+    if gpu_ok {
+      for def in batch.custom_effect_defs {
+        let _ = c_win_gpu_register_effect(
+          self.raw,
+          def.effect_id,
+          @utf8.encode(def.hlsl_ps),
+          @utf8.encode(def.hlsl_update_ps),
+        )
+      }
+      for tex in batch.custom_effect_textures {
+        let _ = c_win_gpu_upload_effect_texture(
+          self.raw,
+          tex.tex_id,
+          tex.width,
+          tex.height,
+          tex.rgba,
+          if tex.repeat {
+            1
+          } else {
+            0
+          },
+        )
+      }
+      c_win_gpu_clear_custom_draws(self.raw)
+      for draw in batch.custom_effect_draws {
+        let _ = c_win_gpu_push_custom_draw(
+          self.raw,
+          pack_custom_effect_draw(draw),
+        )
+      }
+    }
+    if gpu_ok {
       self.sync_damage_rects(batch)
       let bg_r = Float::from_int(batch.bg.r.to_int()) / (255.0 : Float)
       let bg_g = Float::from_int(batch.bg.g.to_int()) / (255.0 : Float)
@@ -855,6 +1120,7 @@ pub fn NativeWindow::render_and_present(
     }
     // GPU path failed at runtime (e.g. device lost / surface error): reset atlas and
     // immediately complete this frame on the CPU software rasterizer with zero blank frames.
+    @engine_core.set_gpu_custom_effects_active(false)
     self.gpu_compiler.reset_atlas()
   }
   let cpu_batch = self.gpu_compiler.compile(
@@ -911,6 +1177,20 @@ pub fn NativeWindow::render_and_present(
     }
   }
   if cpu_ok {
+    for sup in cpu_batch.streaming_uploads {
+      if !c_win_cpu_streaming_upload(
+          self.raw,
+          sup.surface_id,
+          sup.width,
+          sup.height,
+          sup.rgba,
+        ) {
+        cpu_ok = false
+        break
+      }
+    }
+  }
+  if cpu_ok {
     self.sync_damage_rects(cpu_batch)
     let bg_r = Float::from_int(cpu_batch.bg.r.to_int()) / (255.0 : Float)
     let bg_g = Float::from_int(cpu_batch.bg.g.to_int()) / (255.0 : Float)
@@ -936,6 +1216,9 @@ pub fn NativeWindow::render_and_present(
 ///|
 /// Explicitly close the OS window and release its native resources immediately.
 pub fn NativeWindow::close(self : NativeWindow) -> Unit {
+  if c_win_render_backend_id(self.raw) == 1 {
+    @engine_core.set_gpu_custom_effects_active(false)
+  }
   c_win_close(self.raw)
 }
 
@@ -1531,6 +1814,7 @@ pub fn NativeWindow::run_loop(
   app.advance(ms=0.0)
   let _ = self.render_and_present(app, bg=resolve_bg())
   @ui_reactive.set_ui_wake_hook(Some(fn() { self.wake() }))
+  let mut pressed_window_control : @ui_protocol.WindowControl = @ui_protocol.WindowControl::None
   while self.is_open() {
     let wait_ms = if app.active_animation_count() > 0 ||
       @ui_reactive.has_pending_ui_tasks() {
@@ -1577,9 +1861,19 @@ pub fn NativeWindow::run_loop(
             (modifiers.to_int() & @ui_protocol.KEY_MOD_ALT.to_int()) != 0 {
             let _ = app.inspect_pick(x, y)
           } else {
-            let captured = app.pointer_down(x, y)
-            if !captured {
-              let _ = app.click(x, y)
+            let (wreg, wctrl) = app.window_hit_at(x, y)
+            if wctrl != @ui_protocol.WindowControl::None {
+              pressed_window_control = wctrl
+              let _ = app.pointer_down(x, y)
+            } else if wreg == @ui_protocol.WindowRegion::Drag {
+              pressed_window_control = @ui_protocol.WindowControl::None
+              self.start_drag()
+            } else {
+              pressed_window_control = @ui_protocol.WindowControl::None
+              let captured = app.pointer_down(x, y)
+              if !captured {
+                let _ = app.click(x, y)
+              }
             }
           }
         }
@@ -1589,11 +1883,29 @@ pub fn NativeWindow::run_loop(
           if app.pointer_up(x, y) {
             had_event = true
           }
+          if pressed_window_control != @ui_protocol.WindowControl::None {
+            had_event = true
+            let started = pressed_window_control
+            pressed_window_control = @ui_protocol.WindowControl::None
+            let (_, release_ctrl) = app.window_hit_at(x, y)
+            if release_ctrl == started {
+              let _ = app.click(x, y)
+              match started {
+                Minimize => self.minimize()
+                Maximize => self.toggle_maximize()
+                Close => {
+                  self.close()
+                  keep_running = false
+                }
+                None => ()
+              }
+            }
+          }
         }
         Some(WindowEvent::PointerMove(x~, y~, ..)) => {
           self.last_pointer_x = x
           self.last_pointer_y = y
-          if app.pointer_move(x, y) {
+          if app.pointer_move(x, y) || app.active_animation_count() > 0 {
             had_event = true
           }
           if app.inspector_config().enabled {
@@ -1785,6 +2097,9 @@ pub fn run_window(
   height~ : Int32 = 600,
   headless~ : Bool = false,
   renderer~ : RenderBackendPreference = RenderBackendPreference::Auto,
+  title_bar_style~ : TitleBarStyle = TitleBarStyle::Native,
+  transparent~ : Bool = false,
+  window_backdrop~ : WindowBackdrop = WindowBackdrop::None,
   bg~ : @ui_protocol.Color = @ui_protocol.Color::hex(0xF8FAFCU),
   bg_provider~ : (() -> @ui_protocol.Color)? = None,
   idle_wait_ms~ : Int32 = -1,
@@ -1807,18 +2122,36 @@ pub fn run_window(
   @ui_dsl.reset_dsl_mounts()
   @ui_protocol.clear_batch_sink()
   @ui_protocol.set_direct_sink(fn(cmd) { engine.apply_command(cmd) })
-  let (_, scope) = @ui_reactive.with_scope(app)
-  engine.advance()
   let win = NativeWindow::create(
-    config=WindowConfig::default(title~, width~, height~, headless~, renderer~),
+    config=WindowConfig::default(
+      title~,
+      width~,
+      height~,
+      headless~,
+      renderer~,
+      title_bar_style~,
+      transparent~,
+      window_backdrop~,
+    ),
   )
+  let metrics_sig = @ui_reactive.use_signal(win.window_metrics())
+  let (_, scope) = @ui_reactive.with_scope(fn() {
+    @ui_dsl.provide_window_metrics(metrics_sig, app)
+  })
+  engine.advance()
   on_ready(win, engine)
   win.run_loop(
     engine,
     bg~,
     bg_provider~,
     idle_wait_ms~,
-    on_external_tasks=fn() { on_external_tasks(win, engine) },
+    on_external_tasks=fn() {
+      let m = win.window_metrics()
+      if m != metrics_sig.peek() {
+        metrics_sig.set(m)
+      }
+      on_external_tasks(win, engine)
+    },
     on_theme_change~,
   )
   on_close()
@@ -1941,4 +2274,214 @@ pub fn NativeWindow::set_vsync(self : NativeWindow, enabled : Bool) -> Unit {
 /// `mach_task_basic_info` on macOS, `0` elsewhere).
 pub fn process_resident_memory_bytes() -> UInt64 {
   c_process_resident_memory_bytes()
+}
+
+///|
+#borrow(src, entry)
+extern "c" fn c_gpu_validate_hlsl_ps(src : Bytes, entry : Bytes) -> Int32 = "kaguya_gpu_validate_hlsl_ps"
+
+///|
+extern "c" fn c_gpu_last_hlsl_error() -> Bytes = "kaguya_gpu_last_hlsl_error"
+
+///|
+#borrow(raw, rgba)
+extern "c" fn c_win_gpu_streaming_upload(
+  raw : RawWindow,
+  surface_id : UInt32,
+  w : Int32,
+  h : Int32,
+  rgba : Bytes,
+) -> Bool = "kaguya_win_gpu_streaming_upload"
+
+///|
+#borrow(raw, hlsl_ps, hlsl_upd_ps)
+extern "c" fn c_win_gpu_register_effect(
+  raw : RawWindow,
+  effect_id : UInt32,
+  hlsl_ps : Bytes,
+  hlsl_upd_ps : Bytes,
+) -> Bool = "kaguya_win_gpu_register_effect"
+
+///|
+#borrow(raw, rgba)
+extern "c" fn c_win_gpu_upload_effect_texture(
+  raw : RawWindow,
+  tex_id : UInt32,
+  w : Int32,
+  h : Int32,
+  rgba : Bytes,
+  repeat : Int32,
+) -> Bool = "kaguya_win_gpu_upload_effect_texture"
+
+///|
+#borrow(raw)
+extern "c" fn c_win_gpu_clear_custom_draws(raw : RawWindow) -> Unit = "kaguya_win_gpu_clear_custom_draws"
+
+///|
+#borrow(raw, packed_cmd)
+extern "c" fn c_win_gpu_push_custom_draw(
+  raw : RawWindow,
+  packed_cmd : Bytes,
+) -> Bool = "kaguya_win_gpu_push_custom_draw"
+
+///|
+fn write_u32_le_fixed(buf : FixedArray[Byte], off : Int32, v : UInt32) -> Unit {
+  buf[off] = (v & 0xFFU).to_byte()
+  buf[off + 1] = ((v >> 8) & 0xFFU).to_byte()
+  buf[off + 2] = ((v >> 16) & 0xFFU).to_byte()
+  buf[off + 3] = ((v >> 24) & 0xFFU).to_byte()
+}
+
+///|
+fn pack_custom_effect_draw(draw : @engine_core.GpuCustomEffectDraw) -> Bytes {
+  let buf = FixedArray::make(224, b'\x00')
+  write_u32_le_fixed(buf, 0, draw.node_id)
+  write_u32_le_fixed(buf, 4, draw.effect_id)
+  write_u32_le_fixed(buf, 8, draw.x.reinterpret_as_uint())
+  write_u32_le_fixed(buf, 12, draw.y.reinterpret_as_uint())
+  write_u32_le_fixed(buf, 16, draw.width.reinterpret_as_uint())
+  write_u32_le_fixed(buf, 20, draw.height.reinterpret_as_uint())
+  write_u32_le_fixed(buf, 24, draw.clip_x.reinterpret_as_uint())
+  write_u32_le_fixed(buf, 28, draw.clip_y.reinterpret_as_uint())
+  write_u32_le_fixed(buf, 32, draw.clip_w.reinterpret_as_uint())
+  write_u32_le_fixed(buf, 36, draw.clip_h.reinterpret_as_uint())
+  write_u32_le_fixed(buf, 40, draw.radius.reinterpret_as_uint())
+  write_u32_le_fixed(buf, 44, draw.bleed.reinterpret_as_uint())
+  write_u32_le_fixed(buf, 48, draw.scale.reinterpret_as_uint())
+  write_u32_le_fixed(buf, 52, draw.time_s.reinterpret_as_uint())
+  write_u32_le_fixed(buf, 56, draw.pointer_x.reinterpret_as_uint())
+  write_u32_le_fixed(buf, 60, draw.pointer_y.reinterpret_as_uint())
+  write_u32_le_fixed(buf, 64, draw.press.reinterpret_as_uint())
+  write_u32_le_fixed(buf, 68, draw.release.reinterpret_as_uint())
+  write_u32_le_fixed(buf, 72, draw.blur_px.reinterpret_as_uint())
+  let mut flags : UInt32 = 0U
+  if draw.needs_backdrop {
+    flags = flags | 1U
+  }
+  if draw.needs_history {
+    flags = flags | 2U
+  }
+  write_u32_le_fixed(buf, 76, flags)
+  let tcount = if draw.tex_ids.length() > 4 { 4 } else { draw.tex_ids.length() }
+  for i in 0..<tcount {
+    write_u32_le_fixed(buf, 80 + i * 4, draw.tex_ids[i])
+  }
+  let pcount = if draw.params.length() > 32 { 32 } else { draw.params.length() }
+  for i in 0..<pcount {
+    write_u32_le_fixed(buf, 96 + i * 4, draw.params[i].reinterpret_as_uint())
+  }
+  Bytes::from_array(buf)
+}
+
+///|
+#borrow(raw, rgba)
+extern "c" fn c_win_cpu_streaming_upload(
+  raw : RawWindow,
+  surface_id : UInt32,
+  w : Int32,
+  h : Int32,
+  rgba : Bytes,
+) -> Bool = "kaguya_win_cpu_streaming_upload"
+
+///|
+#borrow(raw)
+extern "c" fn c_win_device_generation(raw : RawWindow) -> UInt64 = "kaguya_win_device_generation"
+
+///|
+#borrow(raw)
+extern "c" fn c_win_shared_gpu_device(raw : RawWindow) -> UInt64 = "kaguya_win_shared_gpu_device"
+
+///|
+#borrow(raw)
+extern "c" fn c_win_register_external_texture(
+  raw : RawWindow,
+  native_ptr : UInt64,
+  w : Int32,
+  h : Int32,
+) -> UInt64 = "kaguya_win_register_external_texture"
+
+///|
+#borrow(raw)
+extern "c" fn c_win_unregister_external_texture(
+  raw : RawWindow,
+  handle : UInt64,
+) -> Unit = "kaguya_win_unregister_external_texture"
+
+///|
+#borrow(raw)
+extern "c" fn c_win_simulate_device_reset(raw : RawWindow) -> UInt64 = "kaguya_win_simulate_device_reset"
+
+///|
+/// Return the active GPU `device_generation` for this window (`>= 1UL`, monotonically incremented on device reset).
+pub fn NativeWindow::device_generation(self : NativeWindow) -> UInt64 {
+  c_win_device_generation(self.raw)
+}
+
+///|
+/// Return the opaque native GPU device handle (`ID3D11Device*` on D3D11, `id<MTLDevice>` on Metal,
+/// or GL backend context pointer) for zero-copy `SharedGpuDevice` interop.
+pub fn NativeWindow::shared_gpu_device_handle(self : NativeWindow) -> UInt64 {
+  c_win_shared_gpu_device(self.raw)
+}
+
+///|
+/// Register a native GPU texture (`ID3D11ShaderResourceView*`, `GLuint`, or `id<MTLTexture>`)
+/// bound to the current `device_generation`. Returns `(handle, generation)`.
+pub fn NativeWindow::register_external_texture(
+  self : NativeWindow,
+  native_handle~ : UInt64,
+  width~ : Int32,
+  height~ : Int32,
+) -> (UInt64, UInt64) {
+  let gen = c_win_device_generation(self.raw)
+  let h = c_win_register_external_texture(
+    self.raw,
+    native_handle,
+    width,
+    height,
+  )
+  (h, gen)
+}
+
+///|
+/// Unregister a previously registered `ExternalGpuTexture` handle.
+pub fn NativeWindow::unregister_external_texture(
+  self : NativeWindow,
+  handle : UInt64,
+) -> Unit {
+  c_win_unregister_external_texture(self.raw, handle)
+}
+
+///|
+/// Simulate or notify a GPU device reset (`DXGI_ERROR_DEVICE_REMOVED` / TDR), incrementing
+/// `device_generation`, invalidating stale external texture handles, and firing engine rebuild callbacks.
+pub fn NativeWindow::simulate_device_reset(self : NativeWindow) -> UInt64 {
+  let next_gen = c_win_simulate_device_reset(self.raw)
+  @engine_core.set_device_generation(next_gen)
+  next_gen
+}
+
+///|
+/// Compile an HLSL 5.0 pixel shader (`ps_5_0`) using the runtime `d3dcompiler_47.dll` on Windows.
+/// Returns `Ok(bytecode_bytes)` on success (`-1` when the Windows D3D compiler is unavailable on the host OS),
+/// or `Err(compiler_diagnostics)` on syntax/type errors.
+pub fn validate_hlsl_pixel_shader(
+  source : String,
+  entry_point~ : String = "ps_effect",
+) -> Result[Int32, String] {
+  let n = c_gpu_validate_hlsl_ps(
+    @utf8.encode(source),
+    @utf8.encode(entry_point),
+  )
+  if n > 0 || n == -1 {
+    Ok(n)
+  } else {
+    let raw = c_gpu_last_hlsl_error()
+    let msg = if raw.length() > 0 {
+      @utf8.decode_lossy(raw[:])
+    } else {
+      "D3DCompile failed"
+    }
+    Err(msg)
+  }
 }

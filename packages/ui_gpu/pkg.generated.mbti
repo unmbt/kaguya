@@ -1,0 +1,144 @@
+// Generated file, DON'T EDIT IT
+package "unmbt/kaguya/packages/ui_gpu"
+
+import {
+  "moonbitlang/core/debug",
+  "unmbt/kaguya/packages/ui_dsl",
+  "unmbt/kaguya/packages/ui_protocol",
+}
+
+// Values
+pub fn fluid_viewport(sim~ : FluidSim3D, width? : @ui_protocol.Size, height? : @ui_protocol.Size, radius? : Float, style? : @ui_dsl.Style, label? : String, test_id? : String, children? : Array[@ui_dsl.Node]) -> @ui_dsl.Node
+
+pub fn gpu_paint_canvas(canvas~ : MultiLayerCanvas, width? : @ui_protocol.Size, height? : @ui_protocol.Size, radius? : Float, style? : @ui_dsl.Style, label? : String, test_id? : String, children? : Array[@ui_dsl.Node]) -> @ui_dsl.Node
+
+pub fn render_retro_raycaster_rgba(width? : Int32, height? : Int32, time_s? : Double) -> Bytes
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct ComputePassDesc {
+  label : String
+  wgsl_source : String
+  entry_point : String
+  workgroup_x : Int32
+  workgroup_y : Int32
+  workgroup_z : Int32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum FluidMaterial {
+  Water
+  Lava
+  Plasma
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct FluidParticle {
+  mut x : Double
+  mut y : Double
+  mut z : Double
+  mut vx : Double
+  mut vy : Double
+  mut vz : Double
+}
+
+pub struct FluidSim3D {
+  width : Int32
+  height : Int32
+  particles : Array[FluidParticle]
+  mut material : FluidMaterial
+  mut yaw : Double
+  mut time_s : Double
+  gpu_ctx : SharedGpuContext
+  surface_id : UInt32
+}
+pub fn FluidSim3D::apply_impulse(Self, Double, Double, strength? : Double) -> Unit
+pub fn FluidSim3D::compute_pass_desc(Self) -> ComputePassDesc
+pub fn FluidSim3D::new(width? : Int32, height? : Int32, particle_count? : Int32, material? : FluidMaterial) -> Self
+pub fn FluidSim3D::publish(Self) -> UInt32
+pub fn FluidSim3D::render_rgba(Self) -> Bytes
+pub fn FluidSim3D::set_material(Self, FluidMaterial) -> Unit
+pub fn FluidSim3D::step(Self, Double) -> Unit
+
+#derive(Eq, @debug.Debug)
+pub(all) struct InfiniteCamera2D {
+  mut pan_x : Float
+  mut pan_y : Float
+  mut zoom : Float
+}
+pub fn InfiniteCamera2D::default() -> Self
+pub fn InfiniteCamera2D::screen_to_world(Self, Float, Float) -> (Float, Float)
+pub fn InfiniteCamera2D::world_to_screen(Self, Float, Float) -> (Float, Float)
+pub fn InfiniteCamera2D::zoom_at(Self, Float, Float, Float) -> Unit
+
+#derive(Eq, @debug.Debug)
+pub(all) enum LayerBlendMode {
+  Normal
+  Multiply
+  Screen
+  Overlay
+  Additive
+}
+
+pub struct MultiLayerCanvas {
+  width : Int32
+  height : Int32
+  surface_id : UInt32
+  bg_color : @ui_protocol.Color
+  camera : InfiniteCamera2D
+  layers : Array[PaintLayer]
+  mut revision : UInt32
+}
+pub fn MultiLayerCanvas::add_layer(Self, String, blend_mode? : LayerBlendMode, opacity? : Float) -> Int32
+pub fn MultiLayerCanvas::clear_layer(Self, Int32) -> Unit
+pub fn MultiLayerCanvas::composite_rgba(Self) -> Bytes
+pub fn MultiLayerCanvas::new(width? : Int32, height? : Int32, bg_color? : @ui_protocol.Color) -> Self
+pub fn MultiLayerCanvas::publish(Self) -> UInt32
+pub fn MultiLayerCanvas::stroke_polyline(Self, Int32, Array[StrokePoint], color~ : @ui_protocol.Color, base_radius? : Float, hardness? : Float) -> Unit
+pub fn MultiLayerCanvas::stroke_segment(Self, Int32, StrokePoint, StrokePoint, color~ : @ui_protocol.Color, base_radius? : Float, hardness? : Float) -> Unit
+
+pub(all) struct PaintLayer {
+  name : String
+  width : Int32
+  height : Int32
+  mut opacity : Float
+  mut visible : Bool
+  mut blend_mode : LayerBlendMode
+  pixels : FixedArray[Byte]
+}
+pub fn PaintLayer::new(String, Int32, Int32, blend_mode? : LayerBlendMode, opacity? : Float) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct RenderPassDesc {
+  label : String
+  width : Int32
+  height : Int32
+  sample_count : Int32
+  depth_format : String
+}
+
+pub struct SharedGpuContext {
+  mut bound_generation : UInt64
+  mut rebuild_count : Int32
+  mut listener_id : UInt32
+  mut active_handle : UInt64
+  mut disposed : Bool
+}
+pub fn SharedGpuContext::dispose(Self) -> Unit
+pub fn SharedGpuContext::new(on_rebuild? : (UInt64, UInt64) -> Unit) -> Self
+pub fn SharedGpuContext::publish_rgba(Self, Int32, Int32, Bytes) -> Unit
+pub fn SharedGpuContext::rebuild_count(Self) -> Int32
+pub fn SharedGpuContext::texture_binding(Self) -> (UInt64, UInt64)
+
+#derive(Eq, @debug.Debug)
+pub(all) struct StrokePoint {
+  x : Float
+  y : Float
+  pressure : Float
+}
+
+// Type aliases
+
+// Traits

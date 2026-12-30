@@ -36,6 +36,21 @@ pub enum StyleProp {
   Border(Float, @ui_protocol.Color)
   Shadow(@ui_protocol.BoxShadow)
   ClearShadow
+  BgGradient(@ui_protocol.Gradient)
+  ClearBgGradient
+  BorderGradient(@ui_protocol.Gradient)
+  ClearBorderGradient
+  InsetShadow(@ui_protocol.BoxShadow)
+  ClearInsetShadow
+  BlendMode(@ui_protocol.BlendMode)
+  ClipOverflow(Bool)
+  Effect(@ui_protocol.VisualEffect)
+  ClearEffect
+  WindowRegion(@ui_protocol.WindowRegion)
+  WindowControl(@ui_protocol.WindowControl)
+  AnimateLayout(Bool)
+  SharedId(String)
+  TransitionDelay(Float)
   Animate(@ui_protocol.Transition)
   BgDyn(() -> @ui_protocol.Color)
   BgOptDyn(() -> @ui_protocol.Color?)
@@ -199,6 +214,22 @@ pub fn Style::static_visual(self : Style) -> @ui_protocol.VisualStyle {
         visual = { ..visual, border_width: Some(w), border_color: Some(c), }
       Shadow(s) => visual = { ..visual, shadow: Some(s), }
       ClearShadow => visual = { ..visual, shadow: None, }
+      BgGradient(g) => visual = { ..visual, bg_gradient: Some(g), }
+      ClearBgGradient => visual = { ..visual, bg_gradient: None, }
+      BorderGradient(g) => visual = { ..visual, border_gradient: Some(g), }
+      ClearBorderGradient => visual = { ..visual, border_gradient: None, }
+      InsetShadow(s) => visual = { ..visual, inset_shadow: Some(s), }
+      ClearInsetShadow => visual = { ..visual, inset_shadow: None, }
+      BlendMode(m) => visual = { ..visual, blend_mode: Some(m), }
+      ClipOverflow(c) => visual = { ..visual, clip_overflow: Some(c), }
+      Effect(e) => visual = { ..visual, effect: Some(e), }
+      ClearEffect =>
+        visual = { ..visual, effect: Some(@ui_protocol.VisualEffect::None), }
+      WindowRegion(r) => visual = { ..visual, window_region: Some(r), }
+      WindowControl(c) => visual = { ..visual, window_control: Some(c), }
+      AnimateLayout(al) => visual = { ..visual, animate_layout: Some(al), }
+      SharedId(sid) => visual = { ..visual, shared_id: Some(sid), }
+      TransitionDelay(d) => visual = { ..visual, transition_delay_ms: Some(d), }
       _ => ()
     }
   }
@@ -248,6 +279,50 @@ fn merge_visual_override(
       Some(s) => Some(s)
       None => base.shadow
     },
+    bg_gradient: match override_v.bg_gradient {
+      Some(g) => Some(g)
+      None => base.bg_gradient
+    },
+    border_gradient: match override_v.border_gradient {
+      Some(g) => Some(g)
+      None => base.border_gradient
+    },
+    inset_shadow: match override_v.inset_shadow {
+      Some(s) => Some(s)
+      None => base.inset_shadow
+    },
+    blend_mode: match override_v.blend_mode {
+      Some(m) => Some(m)
+      None => base.blend_mode
+    },
+    clip_overflow: match override_v.clip_overflow {
+      Some(c) => Some(c)
+      None => base.clip_overflow
+    },
+    effect: match override_v.effect {
+      Some(e) => Some(e)
+      None => base.effect
+    },
+    window_region: match override_v.window_region {
+      Some(r) => Some(r)
+      None => base.window_region
+    },
+    window_control: match override_v.window_control {
+      Some(c) => Some(c)
+      None => base.window_control
+    },
+    animate_layout: match override_v.animate_layout {
+      Some(al) => Some(al)
+      None => base.animate_layout
+    },
+    shared_id: match override_v.shared_id {
+      Some(sid) => Some(sid)
+      None => base.shared_id
+    },
+    transition_delay_ms: match override_v.transition_delay_ms {
+      Some(d) => Some(d)
+      None => base.transition_delay_ms
+    },
   }
 }
 
@@ -258,7 +333,18 @@ fn has_any_visual(v : @ui_protocol.VisualStyle) -> Bool {
   v.opacity is Some(_) ||
   v.border_width is Some(_) ||
   v.border_color is Some(_) ||
-  v.shadow is Some(_)
+  v.shadow is Some(_) ||
+  v.bg_gradient is Some(_) ||
+  v.border_gradient is Some(_) ||
+  v.inset_shadow is Some(_) ||
+  v.blend_mode is Some(_) ||
+  v.clip_overflow is Some(_) ||
+  v.effect is Some(_) ||
+  v.window_region is Some(_) ||
+  v.window_control is Some(_) ||
+  v.animate_layout is Some(_) ||
+  v.shared_id is Some(_) ||
+  v.transition_delay_ms is Some(_)
 }
 
 ///|
@@ -279,6 +365,22 @@ fn eval_style_visual(
         vis = { ..vis, border_width: Some(w), border_color: Some(c), }
       Shadow(s) => vis = { ..vis, shadow: Some(s), }
       ClearShadow => vis = { ..vis, shadow: None, }
+      BgGradient(g) => vis = { ..vis, bg_gradient: Some(g), }
+      ClearBgGradient => vis = { ..vis, bg_gradient: None, }
+      BorderGradient(g) => vis = { ..vis, border_gradient: Some(g), }
+      ClearBorderGradient => vis = { ..vis, border_gradient: None, }
+      InsetShadow(s) => vis = { ..vis, inset_shadow: Some(s), }
+      ClearInsetShadow => vis = { ..vis, inset_shadow: None, }
+      BlendMode(m) => vis = { ..vis, blend_mode: Some(m), }
+      ClipOverflow(c) => vis = { ..vis, clip_overflow: Some(c), }
+      Effect(e) => vis = { ..vis, effect: Some(e), }
+      ClearEffect =>
+        vis = { ..vis, effect: Some(@ui_protocol.VisualEffect::None), }
+      WindowRegion(r) => vis = { ..vis, window_region: Some(r), }
+      WindowControl(c) => vis = { ..vis, window_control: Some(c), }
+      AnimateLayout(al) => vis = { ..vis, animate_layout: Some(al), }
+      SharedId(sid) => vis = { ..vis, shared_id: Some(sid), }
+      TransitionDelay(d) => vis = { ..vis, transition_delay_ms: Some(d), }
       BgDyn(f) => vis = { ..vis, bg_color: Some(f()), }
       BgOptDyn(f) => vis = { ..vis, bg_color: f(), }
       RadiusDyn(f) => vis = { ..vis, radius: Some(f()), }
@@ -423,7 +525,7 @@ fn merge_layout_override(
 ///|
 /// Attach any dynamic (`*_dyn` / `when`) bindings from `style` onto `node`, folding all visual
 /// dynamic properties into at most ONE `Effect` while preserving static visual properties.
-fn apply_style_dynamics(
+pub fn apply_style_dynamics(
   node : Node,
   style : Style,
   resolved_static_visual : @ui_protocol.VisualStyle,
@@ -707,6 +809,171 @@ pub fn shadow(s : @ui_protocol.BoxShadow) -> StyleProp {
 /// Explicitly clear a previously merged outer drop shadow.
 pub fn clear_shadow() -> StyleProp {
   StyleProp::ClearShadow
+}
+
+///|
+/// Explicitly clear a previously merged background gradient.
+pub fn clear_bg_gradient() -> StyleProp {
+  StyleProp::ClearBgGradient
+}
+
+///|
+/// Explicitly clear a previously merged border gradient.
+pub fn clear_border_gradient() -> StyleProp {
+  StyleProp::ClearBorderGradient
+}
+
+///|
+/// Explicitly clear a previously merged inner shadow.
+pub fn clear_inset_shadow() -> StyleProp {
+  StyleProp::ClearInsetShadow
+}
+
+///|
+/// Explicitly clear a previously merged visual effect.
+pub fn clear_effect() -> StyleProp {
+  StyleProp::ClearEffect
+}
+
+///|
+/// Set a GPU-native 2-stop linear or radial background gradient fill.
+pub fn bg_gradient(g : @ui_protocol.Gradient) -> StyleProp {
+  StyleProp::BgGradient(g)
+}
+
+///|
+/// Set a GPU-native 2-stop linear or radial gradient border stroke (e.g. 1px glass rim highlight).
+pub fn border_gradient(width : Float, g : @ui_protocol.Gradient) -> Style {
+  Style::of([StyleProp::BorderWidth(width), StyleProp::BorderGradient(g)])
+}
+
+///|
+/// Set a GPU-native border gradient without modifying `border_width`.
+pub fn border_gradient_only(g : @ui_protocol.Gradient) -> StyleProp {
+  StyleProp::BorderGradient(g)
+}
+
+///|
+/// Set an analytic Gaussian inner shadow (clipped inside the node's rounded rect).
+pub fn inset_shadow(s : @ui_protocol.BoxShadow) -> StyleProp {
+  StyleProp::InsetShadow(s)
+}
+
+///|
+/// Set the node's compositing blend mode (`Normal` or `Additive` neon glow).
+pub fn blend_mode(mode : @ui_protocol.BlendMode) -> StyleProp {
+  StyleProp::BlendMode(mode)
+}
+
+///|
+/// Clip child content to this node's rounded rectangle (`radius`).
+pub fn clip_overflow(enabled~ : Bool = true) -> StyleProp {
+  StyleProp::ClipOverflow(enabled)
+}
+
+///|
+/// Apply a built-in `VisualEffect` to this node.
+pub fn visual_effect(effect : @ui_protocol.VisualEffect) -> StyleProp {
+  StyleProp::Effect(effect)
+}
+
+///|
+/// Apply an on-demand Dual Kawase backdrop blur (`radius` in logical px, `saturation` multiplier, `tint` overlay).
+pub fn backdrop_blur(
+  radius~ : Float = 16.0,
+  saturation~ : Float = 1.2,
+  tint~ : @ui_protocol.Color = @ui_protocol.Color::rgba(255, 255, 255, 0.08),
+) -> StyleProp {
+  StyleProp::Effect(
+    @ui_protocol.VisualEffect::BackdropBlur(radius~, saturation~, tint~),
+  )
+}
+
+///|
+/// Apply built-in frosted glass effect (blurred backdrop + subtle crystalline grain + 1px bevel rim highlight).
+pub fn frost_glass(
+  strength~ : Float = 0.65,
+  blur~ : Float = 18.0,
+  rim_intensity~ : Float = 0.35,
+  tint~ : @ui_protocol.Color = @ui_protocol.Color::rgba(22, 24, 36, 0.45),
+) -> StyleProp {
+  StyleProp::Effect(
+    @ui_protocol.VisualEffect::FrostGlass(
+      strength~,
+      blur~,
+      rim_intensity~,
+      tint~,
+    ),
+  )
+}
+
+///|
+/// Apply built-in chromatic refractive jelly glass (bevel dispersion + pastel rainbow rim highlight).
+pub fn jelly_glass(
+  blur~ : Float = 18.0,
+  bevel~ : Float = 18.0,
+  depth~ : Float = 10.0,
+  tint~ : @ui_protocol.Color = @ui_protocol.Color::rgba(22, 21, 28, 0.68),
+) -> StyleProp {
+  StyleProp::Effect(
+    @ui_protocol.VisualEffect::JellyGlass(blur~, bevel~, depth~, tint~),
+  )
+}
+
+///|
+/// Apply an analytical SDF outer glow with automatic quad `bleed` expansion (zero extra FBO pass).
+pub fn outer_glow(
+  color : @ui_protocol.Color,
+  radius~ : Float = 16.0,
+  strength~ : Float = 0.8,
+) -> StyleProp {
+  StyleProp::Effect(
+    @ui_protocol.VisualEffect::OuterGlow(color~, radius~, strength~),
+  )
+}
+
+///|
+/// Apply a CRT picture-tube content post-process (barrel curvature, scanlines, vignette, glass reflection).
+pub fn crt_glass(
+  scanlines~ : Float = 200.0,
+  curvature~ : Float = 0.6,
+  vignette~ : Float = 0.65,
+) -> StyleProp {
+  StyleProp::Effect(
+    @ui_protocol.VisualEffect::CrtGlass(scanlines~, curvature~, vignette~),
+  )
+}
+
+///|
+/// Mark a node's frameless OS window hit-test region (`Drag`, `NoDrag`, or `Inherit`).
+pub fn window_region(region : @ui_protocol.WindowRegion) -> StyleProp {
+  StyleProp::WindowRegion(region)
+}
+
+///|
+/// Mark a node as a native window caption control (`Minimize`, `Maximize`, `Close`).
+pub fn window_control(control : @ui_protocol.WindowControl) -> StyleProp {
+  StyleProp::WindowControl(control)
+}
+
+///|
+/// Opt this node into automatic 120Hz FLIP layout-change animations (smoothly animates position/size deltas).
+pub fn animate_layout(enabled~ : Bool = true) -> StyleProp {
+  StyleProp::AnimateLayout(enabled)
+}
+
+///|
+/// Tag this node with a cross-subtree shared element identifier (e.g. `"album-cover"`).
+/// When an element with the same `shared_id` unmounts and another mounts in the same/next layout pass,
+/// the engine automatically FLIP-springs from the old screen rect and velocity into the new rect.
+pub fn shared_id(id : String) -> StyleProp {
+  StyleProp::SharedId(id)
+}
+
+///|
+/// Configure a render-thread transition start delay in milliseconds (used for staggered list entrances).
+pub fn transition_delay(delay_ms : Float) -> StyleProp {
+  StyleProp::TransitionDelay(delay_ms)
 }
 
 ///|

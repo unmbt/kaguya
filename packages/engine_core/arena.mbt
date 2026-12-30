@@ -81,6 +81,17 @@ pub(all) struct ImagePayload {
 }
 
 ///|
+/// Captured geometry and instantaneous velocity of a recently unmounted shared element (`shared_id`),
+/// consumed on the same/next layout pass by a mounting node carrying the matching `shared_id`.
+#derive(Eq, Debug)
+pub(all) struct SharedElementRecord {
+  rect : Rect
+  vx : Float
+  vy : Float
+  epoch : Int32
+}
+
+///|
 /// Structure-of-Arrays (SoA) retained node arena with intrusive hierarchy and dirty bitmasks.
 pub struct NodeArena {
   // Maps protocol NodeId.value -> dense SoA slot index
@@ -89,6 +100,12 @@ pub struct NodeArena {
   image_data : Map[Int32, ImagePayload]
   custom_animator_active : Map[Int32, Bool]
   a11y_props : Map[Int32, @ui_protocol.A11yProps]
+  animate_layout_slots : Map[Int32, Bool]
+  shared_ids : Map[Int32, String]
+  shared_element_registry : Map[String, SharedElementRecord]
+  effect_params : Map[Int32, Array[Float]]
+  streaming_surfaces : Map[Int32, StreamingSurfaceBinding]
+  external_textures : Map[Int32, ExternalTextureBinding]
   slot_to_id : Array[UInt32]
   generations : Array[UInt32]
   alive : Array[Bool]
@@ -123,6 +140,7 @@ pub struct NodeArena {
   layout_rect : Array[Rect]
   transition_bits : Array[UInt32]
   transition_cfg : Array[@ui_protocol.Transition]
+  transition_delay_ms : Array[Float]
   animations : AnimationTrackArena
   text_cache : TextLayoutCache
   mut ime_composition : ImeComposition?
@@ -137,6 +155,7 @@ pub struct NodeArena {
   mut confirmation_highlight_slot : Int32
   mut live_count : Int32
   mut last_layout_count : Int32
+  mut layout_epoch : Int32
   mut last_viewport_w : Float
   mut last_viewport_h : Float
 }
@@ -150,6 +169,12 @@ pub fn NodeArena::new() -> NodeArena {
     image_data: Map([]),
     custom_animator_active: Map([]),
     a11y_props: Map([]),
+    animate_layout_slots: Map([]),
+    shared_ids: Map([]),
+    shared_element_registry: Map([]),
+    effect_params: Map([]),
+    streaming_surfaces: Map([]),
+    external_textures: Map([]),
     slot_to_id: [],
     generations: [],
     alive: [],
@@ -184,6 +209,7 @@ pub fn NodeArena::new() -> NodeArena {
     layout_rect: [],
     transition_bits: [],
     transition_cfg: [],
+    transition_delay_ms: [],
     animations: AnimationTrackArena::new(),
     text_cache: TextLayoutCache::new(),
     ime_composition: None,
@@ -198,6 +224,7 @@ pub fn NodeArena::new() -> NodeArena {
     confirmation_highlight_slot: -1,
     live_count: 0,
     last_layout_count: 0,
+    layout_epoch: 0,
     last_viewport_w: 800.0,
     last_viewport_h: 600.0,
   }
@@ -216,6 +243,18 @@ pub fn NodeArena::clone_snapshot(self : NodeArena) -> NodeArena {
   self.custom_animator_active.each(fn(k, v) { custom_animator_active[k] = v })
   let a11y_props : Map[Int32, @ui_protocol.A11yProps] = Map([])
   self.a11y_props.each(fn(k, v) { a11y_props[k] = v })
+  let animate_layout_slots : Map[Int32, Bool] = Map([])
+  self.animate_layout_slots.each(fn(k, v) { animate_layout_slots[k] = v })
+  let shared_ids : Map[Int32, String] = Map([])
+  self.shared_ids.each(fn(k, v) { shared_ids[k] = v })
+  let shared_element_registry : Map[String, SharedElementRecord] = Map([])
+  self.shared_element_registry.each(fn(k, v) { shared_element_registry[k] = v })
+  let effect_params : Map[Int32, Array[Float]] = Map([])
+  self.effect_params.each(fn(k, v) { effect_params[k] = v.copy() })
+  let streaming_surfaces : Map[Int32, StreamingSurfaceBinding] = Map([])
+  self.streaming_surfaces.each(fn(k, v) { streaming_surfaces[k] = v })
+  let external_textures : Map[Int32, ExternalTextureBinding] = Map([])
+  self.external_textures.each(fn(k, v) { external_textures[k] = v })
   let event_handlers : Array[Map[Byte, UInt32]] = []
   for m in self.event_handlers {
     let copied : Map[Byte, UInt32] = Map([])
@@ -228,6 +267,12 @@ pub fn NodeArena::clone_snapshot(self : NodeArena) -> NodeArena {
     image_data,
     custom_animator_active,
     a11y_props,
+    animate_layout_slots,
+    shared_ids,
+    shared_element_registry,
+    effect_params,
+    streaming_surfaces,
+    external_textures,
     slot_to_id: self.slot_to_id.copy(),
     generations: self.generations.copy(),
     alive: self.alive.copy(),
@@ -262,6 +307,7 @@ pub fn NodeArena::clone_snapshot(self : NodeArena) -> NodeArena {
     layout_rect: self.layout_rect.copy(),
     transition_bits: self.transition_bits.copy(),
     transition_cfg: self.transition_cfg.copy(),
+    transition_delay_ms: self.transition_delay_ms.copy(),
     animations: self.animations.clone_snapshot(),
     text_cache: TextLayoutCache::new(),
     ime_composition: self.ime_composition,
@@ -276,6 +322,7 @@ pub fn NodeArena::clone_snapshot(self : NodeArena) -> NodeArena {
     confirmation_highlight_slot: self.confirmation_highlight_slot,
     live_count: self.live_count,
     last_layout_count: self.last_layout_count,
+    layout_epoch: self.layout_epoch,
     last_viewport_w: self.last_viewport_w,
     last_viewport_h: self.last_viewport_h,
   }
@@ -296,6 +343,20 @@ pub fn NodeArena::restore_from(self : NodeArena, snap : NodeArena) -> Unit {
   })
   self.a11y_props.clear()
   snap.a11y_props.each(fn(k, v) { self.a11y_props[k] = v })
+  self.animate_layout_slots.clear()
+  snap.animate_layout_slots.each(fn(k, v) { self.animate_layout_slots[k] = v })
+  self.shared_ids.clear()
+  snap.shared_ids.each(fn(k, v) { self.shared_ids[k] = v })
+  self.shared_element_registry.clear()
+  snap.shared_element_registry.each(fn(k, v) {
+    self.shared_element_registry[k] = v
+  })
+  self.effect_params.clear()
+  snap.effect_params.each(fn(k, v) { self.effect_params[k] = v.copy() })
+  self.streaming_surfaces.clear()
+  snap.streaming_surfaces.each(fn(k, v) { self.streaming_surfaces[k] = v })
+  self.external_textures.clear()
+  snap.external_textures.each(fn(k, v) { self.external_textures[k] = v })
   self.slot_to_id.clear()
   for v in snap.slot_to_id {
     self.slot_to_id.push(v)
@@ -430,7 +491,12 @@ pub fn NodeArena::restore_from(self : NodeArena, snap : NodeArena) -> Unit {
   for v in snap.transition_cfg {
     self.transition_cfg.push(v)
   }
+  self.transition_delay_ms.clear()
+  for v in snap.transition_delay_ms {
+    self.transition_delay_ms.push(v)
+  }
   self.animations.restore_from(snap.animations)
+  self.layout_epoch = snap.layout_epoch
   self.ime_composition = snap.ime_composition
   self.tight_dirty.clear()
   for v in snap.tight_dirty {
@@ -1000,6 +1066,12 @@ pub fn NodeArena::create_node(
       self.layout_rect[reused] = Rect::zero()
       self.transition_bits[reused] = 0U
       self.transition_cfg[reused] = @ui_protocol.Transition::Instant
+      self.transition_delay_ms[reused] = 0.0
+      self.animate_layout_slots.remove(reused)
+      self.shared_ids.remove(reused)
+      self.effect_params.remove(reused)
+      self.streaming_surfaces.remove(reused)
+      self.external_textures.remove(reused)
       reused
     }
     None => {
@@ -1036,6 +1108,7 @@ pub fn NodeArena::create_node(
       self.layout_rect.push(Rect::zero())
       self.transition_bits.push(0U)
       self.transition_cfg.push(@ui_protocol.Transition::Instant)
+      self.transition_delay_ms.push(0.0)
       next_slot
     }
   }
@@ -1262,6 +1335,28 @@ fn NodeArena::recycle_subtree(self : NodeArena, slot : Int32) -> Unit {
     child = next
   }
   let raw_id = self.slot_to_id[slot]
+  if self.shared_ids.get(slot) is Some(sid) && sid.length() > 0 {
+    let sr = self.slot_screen_rect(slot)
+    if sr.width > (0.0 : Float) && sr.height > (0.0 : Float) {
+      let vx = self.animations
+        .track_velocity(slot, ANIM_PROP_TX)
+        .unwrap_or((0.0 : Float))
+      let vy = self.animations
+        .track_velocity(slot, ANIM_PROP_TY)
+        .unwrap_or((0.0 : Float))
+      self.shared_element_registry[sid] = {
+        rect: sr,
+        vx,
+        vy,
+        epoch: self.layout_epoch,
+      }
+    }
+    self.shared_ids.remove(slot)
+  }
+  self.animate_layout_slots.remove(slot)
+  self.effect_params.remove(slot)
+  self.streaming_surfaces.remove(slot)
+  self.external_textures.remove(slot)
   self.id_to_slot.remove(raw_id)
   let tid = self.test_id[slot]
   if tid.length() > 0 && self.test_id_to_slot.get(tid) == Some(slot) {
@@ -1307,6 +1402,7 @@ fn NodeArena::recycle_subtree(self : NodeArena, slot : Int32) -> Unit {
   self.scroll_y[slot] = 0.0
   self.transition_bits[slot] = 0U
   self.transition_cfg[slot] = @ui_protocol.Transition::Instant
+  self.transition_delay_ms[slot] = 0.0
   self.animations.reap_node(slot)
   self.free_list.push(slot)
   self.live_count = self.live_count - 1
@@ -1364,6 +1460,28 @@ fn NodeArena::mark_subtree_retired(self : NodeArena, slot : Int32) -> Unit {
     child = next
   }
   let raw_id = self.slot_to_id[slot]
+  if self.shared_ids.get(slot) is Some(sid) && sid.length() > 0 {
+    let sr = self.slot_screen_rect(slot)
+    if sr.width > (0.0 : Float) && sr.height > (0.0 : Float) {
+      let vx = self.animations
+        .track_velocity(slot, ANIM_PROP_TX)
+        .unwrap_or((0.0 : Float))
+      let vy = self.animations
+        .track_velocity(slot, ANIM_PROP_TY)
+        .unwrap_or((0.0 : Float))
+      self.shared_element_registry[sid] = {
+        rect: sr,
+        vx,
+        vy,
+        epoch: self.layout_epoch,
+      }
+    }
+    self.shared_ids.remove(slot)
+  }
+  self.animate_layout_slots.remove(slot)
+  self.effect_params.remove(slot)
+  self.streaming_surfaces.remove(slot)
+  self.external_textures.remove(slot)
   self.id_to_slot.remove(raw_id)
   let tid = self.test_id[slot]
   if tid.length() > 0 && self.test_id_to_slot.get(tid) == Some(slot) {
@@ -1749,7 +1867,322 @@ fn merge_visual(
       Some(_) => delta.shadow
       None => dst.shadow
     },
+    bg_gradient: match delta.bg_gradient {
+      Some(_) => delta.bg_gradient
+      None => dst.bg_gradient
+    },
+    border_gradient: match delta.border_gradient {
+      Some(_) => delta.border_gradient
+      None => dst.border_gradient
+    },
+    inset_shadow: match delta.inset_shadow {
+      Some(_) => delta.inset_shadow
+      None => dst.inset_shadow
+    },
+    blend_mode: match delta.blend_mode {
+      Some(_) => delta.blend_mode
+      None => dst.blend_mode
+    },
+    clip_overflow: match delta.clip_overflow {
+      Some(_) => delta.clip_overflow
+      None => dst.clip_overflow
+    },
+    effect: match delta.effect {
+      Some(_) => delta.effect
+      None => dst.effect
+    },
+    window_region: match delta.window_region {
+      Some(_) => delta.window_region
+      None => dst.window_region
+    },
+    window_control: match delta.window_control {
+      Some(_) => delta.window_control
+      None => dst.window_control
+    },
+    animate_layout: match delta.animate_layout {
+      Some(_) => delta.animate_layout
+      None => dst.animate_layout
+    },
+    shared_id: match delta.shared_id {
+      Some(_) => delta.shared_id
+      None => dst.shared_id
+    },
+    transition_delay_ms: match delta.transition_delay_ms {
+      Some(_) => delta.transition_delay_ms
+      None => dst.transition_delay_ms
+    },
   }
+}
+
+///|
+fn NodeArena::sync_visual_metadata(
+  self : NodeArena,
+  slot : Int32,
+  style : @ui_protocol.VisualStyle,
+) -> Unit {
+  if style.animate_layout is Some(enabled) {
+    if enabled {
+      self.node_flags[slot] = self.node_flags[slot] | NODE_FLAG_ANIMATE_LAYOUT
+      self.animate_layout_slots[slot] = true
+    } else {
+      self.node_flags[slot] = self.node_flags[slot] &
+        NODE_FLAG_ANIMATE_LAYOUT.lnot()
+      self.animate_layout_slots.remove(slot)
+    }
+  }
+  if style.shared_id is Some(sid) {
+    if sid.length() > 0 {
+      self.shared_ids[slot] = sid
+    } else {
+      self.shared_ids.remove(slot)
+    }
+  }
+  if style.transition_delay_ms is Some(d) {
+    self.transition_delay_ms[slot] = if d > (0.0 : Float) {
+      d
+    } else {
+      (0.0 : Float)
+    }
+  }
+}
+
+///|
+fn NodeArena::spawn_effect_transition(
+  self : NodeArena,
+  slot : Int32,
+  gen : UInt32,
+  old_eff : @ui_protocol.VisualEffect,
+  new_eff : @ui_protocol.VisualEffect,
+  cfg : @ui_protocol.Transition,
+  delay_ms : Float,
+) -> Bool {
+  let upsert_c = fn(
+    old_c : @ui_protocol.Color,
+    new_c : @ui_protocol.Color,
+  ) -> Bool {
+    let a = self.animations.upsert_with_velocity(
+      slot,
+      gen,
+      ANIM_PROP_EFFECT_TINT_R,
+      Float::from_int(old_c.r.to_int()),
+      Float::from_int(new_c.r.to_int()),
+      cfg,
+      delay_ms~,
+    )
+    let b = self.animations.upsert_with_velocity(
+      slot,
+      gen,
+      ANIM_PROP_EFFECT_TINT_G,
+      Float::from_int(old_c.g.to_int()),
+      Float::from_int(new_c.g.to_int()),
+      cfg,
+      delay_ms~,
+    )
+    let c = self.animations.upsert_with_velocity(
+      slot,
+      gen,
+      ANIM_PROP_EFFECT_TINT_B,
+      Float::from_int(old_c.b.to_int()),
+      Float::from_int(new_c.b.to_int()),
+      cfg,
+      delay_ms~,
+    )
+    let d = self.animations.upsert_with_velocity(
+      slot,
+      gen,
+      ANIM_PROP_EFFECT_TINT_A,
+      Float::from_int(old_c.a.to_int()),
+      Float::from_int(new_c.a.to_int()),
+      cfg,
+      delay_ms~,
+    )
+    a || b || c || d
+  }
+  match (old_eff, new_eff) {
+    (
+      BackdropBlur(radius=r0, saturation=s0, tint=t0),
+      BackdropBlur(radius=r1, saturation=s1, tint=t1),
+    ) => {
+      let a = self.animations.upsert_with_velocity(
+        slot,
+        gen,
+        ANIM_PROP_EFFECT_P0,
+        r0,
+        r1,
+        cfg,
+        delay_ms~,
+      )
+      let b = self.animations.upsert_with_velocity(
+        slot,
+        gen,
+        ANIM_PROP_EFFECT_P1,
+        s0,
+        s1,
+        cfg,
+        delay_ms~,
+      )
+      let c = upsert_c(t0, t1)
+      a || b || c
+    }
+    (
+      FrostGlass(strength=st0, blur=b0, rim_intensity=ri0, tint=t0),
+      FrostGlass(strength=st1, blur=b1, rim_intensity=ri1, tint=t1),
+    ) => {
+      let a = self.animations.upsert_with_velocity(
+        slot,
+        gen,
+        ANIM_PROP_EFFECT_P0,
+        st0,
+        st1,
+        cfg,
+        delay_ms~,
+      )
+      let b = self.animations.upsert_with_velocity(
+        slot,
+        gen,
+        ANIM_PROP_EFFECT_P1,
+        b0,
+        b1,
+        cfg,
+        delay_ms~,
+      )
+      let c = self.animations.upsert_with_velocity(
+        slot,
+        gen,
+        ANIM_PROP_EFFECT_P2,
+        ri0,
+        ri1,
+        cfg,
+        delay_ms~,
+      )
+      let d = upsert_c(t0, t1)
+      a || b || c || d
+    }
+    (
+      JellyGlass(blur=b0, bevel=bv0, depth=d0, tint=t0),
+      JellyGlass(blur=b1, bevel=bv1, depth=d1, tint=t1),
+    ) => {
+      let a = self.animations.upsert_with_velocity(
+        slot,
+        gen,
+        ANIM_PROP_EFFECT_P0,
+        b0,
+        b1,
+        cfg,
+        delay_ms~,
+      )
+      let b = self.animations.upsert_with_velocity(
+        slot,
+        gen,
+        ANIM_PROP_EFFECT_P1,
+        bv0,
+        bv1,
+        cfg,
+        delay_ms~,
+      )
+      let c = self.animations.upsert_with_velocity(
+        slot,
+        gen,
+        ANIM_PROP_EFFECT_P2,
+        d0,
+        d1,
+        cfg,
+        delay_ms~,
+      )
+      let d = upsert_c(t0, t1)
+      a || b || c || d
+    }
+    (
+      OuterGlow(color=c0, radius=r0, strength=s0),
+      OuterGlow(color=c1, radius=r1, strength=s1),
+    ) => {
+      let a = self.animations.upsert_with_velocity(
+        slot,
+        gen,
+        ANIM_PROP_EFFECT_P0,
+        r0,
+        r1,
+        cfg,
+        delay_ms~,
+      )
+      let b = self.animations.upsert_with_velocity(
+        slot,
+        gen,
+        ANIM_PROP_EFFECT_P1,
+        s0,
+        s1,
+        cfg,
+        delay_ms~,
+      )
+      let c = upsert_c(c0, c1)
+      a || b || c
+    }
+    (
+      CrtGlass(scanlines=sc0, curvature=cv0, vignette=v0),
+      CrtGlass(scanlines=sc1, curvature=cv1, vignette=v1),
+    ) => {
+      let a = self.animations.upsert_with_velocity(
+        slot,
+        gen,
+        ANIM_PROP_EFFECT_P0,
+        sc0,
+        sc1,
+        cfg,
+        delay_ms~,
+      )
+      let b = self.animations.upsert_with_velocity(
+        slot,
+        gen,
+        ANIM_PROP_EFFECT_P1,
+        cv0,
+        cv1,
+        cfg,
+        delay_ms~,
+      )
+      let c = self.animations.upsert_with_velocity(
+        slot,
+        gen,
+        ANIM_PROP_EFFECT_P2,
+        v0,
+        v1,
+        cfg,
+        delay_ms~,
+      )
+      a || b || c
+    }
+    _ => false
+  }
+}
+
+///|
+/// Read the 32-float custom shader parameter buffer stored on `id`, if any.
+pub fn NodeArena::effect_params_of(
+  self : NodeArena,
+  id : @ui_protocol.NodeId,
+) -> Array[Float]? {
+  match self.slot_of(id) {
+    Some(slot) => self.effect_params.get(slot).map(fn(a) { a.copy() })
+    None => None
+  }
+}
+
+///|
+/// Mark every alive retained node bound to `surface_id` paint-dirty after a streaming frame update.
+pub fn NodeArena::mark_streaming_surface_dirty(
+  self : NodeArena,
+  surface_id : UInt32,
+) -> Int32 {
+  let mut marked = 0
+  self.streaming_surfaces.each(fn(slot, binding) {
+    if binding.surface_id == surface_id &&
+      slot >= 0 &&
+      slot < self.alive.length() &&
+      self.alive[slot] {
+      self.mark_dirty(slot, DIRTY_PAINT)
+      marked = marked + 1
+    }
+  })
+  marked
 }
 
 ///|
@@ -1817,8 +2250,10 @@ pub fn NodeArena::apply_command(
       }
     SetVisualStyle(id~, style~) =>
       if self.slot_of(id) is Some(slot) {
+        self.sync_visual_metadata(slot, style)
         let cfg = self.transition_cfg[slot]
         let bits = self.transition_bits[slot]
+        let delay = self.transition_delay_ms[slot]
         if cfg == @ui_protocol.Transition::Instant || bits == 0U {
           self.visual_style[slot] = merge_visual(self.visual_style[slot], style)
           // Paint-only mutation never sets DIRTY_LAYOUT.
@@ -1830,37 +2265,41 @@ pub fn NodeArena::apply_command(
           let mut next_bg = cur.bg_color
           if style.bg_color is Some(target_c) {
             if (bits & ANIM_BIT_BG_COLOR) != 0U && cur.bg_color is Some(old_c) {
-              let a = self.animations.upsert(
+              let a = self.animations.upsert_with_velocity(
                 slot,
                 gen,
                 ANIM_PROP_BG_R,
                 Float::from_int(old_c.r.to_int()),
                 Float::from_int(target_c.r.to_int()),
                 cfg,
+                delay_ms=delay,
               )
-              let b = self.animations.upsert(
+              let b = self.animations.upsert_with_velocity(
                 slot,
                 gen,
                 ANIM_PROP_BG_G,
                 Float::from_int(old_c.g.to_int()),
                 Float::from_int(target_c.g.to_int()),
                 cfg,
+                delay_ms=delay,
               )
-              let c = self.animations.upsert(
+              let c = self.animations.upsert_with_velocity(
                 slot,
                 gen,
                 ANIM_PROP_BG_B,
                 Float::from_int(old_c.b.to_int()),
                 Float::from_int(target_c.b.to_int()),
                 cfg,
+                delay_ms=delay,
               )
-              let d = self.animations.upsert(
+              let d = self.animations.upsert_with_velocity(
                 slot,
                 gen,
                 ANIM_PROP_BG_A,
                 Float::from_int(old_c.a.to_int()),
                 Float::from_int(target_c.a.to_int()),
                 cfg,
+                delay_ms=delay,
               )
               if a || b || c || d {
                 spawned = true
@@ -1878,13 +2317,14 @@ pub fn NodeArena::apply_command(
                 Some(r) => r
                 None => (0.0 : Float)
               }
-              if self.animations.upsert(
+              if self.animations.upsert_with_velocity(
                   slot,
                   gen,
                   ANIM_PROP_RADIUS,
                   old_r,
                   target_r,
                   cfg,
+                  delay_ms=delay,
                 ) {
                 spawned = true
               } else {
@@ -1901,13 +2341,14 @@ pub fn NodeArena::apply_command(
                 Some(o) => o
                 None => (1.0 : Float)
               }
-              if self.animations.upsert(
+              if self.animations.upsert_with_velocity(
                   slot,
                   gen,
                   ANIM_PROP_OPACITY,
                   old_op,
                   target_op,
                   cfg,
+                  delay_ms=delay,
                 ) {
                 spawned = true
               } else {
@@ -1921,37 +2362,41 @@ pub fn NodeArena::apply_command(
           if style.border_color is Some(target_bc) {
             if (bits & ANIM_BIT_BORDER_COLOR) != 0U &&
               cur.border_color is Some(old_bc) {
-              let a = self.animations.upsert(
+              let a = self.animations.upsert_with_velocity(
                 slot,
                 gen,
                 ANIM_PROP_BORDER_R,
                 Float::from_int(old_bc.r.to_int()),
                 Float::from_int(target_bc.r.to_int()),
                 cfg,
+                delay_ms=delay,
               )
-              let b = self.animations.upsert(
+              let b = self.animations.upsert_with_velocity(
                 slot,
                 gen,
                 ANIM_PROP_BORDER_G,
                 Float::from_int(old_bc.g.to_int()),
                 Float::from_int(target_bc.g.to_int()),
                 cfg,
+                delay_ms=delay,
               )
-              let c = self.animations.upsert(
+              let c = self.animations.upsert_with_velocity(
                 slot,
                 gen,
                 ANIM_PROP_BORDER_B,
                 Float::from_int(old_bc.b.to_int()),
                 Float::from_int(target_bc.b.to_int()),
                 cfg,
+                delay_ms=delay,
               )
-              let d = self.animations.upsert(
+              let d = self.animations.upsert_with_velocity(
                 slot,
                 gen,
                 ANIM_PROP_BORDER_A,
                 Float::from_int(old_bc.a.to_int()),
                 Float::from_int(target_bc.a.to_int()),
                 cfg,
+                delay_ms=delay,
               )
               if a || b || c || d {
                 spawned = true
@@ -1960,6 +2405,20 @@ pub fn NodeArena::apply_command(
               }
             } else {
               next_border_color = Some(target_bc)
+            }
+          }
+          let mut next_effect = cur.effect
+          if style.effect is Some(target_eff) {
+            if (bits & ANIM_BIT_EFFECT) != 0U && cur.effect is Some(old_eff) {
+              if self.spawn_effect_transition(
+                  slot, gen, old_eff, target_eff, cfg, delay,
+                ) {
+                spawned = true
+              } else {
+                next_effect = Some(target_eff)
+              }
+            } else {
+              next_effect = Some(target_eff)
             }
           }
           self.visual_style[slot] = {
@@ -1974,6 +2433,47 @@ pub fn NodeArena::apply_command(
             shadow: match style.shadow {
               Some(_) => style.shadow
               None => cur.shadow
+            },
+            bg_gradient: match style.bg_gradient {
+              Some(_) => style.bg_gradient
+              None => cur.bg_gradient
+            },
+            border_gradient: match style.border_gradient {
+              Some(_) => style.border_gradient
+              None => cur.border_gradient
+            },
+            inset_shadow: match style.inset_shadow {
+              Some(_) => style.inset_shadow
+              None => cur.inset_shadow
+            },
+            blend_mode: match style.blend_mode {
+              Some(_) => style.blend_mode
+              None => cur.blend_mode
+            },
+            clip_overflow: match style.clip_overflow {
+              Some(_) => style.clip_overflow
+              None => cur.clip_overflow
+            },
+            effect: next_effect,
+            window_region: match style.window_region {
+              Some(_) => style.window_region
+              None => cur.window_region
+            },
+            window_control: match style.window_control {
+              Some(_) => style.window_control
+              None => cur.window_control
+            },
+            animate_layout: match style.animate_layout {
+              Some(_) => style.animate_layout
+              None => cur.animate_layout
+            },
+            shared_id: match style.shared_id {
+              Some(_) => style.shared_id
+              None => cur.shared_id
+            },
+            transition_delay_ms: match style.transition_delay_ms {
+              Some(_) => style.transition_delay_ms
+              None => cur.transition_delay_ms
             },
           }
           let anim_flag = if spawned { DIRTY_ANIMATION } else { DIRTY_NONE }
@@ -2086,6 +2586,119 @@ pub fn NodeArena::apply_command(
           self.mark_dirty(slot, DIRTY_ANIMATION)
         }
       }
+    SetTransformWithVelocity(id~, transform~, vx~, vy~, delay_ms~) =>
+      if self.slot_of(id) is Some(slot) {
+        let cfg = match self.transition_cfg[slot] {
+          @ui_protocol.Transition::Instant =>
+            @ui_protocol.Transition::spring_duration(
+              duration_s=0.35,
+              bounce=0.16,
+            )
+          other => other
+        }
+        let bits = if self.transition_bits[slot] == 0U {
+          ANIM_BIT_ALL
+        } else {
+          self.transition_bits[slot]
+        }
+        let cur = self.transform[slot]
+        let gen = self.generations[slot]
+        let eff_delay = if delay_ms > (0.0 : Float) {
+          delay_ms
+        } else {
+          self.transition_delay_ms[slot]
+        }
+        let mut spawned = false
+        let next_tx = if (bits & ANIM_BIT_TX) != 0U &&
+          self.animations.upsert_with_velocity(
+            slot,
+            gen,
+            ANIM_PROP_TX,
+            cur.tx,
+            transform.tx,
+            cfg,
+            initial_velocity=vx,
+            delay_ms=eff_delay,
+          ) {
+          spawned = true
+          cur.tx
+        } else {
+          transform.tx
+        }
+        let next_ty = if (bits & ANIM_BIT_TY) != 0U &&
+          self.animations.upsert_with_velocity(
+            slot,
+            gen,
+            ANIM_PROP_TY,
+            cur.ty,
+            transform.ty,
+            cfg,
+            initial_velocity=vy,
+            delay_ms=eff_delay,
+          ) {
+          spawned = true
+          cur.ty
+        } else {
+          transform.ty
+        }
+        let next_sx = if (bits & ANIM_BIT_SX) != 0U &&
+          self.animations.upsert_with_velocity(
+            slot,
+            gen,
+            ANIM_PROP_SX,
+            cur.sx,
+            transform.sx,
+            cfg,
+            delay_ms=eff_delay,
+          ) {
+          spawned = true
+          cur.sx
+        } else {
+          transform.sx
+        }
+        let next_sy = if (bits & ANIM_BIT_SY) != 0U &&
+          self.animations.upsert_with_velocity(
+            slot,
+            gen,
+            ANIM_PROP_SY,
+            cur.sy,
+            transform.sy,
+            cfg,
+            delay_ms=eff_delay,
+          ) {
+          spawned = true
+          cur.sy
+        } else {
+          transform.sy
+        }
+        let next_rot = if (bits & ANIM_BIT_ROTATION) != 0U &&
+          self.animations.upsert_with_velocity(
+            slot,
+            gen,
+            ANIM_PROP_ROTATION,
+            cur.rotation,
+            transform.rotation,
+            cfg,
+            delay_ms=eff_delay,
+          ) {
+          spawned = true
+          cur.rotation
+        } else {
+          transform.rotation
+        }
+        self.transform[slot] = {
+          tx: next_tx,
+          ty: next_ty,
+          sx: next_sx,
+          sy: next_sy,
+          rotation: next_rot,
+        }
+        let anim_flag = if spawned { DIRTY_ANIMATION } else { DIRTY_NONE }
+        self.mark_dirty(
+          slot,
+          DIRTY_TRANSFORM | DIRTY_HIT_TEST | DIRTY_PAINT | anim_flag,
+        )
+      }
     SetText(id~, content~) =>
       if self.slot_of(id) is Some(slot) {
         if self.text_content[slot] != content {
@@ -2182,6 +2795,61 @@ pub fn NodeArena::apply_command(
     SetTextSelection(id~, caret~, sel_start~, sel_end~) =>
       self.set_text_selection(id, caret, sel_start, sel_end)
     SetSemantics(id~, props~) => self.set_semantics(id, props)
+    SetEffectParams(id~, effect_id~, slot_offset~, values~) =>
+      if self.slot_of(id) is Some(slot) {
+        let buf = match self.effect_params.get(slot) {
+          Some(existing) => existing
+          None => {
+            let fresh = Array::make(
+              @ui_protocol.EFFECT_PARAM_SLOTS,
+              (0.0 : Float),
+            )
+            self.effect_params[slot] = fresh
+            fresh
+          }
+        }
+        let base = slot_offset.to_int()
+        for i in 0..<values.length() {
+          let dst = base + i
+          if dst >= 0 && dst < @ui_protocol.EFFECT_PARAM_SLOTS {
+            buf[dst] = values[i]
+          }
+        }
+        notify_effect_params_updated(id, effect_id, slot_offset, values)
+        self.mark_dirty(slot, DIRTY_PAINT)
+      }
+    SetStreamingSurface(id~, surface_id~, width~, height~, filter~) =>
+      if self.slot_of(id) is Some(slot) {
+        let dims_changed = match self.streaming_surfaces.get(slot) {
+          Some(prev) => prev.width != width || prev.height != height
+          None => true
+        }
+        self.streaming_surfaces[slot] = { surface_id, width, height, filter, }
+        if dims_changed {
+          self.mark_dirty(slot, DIRTY_LAYOUT | DIRTY_PAINT)
+        } else {
+          self.mark_dirty(slot, DIRTY_PAINT)
+        }
+      }
+    SetExternalTexture(id~, handle~, generation~, width~, height~, opacity~) =>
+      if self.slot_of(id) is Some(slot) {
+        let dims_changed = match self.external_textures.get(slot) {
+          Some(prev) => prev.width != width || prev.height != height
+          None => true
+        }
+        self.external_textures[slot] = {
+          handle,
+          generation,
+          width,
+          height,
+          opacity,
+        }
+        if dims_changed {
+          self.mark_dirty(slot, DIRTY_LAYOUT | DIRTY_PAINT)
+        } else {
+          self.mark_dirty(slot, DIRTY_PAINT)
+        }
+      }
     BindEvent(id~, kind~, handler_id~) =>
       if self.slot_of(id) is Some(slot) {
         if handler_id.value == 0U {

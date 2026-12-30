@@ -1,0 +1,321 @@
+// Generated file, DON'T EDIT IT
+package "unmbt/kaguya/packages/ui_shader"
+
+import {
+  "moonbitlang/core/debug",
+  "unmbt/kaguya/packages/ui_dsl",
+  "unmbt/kaguya/packages/ui_protocol",
+}
+
+// Values
+pub fn active_shader_count() -> Int32
+
+pub fn aurora_effect() -> EffectDef
+
+pub fn compile_effect(EffectDef, EffectTarget, update_pass? : Bool) -> String
+
+pub fn define_effect(String, caps? : EffectCaps, clock? : EffectClock, update? : (ShaderBuilder) -> V4Expr, shade~ : (ShaderBuilder) -> V4Expr) -> EffectDef
+
+pub fn eval_effect_pixel(EffectDef, EffectPixelInput, params? : Array[Float], history? : HistoryBuffer, backdrop? : EffectTexture, raw_backdrop? : EffectTexture, content? : EffectTexture, textures? : Array[EffectTexture], update_pass? : Bool) -> (Float, Float, Float, Float)
+
+pub fn knob_effect() -> EffectDef
+
+pub fn pad_effect() -> EffectDef
+
+pub fn render_effect_rgba(EffectDef, Int32, Int32, params? : Array[Float], time? : Float, radius? : Float, scale? : Float, pointer_x? : Float, pointer_y? : Float, press? : Float, release? : Float, quality? : @ui_protocol.EffectQuality, history? : HistoryBuffer, backdrop? : EffectTexture, raw_backdrop? : EffectTexture, content? : EffectTexture, textures? : Array[EffectTexture]) -> Bytes
+
+pub fn shader_box(effect~ : EffectDef, style? : @ui_dsl.Style, width? : @ui_protocol.Size, height? : @ui_protocol.Size, radius? : Float, render_scale? : Float, params? : (EffectParamsWriter) -> Unit, textures? : Array[EffectTexture], quality? : @ui_protocol.EffectQuality, label? : String, test_id? : String, children? : Array[@ui_dsl.Node]) -> @ui_dsl.Node
+
+pub fn spectrum_effect() -> EffectDef
+
+pub fn weather_pane_effect() -> EffectDef
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct EffectCaps {
+  needs_backdrop : Bool
+  needs_raw_backdrop : Bool
+  needs_content : Bool
+  needs_history : Bool
+  bleed_px : Float
+  texture_count : Int32
+}
+pub fn EffectCaps::of(backdrop? : Bool, raw_backdrop? : Bool, content? : Bool, history? : Bool, bleed? : Float, textures? : Int32) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum EffectClock {
+  Static
+  Continuous(speed_slot~ : Int32)
+  Window(trigger_slot~ : Int32, duration_s~ : Float)
+}
+pub fn EffectClock::continuous(speed_slot? : Int32) -> Self
+pub fn EffectClock::static_clock() -> Self
+pub fn EffectClock::window(trigger_slot~ : Int32, duration_s? : Float) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct EffectDef {
+  name : String
+  id : UInt32
+  caps : EffectCaps
+  clock : EffectClock
+  update_ir : EffectProgram?
+  shade_ir : EffectProgram
+}
+pub fn EffectDef::validate(Self) -> Result[Unit, String]
+
+type EffectParamsWriter
+pub fn EffectParamsWriter::new(initial? : Array[Float]) -> Self
+pub fn EffectParamsWriter::set_float(Self, Int32, Float) -> Unit
+pub fn EffectParamsWriter::set_floats(Self, Int32, Array[Float]) -> Unit
+pub fn EffectParamsWriter::set_rgb(Self, Int32, @ui_protocol.Color) -> Unit
+pub fn EffectParamsWriter::set_vec2(Self, Int32, Float, Float) -> Unit
+pub fn EffectParamsWriter::set_vec3(Self, Int32, Float, Float, Float) -> Unit
+pub fn EffectParamsWriter::set_vec4(Self, Int32, Float, Float, Float, Float) -> Unit
+
+#derive(Eq, @debug.Debug)
+pub(all) struct EffectPixelInput {
+  px_x : Float
+  px_y : Float
+  width : Float
+  height : Float
+  scale : Float
+  sd : Float
+  time : Float
+  pointer_x : Float
+  pointer_y : Float
+  press : Float
+  release : Float
+  quality : Float
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct EffectProgram {
+  bindings : Array[(EffectValType, Expr)]
+  output : Expr
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum EffectTarget {
+  Hlsl50
+  Glsl330
+  Gles300
+  Msl21
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct EffectTexture {
+  width : Int32
+  height : Int32
+  rgba : Bytes
+  repeat : Bool
+}
+pub fn EffectTexture::noise_tile(size? : Int32, seed? : UInt32) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum EffectValType {
+  Float
+  Vec2
+  Vec3
+  Vec4
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Expr {
+  ConstF(Float)
+  ConstV2(Float, Float)
+  ConstV3(Float, Float, Float)
+  ConstV4(Float, Float, Float, Float)
+  Var(Int32)
+  InPx
+  InLocal
+  InCentered
+  InSize
+  InScale
+  InSd
+  InTime
+  InPointer
+  InPress
+  InRelease
+  InQuality
+  Param(Int32)
+  ParamDynamic(Expr)
+  MakeV2(Expr, Expr)
+  MakeV3(Expr, Expr, Expr)
+  MakeV4(Expr, Expr, Expr, Expr)
+  SwizzleX(Expr)
+  SwizzleY(Expr)
+  SwizzleZ(Expr)
+  SwizzleW(Expr)
+  SwizzleXY(Expr)
+  SwizzleXYZ(Expr)
+  Neg(Expr)
+  Add(Expr, Expr)
+  Sub(Expr, Expr)
+  Mul(Expr, Expr)
+  Div(Expr, Expr)
+  Min(Expr, Expr)
+  Max(Expr, Expr)
+  Clamp(Expr, Expr, Expr)
+  Mix(Expr, Expr, Expr)
+  Smoothstep(Expr, Expr, Expr)
+  Step(Expr, Expr)
+  Floor(Expr)
+  Fract(Expr)
+  Mod(Expr, Expr)
+  Abs(Expr)
+  Sin(Expr)
+  Cos(Expr)
+  Atan2(Expr, Expr)
+  Sqrt(Expr)
+  Pow(Expr, Expr)
+  Exp(Expr)
+  Dot(Expr, Expr)
+  Length(Expr)
+  Normalize(Expr)
+  Select(Expr, Expr, Expr)
+  SdfCircle(Expr, Expr)
+  SdfRoundedBox(Expr, Expr, Expr)
+  SdfArc(Expr, Expr, Expr, Expr, Expr)
+  Smin(Expr, Expr, Expr)
+  Hash21(Expr)
+  ValueNoise(Expr)
+  Fbm(Expr, Int32)
+  OklchMix(Expr, Expr, Expr)
+  Palette(Expr, Expr, Expr, Expr, Expr)
+  BevelNormal(Expr, Expr)
+  Over(Expr, Expr)
+  GlowFalloff(Expr, Expr)
+  SampleHistory(Expr)
+  SampleBackdrop(Expr)
+  SampleRawBackdrop(Expr)
+  SampleContent(Expr)
+  SampleTexture(Int32, Expr)
+}
+
+#derive(Eq, @debug.Debug)
+pub struct FExpr {
+  raw : Expr
+}
+pub fn FExpr::abs(Self) -> Self
+pub fn FExpr::add(Self, Self) -> Self
+pub fn FExpr::atan2(Self, Self) -> Self
+pub fn FExpr::clamp(Self, Self, Self) -> Self
+pub fn FExpr::cos(Self) -> Self
+pub fn FExpr::div(Self, Self) -> Self
+pub fn FExpr::exp(Self) -> Self
+pub fn FExpr::floor(Self) -> Self
+pub fn FExpr::fract(Self) -> Self
+pub fn FExpr::max(Self, Self) -> Self
+pub fn FExpr::min(Self, Self) -> Self
+pub fn FExpr::mix(Self, Self, Self) -> Self
+pub fn FExpr::mod_(Self, Self) -> Self
+pub fn FExpr::mul(Self, Self) -> Self
+pub fn FExpr::neg(Self) -> Self
+pub fn FExpr::pow(Self, Self) -> Self
+pub fn FExpr::select(Self, Self, Self) -> Self
+pub fn FExpr::sin(Self) -> Self
+pub fn FExpr::smoothstep(Self, Self, Self) -> Self
+pub fn FExpr::sqrt(Self) -> Self
+pub fn FExpr::step(Self, Self) -> Self
+pub fn FExpr::sub(Self, Self) -> Self
+
+pub struct HistoryBuffer {
+  width : Int32
+  height : Int32
+  mut front : FixedArray[Float]
+  mut back : FixedArray[Float]
+}
+pub fn HistoryBuffer::new(Int32, Int32) -> Self
+pub fn HistoryBuffer::swap(Self) -> Unit
+
+type ShaderBuilder
+pub fn ShaderBuilder::backdrop_at(Self, V2Expr) -> V4Expr
+pub fn ShaderBuilder::bevel_normal(Self, FExpr, FExpr) -> V3Expr
+pub fn ShaderBuilder::centered(Self) -> V2Expr
+pub fn ShaderBuilder::content_at(Self, V2Expr) -> V4Expr
+pub fn ShaderBuilder::f(Self, Float) -> FExpr
+pub fn ShaderBuilder::fbm(Self, V2Expr, octaves? : Int32) -> FExpr
+pub fn ShaderBuilder::glow_falloff(Self, FExpr, FExpr) -> FExpr
+pub fn ShaderBuilder::hash21(Self, V2Expr) -> FExpr
+pub fn ShaderBuilder::history_at(Self, V2Expr) -> V4Expr
+pub fn ShaderBuilder::let_f(Self, FExpr) -> FExpr
+pub fn ShaderBuilder::let_v2(Self, V2Expr) -> V2Expr
+pub fn ShaderBuilder::let_v3(Self, V3Expr) -> V3Expr
+pub fn ShaderBuilder::let_v4(Self, V4Expr) -> V4Expr
+pub fn ShaderBuilder::local_uv(Self) -> V2Expr
+pub fn ShaderBuilder::new() -> Self
+pub fn ShaderBuilder::oklch_mix(Self, V3Expr, V3Expr, FExpr) -> V3Expr
+pub fn ShaderBuilder::over(Self, V4Expr, V4Expr) -> V4Expr
+pub fn ShaderBuilder::palette(Self, FExpr, V3Expr, V3Expr, V3Expr, V3Expr) -> V3Expr
+pub fn ShaderBuilder::param(Self, Int32) -> FExpr
+pub fn ShaderBuilder::param_at(Self, FExpr) -> FExpr
+pub fn ShaderBuilder::param_rgb(Self, Int32) -> V3Expr
+pub fn ShaderBuilder::param_rgba(Self, Int32) -> V4Expr
+pub fn ShaderBuilder::pointer(Self) -> V2Expr
+pub fn ShaderBuilder::press(Self) -> FExpr
+pub fn ShaderBuilder::px(Self) -> V2Expr
+pub fn ShaderBuilder::quality(Self) -> FExpr
+pub fn ShaderBuilder::raw_backdrop_at(Self, V2Expr) -> V4Expr
+pub fn ShaderBuilder::release(Self) -> FExpr
+pub fn ShaderBuilder::rgba(Self, V3Expr, FExpr) -> V4Expr
+pub fn ShaderBuilder::scale(Self) -> FExpr
+pub fn ShaderBuilder::sd(Self) -> FExpr
+pub fn ShaderBuilder::sdf_arc(Self, V2Expr, FExpr, FExpr, FExpr, FExpr) -> FExpr
+pub fn ShaderBuilder::sdf_circle(Self, V2Expr, FExpr) -> FExpr
+pub fn ShaderBuilder::sdf_rounded_box(Self, V2Expr, V2Expr, FExpr) -> FExpr
+pub fn ShaderBuilder::size(Self) -> V2Expr
+pub fn ShaderBuilder::smin(Self, FExpr, FExpr, FExpr) -> FExpr
+pub fn ShaderBuilder::texture_at(Self, Int32, V2Expr) -> V4Expr
+pub fn ShaderBuilder::time(Self) -> FExpr
+pub fn ShaderBuilder::v2(Self, Float, Float) -> V2Expr
+pub fn ShaderBuilder::v3(Self, Float, Float, Float) -> V3Expr
+pub fn ShaderBuilder::v4(Self, Float, Float, Float, Float) -> V4Expr
+pub fn ShaderBuilder::value_noise(Self, V2Expr) -> FExpr
+pub fn ShaderBuilder::vec2(Self, FExpr, FExpr) -> V2Expr
+pub fn ShaderBuilder::vec3(Self, FExpr, FExpr, FExpr) -> V3Expr
+pub fn ShaderBuilder::vec4(Self, FExpr, FExpr, FExpr, FExpr) -> V4Expr
+
+#derive(Eq, @debug.Debug)
+pub struct V2Expr {
+  raw : Expr
+}
+pub fn V2Expr::add(Self, Self) -> Self
+pub fn V2Expr::dot(Self, Self) -> FExpr
+pub fn V2Expr::length(Self) -> FExpr
+pub fn V2Expr::mul(Self, Self) -> Self
+pub fn V2Expr::normalize(Self) -> Self
+pub fn V2Expr::scale(Self, FExpr) -> Self
+pub fn V2Expr::sub(Self, Self) -> Self
+pub fn V2Expr::x(Self) -> FExpr
+pub fn V2Expr::y(Self) -> FExpr
+
+#derive(Eq, @debug.Debug)
+pub struct V3Expr {
+  raw : Expr
+}
+pub fn V3Expr::add(Self, Self) -> Self
+pub fn V3Expr::clamp01(Self) -> Self
+pub fn V3Expr::mix(Self, Self, FExpr) -> Self
+pub fn V3Expr::mul(Self, Self) -> Self
+pub fn V3Expr::scale(Self, FExpr) -> Self
+pub fn V3Expr::sub(Self, Self) -> Self
+pub fn V3Expr::x(Self) -> FExpr
+pub fn V3Expr::y(Self) -> FExpr
+pub fn V3Expr::z(Self) -> FExpr
+
+#derive(Eq, @debug.Debug)
+pub struct V4Expr {
+  raw : Expr
+}
+pub fn V4Expr::mix(Self, Self, FExpr) -> Self
+pub fn V4Expr::rgb(Self) -> V3Expr
+pub fn V4Expr::w(Self) -> FExpr
+pub fn V4Expr::x(Self) -> FExpr
+pub fn V4Expr::y(Self) -> FExpr
+pub fn V4Expr::z(Self) -> FExpr
+
+// Type aliases
+
+// Traits

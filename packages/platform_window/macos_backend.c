@@ -829,7 +829,7 @@ static int kgy_mac_load_metal(void) {
   return g_mtl.ok;
 }
 
-/* Exact 1:1 MSL port of KGY_HLSL_SRC (5 primitive kinds + premultiplied alpha). */
+/* Exact 1:1 MSL port of 96B KGY_HLSL_SRC (10 primitive kinds + gradients/inset/glow/rotation/clip/backdrop/CRT). */
 static const char *KGY_MSL_SRC =
   "#include <metal_stdlib>\n"
   "using namespace metal;\n"
@@ -839,14 +839,17 @@ static const char *KGY_MSL_SRC =
   "  float4 color;\n"
   "  float4 uv;\n"
   "  float4 params;\n"
+  "  float4 aux;\n"
   "};\n"
   "struct PSIn {\n"
   "  float4 pos [[position]];\n"
   "  float4 rect;\n"
   "  float4 clip;\n"
   "  float4 color;\n"
-  "  float2 uv;\n"
+  "  float4 uv;\n"
   "  float4 params;\n"
+  "  float4 aux;\n"
+  "  float2 texuv;\n"
   "};\n"
   "vertex PSIn vs_main(\n"
   "  uint vid [[vertex_id]],\n"
@@ -861,14 +864,19 @@ static const char *KGY_MSL_SRC =
   "  KgyQuad inp = quads[iid];\n"
   "  float2 c = corners[vid % 6];\n"
   "  float kind = inp.params.z;\n"
-  "  float2 pad = float2(0.0, 0.0);\n"
+  "  int flags = (int)(inp.params.w + 0.5);\n"
+  "  float pad = 0.0;\n"
   "  if (kind >= 2.5 && kind < 3.5) {\n"
-  "    float sh_pad = ceil(3.0 * max(inp.params.y, 0.0)) + 1.0;\n"
-  "    pad = float2(sh_pad, sh_pad);\n"
+  "    pad = ceil(3.0 * max(inp.params.y, 0.0)) + 1.0;\n"
+  "  } else if (kind >= 5.5 && kind < 6.5) {\n"
+  "    pad = max(inp.uv.w, 0.0) + 2.0;\n"
   "  } else if (kind < 1.5 && (kind >= 0.5 || inp.params.x > 0.01)) {\n"
-  "    pad = float2(1.0, 1.0);\n"
+  "    pad = 1.0;\n"
   "  }\n"
-  "  float2 px = (inp.rect.xy - pad) + c * (inp.rect.zw + pad * 2.0);\n"
+  "  if ((flags & 4) != 0) {\n"
+  "    pad += (inp.rect.z + inp.rect.w) * 0.5 + 2.0;\n"
+  "  }\n"
+  "  float2 px = (inp.rect.xy - float2(pad)) + c * (inp.rect.zw + float2(pad * 2.0));\n"
   "  float2 vp = max(u_viewport.xy, float2(1.0, 1.0));\n"
   "  float2 ndc = float2((px.x / vp.x) * 2.0 - 1.0, 1.0 - (px.y / vp.y) * 2.0);\n"
   "  PSIn o;\n"
@@ -876,8 +884,10 @@ static const char *KGY_MSL_SRC =
   "  o.rect = inp.rect;\n"
   "  o.clip = inp.clip;\n"
   "  o.color = inp.color;\n"
-  "  o.uv = mix(inp.uv.xy, inp.uv.zw, c);\n"
+  "  o.uv = inp.uv;\n"
   "  o.params = inp.params;\n"
+  "  o.aux = inp.aux;\n"
+  "  o.texuv = mix(inp.uv.xy, inp.uv.zw, c);\n"
   "  return o;\n"
   "}\n"
   "static float kgy_erf(float x) {\n"
@@ -886,6 +896,13 @@ static const char *KGY_MSL_SRC =
   "  float t = 1.0 + (0.278393 + (0.230389 + (0.000972 + 0.078108 * a) * a) * a) * a;\n"
   "  float t2 = t * t;\n"
   "  return s - s / (t2 * t2);\n"
+  "}\n"
+  "static float kgy_rbox_sdf(float2 p, float4 rect, float radius) {\n"
+  "  float2 hs = rect.zw * 0.5;\n"
+  "  float2 center = rect.xy + hs;\n"
+  "  float r = clamp(radius, 0.0, min(hs.x, hs.y));\n"
+  "  float2 q = abs(p - center) - (hs - float2(r, r));\n"
+  "  return length(max(q, float2(0.0, 0.0))) + min(max(q.x, q.y), 0.0) - r;\n"
   "}\n"
   "static float kgy_box_shadow(float2 p, float4 rect, float radius, float sigma) {\n"
   "  float2 half_sz = rect.zw * 0.5;\n"
@@ -938,45 +955,91 @@ static const char *KGY_MSL_SRC =
   "    discard_fragment();\n"
   "  }\n"
   "  float kind = inp.params.z;\n"
-  "  if (kind >= 3.5) {\n"
-  "    float mask = 1.0;\n"
-  "    if (inp.params.x > 0.01) {\n"
-  "      float2 half_sz = inp.rect.zw * 0.5;\n"
-  "      float2 center = inp.rect.xy + half_sz;\n"
-  "      float r = clamp(inp.params.x, 0.0, min(half_sz.x, half_sz.y));\n"
-  "      float2 q = abs(p - center) - (half_sz - float2(r, r));\n"
-  "      float d = length(max(q, float2(0.0, 0.0))) + min(max(q.x, q.y), 0.0) - r;\n"
-  "      mask = clamp(0.5 - d, 0.0, 1.0);\n"
+  "  int flags = (int)(inp.params.w + 0.5);\n"
+  "  float cm = 1.0;\n"
+  "  if ((flags & 2) != 0) {\n"
+  "    float cr = (kind >= 1.5 && kind < 2.5) || (kind >= 3.5 && kind < 4.5) || (kind >= 9.5) ? inp.aux.y : ((kind >= 6.5) ? inp.uv.w : inp.uv.y);\n"
+  "    if (cr > 0.01) {\n"
+  "      cm = clamp(0.5 - kgy_rbox_sdf(p, inp.clip, cr), 0.0, 1.0);\n"
+  "      if (cm <= 0.001) discard_fragment();\n"
   "    }\n"
-  "    float4 tex = u_rgba_atlas.sample(u_rgba_sampler, inp.uv);\n"
+  "  }\n"
+  "  float2 lp = p;\n"
+  "  if ((flags & 4) != 0) {\n"
+  "    float ang = (kind >= 1.5 && kind < 2.5) || (kind >= 3.5 && kind < 4.5) || (kind >= 9.5) ? inp.aux.x : inp.uv.x;\n"
+  "    float2 ctr = inp.rect.xy + inp.rect.zw * 0.5;\n"
+  "    float2 d = p - ctr;\n"
+  "    float cs = cos(ang); float sn = sin(ang);\n"
+  "    lp = ctr + float2(d.x * cs + d.y * sn, -d.x * sn + d.y * cs);\n"
+  "  }\n"
+  "  if (kind >= 6.5) {\n"
+  "    float d = kgy_rbox_sdf(lp, inp.rect, inp.params.x);\n"
+  "    float cov = clamp(0.5 - d, 0.0, 1.0) * cm;\n"
+  "    float a = inp.color.a * cov;\n"
+  "    if (a <= 0.001) discard_fragment();\n"
+  "    return float4(inp.color.rgb * a, a);\n"
+  "  }\n"
+  "  if (kind >= 5.5 && kind < 6.5) {\n"
+  "    float d = kgy_rbox_sdf(lp, inp.rect, inp.params.x);\n"
+  "    float falloff = max(1.0, inp.params.y * 0.45);\n"
+  "    float halo = exp(-max(d, 0.0) / falloff) * inp.uv.z * cm;\n"
+  "    float a = clamp(inp.color.a * halo, 0.0, 1.0);\n"
+  "    if (a <= 0.001) discard_fragment();\n"
+  "    return float4(inp.color.rgb * a, a);\n"
+  "  }\n"
+  "  if (kind >= 4.5 && kind < 5.5) {\n"
+  "    float d = kgy_rbox_sdf(lp, inp.rect, inp.params.x);\n"
+  "    float inside = clamp(0.5 - d, 0.0, 1.0);\n"
+  "    if (inside <= 0.001) discard_fragment();\n"
+  "    float sp = inp.aux.x;\n"
+  "    float4 ir = float4(inp.rect.x + inp.uv.z + sp, inp.rect.y + inp.uv.w + sp, max(0.0, inp.rect.z - sp * 2.0), max(0.0, inp.rect.w - sp * 2.0));\n"
+  "    float cov = (1.0 - kgy_box_shadow(lp, ir, max(0.0, inp.params.x - sp), inp.params.y)) * inside * cm;\n"
+  "    float a = inp.color.a * cov;\n"
+  "    if (a <= 0.001) discard_fragment();\n"
+  "    return float4(inp.color.rgb * a, a);\n"
+  "  }\n"
+  "  if ((kind >= 3.5 && kind < 4.5) || kind >= 9.5) {\n"
+  "    float mask = cm;\n"
+  "    if (inp.params.x > 0.01) {\n"
+  "      mask *= clamp(0.5 - kgy_rbox_sdf(lp, inp.rect, inp.params.x), 0.0, 1.0);\n"
+  "    }\n"
+  "    float4 tex = u_rgba_atlas.sample(u_rgba_sampler, inp.texuv);\n"
   "    float scale = inp.color.a * mask;\n"
   "    float out_a = tex.a * scale;\n"
   "    if (out_a <= 0.001) discard_fragment();\n"
   "    return float4(tex.rgb * inp.color.rgb * scale, out_a);\n"
   "  }\n"
   "  float cov = 1.0;\n"
+  "  float4 use_col = inp.color;\n"
   "  if (kind >= 2.5) {\n"
-  "    cov = kgy_box_shadow(p, inp.rect, inp.params.x, inp.params.y);\n"
+  "    cov = kgy_box_shadow(lp, inp.rect, inp.params.x, inp.params.y) * cm;\n"
   "  } else if (kind >= 1.5) {\n"
-  "    cov = u_atlas.sample(u_sampler, inp.uv).r;\n"
+  "    cov = u_atlas.sample(u_sampler, inp.texuv).r * cm;\n"
   "  } else {\n"
-  "    float2 half_sz = inp.rect.zw * 0.5;\n"
-  "    float2 center = inp.rect.xy + half_sz;\n"
-  "    float r = clamp(inp.params.x, 0.0, min(half_sz.x, half_sz.y));\n"
-  "    float2 q = abs(p - center) - (half_sz - float2(r, r));\n"
-  "    float d = length(max(q, float2(0.0, 0.0))) + min(max(q.x, q.y), 0.0) - r;\n"
+  "    float d = kgy_rbox_sdf(lp, inp.rect, inp.params.x);\n"
   "    if (kind < 0.5) {\n"
-  "      cov = (r <= 0.01) ? 1.0 : clamp(0.5 - d, 0.0, 1.0);\n"
+  "      cov = ((inp.params.x <= 0.01 && (flags & 4) == 0) ? 1.0 : clamp(0.5 - d, 0.0, 1.0)) * cm;\n"
   "    } else {\n"
   "      float sw = inp.params.y;\n"
   "      float outer = clamp(0.5 - d, 0.0, 1.0);\n"
   "      float inner = clamp(d + sw + 0.5, 0.0, 1.0);\n"
-  "      cov = min(outer, inner);\n"
+  "      cov = min(outer, inner) * cm;\n"
+  "    }\n"
+  "    if (inp.uv.w > 0.5) {\n"
+  "      float2 loc = (lp - inp.rect.xy) / max(inp.rect.zw, float2(1.0, 1.0));\n"
+  "      float t = 0.0;\n"
+  "      if (inp.uv.w < 1.5) {\n"
+  "        float2 gdir = float2(cos(inp.uv.z), sin(inp.uv.z));\n"
+  "        t = clamp(dot(loc - float2(0.5, 0.5), gdir) + 0.5, 0.0, 1.0);\n"
+  "      } else {\n"
+  "        t = clamp(length((loc - float2(0.5, 0.5)) * 2.0), 0.0, 1.0);\n"
+  "      }\n"
+  "      use_col = mix(inp.color, inp.aux, t);\n"
   "    }\n"
   "  }\n"
-  "  float a = inp.color.a * cov;\n"
+  "  float a = use_col.a * cov;\n"
   "  if (a <= 0.001) discard_fragment();\n"
-  "  return float4(inp.color.rgb * a, a);\n"
+  "  return float4(use_col.rgb * a, a);\n"
   "}\n";
 
 typedef struct {
@@ -1269,13 +1332,11 @@ static int32_t kgy_mtl_encode_and_draw(
   uint8_t *dst_ptr = (uint8_t *)kgy_msg_id0(m->quad_buf, kgy_sel("contents"));
   if (!dst_ptr) return 0;
   if (use_partial) {
-    float bg_quad[20] = {
-      0.0f, 0.0f, (float)target_w, (float)target_h,
-      0.0f, 0.0f, (float)target_w, (float)target_h,
-      bg_r, bg_g, bg_b, 1.0f,
-      0.0f, 0.0f, 0.0f, 0.0f,
-      0.0f, 0.0f, 0.0f, 0.0f
-    };
+    float bg_quad[24];
+    memset(bg_quad, 0, sizeof(bg_quad));
+    bg_quad[2] = (float)target_w; bg_quad[3] = (float)target_h;
+    bg_quad[6] = (float)target_w; bg_quad[7] = (float)target_h;
+    bg_quad[8] = bg_r; bg_quad[9] = bg_g; bg_quad[10] = bg_b; bg_quad[11] = 1.0f;
     memcpy(dst_ptr, bg_quad, KGY_GPU_QUAD_STRIDE);
     if (quad_count > 0 && quad_bytes) {
       memcpy(dst_ptr + KGY_GPU_QUAD_STRIDE, quad_bytes, (size_t)quad_count * KGY_GPU_QUAD_STRIDE);
@@ -2320,15 +2381,41 @@ int kgy_macos_win_create(KgyNativeWindow *win, const char *title_utf8, int32_t t
 
   KgyMacRect frame = { { 100.0, 100.0 }, { (double)win->width, (double)win->height } };
   KgyObjcId w_alloc = kgy_msg_id0((KgyObjcId)kgy_cls("NSWindow"), kgy_sel("alloc"));
-  /* styleMask = Titled(1) | Closable(2) | Miniaturizable(4) | Resizable(8) = 15; backing = Buffered(2) */
+  /* styleMask = Titled(1) | Closable(2) | Miniaturizable(4) | Resizable(8) = 15; FullSizeContentView = 1 << 15 */
+  uintptr_t mask = (uintptr_t)15;
+  if (win->title_bar_style != 0) {
+    mask |= ((uintptr_t)1 << 15);
+  }
   KgyObjcId ns_win = ((KgyObjcId (*)(KgyObjcId, KgyObjcSel, KgyMacRect, uintptr_t, uintptr_t, KgyObjcBool))g_objc.msgSend)(
     w_alloc,
     kgy_sel("initWithContentRect:styleMask:backing:defer:"),
-    frame, (uintptr_t)15, (uintptr_t)2, (KgyObjcBool)0
+    frame, mask, (uintptr_t)2, (KgyObjcBool)0
   );
   if (!ns_win) {
     kgy_mac_pool_pop(pool);
     return 0;
+  }
+  if (win->title_bar_style != 0) {
+    kgy_msg_void1_bool(ns_win, kgy_sel("setTitlebarAppearsTransparent:"), 1);
+    ((void (*)(KgyObjcId, KgyObjcSel, intptr_t))g_objc.msgSend)(
+      ns_win, kgy_sel("setTitleVisibility:"), (intptr_t)1 /* NSWindowTitleHidden */
+    );
+    if (win->title_bar_style == 2 /* HiddenInset */) {
+      win->titlebar_inset_left = 78.0f;
+      win->titlebar_height = 38.0f;
+    } else {
+      win->titlebar_inset_left = 0.0f;
+      win->titlebar_height = 38.0f;
+      for (intptr_t b = 0; b < 3; b++) {
+        KgyObjcId btn = ((KgyObjcId (*)(KgyObjcId, KgyObjcSel, uintptr_t))g_objc.msgSend)(
+          ns_win, kgy_sel("standardWindowButton:"), (uintptr_t)b
+        );
+        if (btn) kgy_msg_void1_bool(btn, kgy_sel("setHidden:"), 1);
+      }
+    }
+  }
+  if (win->transparent) {
+    kgy_msg_void1_bool(ns_win, kgy_sel("setOpaque:"), 0);
   }
 
   KgyObjcId title_ns = kgy_nsstring_from_utf8(title_utf8 ? title_utf8 : "Kaguya", title_len > 0 ? title_len : 6);
@@ -2561,6 +2648,32 @@ char *kgy_macos_clipboard_get_utf8(int32_t *out_len) {
   }
   kgy_mac_pool_pop(pool);
   return copy;
+}
+
+void kgy_macos_win_minimize(KgyNativeWindow *win) {
+  if (!win || !win->ns_window || !kgy_mac_load_cocoa()) return;
+  void *pool = kgy_mac_pool_push();
+  kgy_msg_void1_id(win->ns_window, kgy_sel("miniaturize:"), NULL);
+  kgy_mac_pool_pop(pool);
+}
+
+void kgy_macos_win_toggle_maximize(KgyNativeWindow *win) {
+  if (!win || !win->ns_window || !kgy_mac_load_cocoa()) return;
+  void *pool = kgy_mac_pool_push();
+  kgy_msg_void1_id(win->ns_window, kgy_sel("zoom:"), NULL);
+  win->is_maximized = win->is_maximized ? 0 : 1;
+  kgy_mac_pool_pop(pool);
+}
+
+void kgy_macos_win_start_drag(KgyNativeWindow *win) {
+  if (!win || !win->ns_window || !kgy_mac_load_cocoa()) return;
+  void *pool = kgy_mac_pool_push();
+  KgyObjcId ns_app = kgy_msg_id0((KgyObjcId)kgy_cls("NSApplication"), kgy_sel("sharedApplication"));
+  KgyObjcId evt = ns_app ? kgy_msg_id0(ns_app, kgy_sel("currentEvent")) : NULL;
+  if (evt) {
+    kgy_msg_void1_id(win->ns_window, kgy_sel("performWindowDragWithEvent:"), evt);
+  }
+  kgy_mac_pool_pop(pool);
 }
 
 #endif /* __APPLE__ */

@@ -14,6 +14,8 @@ pub const ANIM_BIT_BG_COLOR : UInt32 = 128
 
 pub const ANIM_BIT_BORDER_COLOR : UInt32 = 256
 
+pub const ANIM_BIT_EFFECT : UInt32 = 4096
+
 pub const ANIM_BIT_HEIGHT : UInt32 = 2048
 
 pub const ANIM_BIT_OPACITY : UInt32 = 32
@@ -49,6 +51,20 @@ pub const ANIM_PROP_BORDER_B : Byte = b'\x0D'
 pub const ANIM_PROP_BORDER_G : Byte = b'\x0C'
 
 pub const ANIM_PROP_BORDER_R : Byte = b'\x0B'
+
+pub const ANIM_PROP_EFFECT_P0 : Byte = b'\x15'
+
+pub const ANIM_PROP_EFFECT_P1 : Byte = b'\x16'
+
+pub const ANIM_PROP_EFFECT_P2 : Byte = b'\x17'
+
+pub const ANIM_PROP_EFFECT_TINT_A : Byte = b'\x1B'
+
+pub const ANIM_PROP_EFFECT_TINT_B : Byte = b'\x1A'
+
+pub const ANIM_PROP_EFFECT_TINT_G : Byte = b'\x19'
+
+pub const ANIM_PROP_EFFECT_TINT_R : Byte = b'\x18'
 
 pub const ANIM_PROP_HEIGHT : Byte = b'\x14'
 
@@ -98,7 +114,23 @@ pub const DIRTY_TEXT_WRAP : UInt32 = 64
 
 pub const DIRTY_TRANSFORM : UInt32 = 2
 
+pub const GPU_QUAD_FLAG_ADDITIVE : Float = 1.0
+
+pub const GPU_QUAD_FLAG_ROTATED : Float = 4.0
+
+pub const GPU_QUAD_FLAG_ROUNDED_CLIP : Float = 2.0
+
+pub const GPU_QUAD_KIND_BACKDROP_EFFECT : Float = 7.0
+
+pub const GPU_QUAD_KIND_BEGIN_CONTENT : Float = 8.0
+
 pub const GPU_QUAD_KIND_BOX_SHADOW : Float = 3.0
+
+pub const GPU_QUAD_KIND_CUSTOM_EFFECT : Float = 12.0
+
+pub const GPU_QUAD_KIND_END_CONTENT : Float = 9.0
+
+pub const GPU_QUAD_KIND_EXTERNAL_TEXTURE : Float = 11.0
 
 pub const GPU_QUAD_KIND_FILL_RECT : Float = 0.0
 
@@ -106,9 +138,15 @@ pub const GPU_QUAD_KIND_GLYPH : Float = 2.0
 
 pub const GPU_QUAD_KIND_IMAGE_RGBA : Float = 4.0
 
+pub const GPU_QUAD_KIND_INSET_SHADOW : Float = 5.0
+
+pub const GPU_QUAD_KIND_OUTER_GLOW : Float = 6.0
+
+pub const GPU_QUAD_KIND_STREAMING_SURFACE : Float = 10.0
+
 pub const GPU_QUAD_KIND_STROKE_RECT : Float = 1.0
 
-pub const GPU_QUAD_STRIDE_BYTES : Int32 = 80
+pub const GPU_QUAD_STRIDE_BYTES : Int32 = 96
 
 pub const INTER_DISABLED : Byte = b'\x08'
 
@@ -122,6 +160,8 @@ pub const INTER_PRESSED : Byte = b'\x02'
 
 pub const MAX_DAMAGE_RECTS : Int32 = 8
 
+pub const NODE_FLAG_ANIMATE_LAYOUT : UInt32 = 32
+
 pub const NODE_FLAG_EDITABLE_TEXT : UInt32 = 8
 
 pub const NODE_FLAG_OFFSCREEN_DEFERRED : UInt32 = 16
@@ -132,15 +172,31 @@ pub const NODE_FLAG_TIGHT : UInt32 = 1
 
 pub fn a11y_role_name(@ui_protocol.A11yRole) -> String
 
+pub fn advance_device_generation() -> UInt64
+
+pub fn all_gpu_effect_defs() -> Array[GpuCustomEffectDef]
+
+pub fn all_gpu_effect_textures() -> Array[GpuCustomEffectTexture]
+
+pub fn alloc_streaming_surface_id() -> UInt32
+
 pub fn analytic_box_shadow_coverage(Float, Float, Rect, Float, Float) -> Float
 
 pub fn break_shaped_lines(ShapedParagraph, Float?, @ui_protocol.TextAlign) -> LaidOutText
 
 pub fn clear_custom_animators() -> Unit
 
+pub fn clear_effect_hooks() -> Unit
+
+pub fn clear_external_textures() -> Unit
+
 pub fn clear_glyph_cache() -> Unit
 
+pub fn clear_streaming_surfaces() -> Unit
+
 pub fn collect_external_snapshot_lines() -> Array[String]
+
+pub fn current_device_generation() -> UInt64
 
 pub fn custom_animator_count() -> Int32
 
@@ -162,6 +218,18 @@ pub fn format_causal_frame_trace(CausalFrameTrace) -> String
 
 pub fn format_dirty_mask(UInt32) -> String
 
+pub fn get_gpu_effect_def(UInt32) -> GpuCustomEffectDef?
+
+pub fn get_gpu_effect_node(@ui_protocol.NodeId) -> GpuCustomEffectNodeState?
+
+pub fn get_gpu_effect_texture(UInt32) -> GpuCustomEffectTexture?
+
+pub fn get_streaming_surface(UInt32) -> StreamingSurfaceFrame?
+
+pub fn get_valid_external_texture_software(UInt64, UInt64) -> ExternalTextureRecord?
+
+pub fn global_effect_quality() -> @ui_protocol.EffectQuality
+
 pub fn glyph_cache_rotations() -> Int32
 
 pub fn glyph_cache_size() -> Int32
@@ -173,6 +241,12 @@ pub fn inspector_hit_test_rewind_bar(Float, Float, InspectorConfig, Float, Float
 pub fn inspector_hit_test_signal_row(Float, Float, InspectorConfig, Float, Float) -> InspectorSignalEntry?
 
 pub fn install_deterministic_headless_font() -> Unit
+
+pub fn is_external_texture_generation_valid(UInt64) -> Bool
+
+pub fn is_gpu_custom_effects_active() -> Bool
+
+pub fn list_active_effects() -> Array[ActiveEffectInfo]
 
 pub fn lookup_or_rasterize_glyph(String, Float, @ui_protocol.FontWeight) -> RasterizedGlyph?
 
@@ -186,11 +260,33 @@ pub fn native_glyph_rasterizer_epoch() -> Int32
 
 pub fn rasterize_deterministic_glyph(String, Float, @ui_protocol.FontWeight) -> RasterizedGlyph?
 
-pub fn rasterize_display_list(Int32, Int32, Array[DisplayOp], bg? : @ui_protocol.Color, scale_factor? : Double) -> Framebuffer
+pub fn rasterize_display_list(Int32, Int32, Array[DisplayOp], bg? : @ui_protocol.Color, scale_factor? : Double, effect_quality? : @ui_protocol.EffectQuality) -> Framebuffer
 
 pub fn register_custom_animator(@ui_protocol.NodeId, (Double, Int32, Int32) -> CustomFrameOutput?) -> Unit
 
+pub fn register_device_reset_listener((UInt64) -> Unit) -> UInt32
+
+pub fn register_effect_hooks(() -> Array[ActiveEffectInfo], (String, Int32, Float) -> Bool, (@ui_protocol.NodeId, UInt32, UInt16, Array[Float]) -> Unit) -> Unit
+
 pub fn register_external_snapshot_provider(String, () -> Array[String]) -> Unit
+
+pub fn register_external_texture_software(UInt64, UInt64, Int32, Int32, Bytes) -> Unit
+
+pub fn register_gpu_effect_def(GpuCustomEffectDef) -> Unit
+
+pub fn register_gpu_effect_texture(GpuCustomEffectTexture) -> Unit
+
+pub fn remove_gpu_effect_node(@ui_protocol.NodeId) -> Unit
+
+pub fn set_active_effect_param(String, Int32, Float) -> Bool
+
+pub fn set_device_generation(UInt64) -> Unit
+
+pub fn set_global_effect_quality(@ui_protocol.EffectQuality) -> Unit
+
+pub fn set_gpu_custom_effects_active(Bool) -> Unit
+
+pub fn set_gpu_effect_node(@ui_protocol.NodeId, GpuCustomEffectNodeState) -> Unit
 
 pub fn set_native_cluster_measurer(((String, Float, @ui_protocol.FontWeight) -> Float)?) -> Unit
 
@@ -204,11 +300,21 @@ pub fn snap_rect_to_physical(Rect, Float) -> Rect
 
 pub fn stitch_horizontal_strip(Array[Framebuffer], gap? : Int32, bg? : @ui_protocol.Color) -> Framebuffer
 
+pub fn streaming_surface_count() -> Int32
+
 pub fn uninstall_deterministic_headless_font() -> Unit
 
 pub fn unregister_custom_animator(@ui_protocol.NodeId) -> Unit
 
+pub fn unregister_device_reset_listener(UInt32) -> Unit
+
 pub fn unregister_external_snapshot_provider(String) -> Unit
+
+pub fn unregister_external_texture_software(UInt64) -> Unit
+
+pub fn unregister_streaming_surface(UInt32) -> Unit
+
+pub fn update_streaming_surface(UInt32, Int32, Int32, Bytes) -> UInt32
 
 pub fn wake_custom_animator(@ui_protocol.NodeId) -> Unit
 
@@ -273,6 +379,16 @@ pub(all) struct A11yTreeUpdate {
 pub fn A11yTreeUpdate::is_empty(Self) -> Bool
 pub fn A11yTreeUpdate::to_accesskit_json(Self) -> String
 
+#derive(Eq, @debug.Debug)
+pub(all) struct ActiveEffectInfo {
+  node_id : UInt32
+  test_id : String
+  name : String
+  clock_mode : String
+  active : Bool
+  params : Array[Float]
+}
+
 pub struct AnimationTrackArena {
   node_slot : Array[Int32]
   node_gen : Array[UInt32]
@@ -284,6 +400,7 @@ pub struct AnimationTrackArena {
   param_a : Array[Float]
   param_b : Array[Float]
   param_c : Array[Float]
+  delay_remaining : Array[Float]
   active_indices : Array[Int32]
   free_list : Array[Int32]
 }
@@ -295,6 +412,7 @@ pub fn AnimationTrackArena::restore_from(Self, Self) -> Unit
 pub fn AnimationTrackArena::slot_capacity(Self) -> Int32
 pub fn AnimationTrackArena::track_velocity(Self, Int32, Byte) -> Float?
 pub fn AnimationTrackArena::upsert(Self, Int32, UInt32, Byte, Float, Float, @ui_protocol.Transition) -> Bool
+pub fn AnimationTrackArena::upsert_with_velocity(Self, Int32, UInt32, Byte, Float, Float, @ui_protocol.Transition, initial_velocity? : Float, delay_ms? : Float) -> Bool
 
 #derive(Eq, @debug.Debug)
 pub(all) enum AutomationAct {
@@ -494,9 +612,24 @@ pub(all) enum DisplayOp {
   StrokeRoundedRect(rect~ : Rect, radius~ : Float, width~ : Float, color~ : @ui_protocol.Color, opacity~ : Float)
   BoxShadow(rect~ : Rect, radius~ : Float, blur~ : Float, color~ : @ui_protocol.Color, opacity~ : Float)
   DrawImageRgba(rect~ : Rect, radius~ : Float, image_id~ : UInt32, revision~ : UInt32, img_width~ : Int32, img_height~ : Int32, rgba~ : Bytes, opacity~ : Float)
+  DrawStreamingSurface(rect~ : Rect, radius~ : Float, surface_id~ : UInt32, revision~ : UInt32, img_width~ : Int32, img_height~ : Int32, filter~ : @ui_protocol.FilterMode, rgba~ : Bytes, opacity~ : Float)
+  DrawExternalTexture(rect~ : Rect, radius~ : Float, handle~ : UInt64, generation~ : UInt64, width~ : Int32, height~ : Int32, opacity~ : Float)
+  DrawCustomEffect(node_id~ : UInt32, effect_id~ : UInt32, x~ : Float, y~ : Float, width~ : Float, height~ : Float, radius~ : Float, bleed~ : Float, opacity~ : Float, needs_backdrop~ : Bool, needs_history~ : Bool)
   DrawText(x~ : Float, y~ : Float, content~ : String, style~ : @ui_protocol.TextStyle, opacity~ : Float, scale_x~ : Float, scale_y~ : Float)
   PushClip(rect~ : Rect)
+  PushRoundedClip(rect~ : Rect, radius~ : Float)
   PopClip
+  FillGradientRect(rect~ : Rect, radius~ : Float, gradient~ : @ui_protocol.Gradient, opacity~ : Float)
+  StrokeGradientRect(rect~ : Rect, radius~ : Float, width~ : Float, gradient~ : @ui_protocol.Gradient, opacity~ : Float)
+  InsetShadow(rect~ : Rect, radius~ : Float, blur~ : Float, offset_x~ : Float, offset_y~ : Float, spread~ : Float, color~ : @ui_protocol.Color, opacity~ : Float)
+  OuterGlow(rect~ : Rect, radius~ : Float, glow_radius~ : Float, strength~ : Float, color~ : @ui_protocol.Color, opacity~ : Float)
+  BackdropEffect(rect~ : Rect, radius~ : Float, effect~ : @ui_protocol.VisualEffect, opacity~ : Float)
+  BeginContentCapture(rect~ : Rect, radius~ : Float, effect~ : @ui_protocol.VisualEffect, opacity~ : Float)
+  EndContentCapture
+  PushRotation(cx~ : Float, cy~ : Float, angle~ : Float)
+  PopRotation
+  PushBlendMode(mode~ : @ui_protocol.BlendMode)
+  PopBlendMode
 }
 
 #derive(Eq, @debug.Debug)
@@ -513,6 +646,24 @@ pub(all) enum ErrorOverlayAction {
   CopyAiContext
   RewindHealthyFrame
   Dismiss
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ExternalTextureBinding {
+  handle : UInt64
+  generation : UInt64
+  width : Int32
+  height : Int32
+  opacity : Float
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ExternalTextureRecord {
+  handle : UInt64
+  generation : UInt64
+  width : Int32
+  height : Int32
+  rgba : Bytes
 }
 
 #derive(Eq, @debug.Debug)
@@ -552,6 +703,77 @@ pub(all) struct GpuAtlasUpload {
   alpha : Bytes
 }
 
+#derive(Eq, @debug.Debug)
+pub(all) struct GpuCustomEffectDef {
+  effect_id : UInt32
+  name : String
+  hlsl_ps : String
+  hlsl_update_ps : String
+  glsl_ps : String
+  glsl_update_ps : String
+  needs_backdrop : Bool
+  needs_raw_backdrop : Bool
+  needs_content : Bool
+  needs_history : Bool
+  bleed_px : Float
+  texture_count : Int32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct GpuCustomEffectDraw {
+  node_id : UInt32
+  effect_id : UInt32
+  x : Float
+  y : Float
+  width : Float
+  height : Float
+  clip_x : Float
+  clip_y : Float
+  clip_w : Float
+  clip_h : Float
+  radius : Float
+  bleed : Float
+  scale : Float
+  time_s : Float
+  pointer_x : Float
+  pointer_y : Float
+  press : Float
+  release : Float
+  blur_px : Float
+  needs_backdrop : Bool
+  needs_history : Bool
+  params : Array[Float]
+  tex_ids : Array[UInt32]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct GpuCustomEffectNodeState {
+  node_id : UInt32
+  effect_id : UInt32
+  params : Array[Float]
+  time_s : Float
+  radius : Float
+  bleed_px : Float
+  pointer_x : Float
+  pointer_y : Float
+  press : Float
+  release : Float
+  needs_backdrop : Bool
+  needs_raw_backdrop : Bool
+  needs_history : Bool
+  tex_ids : Array[UInt32]
+  active : Bool
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct GpuCustomEffectTexture {
+  tex_id : UInt32
+  width : Int32
+  height : Int32
+  rgba : Bytes
+  repeat : Bool
+}
+
 pub(all) struct GpuFrameBatch {
   phys_width : Int32
   phys_height : Int32
@@ -560,6 +782,7 @@ pub(all) struct GpuFrameBatch {
   quad_count : Int32
   damage_rects : Array[DamageRect]
   is_full_damage : Bool
+  has_offscreen_passes : Bool
   atlas_width : Int32
   atlas_height : Int32
   atlas_reset : Bool
@@ -570,6 +793,11 @@ pub(all) struct GpuFrameBatch {
   rgba_atlas_reset : Bool
   rgba_atlas_uploads : Array[GpuRgbaAtlasUpload]
   rgba_atlas_image_count : Int32
+  streaming_uploads : Array[GpuStreamingUpload]
+  skipped_stale_external_textures : Int32
+  custom_effect_defs : Array[GpuCustomEffectDef]
+  custom_effect_textures : Array[GpuCustomEffectTexture]
+  custom_effect_draws : Array[GpuCustomEffectDraw]
 }
 
 #derive(Eq, @debug.Debug)
@@ -598,6 +826,15 @@ pub fn GpuSceneCompiler::reset_atlas(Self) -> Unit
 pub fn GpuSceneCompiler::rgba_atlas_image_count(Self) -> Int32
 pub fn GpuSceneCompiler::rgba_shelf_evictions(Self) -> Int32
 
+#derive(Eq, @debug.Debug)
+pub(all) struct GpuStreamingUpload {
+  surface_id : UInt32
+  revision : UInt32
+  width : Int32
+  height : Int32
+  rgba : Bytes
+}
+
 pub struct HeadlessApp {
   arena : NodeArena
   mut width : Int32
@@ -616,6 +853,16 @@ pub struct HeadlessApp {
   mut inspector : InspectorConfig
   mut last_a11y_tree : A11yTreeSnapshot?
   mut pending_tasks : Int32
+  mut effect_quality : @ui_protocol.EffectQuality
+  vel_times : FixedArray[Double]
+  vel_xs : FixedArray[Float]
+  vel_ys : FixedArray[Float]
+  mut vel_count : Int32
+  mut vel_head : Int32
+  mut hovered_wc_slot : Int32
+  mut hovered_wc_gen : UInt32
+  mut pressed_wc_slot : Int32
+  mut pressed_wc_gen : UInt32
   desktop_mocks : HeadlessDesktopMocks
   causal_traces : Array[CausalFrameTrace]
   mut event_dispatcher : (@ui_protocol.HandlerId, @ui_protocol.EventFrame) -> Unit
@@ -643,8 +890,10 @@ pub fn HeadlessApp::dirty_heatmap_entries(Self) -> Array[DirtyHeatmapEntry]
 pub fn HeadlessApp::dispatch_a11y_action(Self, @ui_protocol.NodeId, @ui_protocol.A11yAction) -> Bool
 pub fn HeadlessApp::drop_files(Self, @ui_protocol.NodeId, Array[String], x? : Float, y? : Float) -> Bool
 pub fn HeadlessApp::dump_tree(Self) -> String
+pub fn HeadlessApp::effect_quality(Self) -> @ui_protocol.EffectQuality
 pub fn HeadlessApp::end_async_task(Self) -> Unit
 pub fn HeadlessApp::error_overlay(Self) -> ErrorOverlay?
+pub fn HeadlessApp::fling_node(Self, @ui_protocol.NodeId, to_tx? : Float, to_ty? : Float, vx? : Float, vy? : Float, transition? : @ui_protocol.Transition) -> Unit
 pub fn HeadlessApp::focus_next(Self) -> @ui_protocol.NodeId?
 pub fn HeadlessApp::focus_prev(Self) -> @ui_protocol.NodeId?
 pub fn HeadlessApp::frame_count(Self) -> Int32
@@ -671,14 +920,17 @@ pub fn HeadlessApp::pending_tasks(Self) -> Int32
 pub fn HeadlessApp::pointer_down(Self, Float, Float, button? : Byte) -> Bool
 pub fn HeadlessApp::pointer_move(Self, Float, Float) -> Bool
 pub fn HeadlessApp::pointer_up(Self, Float, Float, button? : Byte) -> Bool
+pub fn HeadlessApp::pointer_velocity(Self) -> (Float, Float)
 pub fn HeadlessApp::press_key(Self, UInt32, modifiers? : Byte, repeat? : Bool) -> Bool
 pub fn HeadlessApp::query_rect(Self, String) -> Rect?
 pub fn HeadlessApp::record_causal_trace(Self, Array[CausalMutation], frame_ms? : Double) -> CausalFrameTrace
 pub fn HeadlessApp::render_framebuffer(Self, bg? : @ui_protocol.Color) -> Framebuffer
 pub fn HeadlessApp::render_png_bytes(Self, bg? : @ui_protocol.Color) -> Bytes
 pub fn HeadlessApp::resize(Self, Int32, Int32) -> Unit
+pub fn HeadlessApp::resolved_effect_quality_tier(Self) -> Int32
 pub fn HeadlessApp::scale_factor(Self) -> Double
 pub fn HeadlessApp::scroll(Self, Float, Float, Float, Float) -> Bool
+pub fn HeadlessApp::set_effect_quality(Self, @ui_protocol.EffectQuality) -> Unit
 pub fn HeadlessApp::set_error_overlay(Self, ErrorOverlay?) -> Unit
 pub fn HeadlessApp::set_error_overlay_action_handler(Self, ((ErrorOverlayAction, ErrorOverlay) -> Unit)?) -> Unit
 pub fn HeadlessApp::set_event_dispatcher(Self, (@ui_protocol.HandlerId, @ui_protocol.EventFrame) -> Unit) -> Unit
@@ -696,6 +948,8 @@ pub fn HeadlessApp::type_text(Self, String) -> Bool
 pub fn HeadlessApp::viewport_height(Self) -> Int32
 pub fn HeadlessApp::viewport_width(Self) -> Int32
 pub fn HeadlessApp::virtual_time_ms(Self) -> Double
+pub fn HeadlessApp::window_hit_at(Self, Float, Float) -> (@ui_protocol.WindowRegion, @ui_protocol.WindowControl)
+pub fn HeadlessApp::window_hit_regions(Self) -> Array[WindowHitRegion]
 
 pub struct HeadlessDesktopMocks {
   mut clipboard_text : String
@@ -848,6 +1102,12 @@ pub struct NodeArena {
   image_data : Map[Int32, ImagePayload]
   custom_animator_active : Map[Int32, Bool]
   a11y_props : Map[Int32, @ui_protocol.A11yProps]
+  animate_layout_slots : Map[Int32, Bool]
+  shared_ids : Map[Int32, String]
+  shared_element_registry : Map[String, SharedElementRecord]
+  effect_params : Map[Int32, Array[Float]]
+  streaming_surfaces : Map[Int32, StreamingSurfaceBinding]
+  external_textures : Map[Int32, ExternalTextureBinding]
   slot_to_id : Array[UInt32]
   generations : Array[UInt32]
   alive : Array[Bool]
@@ -882,6 +1142,7 @@ pub struct NodeArena {
   layout_rect : Array[Rect]
   transition_bits : Array[UInt32]
   transition_cfg : Array[@ui_protocol.Transition]
+  transition_delay_ms : Array[Float]
   animations : AnimationTrackArena
   text_cache : TextLayoutCache
   mut ime_composition : ImeComposition?
@@ -896,6 +1157,7 @@ pub struct NodeArena {
   mut confirmation_highlight_slot : Int32
   mut live_count : Int32
   mut last_layout_count : Int32
+  mut layout_epoch : Int32
   mut last_viewport_w : Float
   mut last_viewport_h : Float
 }
@@ -913,6 +1175,7 @@ pub fn NodeArena::clear_focus(Self) -> Unit
 pub fn NodeArena::clear_ime_composition(Self) -> Unit
 pub fn NodeArena::clone_snapshot(Self) -> Self
 pub fn NodeArena::collect_layout_changes(Self) -> Array[(@ui_protocol.HandlerId, @ui_protocol.EventFrame)]
+pub fn NodeArena::collect_window_hit_regions(Self) -> Array[WindowHitRegion]
 pub fn NodeArena::compute_layout(Self, Float, Float) -> Unit
 pub fn NodeArena::compute_tight_layouts(Self) -> Int32
 pub fn NodeArena::create_node(Self, @ui_protocol.NodeId, @ui_protocol.NodeKind) -> Int32
@@ -920,6 +1183,7 @@ pub fn NodeArena::decay_dirty_heatmap(Self) -> Unit
 pub fn NodeArena::deferred_retirement_count(Self) -> Int32
 pub fn NodeArena::dirty_heatmap_entries(Self) -> Array[DirtyHeatmapEntry]
 pub fn NodeArena::dump_tree(Self) -> String
+pub fn NodeArena::effect_params_of(Self, @ui_protocol.NodeId) -> Array[Float]?
 pub fn NodeArena::export_node_style_mbt(Self, @ui_protocol.NodeId) -> String?
 pub fn NodeArena::flush_dirty_tree(Self, mask? : UInt32) -> FrameStats
 pub fn NodeArena::flush_retired(Self) -> Int32
@@ -938,6 +1202,7 @@ pub fn NodeArena::layout_rect_of(Self, @ui_protocol.NodeId) -> Rect?
 pub fn NodeArena::layout_style_of(Self, @ui_protocol.NodeId) -> @ui_protocol.LayoutStyle?
 pub fn NodeArena::live_node_count(Self) -> Int32
 pub fn NodeArena::mark_dirty(Self, Int32, UInt32) -> Unit
+pub fn NodeArena::mark_streaming_surface_dirty(Self, UInt32) -> Int32
 pub fn NodeArena::new() -> Self
 pub fn NodeArena::node_dirty_self(Self, @ui_protocol.NodeId) -> UInt32
 pub fn NodeArena::node_dirty_subtree(Self, @ui_protocol.NodeId) -> UInt32
@@ -966,6 +1231,7 @@ pub fn NodeArena::text_selection_of(Self, @ui_protocol.NodeId) -> (Int32, Int32,
 pub fn NodeArena::transform_of(Self, @ui_protocol.NodeId) -> @ui_protocol.Transform2D?
 pub fn NodeArena::tweak_node_style(Self, @ui_protocol.NodeId, gap? : Float, padding? : @ui_protocol.Edge, radius? : Float, bg_color? : @ui_protocol.Color, border_width? : Float, border_color? : @ui_protocol.Color, opacity? : Float) -> Bool
 pub fn NodeArena::visual_style_of(Self, @ui_protocol.NodeId) -> @ui_protocol.VisualStyle?
+pub fn NodeArena::window_hit_at(Self, Float, Float) -> (@ui_protocol.WindowRegion, @ui_protocol.WindowControl)
 
 #derive(Eq, @debug.Debug)
 pub(all) struct PendingConfirmation {
@@ -1061,6 +1327,31 @@ pub(all) struct ShapedParagraph {
 }
 
 #derive(Eq, @debug.Debug)
+pub(all) struct SharedElementRecord {
+  rect : Rect
+  vx : Float
+  vy : Float
+  epoch : Int32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct StreamingSurfaceBinding {
+  surface_id : UInt32
+  width : Int32
+  height : Int32
+  filter : @ui_protocol.FilterMode
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct StreamingSurfaceFrame {
+  surface_id : UInt32
+  revision : UInt32
+  width : Int32
+  height : Int32
+  rgba : Bytes
+}
+
+#derive(Eq, @debug.Debug)
 pub(all) struct TextCacheStats {
   shaping_hits : Int32
   shaping_misses : Int32
@@ -1112,6 +1403,13 @@ pub struct VisualDiffResult {
   dimension_mismatch : Bool
   changed_bbox : Rect?
   highlight : Framebuffer
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct WindowHitRegion {
+  rect : Rect
+  region : @ui_protocol.WindowRegion
+  control : @ui_protocol.WindowControl
 }
 
 // Type aliases

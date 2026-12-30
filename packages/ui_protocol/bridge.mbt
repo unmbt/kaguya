@@ -476,6 +476,67 @@ pub fn emit_set_transform(id : NodeId, transform : Transform2D) -> Unit {
 }
 
 ///|
+/// Emit transform update command with explicit initial spring velocity `(vx, vy)` and stagger `delay_ms`.
+pub fn emit_set_transform_with_velocity(
+  id : NodeId,
+  transform : Transform2D,
+  vx~ : Float = 0.0,
+  vy~ : Float = 0.0,
+  delay_ms~ : Float = 0.0,
+) -> Unit {
+  emit_command(
+    Command::SetTransformWithVelocity(id~, transform~, vx~, vy~, delay_ms~),
+  )
+}
+
+///|
+/// Emit single-flush float32 uniform parameters (up to 32 slots) for a shader effect node.
+pub fn emit_set_effect_params(
+  id : NodeId,
+  effect_id : UInt32,
+  slot_offset : UInt16,
+  values : Array[Float],
+) -> Unit {
+  emit_command(Command::SetEffectParams(id~, effect_id~, slot_offset~, values~))
+}
+
+///|
+/// Bind an independent high-frequency `StreamingSurface` (bypasses shared `u_rgba_atlas`) to `id`.
+pub fn emit_set_streaming_surface(
+  id : NodeId,
+  surface_id : UInt32,
+  width : Int32,
+  height : Int32,
+  filter~ : FilterMode = FilterMode::Linear,
+) -> Unit {
+  emit_command(
+    Command::SetStreamingSurface(id~, surface_id~, width~, height~, filter~),
+  )
+}
+
+///|
+/// Bind a zero-copy `ExternalGpuTexture` handle tagged with its `device_generation` to `id`.
+pub fn emit_set_external_texture(
+  id : NodeId,
+  handle : UInt64,
+  generation : UInt64,
+  width : Int32,
+  height : Int32,
+  opacity~ : Float = 1.0,
+) -> Unit {
+  emit_command(
+    Command::SetExternalTexture(
+      id~,
+      handle~,
+      generation~,
+      width~,
+      height~,
+      opacity~,
+    ),
+  )
+}
+
+///|
 /// Emit render-thread transition configuration command.
 pub fn emit_set_transition(
   id : NodeId,

@@ -263,13 +263,14 @@ pub fn theme_transition() -> @ui_protocol.Transition {
 
 ///|
 /// Schedule a zero-JS-callback render-thread enter animation on a freshly mounted `Node`
-/// from `(from_opacity, from_tx, from_ty)` to `(1.0, 0.0, 0.0)`.
+/// from `(from_opacity, from_tx, from_ty)` to `(1.0, 0.0, 0.0)` with optional stagger `delay_ms`.
 /// Pass `from_opacity=-1.0` to keep opacity unchanged.
 pub fn animate_enter(
   node : Node,
   from_opacity~ : Float = 0.0,
   from_tx~ : Float = 0.0,
   from_ty~ : Float = 0.0,
+  delay_ms~ : Float = 0.0,
   transition~ : @ui_protocol.Transition = @ui_protocol.Transition::spring_duration(
     duration_s=0.20,
     bounce=0.10,
@@ -287,6 +288,12 @@ pub fn animate_enter(
     @ui_protocol.emit_set_visual(node.id, {
       ..@ui_protocol.VisualStyle::empty(),
       opacity: Some(from_opacity),
+      transition_delay_ms: Some(delay_ms),
+    })
+  } else if delay_ms > (0.0 : Float) {
+    @ui_protocol.emit_set_visual(node.id, {
+      ..@ui_protocol.VisualStyle::empty(),
+      transition_delay_ms: Some(delay_ms),
     })
   }
   if has_offset {
@@ -301,14 +308,41 @@ pub fn animate_enter(
     @ui_protocol.emit_set_visual(node.id, {
       ..@ui_protocol.VisualStyle::empty(),
       opacity: Some((1.0 : Float)),
+      transition_delay_ms: Some(delay_ms),
     })
   }
   if has_offset {
-    @ui_protocol.emit_set_transform(
+    @ui_protocol.emit_set_transform_with_velocity(
       node.id,
       @ui_protocol.Transform2D::identity(),
+      delay_ms~,
     )
   }
+}
+
+///|
+/// Launch a 120Hz analytic spring transform targeting `(to_tx, to_ty)` with explicit initial
+/// gesture velocity `(vx, vy)` in `px/s` (iOS/macOS inertia handoff).
+pub fn fling_spring(
+  node : Node,
+  to_tx~ : Float = 0.0,
+  to_ty~ : Float = 0.0,
+  vx~ : Float = 0.0,
+  vy~ : Float = 0.0,
+  delay_ms~ : Float = 0.0,
+  transition~ : @ui_protocol.Transition = @ui_protocol.Transition::spring_duration(
+    duration_s=0.35,
+    bounce=0.16,
+  ),
+) -> Unit {
+  @ui_protocol.emit_set_transition(node.id, 0xFFFFU, transition)
+  @ui_protocol.emit_set_transform_with_velocity(
+    node.id,
+    @ui_protocol.Transform2D::translate(to_tx, to_ty),
+    vx~,
+    vy~,
+    delay_ms~,
+  )
 }
 
 ///|

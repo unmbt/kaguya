@@ -115,6 +115,43 @@ pub const VISUAL_MASK_BORDER_COLOR : UInt32 = 1U << 4
 pub const VISUAL_MASK_SHADOW : UInt32 = 1U << 5
 
 ///|
+pub const VISUAL_MASK_BG_GRADIENT : UInt32 = 1U << 6
+
+///|
+pub const VISUAL_MASK_BORDER_GRADIENT : UInt32 = 1U << 7
+
+///|
+pub const VISUAL_MASK_INSET_SHADOW : UInt32 = 1U << 8
+
+///|
+pub const VISUAL_MASK_BLEND_MODE : UInt32 = 1U << 9
+
+///|
+pub const VISUAL_MASK_CLIP_OVERFLOW : UInt32 = 1U << 10
+
+///|
+pub const VISUAL_MASK_EFFECT : UInt32 = 1U << 11
+
+///|
+pub const VISUAL_MASK_WINDOW_REGION : UInt32 = 1U << 12
+
+///|
+pub const VISUAL_MASK_WINDOW_CONTROL : UInt32 = 1U << 13
+
+///|
+pub const VISUAL_MASK_ANIMATE_LAYOUT : UInt32 = 1U << 14
+
+///|
+pub const VISUAL_MASK_SHARED_ID : UInt32 = 1U << 15
+
+///|
+pub const VISUAL_MASK_TRANSITION_DELAY : UInt32 = 1U << 16
+
+///|
+/// Maximum float32 uniform parameter slots per custom shader effect (`32 * 4B = 128B`).
+pub const EFFECT_PARAM_SLOTS : Int32 = 32
+
+///|
 /// Accessibility semantics delta bitmask flags.
 pub const A11Y_MASK_ROLE : UInt32 = 1U << 0
 
@@ -332,11 +369,15 @@ pub(all) enum Opcode {
   SetVisualStyle
   SetTransform
   SetTransition
+  SetTransformWithVelocity
   SetText
   SetTextStyle
   SetImage
   SetTextSelection
   SetSemantics
+  SetEffectParams
+  SetStreamingSurface
+  SetExternalTexture
   BindEvent
   MarkComponentBoundary
   SetTestId
@@ -356,11 +397,15 @@ pub fn Opcode::to_byte(self : Opcode) -> Byte {
     SetVisualStyle => b'\x11'
     SetTransform => b'\x12'
     SetTransition => b'\x13'
+    SetTransformWithVelocity => b'\x14'
     SetText => b'\x20'
     SetTextStyle => b'\x21'
     SetImage => b'\x22'
     SetTextSelection => b'\x23'
     SetSemantics => b'\x24'
+    SetEffectParams => b'\x25'
+    SetStreamingSurface => b'\x26'
+    SetExternalTexture => b'\x27'
     BindEvent => b'\x30'
     MarkComponentBoundary => b'\x40'
     SetTestId => b'\x41'
@@ -381,11 +426,15 @@ pub fn Opcode::from_byte(byte : Byte) -> Opcode raise ProtocolError {
     b'\x11' => SetVisualStyle
     b'\x12' => SetTransform
     b'\x13' => SetTransition
+    b'\x14' => SetTransformWithVelocity
     b'\x20' => SetText
     b'\x21' => SetTextStyle
     b'\x22' => SetImage
     b'\x23' => SetTextSelection
     b'\x24' => SetSemantics
+    b'\x25' => SetEffectParams
+    b'\x26' => SetStreamingSurface
+    b'\x27' => SetExternalTexture
     b'\x30' => BindEvent
     b'\x40' => MarkComponentBoundary
     b'\x41' => SetTestId
@@ -966,6 +1015,244 @@ pub fn hash_rgba_image(width : Int32, height : Int32, rgba : Bytes) -> UInt32 {
 }
 
 ///|
+/// Gradient geometry specification for 2-stop GPU linear/radial fills and strokes.
+#derive(Eq, Debug)
+pub(all) enum GradientKind {
+  Linear(angle_deg~ : Float)
+  Radial
+}
+
+///|
+/// 2-stop GPU-native gradient fill or stroke material.
+#derive(Eq, Debug)
+pub(all) struct Gradient {
+  kind : GradientKind
+  start_color : Color
+  end_color : Color
+}
+
+///|
+/// Construct a 2-stop linear gradient (`angle_deg = 0.0` left-to-right, `90.0` top-to-bottom).
+pub fn Gradient::linear(
+  start_color : Color,
+  end_color : Color,
+  angle_deg~ : Float = 90.0,
+) -> Gradient {
+  { kind: Linear(angle_deg~), start_color, end_color, }
+}
+
+///|
+/// Construct a 2-stop center-to-edge radial gradient.
+pub fn Gradient::radial(start_color : Color, end_color : Color) -> Gradient {
+  { kind: Radial, start_color, end_color, }
+}
+
+///|
+/// Compositing blend mode for quads and glow accents.
+#derive(Eq, Debug)
+pub(all) enum BlendMode {
+  Normal
+  Additive
+}
+
+///|
+/// Encode blend mode to wire byte.
+pub fn BlendMode::to_byte(self : BlendMode) -> Byte {
+  match self {
+    Normal => b'\x00'
+    Additive => b'\x01'
+  }
+}
+
+///|
+/// Decode blend mode from wire byte.
+pub fn BlendMode::from_byte(tag : Byte) -> BlendMode raise ProtocolError {
+  match tag {
+    b'\x00' => Normal
+    b'\x01' => Additive
+    _ => raise ProtocolError::InvalidEnumTag(kind="BlendMode", tag=tag.to_int())
+  }
+}
+
+///|
+/// Texture magnification/minification filter mode for `StreamingSurface` and `ExternalGpuTexture`.
+#derive(Eq, Debug)
+pub(all) enum FilterMode {
+  /// Smooth bilinear filtering (ideal for video, 3D viewports, and soft canvases).
+  Linear
+  /// Crisp nearest-neighbor sampling (ideal for retro pixel-art / emulator framebuffers such as 320x200 Doom).
+  Nearest
+}
+
+///|
+/// Encode filter mode to wire byte.
+pub fn FilterMode::to_byte(self : FilterMode) -> Byte {
+  match self {
+    Linear => b'\x00'
+    Nearest => b'\x01'
+  }
+}
+
+///|
+/// Decode filter mode from wire byte.
+pub fn FilterMode::from_byte(tag : Byte) -> FilterMode raise ProtocolError {
+  match tag {
+    b'\x00' => Linear
+    b'\x01' => Nearest
+    _ =>
+      raise ProtocolError::InvalidEnumTag(kind="FilterMode", tag=tag.to_int())
+  }
+}
+
+///|
+/// Three-tier adaptive visual effect quality level (aligned with battery/thermal pressure).
+#derive(Eq, Debug)
+pub(all) enum EffectQuality {
+  Auto
+  Full
+  Reduced
+  Minimal
+}
+
+///|
+/// Encode effect quality tier to wire byte.
+pub fn EffectQuality::to_byte(self : EffectQuality) -> Byte {
+  match self {
+    Auto => b'\x00'
+    Full => b'\x01'
+    Reduced => b'\x02'
+    Minimal => b'\x03'
+  }
+}
+
+///|
+/// Decode effect quality tier from wire byte.
+pub fn EffectQuality::from_byte(
+  tag : Byte,
+) -> EffectQuality raise ProtocolError {
+  match tag {
+    b'\x00' => Auto
+    b'\x01' => Full
+    b'\x02' => Reduced
+    b'\x03' => Minimal
+    _ =>
+      raise ProtocolError::InvalidEnumTag(
+        kind="EffectQuality",
+        tag=tag.to_int(),
+      )
+  }
+}
+
+///|
+/// Built-in parameterized GPU visual effects (`BackdropBlur`, `FrostGlass`, `JellyGlass`,
+/// `OuterGlow`, `CrtGlass`). Zero offscreen cost when unset or `None`.
+#derive(Eq, Debug)
+pub(all) enum VisualEffect {
+  None
+  BackdropBlur(radius~ : Float, saturation~ : Float, tint~ : Color)
+  FrostGlass(
+    strength~ : Float,
+    blur~ : Float,
+    rim_intensity~ : Float,
+    tint~ : Color,
+  )
+  JellyGlass(blur~ : Float, bevel~ : Float, depth~ : Float, tint~ : Color)
+  OuterGlow(color~ : Color, radius~ : Float, strength~ : Float)
+  CrtGlass(scanlines~ : Float, curvature~ : Float, vignette~ : Float)
+}
+
+///|
+/// Inheritable native frameless window hit-test region (controls OS titlebar drag vs interactive widgets).
+#derive(Eq, Debug)
+pub(all) enum WindowRegion {
+  Inherit
+  Drag
+  NoDrag
+}
+
+///|
+/// Encode window hit-test region to wire byte.
+pub fn WindowRegion::to_byte(self : WindowRegion) -> Byte {
+  match self {
+    Inherit => b'\x00'
+    Drag => b'\x01'
+    NoDrag => b'\x02'
+  }
+}
+
+///|
+/// Decode window hit-test region from wire byte.
+pub fn WindowRegion::from_byte(tag : Byte) -> WindowRegion raise ProtocolError {
+  match tag {
+    b'\x00' => Inherit
+    b'\x01' => Drag
+    b'\x02' => NoDrag
+    _ =>
+      raise ProtocolError::InvalidEnumTag(kind="WindowRegion", tag=tag.to_int())
+  }
+}
+
+///|
+/// Native window caption control role (enables Windows 11 Snap Layout `HTMAXBUTTON` and automatic actions).
+#derive(Eq, Debug)
+pub(all) enum WindowControl {
+  None
+  Minimize
+  Maximize
+  Close
+}
+
+///|
+/// Encode window caption control role to wire byte.
+pub fn WindowControl::to_byte(self : WindowControl) -> Byte {
+  match self {
+    None => b'\x00'
+    Minimize => b'\x01'
+    Maximize => b'\x02'
+    Close => b'\x03'
+  }
+}
+
+///|
+/// Decode window caption control role from wire byte.
+pub fn WindowControl::from_byte(
+  tag : Byte,
+) -> WindowControl raise ProtocolError {
+  match tag {
+    b'\x00' => None
+    b'\x01' => Minimize
+    b'\x02' => Maximize
+    b'\x03' => Close
+    _ =>
+      raise ProtocolError::InvalidEnumTag(
+        kind="WindowControl",
+        tag=tag.to_int(),
+      )
+  }
+}
+
+///|
+/// Reactive OS window chrome metrics (titlebar safe area insets and state).
+#derive(Eq, Debug)
+pub(all) struct WindowMetrics {
+  titlebar_inset_left : Float
+  titlebar_height : Float
+  is_maximized : Bool
+  is_fullscreen : Bool
+}
+
+///|
+/// Default window metrics for a standard non-maximized window.
+pub fn WindowMetrics::default(
+  titlebar_inset_left~ : Float = 0.0,
+  titlebar_height~ : Float = 36.0,
+  is_maximized~ : Bool = false,
+  is_fullscreen~ : Bool = false,
+) -> WindowMetrics {
+  { titlebar_inset_left, titlebar_height, is_maximized, is_fullscreen, }
+}
+
+///|
 /// Paint-only visual properties (never trigger layout).
 #derive(Eq, Debug)
 pub(all) struct VisualStyle {
@@ -975,6 +1262,17 @@ pub(all) struct VisualStyle {
   border_width : Float?
   border_color : Color?
   shadow : BoxShadow?
+  bg_gradient : Gradient?
+  border_gradient : Gradient?
+  inset_shadow : BoxShadow?
+  blend_mode : BlendMode?
+  clip_overflow : Bool?
+  effect : VisualEffect?
+  window_region : WindowRegion?
+  window_control : WindowControl?
+  animate_layout : Bool?
+  shared_id : String?
+  transition_delay_ms : Float?
 }
 
 ///|
@@ -987,6 +1285,17 @@ pub fn VisualStyle::empty() -> VisualStyle {
     border_width: None,
     border_color: None,
     shadow: None,
+    bg_gradient: None,
+    border_gradient: None,
+    inset_shadow: None,
+    blend_mode: None,
+    clip_overflow: None,
+    effect: None,
+    window_region: None,
+    window_control: None,
+    animate_layout: None,
+    shared_id: None,
+    transition_delay_ms: None,
   }
 }
 
@@ -1304,6 +1613,13 @@ pub(all) enum Command {
   SetVisualStyle(id~ : NodeId, style~ : VisualStyle)
   SetTransform(id~ : NodeId, transform~ : Transform2D)
   SetTransition(id~ : NodeId, prop_bits~ : UInt32, transition~ : Transition)
+  SetTransformWithVelocity(
+    id~ : NodeId,
+    transform~ : Transform2D,
+    vx~ : Float,
+    vy~ : Float,
+    delay_ms~ : Float,
+  )
   SetText(id~ : NodeId, content~ : String)
   SetTextStyle(id~ : NodeId, style~ : TextStyle)
   SetImage(
@@ -1320,6 +1636,27 @@ pub(all) enum Command {
     sel_end~ : Int32,
   )
   SetSemantics(id~ : NodeId, props~ : A11yProps)
+  SetEffectParams(
+    id~ : NodeId,
+    effect_id~ : UInt32,
+    slot_offset~ : UInt16,
+    values~ : Array[Float],
+  )
+  SetStreamingSurface(
+    id~ : NodeId,
+    surface_id~ : UInt32,
+    width~ : Int32,
+    height~ : Int32,
+    filter~ : FilterMode,
+  )
+  SetExternalTexture(
+    id~ : NodeId,
+    handle~ : UInt64,
+    generation~ : UInt64,
+    width~ : Int32,
+    height~ : Int32,
+    opacity~ : Float,
+  )
   BindEvent(id~ : NodeId, kind~ : EventKind, handler_id~ : HandlerId)
   MarkComponentBoundary(
     id~ : NodeId,

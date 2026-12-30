@@ -26,6 +26,16 @@ pub struct HeadlessApp {
   mut inspector : InspectorConfig
   mut last_a11y_tree : A11yTreeSnapshot?
   mut pending_tasks : Int32
+  mut effect_quality : @ui_protocol.EffectQuality
+  vel_times : FixedArray[Double]
+  vel_xs : FixedArray[Float]
+  vel_ys : FixedArray[Float]
+  mut vel_count : Int32
+  mut vel_head : Int32
+  mut hovered_wc_slot : Int32
+  mut hovered_wc_gen : UInt32
+  mut pressed_wc_slot : Int32
+  mut pressed_wc_gen : UInt32
   desktop_mocks : HeadlessDesktopMocks
   causal_traces : Array[CausalFrameTrace]
   mut event_dispatcher : (@ui_protocol.HandlerId, @ui_protocol.EventFrame) -> Unit
@@ -70,6 +80,16 @@ pub fn HeadlessApp::new(
     inspector: InspectorConfig::default(),
     last_a11y_tree: None,
     pending_tasks: 0,
+    effect_quality: @ui_protocol.EffectQuality::Auto,
+    vel_times: FixedArray::make(4, 0.0),
+    vel_xs: FixedArray::make(4, (0.0 : Float)),
+    vel_ys: FixedArray::make(4, (0.0 : Float)),
+    vel_count: 0,
+    vel_head: 0,
+    hovered_wc_slot: -1,
+    hovered_wc_gen: 0U,
+    pressed_wc_slot: -1,
+    pressed_wc_gen: 0U,
     desktop_mocks: HeadlessDesktopMocks::new(),
     causal_traces: [],
     event_dispatcher: fn(hid, evt) {
@@ -1083,6 +1103,249 @@ pub fn HeadlessApp::query_rect(self : HeadlessApp, test_id : String) -> Rect? {
 }
 
 ///|
+fn HeadlessApp::record_pointer_sample(
+  self : HeadlessApp,
+  x : Float,
+  y : Float,
+  reset~ : Bool = false,
+) -> Unit {
+  if reset {
+    self.vel_count = 0
+    self.vel_head = 0
+  }
+  let idx = self.vel_head
+  self.vel_times[idx] = self.virtual_time_ms
+  self.vel_xs[idx] = x
+  self.vel_ys[idx] = y
+  self.vel_head = (idx + 1) % 4
+  if self.vel_count < 4 {
+    self.vel_count = self.vel_count + 1
+  }
+}
+
+///|
+/// Compute recent gesture pointer velocity `(vx, vy)` in logical `px/s` from the 4-slot 32ms ring buffer.
+pub fn HeadlessApp::pointer_velocity(self : HeadlessApp) -> (Float, Float) {
+  let n = self.vel_count
+  if n < 2 {
+    return (0.0, 0.0)
+  }
+  let newest_idx = (self.vel_head + 3) % 4
+  let t_end = self.vel_times[newest_idx]
+  let x_end = self.vel_xs[newest_idx]
+  let y_end = self.vel_ys[newest_idx]
+  // Prefer oldest sample within a 32ms sliding window; fall back to oldest sample in ring.
+  let mut pick_idx = (self.vel_head + 4 - n) % 4
+  for k in 0..<n {
+    let idx = (self.vel_head + 4 - n + k) % 4
+    let age = t_end - self.vel_times[idx]
+    if age <= 32.0 && age > 0.001 {
+      pick_idx = idx
+      break
+    }
+  }
+  let dt_ms = t_end - self.vel_times[pick_idx]
+  if dt_ms <= 0.001 {
+    return (0.0, 0.0)
+  }
+  let dt_s = Float::from_double(dt_ms * 0.001)
+  (
+    (x_end - self.vel_xs[pick_idx]) / dt_s,
+    (y_end - self.vel_ys[pick_idx]) / dt_s,
+  )
+}
+
+///|
+/// Fling a node's 2D transform toward `(to_tx, to_ty)` using the latest tracked gesture velocity
+/// (or explicit `(vx, vy)` override) via analytic spring handoff.
+pub fn HeadlessApp::fling_node(
+  self : HeadlessApp,
+  id : @ui_protocol.NodeId,
+  to_tx~ : Float = 0.0,
+  to_ty~ : Float = 0.0,
+  vx? : Float,
+  vy? : Float,
+  transition~ : @ui_protocol.Transition = @ui_protocol.Transition::spring_duration(
+    duration_s=0.35,
+    bounce=0.18,
+  ),
+) -> Unit {
+  let (cur_vx, cur_vy) = self.pointer_velocity()
+  let eff_vx = match vx {
+    Some(v) => v
+    None => cur_vx
+  }
+  let eff_vy = match vy {
+    Some(v) => v
+    None => cur_vy
+  }
+  self.arena.apply_command(
+    @ui_protocol.Command::SetTransition(
+      id~,
+      prop_bits=ANIM_BIT_ALL,
+      transition~,
+    ),
+  )
+  self.arena.apply_command(
+    @ui_protocol.Command::SetTransformWithVelocity(
+      id~,
+      transform=@ui_protocol.Transform2D::translate(to_tx, to_ty),
+      vx=eff_vx,
+      vy=eff_vy,
+      delay_ms=0.0,
+    ),
+  )
+}
+
+///|
+fn find_window_control_ancestor(arena : NodeArena, slot : Int32) -> Int32 {
+  let mut cur = slot
+  while cur >= 0 && cur < arena.alive.length() && arena.alive[cur] {
+    match arena.visual_style[cur].window_control {
+      Some(@ui_protocol.WindowControl::Minimize)
+      | Some(@ui_protocol.WindowControl::Maximize)
+      | Some(@ui_protocol.WindowControl::Close) => return cur
+      _ => ()
+    }
+    cur = arena.parent[cur]
+  }
+  -1
+}
+
+///|
+fn HeadlessApp::is_wc_hovered(self : HeadlessApp, slot : Int32) -> Bool {
+  slot >= 0 &&
+  self.hovered_wc_slot == slot &&
+  slot < self.arena.alive.length() &&
+  self.arena.alive[slot] &&
+  self.arena.generations[slot] == self.hovered_wc_gen
+}
+
+///|
+fn HeadlessApp::is_wc_pressed(self : HeadlessApp, slot : Int32) -> Bool {
+  slot >= 0 &&
+  self.pressed_wc_slot == slot &&
+  slot < self.arena.alive.length() &&
+  self.arena.alive[slot] &&
+  self.arena.generations[slot] == self.pressed_wc_gen
+}
+
+///|
+fn HeadlessApp::animate_window_control_state(
+  self : HeadlessApp,
+  slot : Int32,
+  hovered : Bool,
+  pressed : Bool,
+) -> Unit {
+  if slot < 0 || slot >= self.arena.alive.length() || !self.arena.alive[slot] {
+    return
+  }
+  let ctrl = match self.arena.visual_style[slot].window_control {
+    Some(c) => c
+    None => return
+  }
+  let (idle_c, target_c) = match ctrl {
+    @ui_protocol.WindowControl::Close => {
+      let idle = @ui_protocol.Color::rgba(196, 43, 28, 0.0)
+      let target = if pressed {
+        @ui_protocol.Color::rgba(166, 34, 22, 0.96)
+      } else if hovered {
+        @ui_protocol.Color::rgba(196, 43, 28, 0.96)
+      } else {
+        idle
+      }
+      (idle, target)
+    }
+    @ui_protocol.WindowControl::Minimize
+    | @ui_protocol.WindowControl::Maximize => {
+      let idle = @ui_protocol.Color::rgba(255, 255, 255, 0.0)
+      let target = if pressed {
+        @ui_protocol.Color::rgba(255, 255, 255, 0.06)
+      } else if hovered {
+        @ui_protocol.Color::rgba(255, 255, 255, 0.11)
+      } else {
+        idle
+      }
+      (idle, target)
+    }
+    @ui_protocol.WindowControl::None => return
+  }
+  let vs = self.arena.visual_style[slot]
+  let cur_c = match vs.bg_color {
+    Some(c) if c.a > b'\x00' => c
+    _ => {
+      self.arena.visual_style[slot] = { ..vs, bg_color: Some(idle_c), }
+      idle_c
+    }
+  }
+  let cfg = @ui_protocol.Transition::spring_duration(
+    duration_s=0.12,
+    bounce=0.0,
+  )
+  let gen = self.arena.generations[slot]
+  let bg_r = self.arena.animations.upsert(
+    slot,
+    gen,
+    ANIM_PROP_BG_R,
+    Float::from_int(cur_c.r.to_int()),
+    Float::from_int(target_c.r.to_int()),
+    cfg,
+  )
+  let bg_g = self.arena.animations.upsert(
+    slot,
+    gen,
+    ANIM_PROP_BG_G,
+    Float::from_int(cur_c.g.to_int()),
+    Float::from_int(target_c.g.to_int()),
+    cfg,
+  )
+  let bg_b = self.arena.animations.upsert(
+    slot,
+    gen,
+    ANIM_PROP_BG_B,
+    Float::from_int(cur_c.b.to_int()),
+    Float::from_int(target_c.b.to_int()),
+    cfg,
+  )
+  let bg_a = self.arena.animations.upsert(
+    slot,
+    gen,
+    ANIM_PROP_BG_A,
+    Float::from_int(cur_c.a.to_int()),
+    Float::from_int(target_c.a.to_int()),
+    cfg,
+  )
+  let bg_spawned = bg_r || bg_g || bg_b || bg_a
+  let target_scale : Float = if pressed { 0.93 } else { 1.0 }
+  let tr = self.arena.transform[slot]
+  let sx_spawned = self.arena.animations.upsert(
+    slot,
+    gen,
+    ANIM_PROP_SX,
+    tr.sx,
+    target_scale,
+    cfg,
+  )
+  let sy_spawned = self.arena.animations.upsert(
+    slot,
+    gen,
+    ANIM_PROP_SY,
+    tr.sy,
+    target_scale,
+    cfg,
+  )
+  let scale_spawned = sx_spawned || sy_spawned
+  if scale_spawned {
+    self.arena.mark_dirty(
+      slot,
+      DIRTY_TRANSFORM | DIRTY_HIT_TEST | DIRTY_PAINT | DIRTY_ANIMATION,
+    )
+  } else if bg_spawned {
+    self.arena.mark_dirty(slot, DIRTY_PAINT | DIRTY_ANIMATION)
+  }
+}
+
+///|
 /// Move pointer to `(x, y)`, updating native engine `INTER_HOVER` bits (paint-only, zero layout).
 /// Only invokes `event_dispatcher` if a hit node explicitly subscribed to `EventKind::PointerMove`.
 pub fn HeadlessApp::pointer_move(
@@ -1090,6 +1353,7 @@ pub fn HeadlessApp::pointer_move(
   x : Float,
   y : Float,
 ) -> Bool {
+  self.record_pointer_sample(x, y)
   let prev = self.arena.hovered_slot
   let next = match self.arena.hit_test_top_slot(x, y) {
     Some(s) => s
@@ -1103,6 +1367,42 @@ pub fn HeadlessApp::pointer_move(
     if next >= 0 {
       self.arena.set_inter_state_mask(next, INTER_HOVER, true)
     }
+  }
+  let prev_wc_valid = self.hovered_wc_slot >= 0 &&
+    self.hovered_wc_slot < self.arena.alive.length() &&
+    self.arena.alive[self.hovered_wc_slot] &&
+    self.arena.generations[self.hovered_wc_slot] == self.hovered_wc_gen
+  let prev_wc = if prev_wc_valid { self.hovered_wc_slot } else { -1 }
+  let next_wc = find_window_control_ancestor(self.arena, next)
+  if prev_wc != next_wc {
+    if prev_wc >= 0 {
+      if prev_wc != next {
+        self.arena.set_inter_state_mask(prev_wc, INTER_HOVER, false)
+      }
+      self.hovered_wc_slot = -1
+      self.hovered_wc_gen = 0U
+      self.animate_window_control_state(
+        prev_wc,
+        false,
+        self.is_wc_pressed(prev_wc),
+      )
+    }
+    self.hovered_wc_slot = next_wc
+    self.hovered_wc_gen = if next_wc >= 0 {
+      self.arena.generations[next_wc]
+    } else {
+      0U
+    }
+    if next_wc >= 0 {
+      self.arena.set_inter_state_mask(next_wc, INTER_HOVER, true)
+      self.animate_window_control_state(
+        next_wc,
+        true,
+        self.is_wc_pressed(next_wc),
+      )
+    }
+  } else if next_wc >= 0 {
+    self.arena.set_inter_state_mask(next_wc, INTER_HOVER, true)
   }
   let cap = self.arena.captured_slot
   if cap >= 0 && cap < self.arena.alive.length() && self.arena.alive[cap] {
@@ -1152,6 +1452,7 @@ pub fn HeadlessApp::pointer_down(
   y : Float,
   button~ : Byte = b'\x00',
 ) -> Bool {
+  self.record_pointer_sample(x, y, reset=true)
   let prev = self.arena.pressed_slot
   let next = match self.arena.hit_test_top_slot(x, y) {
     Some(s) => s
@@ -1165,6 +1466,42 @@ pub fn HeadlessApp::pointer_down(
     if next >= 0 {
       self.arena.set_inter_state_mask(next, INTER_PRESSED, true)
     }
+  }
+  let prev_wc_valid = self.pressed_wc_slot >= 0 &&
+    self.pressed_wc_slot < self.arena.alive.length() &&
+    self.arena.alive[self.pressed_wc_slot] &&
+    self.arena.generations[self.pressed_wc_slot] == self.pressed_wc_gen
+  let prev_wc = if prev_wc_valid { self.pressed_wc_slot } else { -1 }
+  let next_wc = find_window_control_ancestor(self.arena, next)
+  if prev_wc != next_wc {
+    if prev_wc >= 0 {
+      if prev_wc != next {
+        self.arena.set_inter_state_mask(prev_wc, INTER_PRESSED, false)
+      }
+      self.pressed_wc_slot = -1
+      self.pressed_wc_gen = 0U
+      self.animate_window_control_state(
+        prev_wc,
+        self.is_wc_hovered(prev_wc),
+        false,
+      )
+    }
+    self.pressed_wc_slot = next_wc
+    self.pressed_wc_gen = if next_wc >= 0 {
+      self.arena.generations[next_wc]
+    } else {
+      0U
+    }
+    if next_wc >= 0 {
+      self.arena.set_inter_state_mask(next_wc, INTER_PRESSED, true)
+      self.animate_window_control_state(
+        next_wc,
+        self.is_wc_hovered(next_wc),
+        true,
+      )
+    }
+  } else if next_wc >= 0 {
+    self.arena.set_inter_state_mask(next_wc, INTER_PRESSED, true)
   }
   match self.arena.hit_test(x, y, @ui_protocol.EventKind::PointerDown) {
     Some(hit) => {
@@ -1198,6 +1535,7 @@ pub fn HeadlessApp::pointer_up(
   y : Float,
   button~ : Byte = b'\x00',
 ) -> Bool {
+  self.record_pointer_sample(x, y)
   if self.arena.pressed_slot >= 0 {
     self.arena.set_inter_state_mask(
       self.arena.pressed_slot,
@@ -1205,6 +1543,22 @@ pub fn HeadlessApp::pointer_up(
       false,
     )
     self.arena.pressed_slot = -1
+  }
+  if self.pressed_wc_slot >= 0 {
+    let prev_wc = self.pressed_wc_slot
+    let prev_gen = self.pressed_wc_gen
+    self.pressed_wc_slot = -1
+    self.pressed_wc_gen = 0U
+    if prev_wc < self.arena.alive.length() &&
+      self.arena.alive[prev_wc] &&
+      self.arena.generations[prev_wc] == prev_gen {
+      self.arena.set_inter_state_mask(prev_wc, INTER_PRESSED, false)
+      self.animate_window_control_state(
+        prev_wc,
+        self.is_wc_hovered(prev_wc),
+        false,
+      )
+    }
   }
   let cap = self.arena.captured_slot
   self.arena.captured_slot = -1
@@ -1558,6 +1912,7 @@ pub fn HeadlessApp::render_framebuffer(
     ops,
     bg~,
     scale_factor=self.scale_factor,
+    effect_quality=self.effect_quality,
   )
 }
 
@@ -1595,7 +1950,14 @@ pub fn HeadlessApp::capture_offscreen_framebuffer(
     inspector=insp,
     stats=self.last_stats,
   )
-  rasterize_display_list(w, h, ops, bg~, scale_factor=self.scale_factor)
+  rasterize_display_list(
+    w,
+    h,
+    ops,
+    bg~,
+    scale_factor=self.scale_factor,
+    effect_quality=self.effect_quality,
+  )
 }
 
 ///|
@@ -1623,4 +1985,50 @@ pub fn HeadlessApp::stats(self : HeadlessApp) -> FrameStats {
 /// Number of live nodes currently retained in the arena.
 pub fn HeadlessApp::live_node_count(self : HeadlessApp) -> Int32 {
   self.arena.live_node_count()
+}
+
+///|
+/// Read the active visual effect quality tier (`Auto`, `Full`, `Reduced`, `Minimal`).
+pub fn HeadlessApp::effect_quality(
+  self : HeadlessApp,
+) -> @ui_protocol.EffectQuality {
+  self.effect_quality
+}
+
+///|
+/// Override the visual effect quality tier (useful for battery-saver degradation or deterministic tests).
+pub fn HeadlessApp::set_effect_quality(
+  self : HeadlessApp,
+  quality : @ui_protocol.EffectQuality,
+) -> Unit {
+  self.effect_quality = quality
+  set_global_effect_quality(quality)
+}
+
+///|
+/// Resolve effective integer quality tier (`0=Full`, `1=Reduced`, `2=Minimal`).
+pub fn HeadlessApp::resolved_effect_quality_tier(self : HeadlessApp) -> Int32 {
+  match self.effect_quality {
+    Auto | Full => 0
+    Reduced => 1
+    Minimal => 2
+  }
+}
+
+///|
+/// Collect frameless window drag & caption control regions ordered top-to-bottom.
+pub fn HeadlessApp::window_hit_regions(
+  self : HeadlessApp,
+) -> Array[WindowHitRegion] {
+  self.arena.collect_window_hit_regions()
+}
+
+///|
+/// Query the effective frameless window hit region and caption control at logical `(x, y)`.
+pub fn HeadlessApp::window_hit_at(
+  self : HeadlessApp,
+  x : Float,
+  y : Float,
+) -> (@ui_protocol.WindowRegion, @ui_protocol.WindowControl) {
+  self.arena.window_hit_at(x, y)
 }

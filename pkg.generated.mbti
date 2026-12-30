@@ -21,7 +21,7 @@ pub fn align_self(@ui_protocol.Align) -> @ui_dsl.StyleProp
 
 pub fn animate(@ui_protocol.Transition) -> @ui_dsl.StyleProp
 
-pub fn animate_enter(@ui_dsl.Node, from_opacity? : Float, from_tx? : Float, from_ty? : Float, transition? : @ui_protocol.Transition) -> Unit
+pub fn animate_enter(@ui_dsl.Node, from_opacity? : Float, from_tx? : Float, from_ty? : Float, delay_ms? : Float, transition? : @ui_protocol.Transition) -> Unit
 
 pub fn badge(String, variant? : @ui_widgets.BadgeVariant, test_id? : String) -> @ui_dsl.Node
 
@@ -91,7 +91,7 @@ pub fn flex_shrink(Float) -> @ui_dsl.StyleProp
 
 pub fn flex_wrap(@ui_protocol.FlexWrap) -> @ui_dsl.StyleProp
 
-pub fn[T, K : Eq + Hash] for_each(() -> Array[T], key~ : (T) -> K, (T) -> @ui_dsl.Node, direction? : @ui_protocol.Direction, gap? : Float, test_id? : String, key_id? : (K) -> String) -> @ui_dsl.Node
+pub fn[T, K : Eq + Hash] for_each(() -> Array[T], key~ : (T) -> K, (T) -> @ui_dsl.Node, direction? : @ui_protocol.Direction, gap? : Float, stagger_ms? : Float, enter_ty? : Float, enter_transition? : @ui_protocol.Transition, test_id? : String, key_id? : (K) -> String) -> @ui_dsl.Node
 
 pub fn[T : Eq, K : Eq + Hash] for_each_reactive(() -> Array[T], key~ : (T) -> K, (K, @ui_reactive.Memo[T]) -> @ui_dsl.Node, direction? : @ui_protocol.Direction, gap? : Float, test_id? : String, key_id? : (K) -> String) -> @ui_dsl.Node
 

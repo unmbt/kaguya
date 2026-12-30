@@ -37,6 +37,14 @@ pub fn icon_line_md_moon() -> String
 
 pub fn icon_line_md_sun() -> String
 
+pub fn icon_win_close() -> String
+
+pub fn icon_win_maximize() -> String
+
+pub fn icon_win_minimize() -> String
+
+pub fn icon_win_restore() -> String
+
 pub fn parse_svg_paint(String) -> SvgPaint?
 
 pub fn parse_svg_path_d(String) -> VectorPath
@@ -52,6 +60,8 @@ pub fn svg_animated(String, size? : Float, width? : Float, height? : Float, colo
 pub fn svg_icon(String, size? : Float, width? : Float, height? : Float, color? : @ui_protocol.Color, follow_theme? : Bool, label? : String, test_id? : String) -> @ui_dsl.Node
 
 pub fn trim_vector_path(VectorPath, Double, Double, offset_frac? : Double) -> VectorPath
+
+pub fn win11_window_controls(color? : @ui_protocol.Color, width? : Float, height? : Float, test_id_prefix? : String) -> @ui_dsl.Node
 
 // Errors
 

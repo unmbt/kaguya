@@ -11,11 +11,13 @@ import {
   "unmbt/kaguya/packages/demo_apps",
   "unmbt/kaguya/packages/ui_base",
   "unmbt/kaguya/packages/ui_form",
+  "unmbt/kaguya/packages/ui_gpu",
   "unmbt/kaguya/packages/ui_i18n",
   "unmbt/kaguya/packages/ui_image",
   "unmbt/kaguya/packages/ui_net",
   "unmbt/kaguya/packages/ui_query",
   "unmbt/kaguya/packages/ui_router",
+  "unmbt/kaguya/packages/ui_shader",
   "unmbt/kaguya/packages/ui_storage",
   "unmbt/kaguya/packages/ui_store",
 } for "test"

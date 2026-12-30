@@ -51,6 +51,7 @@ pub fn unregister_custom_animator(id : @ui_protocol.NodeId) -> Unit {
 pub fn clear_custom_animators() -> Unit {
   custom_animators.clear()
   custom_animator_pending.clear()
+  gpu_effect_nodes.clear()
 }
 
 ///|
@@ -136,12 +137,14 @@ fn NodeArena::step_custom_animators(self : NodeArena, dt_ms : Double) -> Int32 {
       match step_fn(effective_dt, pw, ph) {
         Some(out) => {
           stepped = stepped + 1
-          self.image_data[slot] = {
-            image_id: out.image_id,
-            revision: out.revision,
-            width: out.width,
-            height: out.height,
-            rgba: out.rgba,
+          if out.width > 0 && out.height > 0 {
+            self.image_data[slot] = {
+              image_id: out.image_id,
+              revision: out.revision,
+              width: out.width,
+              height: out.height,
+              rgba: out.rgba,
+            }
           }
           self.custom_animator_active[slot] = out.still_active
           let anim_flag = if out.still_active {
@@ -165,4 +168,238 @@ fn max_i32_custom(a : Int32, b : Int32) -> Int32 {
   } else {
     b
   }
+}
+
+///|
+/// Diagnostic snapshot of a mounted custom shader effect node (surfaced to `kaguya_ctl effects`
+/// and Dev MCP without coupling `engine_core` to optional `packages/ui_shader`).
+#derive(Eq, Debug)
+pub(all) struct ActiveEffectInfo {
+  node_id : UInt32
+  test_id : String
+  name : String
+  clock_mode : String
+  active : Bool
+  params : Array[Float]
+}
+
+///|
+let effect_list_hook : Ref[(() -> Array[ActiveEffectInfo])?] = Ref(None)
+
+///|
+let effect_set_param_hook : Ref[((String, Int32, Float) -> Bool)?] = Ref(None)
+
+///|
+let effect_apply_params_hook : Ref[
+  ((@ui_protocol.NodeId, UInt32, UInt16, Array[Float]) -> Unit)?,
+] = Ref(None)
+
+///|
+let effect_quality_global : Ref[@ui_protocol.EffectQuality] = Ref(
+  @ui_protocol.EffectQuality::Auto,
+)
+
+///|
+/// Register optional shader-effect inspection & parameter routing hooks (installed lazily by `packages/ui_shader`).
+pub fn register_effect_hooks(
+  list_effects : () -> Array[ActiveEffectInfo],
+  set_param : (String, Int32, Float) -> Bool,
+  apply_params : (@ui_protocol.NodeId, UInt32, UInt16, Array[Float]) -> Unit,
+) -> Unit {
+  effect_list_hook.val = Some(list_effects)
+  effect_set_param_hook.val = Some(set_param)
+  effect_apply_params_hook.val = Some(apply_params)
+}
+
+///|
+/// Clear registered shader-effect hooks (used between isolated tests).
+pub fn clear_effect_hooks() -> Unit {
+  effect_list_hook.val = None
+  effect_set_param_hook.val = None
+  effect_apply_params_hook.val = None
+}
+
+///|
+/// Query active shader effect instances registered by optional `packages/ui_shader` (empty when unused).
+pub fn list_active_effects() -> Array[ActiveEffectInfo] {
+  match effect_list_hook.val {
+    Some(f) => f()
+    None => []
+  }
+}
+
+///|
+/// Override a single float32 uniform slot on an active shader effect by `test_id`, effect name, or node id string.
+pub fn set_active_effect_param(
+  target : String,
+  slot : Int32,
+  value : Float,
+) -> Bool {
+  match effect_set_param_hook.val {
+    Some(f) => f(target, slot, value)
+    None => false
+  }
+}
+
+///|
+/// Read the global resolved effect quality preference (synced by `HeadlessApp::set_effect_quality`).
+pub fn global_effect_quality() -> @ui_protocol.EffectQuality {
+  effect_quality_global.val
+}
+
+///|
+/// Update the global effect quality preference observed by custom render-thread shader animators.
+pub fn set_global_effect_quality(quality : @ui_protocol.EffectQuality) -> Unit {
+  effect_quality_global.val = quality
+}
+
+///|
+fn notify_effect_params_updated(
+  id : @ui_protocol.NodeId,
+  effect_id : UInt32,
+  slot_offset : UInt16,
+  values : Array[Float],
+) -> Unit {
+  if effect_apply_params_hook.val is Some(f) {
+    f(id, effect_id, slot_offset, values)
+  }
+}
+
+///|
+/// Backend-agnostic compiled GPU fragment shader definition (populated lazily by `packages/ui_shader`
+/// without introducing any dependency from `engine_core` or `platform_window` on `ui_shader`).
+#derive(Eq, Debug)
+pub(all) struct GpuCustomEffectDef {
+  effect_id : UInt32
+  name : String
+  hlsl_ps : String
+  hlsl_update_ps : String
+  glsl_ps : String
+  glsl_update_ps : String
+  needs_backdrop : Bool
+  needs_raw_backdrop : Bool
+  needs_content : Bool
+  needs_history : Bool
+  bleed_px : Float
+  texture_count : Int32
+}
+
+///|
+/// External RGBA8 texture resource bound to custom shader slots `u_tex0..3`.
+#derive(Eq, Debug)
+pub(all) struct GpuCustomEffectTexture {
+  tex_id : UInt32
+  width : Int32
+  height : Int32
+  rgba : Bytes
+  repeat : Bool
+}
+
+///|
+/// Per-node live uniform and capability state for a GPU-accelerated `DrawCustomEffect` node.
+#derive(Eq, Debug)
+pub(all) struct GpuCustomEffectNodeState {
+  node_id : UInt32
+  effect_id : UInt32
+  params : Array[Float]
+  time_s : Float
+  radius : Float
+  bleed_px : Float
+  pointer_x : Float
+  pointer_y : Float
+  press : Float
+  release : Float
+  needs_backdrop : Bool
+  needs_raw_backdrop : Bool
+  needs_history : Bool
+  tex_ids : Array[UInt32]
+  active : Bool
+}
+
+///|
+let gpu_custom_effects_active : Ref[Bool] = Ref(false)
+
+///|
+let gpu_effect_defs : Map[UInt32, GpuCustomEffectDef] = Map([])
+
+///|
+let gpu_effect_textures : Map[UInt32, GpuCustomEffectTexture] = Map([])
+
+///|
+let gpu_effect_nodes : Map[UInt32, GpuCustomEffectNodeState] = Map([])
+
+///|
+/// Enable or disable native GPU custom fragment shader execution (defaults to `false` so
+/// `HeadlessApp` tests and CPU fallback remain 100% deterministic).
+pub fn set_gpu_custom_effects_active(active : Bool) -> Unit {
+  gpu_custom_effects_active.val = active
+}
+
+///|
+/// Return whether native GPU custom fragment shader execution is currently active.
+pub fn is_gpu_custom_effects_active() -> Bool {
+  gpu_custom_effects_active.val
+}
+
+///|
+/// Register a compiled GPU custom effect definition keyed by `def.effect_id`.
+pub fn register_gpu_effect_def(def : GpuCustomEffectDef) -> Unit {
+  gpu_effect_defs[def.effect_id] = def
+}
+
+///|
+/// Look up a registered GPU custom effect definition by `effect_id`.
+pub fn get_gpu_effect_def(effect_id : UInt32) -> GpuCustomEffectDef? {
+  gpu_effect_defs.get(effect_id)
+}
+
+///|
+/// Return all currently registered GPU custom effect definitions.
+pub fn all_gpu_effect_defs() -> Array[GpuCustomEffectDef] {
+  let out : Array[GpuCustomEffectDef] = []
+  gpu_effect_defs.each(fn(_, def) { out.push(def) })
+  out
+}
+
+///|
+/// Register a custom effect RGBA8 texture resource keyed by `tex.tex_id`.
+pub fn register_gpu_effect_texture(tex : GpuCustomEffectTexture) -> Unit {
+  gpu_effect_textures[tex.tex_id] = tex
+}
+
+///|
+/// Look up a registered custom effect RGBA8 texture by `tex_id`.
+pub fn get_gpu_effect_texture(tex_id : UInt32) -> GpuCustomEffectTexture? {
+  gpu_effect_textures.get(tex_id)
+}
+
+///|
+/// Return all currently registered custom effect RGBA8 textures.
+pub fn all_gpu_effect_textures() -> Array[GpuCustomEffectTexture] {
+  let out : Array[GpuCustomEffectTexture] = []
+  gpu_effect_textures.each(fn(_, tex) { out.push(tex) })
+  out
+}
+
+///|
+/// Store or update live GPU custom effect state for `node_id`.
+pub fn set_gpu_effect_node(
+  node_id : @ui_protocol.NodeId,
+  state : GpuCustomEffectNodeState,
+) -> Unit {
+  gpu_effect_nodes[node_id.value] = state
+}
+
+///|
+/// Look up live GPU custom effect state for `node_id`.
+pub fn get_gpu_effect_node(
+  node_id : @ui_protocol.NodeId,
+) -> GpuCustomEffectNodeState? {
+  gpu_effect_nodes.get(node_id.value)
+}
+
+///|
+/// Remove live GPU custom effect state when a node unmounts.
+pub fn remove_gpu_effect_node(node_id : @ui_protocol.NodeId) -> Unit {
+  gpu_effect_nodes.remove(node_id.value)
 }

@@ -1,0 +1,6 @@
+import {
+  "moonbitlang/core/math",
+  "unmbt/kaguya/packages/engine_core",
+  "unmbt/kaguya/packages/ui_dsl",
+  "unmbt/kaguya/packages/ui_protocol",
+}

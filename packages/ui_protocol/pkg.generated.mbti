@@ -55,6 +55,8 @@ pub const BATCH_HEADER_SIZE : Int32 = 8
 
 pub const DEFAULT_AUTO_FLUSH_BYTES : Int32 = 3145728
 
+pub const EFFECT_PARAM_SLOTS : Int32 = 32
+
 pub const KEY_A : UInt32 = 65
 
 pub const KEY_BACKSPACE : UInt32 = 8
@@ -153,17 +155,39 @@ pub const PROTOCOL_MAGIC : UInt16 = 0x4B47
 
 pub const PROTOCOL_VERSION : Byte = b'\x01'
 
+pub const VISUAL_MASK_ANIMATE_LAYOUT : UInt32 = 16384
+
 pub const VISUAL_MASK_BG_COLOR : UInt32 = 1
+
+pub const VISUAL_MASK_BG_GRADIENT : UInt32 = 64
+
+pub const VISUAL_MASK_BLEND_MODE : UInt32 = 512
 
 pub const VISUAL_MASK_BORDER_COLOR : UInt32 = 16
 
+pub const VISUAL_MASK_BORDER_GRADIENT : UInt32 = 128
+
 pub const VISUAL_MASK_BORDER_WIDTH : UInt32 = 8
+
+pub const VISUAL_MASK_CLIP_OVERFLOW : UInt32 = 1024
+
+pub const VISUAL_MASK_EFFECT : UInt32 = 2048
+
+pub const VISUAL_MASK_INSET_SHADOW : UInt32 = 256
 
 pub const VISUAL_MASK_OPACITY : UInt32 = 4
 
 pub const VISUAL_MASK_RADIUS : UInt32 = 2
 
 pub const VISUAL_MASK_SHADOW : UInt32 = 32
+
+pub const VISUAL_MASK_SHARED_ID : UInt32 = 32768
+
+pub const VISUAL_MASK_TRANSITION_DELAY : UInt32 = 65536
+
+pub const VISUAL_MASK_WINDOW_CONTROL : UInt32 = 8192
+
+pub const VISUAL_MASK_WINDOW_REGION : UInt32 = 4096
 
 pub fn active_transport() -> String
 
@@ -219,11 +243,17 @@ pub fn emit_remove_node(NodeId) -> Unit
 
 pub fn emit_replace_subtree(NodeId, NodeId, NodeId) -> Unit
 
+pub fn emit_set_effect_params(NodeId, UInt32, UInt16, Array[Float]) -> Unit
+
+pub fn emit_set_external_texture(NodeId, UInt64, UInt64, Int32, Int32, opacity? : Float) -> Unit
+
 pub fn emit_set_image(NodeId, UInt32, Int32, Int32, Bytes) -> Unit
 
 pub fn emit_set_layout(NodeId, LayoutStyle) -> Unit
 
 pub fn emit_set_semantics(NodeId, A11yProps) -> Unit
+
+pub fn emit_set_streaming_surface(NodeId, UInt32, Int32, Int32, filter? : FilterMode) -> Unit
 
 pub fn emit_set_test_id(NodeId, String) -> Unit
 
@@ -234,6 +264,8 @@ pub fn emit_set_text_selection(NodeId, Int32, Int32, Int32) -> Unit
 pub fn emit_set_text_style(NodeId, TextStyle) -> Unit
 
 pub fn emit_set_transform(NodeId, Transform2D) -> Unit
+
+pub fn emit_set_transform_with_velocity(NodeId, Transform2D, vx? : Float, vy? : Float, delay_ms? : Float) -> Unit
 
 pub fn emit_set_transition(NodeId, UInt32, Transition) -> Unit
 
@@ -382,6 +414,14 @@ pub(all) struct BatchHeader {
 }
 
 #derive(Eq, @debug.Debug)
+pub(all) enum BlendMode {
+  Normal
+  Additive
+}
+pub fn BlendMode::from_byte(Byte) -> Self raise ProtocolError
+pub fn BlendMode::to_byte(Self) -> Byte
+
+#derive(Eq, @debug.Debug)
 pub(all) struct BoxShadow {
   offset_x : Float
   offset_y : Float
@@ -421,11 +461,15 @@ pub(all) enum Command {
   SetVisualStyle(id~ : NodeId, style~ : VisualStyle)
   SetTransform(id~ : NodeId, transform~ : Transform2D)
   SetTransition(id~ : NodeId, prop_bits~ : UInt32, transition~ : Transition)
+  SetTransformWithVelocity(id~ : NodeId, transform~ : Transform2D, vx~ : Float, vy~ : Float, delay_ms~ : Float)
   SetText(id~ : NodeId, content~ : String)
   SetTextStyle(id~ : NodeId, style~ : TextStyle)
   SetImage(id~ : NodeId, image_id~ : UInt32, width~ : Int32, height~ : Int32, rgba~ : Bytes)
   SetTextSelection(id~ : NodeId, caret~ : Int32, sel_start~ : Int32, sel_end~ : Int32)
   SetSemantics(id~ : NodeId, props~ : A11yProps)
+  SetEffectParams(id~ : NodeId, effect_id~ : UInt32, slot_offset~ : UInt16, values~ : Array[Float])
+  SetStreamingSurface(id~ : NodeId, surface_id~ : UInt32, width~ : Int32, height~ : Int32, filter~ : FilterMode)
+  SetExternalTexture(id~ : NodeId, handle~ : UInt64, generation~ : UInt64, width~ : Int32, height~ : Int32, opacity~ : Float)
   BindEvent(id~ : NodeId, kind~ : EventKind, handler_id~ : HandlerId)
   MarkComponentBoundary(id~ : NodeId, component_id~ : String, instance_path~ : String)
   SetTestId(id~ : NodeId, test_id~ : String)
@@ -485,6 +529,16 @@ pub fn Edge::only(top? : Float, right? : Float, bottom? : Float, left? : Float) 
 pub fn Edge::symmetric(vertical? : Float, horizontal? : Float) -> Self
 
 #derive(Eq, @debug.Debug)
+pub(all) enum EffectQuality {
+  Auto
+  Full
+  Reduced
+  Minimal
+}
+pub fn EffectQuality::from_byte(Byte) -> Self raise ProtocolError
+pub fn EffectQuality::to_byte(Self) -> Byte
+
+#derive(Eq, @debug.Debug)
 pub(all) enum EventFrame {
   Pointer(kind~ : EventKind, x~ : Float, y~ : Float, local_x~ : Float, local_y~ : Float, button~ : Byte, modifiers~ : Byte)
   Scroll(dx~ : Float, dy~ : Float, scroll_x~ : Float, scroll_y~ : Float)
@@ -516,6 +570,14 @@ pub fn EventKind::from_byte(Byte) -> Self raise ProtocolError
 pub fn EventKind::to_byte(Self) -> Byte
 
 #derive(Eq, @debug.Debug)
+pub(all) enum FilterMode {
+  Linear
+  Nearest
+}
+pub fn FilterMode::from_byte(Byte) -> Self raise ProtocolError
+pub fn FilterMode::to_byte(Self) -> Byte
+
+#derive(Eq, @debug.Debug)
 pub(all) enum FlexWrap {
   NoWrap
   Wrap
@@ -532,6 +594,21 @@ pub(all) enum FontWeight {
 }
 pub fn FontWeight::from_u16(UInt16) -> Self raise ProtocolError
 pub fn FontWeight::to_u16(Self) -> UInt16
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Gradient {
+  kind : GradientKind
+  start_color : Color
+  end_color : Color
+}
+pub fn Gradient::linear(Color, Color, angle_deg? : Float) -> Self
+pub fn Gradient::radial(Color, Color) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum GradientKind {
+  Linear(angle_deg~ : Float)
+  Radial
+}
 
 #derive(Eq, @debug.Debug)
 pub(all) enum GridTrack {
@@ -620,11 +697,15 @@ pub(all) enum Opcode {
   SetVisualStyle
   SetTransform
   SetTransition
+  SetTransformWithVelocity
   SetText
   SetTextStyle
   SetImage
   SetTextSelection
   SetSemantics
+  SetEffectParams
+  SetStreamingSurface
+  SetExternalTexture
   BindEvent
   MarkComponentBoundary
   SetTestId
@@ -699,6 +780,16 @@ pub fn Transition::spring(stiffness? : Float, damping? : Float, mass? : Float) -
 pub fn Transition::spring_duration(duration_s? : Float, bounce? : Float) -> Self
 
 #derive(Eq, @debug.Debug)
+pub(all) enum VisualEffect {
+  None
+  BackdropBlur(radius~ : Float, saturation~ : Float, tint~ : Color)
+  FrostGlass(strength~ : Float, blur~ : Float, rim_intensity~ : Float, tint~ : Color)
+  JellyGlass(blur~ : Float, bevel~ : Float, depth~ : Float, tint~ : Color)
+  OuterGlow(color~ : Color, radius~ : Float, strength~ : Float)
+  CrtGlass(scanlines~ : Float, curvature~ : Float, vignette~ : Float)
+}
+
+#derive(Eq, @debug.Debug)
 pub(all) struct VisualStyle {
   bg_color : Color?
   radius : Float?
@@ -706,8 +797,47 @@ pub(all) struct VisualStyle {
   border_width : Float?
   border_color : Color?
   shadow : BoxShadow?
+  bg_gradient : Gradient?
+  border_gradient : Gradient?
+  inset_shadow : BoxShadow?
+  blend_mode : BlendMode?
+  clip_overflow : Bool?
+  effect : VisualEffect?
+  window_region : WindowRegion?
+  window_control : WindowControl?
+  animate_layout : Bool?
+  shared_id : String?
+  transition_delay_ms : Float?
 }
 pub fn VisualStyle::empty() -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum WindowControl {
+  None
+  Minimize
+  Maximize
+  Close
+}
+pub fn WindowControl::from_byte(Byte) -> Self raise ProtocolError
+pub fn WindowControl::to_byte(Self) -> Byte
+
+#derive(Eq, @debug.Debug)
+pub(all) struct WindowMetrics {
+  titlebar_inset_left : Float
+  titlebar_height : Float
+  is_maximized : Bool
+  is_fullscreen : Bool
+}
+pub fn WindowMetrics::default(titlebar_inset_left? : Float, titlebar_height? : Float, is_maximized? : Bool, is_fullscreen? : Bool) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum WindowRegion {
+  Inherit
+  Drag
+  NoDrag
+}
+pub fn WindowRegion::from_byte(Byte) -> Self raise ProtocolError
+pub fn WindowRegion::to_byte(Self) -> Byte
 
 // Type aliases
 

@@ -63,6 +63,27 @@ pub const ANIM_PROP_WIDTH : Byte = b'\x13'
 pub const ANIM_PROP_HEIGHT : Byte = b'\x14'
 
 ///|
+pub const ANIM_PROP_EFFECT_P0 : Byte = b'\x15'
+
+///|
+pub const ANIM_PROP_EFFECT_P1 : Byte = b'\x16'
+
+///|
+pub const ANIM_PROP_EFFECT_P2 : Byte = b'\x17'
+
+///|
+pub const ANIM_PROP_EFFECT_TINT_R : Byte = b'\x18'
+
+///|
+pub const ANIM_PROP_EFFECT_TINT_G : Byte = b'\x19'
+
+///|
+pub const ANIM_PROP_EFFECT_TINT_B : Byte = b'\x1A'
+
+///|
+pub const ANIM_PROP_EFFECT_TINT_A : Byte = b'\x1B'
+
+///|
 /// Bitmask bits matching `SetTransition(id, prop_bits, transition)`.
 pub const ANIM_BIT_TX : UInt32 = 1U << 0
 
@@ -100,6 +121,9 @@ pub const ANIM_BIT_WIDTH : UInt32 = 1U << 10
 pub const ANIM_BIT_HEIGHT : UInt32 = 1U << 11
 
 ///|
+pub const ANIM_BIT_EFFECT : UInt32 = 1U << 12
+
+///|
 /// Default bitmask enabling transitions across all supported transform and visual properties.
 pub const ANIM_BIT_ALL : UInt32 = 0xFFFFU
 
@@ -132,6 +156,7 @@ pub struct AnimationTrackArena {
   param_a : Array[Float]
   param_b : Array[Float]
   param_c : Array[Float]
+  delay_remaining : Array[Float]
   active_indices : Array[Int32]
   free_list : Array[Int32]
 }
@@ -150,6 +175,7 @@ pub fn AnimationTrackArena::new() -> AnimationTrackArena {
     param_a: [],
     param_b: [],
     param_c: [],
+    delay_remaining: [],
     active_indices: [],
     free_list: [],
   }
@@ -171,6 +197,7 @@ pub fn AnimationTrackArena::clone_snapshot(
     param_a: self.param_a.copy(),
     param_b: self.param_b.copy(),
     param_c: self.param_c.copy(),
+    delay_remaining: self.delay_remaining.copy(),
     active_indices: self.active_indices.copy(),
     free_list: self.free_list.copy(),
   }
@@ -221,6 +248,10 @@ pub fn AnimationTrackArena::restore_from(
   self.param_c.clear()
   for v in snap.param_c {
     self.param_c.push(v)
+  }
+  self.delay_remaining.clear()
+  for v in snap.delay_remaining {
+    self.delay_remaining.push(v)
   }
   self.active_indices.clear()
   for v in snap.active_indices {
@@ -399,8 +430,39 @@ pub fn AnimationTrackArena::upsert(
   target_val : Float,
   cfg : @ui_protocol.Transition,
 ) -> Bool {
+  self.upsert_with_velocity(
+    slot,
+    gen,
+    prop,
+    current_val,
+    target_val,
+    cfg,
+    initial_velocity=0.0,
+    delay_ms=0.0,
+  )
+}
+
+///|
+/// Create or smoothly retarget an animation track with optional explicit `initial_velocity`
+/// (Gesture Velocity Handoff in units/sec) and optional stagger `delay_ms` (zero allocation on reuse).
+pub fn AnimationTrackArena::upsert_with_velocity(
+  self : AnimationTrackArena,
+  slot : Int32,
+  gen : UInt32,
+  prop : Byte,
+  current_val : Float,
+  target_val : Float,
+  cfg : @ui_protocol.Transition,
+  initial_velocity~ : Float = 0.0,
+  delay_ms~ : Float = 0.0,
+) -> Bool {
   if cfg == @ui_protocol.Transition::Instant {
     return false
+  }
+  let eff_delay = if delay_ms > (0.0 : Float) {
+    delay_ms
+  } else {
+    (0.0 : Float)
   }
   // Check whether an active track already exists for (slot, prop) to retarget in place.
   for tid in self.active_indices {
@@ -409,12 +471,16 @@ pub fn AnimationTrackArena::upsert(
       self.prop_tag[tid] == prop {
       match cfg {
         Spring(stiffness~, damping~, mass~) => {
-          // Preserve current position AND instantaneous velocity for seamless physical interruption!
+          // Preserve current position AND instantaneous velocity (unless an explicit gesture velocity is injected).
           self.curve_kind[tid] = CURVE_SPRING
           self.target[tid] = target_val
           self.param_a[tid] = stiffness
           self.param_b[tid] = damping
           self.param_c[tid] = mass
+          if abs_f32(initial_velocity) > (0.0001 : Float) {
+            self.velocity[tid] = initial_velocity
+          }
+          self.delay_remaining[tid] = eff_delay
         }
         Tween(duration_ms~, easing~) => {
           self.curve_kind[tid] = easing_to_curve_byte(easing)
@@ -427,18 +493,20 @@ pub fn AnimationTrackArena::upsert(
             duration_ms
           }
           self.param_c[tid] = self.current[tid]
+          self.delay_remaining[tid] = eff_delay
         }
         Instant => ()
       }
       return true
     }
   }
-  if abs_f32(current_val - target_val) < (0.0001 : Float) {
+  if abs_f32(current_val - target_val) < (0.0001 : Float) &&
+    abs_f32(initial_velocity) < (0.0001 : Float) {
     return false
   }
-  let (curve, pa, pb, pc) = match cfg {
+  let (curve, pa, pb, pc, init_v) = match cfg {
     Spring(stiffness~, damping~, mass~) =>
-      (CURVE_SPRING, stiffness, damping, mass)
+      (CURVE_SPRING, stiffness, damping, mass, initial_velocity)
     Tween(duration_ms~, easing~) =>
       (
         easing_to_curve_byte(easing),
@@ -449,6 +517,7 @@ pub fn AnimationTrackArena::upsert(
           duration_ms
         },
         current_val,
+        (0.0 : Float),
       )
     Instant => return false
   }
@@ -459,11 +528,12 @@ pub fn AnimationTrackArena::upsert(
       self.prop_tag[reused] = prop
       self.curve_kind[reused] = curve
       self.current[reused] = current_val
-      self.velocity[reused] = 0.0
+      self.velocity[reused] = init_v
       self.target[reused] = target_val
       self.param_a[reused] = pa
       self.param_b[reused] = pb
       self.param_c[reused] = pc
+      self.delay_remaining[reused] = eff_delay
       reused
     }
     None => {
@@ -473,11 +543,12 @@ pub fn AnimationTrackArena::upsert(
       self.prop_tag.push(prop)
       self.curve_kind.push(curve)
       self.current.push(current_val)
-      self.velocity.push(0.0)
+      self.velocity.push(init_v)
       self.target.push(target_val)
       self.param_a.push(pa)
       self.param_b.push(pb)
       self.param_c.push(pc)
+      self.delay_remaining.push(eff_delay)
       next
     }
   }
@@ -640,6 +711,88 @@ fn NodeArena::apply_animated_value(
         DIRTY_LAYOUT | DIRTY_HIT_TEST | DIRTY_PAINT | anim_flag,
       )
     }
+    ANIM_PROP_EFFECT_P0
+    | ANIM_PROP_EFFECT_P1
+    | ANIM_PROP_EFFECT_P2
+    | ANIM_PROP_EFFECT_TINT_R
+    | ANIM_PROP_EFFECT_TINT_G
+    | ANIM_PROP_EFFECT_TINT_B
+    | ANIM_PROP_EFFECT_TINT_A => {
+      let vs = self.visual_style[slot]
+      if vs.effect is Some(eff) {
+        let clamped_pos = if value < (0.0 : Float) {
+          (0.0 : Float)
+        } else {
+          value
+        }
+        let upd_color = fn(c : @ui_protocol.Color) -> @ui_protocol.Color {
+          match prop {
+            ANIM_PROP_EFFECT_TINT_R => { ..c, r: clamp_byte_f32(value), }
+            ANIM_PROP_EFFECT_TINT_G => { ..c, g: clamp_byte_f32(value), }
+            ANIM_PROP_EFFECT_TINT_B => { ..c, b: clamp_byte_f32(value), }
+            ANIM_PROP_EFFECT_TINT_A => { ..c, a: clamp_byte_f32(value), }
+            _ => c
+          }
+        }
+        let next_eff : @ui_protocol.VisualEffect = match eff {
+          BackdropBlur(radius~, saturation~, tint~) =>
+            match prop {
+              ANIM_PROP_EFFECT_P0 =>
+                BackdropBlur(radius=clamped_pos, saturation~, tint~)
+              ANIM_PROP_EFFECT_P1 =>
+                BackdropBlur(radius~, saturation=clamped_pos, tint~)
+              _ => BackdropBlur(radius~, saturation~, tint=upd_color(tint))
+            }
+          FrostGlass(strength~, blur~, rim_intensity~, tint~) =>
+            match prop {
+              ANIM_PROP_EFFECT_P0 =>
+                FrostGlass(strength=clamped_pos, blur~, rim_intensity~, tint~)
+              ANIM_PROP_EFFECT_P1 =>
+                FrostGlass(strength~, blur=clamped_pos, rim_intensity~, tint~)
+              ANIM_PROP_EFFECT_P2 =>
+                FrostGlass(strength~, blur~, rim_intensity=clamped_pos, tint~)
+              _ =>
+                FrostGlass(
+                  strength~,
+                  blur~,
+                  rim_intensity~,
+                  tint=upd_color(tint),
+                )
+            }
+          JellyGlass(blur~, bevel~, depth~, tint~) =>
+            match prop {
+              ANIM_PROP_EFFECT_P0 =>
+                JellyGlass(blur=clamped_pos, bevel~, depth~, tint~)
+              ANIM_PROP_EFFECT_P1 =>
+                JellyGlass(blur~, bevel=clamped_pos, depth~, tint~)
+              ANIM_PROP_EFFECT_P2 =>
+                JellyGlass(blur~, bevel~, depth=clamped_pos, tint~)
+              _ => JellyGlass(blur~, bevel~, depth~, tint=upd_color(tint))
+            }
+          OuterGlow(color~, radius~, strength~) =>
+            match prop {
+              ANIM_PROP_EFFECT_P0 =>
+                OuterGlow(color~, radius=clamped_pos, strength~)
+              ANIM_PROP_EFFECT_P1 =>
+                OuterGlow(color~, radius~, strength=clamped_pos)
+              _ => OuterGlow(color=upd_color(color), radius~, strength~)
+            }
+          CrtGlass(scanlines~, curvature~, vignette~) =>
+            match prop {
+              ANIM_PROP_EFFECT_P0 =>
+                CrtGlass(scanlines=clamped_pos, curvature~, vignette~)
+              ANIM_PROP_EFFECT_P1 =>
+                CrtGlass(scanlines~, curvature=clamped_pos, vignette~)
+              ANIM_PROP_EFFECT_P2 =>
+                CrtGlass(scanlines~, curvature~, vignette=clamped_pos)
+              _ => eff
+            }
+          None => eff
+        }
+        self.visual_style[slot] = { ..vs, effect: Some(next_eff), }
+        self.mark_dirty(slot, DIRTY_PAINT | anim_flag)
+      }
+    }
     _ => ()
   }
 }
@@ -674,6 +827,20 @@ pub fn NodeArena::step_animations(self : NodeArena, dt_ms : Double) -> Int32 {
     stepped = stepped + 1
     let prop = tracks.prop_tag[tid]
     let curve = tracks.curve_kind[tid]
+    // Stagger / delayed start countdown (zero extra allocations).
+    let rem_delay = tracks.delay_remaining[tid].to_double()
+    let mut eff_dt = if dt_ms < 0.0 { 0.0 } else { dt_ms }
+    if rem_delay > 0.0 {
+      if eff_dt <= rem_delay {
+        tracks.delay_remaining[tid] = Float::from_double(rem_delay - eff_dt)
+        self.mark_dirty(slot, DIRTY_ANIMATION)
+        i = i + 1
+        continue
+      } else {
+        tracks.delay_remaining[tid] = 0.0
+        eff_dt = eff_dt - rem_delay
+      }
+    }
     let target = tracks.target[tid].to_double()
     let mut settled = false
     let mut next_val = tracks.target[tid]
@@ -685,7 +852,7 @@ pub fn NodeArena::step_animations(self : NodeArena, dt_ms : Double) -> Int32 {
         tracks.param_a[tid].to_double(),
         tracks.param_b[tid].to_double(),
         tracks.param_c[tid].to_double(),
-        dt_ms,
+        eff_dt,
       )
       let (pos_eps, vel_eps) = rest_tolerance(prop)
       if abs_f64(nx - target) < pos_eps && abs_f64(nv) < vel_eps {
@@ -699,8 +866,7 @@ pub fn NodeArena::step_animations(self : NodeArena, dt_ms : Double) -> Int32 {
         tracks.velocity[tid] = Float::from_double(nv)
       }
     } else {
-      let elapsed = tracks.param_a[tid].to_double() +
-        (if dt_ms < 0.0 { 0.0 } else { dt_ms })
+      let elapsed = tracks.param_a[tid].to_double() + eff_dt
       let duration = tracks.param_b[tid].to_double()
       let start = tracks.param_c[tid].to_double()
       if elapsed >= duration {

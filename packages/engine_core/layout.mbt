@@ -1442,12 +1442,164 @@ fn NodeArena::layout_slot(
 }
 
 ///|
+fn NodeArena::snapshot_flip_rects(self : NodeArena) -> Map[Int32, Rect] {
+  let out : Map[Int32, Rect] = Map([])
+  if self.animate_layout_slots.length() == 0 {
+    return out
+  }
+  self.animate_layout_slots.each(fn(slot, enabled) {
+    if enabled && slot >= 0 && slot < self.alive.length() && self.alive[slot] {
+      let r = self.layout_rect[slot]
+      if r.width > (0.0 : Float) && r.height > (0.0 : Float) {
+        out[slot] = r
+      }
+    }
+  })
+  out
+}
+
+///|
+fn NodeArena::launch_flip_for_slot(
+  self : NodeArena,
+  slot : Int32,
+  old_r : Rect,
+  new_r : Rect,
+  vx~ : Float = 0.0,
+  vy~ : Float = 0.0,
+) -> Unit {
+  if new_r.width <= (0.01 : Float) || new_r.height <= (0.01 : Float) {
+    return
+  }
+  let dx = old_r.x - new_r.x
+  let dy = old_r.y - new_r.y
+  let sx = old_r.width / new_r.width
+  let sy = old_r.height / new_r.height
+  let moved = abs_f32(dx) > (0.25 : Float) ||
+    abs_f32(dy) > (0.25 : Float) ||
+    abs_f32(sx - (1.0 : Float)) > (0.005 : Float) ||
+    abs_f32(sy - (1.0 : Float)) > (0.005 : Float)
+  if !moved {
+    return
+  }
+  let cur = self.transform[slot]
+  let start_tx = cur.tx + dx
+  let start_ty = cur.ty + dy
+  let cfg = match self.transition_cfg[slot] {
+    @ui_protocol.Transition::Instant =>
+      @ui_protocol.Transition::spring_duration(duration_s=0.32, bounce=0.14)
+    other => other
+  }
+  let delay = self.transition_delay_ms[slot]
+  let gen = self.generations[slot]
+  self.transform[slot] = {
+    tx: start_tx,
+    ty: start_ty,
+    sx,
+    sy,
+    rotation: cur.rotation,
+  }
+  let _ = self.animations.upsert_with_velocity(
+    slot,
+    gen,
+    ANIM_PROP_TX,
+    start_tx,
+    0.0,
+    cfg,
+    initial_velocity=vx,
+    delay_ms=delay,
+  )
+  let _ = self.animations.upsert_with_velocity(
+    slot,
+    gen,
+    ANIM_PROP_TY,
+    start_ty,
+    0.0,
+    cfg,
+    initial_velocity=vy,
+    delay_ms=delay,
+  )
+  if abs_f32(sx - (1.0 : Float)) > (0.005 : Float) {
+    let _ = self.animations.upsert_with_velocity(
+      slot,
+      gen,
+      ANIM_PROP_SX,
+      sx,
+      1.0,
+      cfg,
+      delay_ms=delay,
+    )
+  }
+  if abs_f32(sy - (1.0 : Float)) > (0.005 : Float) {
+    let _ = self.animations.upsert_with_velocity(
+      slot,
+      gen,
+      ANIM_PROP_SY,
+      sy,
+      1.0,
+      cfg,
+      delay_ms=delay,
+    )
+  }
+  self.mark_dirty(
+    slot,
+    DIRTY_TRANSFORM | DIRTY_HIT_TEST | DIRTY_PAINT | DIRTY_ANIMATION,
+  )
+}
+
+///|
+fn NodeArena::apply_flip_animations(
+  self : NodeArena,
+  old_rects : Map[Int32, Rect],
+) -> Unit {
+  if old_rects.length() > 0 {
+    old_rects.each(fn(slot, old_r) {
+      if slot >= 0 && slot < self.alive.length() && self.alive[slot] {
+        let new_r = self.layout_rect[slot]
+        self.launch_flip_for_slot(slot, old_r, new_r)
+      }
+    })
+  }
+  if self.shared_ids.length() > 0 && self.shared_element_registry.length() > 0 {
+    let consumed : Array[String] = []
+    self.shared_ids.each(fn(slot, sid) {
+      if slot >= 0 &&
+        slot < self.alive.length() &&
+        self.alive[slot] &&
+        self.shared_element_registry.get(sid) is Some(rec) {
+        let new_r = self.layout_rect[slot]
+        if new_r.width > (0.0 : Float) && new_r.height > (0.0 : Float) {
+          self.launch_flip_for_slot(slot, rec.rect, new_r, vx=rec.vx, vy=rec.vy)
+          consumed.push(sid)
+        }
+      }
+    })
+    for sid in consumed {
+      self.shared_element_registry.remove(sid)
+    }
+  }
+  // Expire unconsumed shared element snapshots older than 1 layout epoch.
+  if self.shared_element_registry.length() > 0 {
+    let stale : Array[String] = []
+    self.shared_element_registry.each(fn(sid, rec) {
+      if self.layout_epoch - rec.epoch > 1 {
+        stale.push(sid)
+      }
+    })
+    for sid in stale {
+      self.shared_element_registry.remove(sid)
+    }
+  }
+}
+
+///|
 /// Run Flexbox / 2D Grid layout starting at `root_slot` within the given viewport bounds.
 pub fn NodeArena::compute_layout(
   self : NodeArena,
   viewport_width : Float,
   viewport_height : Float,
 ) -> Unit {
+  self.layout_epoch = self.layout_epoch + 1
+  let old_flip_rects = self.snapshot_flip_rects()
   self.last_viewport_w = viewport_width
   self.last_viewport_h = viewport_height
   self.last_layout_count = 0
@@ -1484,6 +1636,7 @@ pub fn NodeArena::compute_layout(
     viewport_height,
   )
   self.layout_slot(root, 0.0, 0.0, root_w, root_h)
+  self.apply_flip_animations(old_flip_rects)
 }
 
 ///|
@@ -1494,6 +1647,8 @@ pub fn NodeArena::compute_tight_layouts(self : NodeArena) -> Int32 {
   if self.tight_dirty.length() == 0 {
     return 0
   }
+  self.layout_epoch = self.layout_epoch + 1
+  let old_flip_rects = self.snapshot_flip_rects()
   let pending = self.tight_dirty.copy()
   self.tight_dirty.clear()
   for slot in pending {
@@ -1506,5 +1661,6 @@ pub fn NodeArena::compute_tight_layouts(self : NodeArena) -> Int32 {
       }
     }
   }
+  self.apply_flip_animations(old_flip_rects)
   self.last_layout_count
 }

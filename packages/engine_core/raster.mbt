@@ -114,6 +114,39 @@ pub(all) enum DisplayOp {
     rgba~ : Bytes,
     opacity~ : Float,
   )
+  DrawStreamingSurface(
+    rect~ : Rect,
+    radius~ : Float,
+    surface_id~ : UInt32,
+    revision~ : UInt32,
+    img_width~ : Int32,
+    img_height~ : Int32,
+    filter~ : @ui_protocol.FilterMode,
+    rgba~ : Bytes,
+    opacity~ : Float,
+  )
+  DrawExternalTexture(
+    rect~ : Rect,
+    radius~ : Float,
+    handle~ : UInt64,
+    generation~ : UInt64,
+    width~ : Int32,
+    height~ : Int32,
+    opacity~ : Float,
+  )
+  DrawCustomEffect(
+    node_id~ : UInt32,
+    effect_id~ : UInt32,
+    x~ : Float,
+    y~ : Float,
+    width~ : Float,
+    height~ : Float,
+    radius~ : Float,
+    bleed~ : Float,
+    opacity~ : Float,
+    needs_backdrop~ : Bool,
+    needs_history~ : Bool,
+  )
   DrawText(
     x~ : Float,
     y~ : Float,
@@ -124,7 +157,56 @@ pub(all) enum DisplayOp {
     scale_y~ : Float,
   )
   PushClip(rect~ : Rect)
+  PushRoundedClip(rect~ : Rect, radius~ : Float)
   PopClip
+  FillGradientRect(
+    rect~ : Rect,
+    radius~ : Float,
+    gradient~ : @ui_protocol.Gradient,
+    opacity~ : Float,
+  )
+  StrokeGradientRect(
+    rect~ : Rect,
+    radius~ : Float,
+    width~ : Float,
+    gradient~ : @ui_protocol.Gradient,
+    opacity~ : Float,
+  )
+  InsetShadow(
+    rect~ : Rect,
+    radius~ : Float,
+    blur~ : Float,
+    offset_x~ : Float,
+    offset_y~ : Float,
+    spread~ : Float,
+    color~ : @ui_protocol.Color,
+    opacity~ : Float,
+  )
+  OuterGlow(
+    rect~ : Rect,
+    radius~ : Float,
+    glow_radius~ : Float,
+    strength~ : Float,
+    color~ : @ui_protocol.Color,
+    opacity~ : Float,
+  )
+  BackdropEffect(
+    rect~ : Rect,
+    radius~ : Float,
+    effect~ : @ui_protocol.VisualEffect,
+    opacity~ : Float,
+  )
+  BeginContentCapture(
+    rect~ : Rect,
+    radius~ : Float,
+    effect~ : @ui_protocol.VisualEffect,
+    opacity~ : Float,
+  )
+  EndContentCapture
+  PushRotation(cx~ : Float, cy~ : Float, angle~ : Float)
+  PopRotation
+  PushBlendMode(mode~ : @ui_protocol.BlendMode)
+  PopBlendMode
 }
 
 ///|
@@ -1072,6 +1154,30 @@ fn Framebuffer::draw_image_rgba(
   opacity : Float,
   clip : Rect,
 ) -> Unit {
+  self.draw_image_rgba_filtered(
+    rect,
+    radius,
+    img_w,
+    img_h,
+    rgba,
+    opacity,
+    clip,
+    nearest=false,
+  )
+}
+
+///|
+fn Framebuffer::draw_image_rgba_filtered(
+  self : Framebuffer,
+  rect : Rect,
+  radius : Float,
+  img_w : Int32,
+  img_h : Int32,
+  rgba : Bytes,
+  opacity : Float,
+  clip : Rect,
+  nearest~ : Bool = false,
+) -> Unit {
   if rect.width <= (0.0 : Float) ||
     rect.height <= (0.0 : Float) ||
     img_w <= 0 ||
@@ -1100,6 +1206,47 @@ fn Framebuffer::draw_image_rgba(
   let cx = rect.x + half_w
   let cy = rect.y + half_h
   let r = clamp_f32(radius, 0.0, min_f32(half_w, half_h))
+  if nearest {
+    let op_clamped = clamp_f32(opacity, 0.0, 1.0)
+    if op_clamped <= (0.001 : Float) {
+      return
+    }
+    let iw_f = Float::from_int(img_w)
+    let ih_f = Float::from_int(img_h)
+    for py in y0..<y1 {
+      let fy = Float::from_int(py) + (0.5 : Float)
+      let v = clamp_f32((fy - rect.y) / rect.height, 0.0, 0.99999)
+      let sy = clamp_i32((v * ih_f).to_int(), 0, img_h - 1)
+      let src_row = sy * img_w * 4
+      for px in x0..<x1 {
+        let fx = Float::from_int(px) + (0.5 : Float)
+        let cov = if r > (0.01 : Float) {
+          let d = rounded_box_sdf(fx, fy, cx, cy, half_w, half_h, r)
+          clamp_f32((0.5 : Float) - d, 0.0, 1.0)
+        } else {
+          (1.0 : Float)
+        }
+        if cov <= (0.001 : Float) {
+          continue
+        }
+        let u = clamp_f32((fx - rect.x) / rect.width, 0.0, 0.99999)
+        let sx = clamp_i32((u * iw_f).to_int(), 0, img_w - 1)
+        let soff = src_row + sx * 4
+        let sa = rgba[soff + 3].to_int()
+        if sa <= 0 {
+          continue
+        }
+        let col : @ui_protocol.Color = {
+          r: rgba[soff],
+          g: rgba[soff + 1],
+          b: rgba[soff + 2],
+          a: rgba[soff + 3],
+        }
+        self.blend_pixel(px, py, col, op_clamped * cov)
+      }
+    }
+    return
+  }
   // Fast 1:1 integer-aligned path (no 4-tap bilinear overhead for SVG/Lottie/Emoji at native size).
   let rx_i = floor_f32_to_i32(rect.x + (0.5 : Float))
   let ry_i = floor_f32_to_i32(rect.y + (0.5 : Float))
@@ -1982,6 +2129,54 @@ fn NodeArena::emit_display_slot(
     Some(r) => r * eff_scale_min
     None => (0.0 : Float)
   }
+  let has_additive = visual.blend_mode == Some(@ui_protocol.BlendMode::Additive)
+  if has_additive {
+    ops.push(DisplayOp::PushBlendMode(mode=@ui_protocol.BlendMode::Additive))
+  }
+  let rot_val = tr.rotation
+  let has_rot = rot_val > (0.0001 : Float) || rot_val < (-0.0001 : Float)
+  if has_rot {
+    ops.push(DisplayOp::PushRotation(cx=self_cx, cy=self_cy, angle=rot_val))
+  }
+  let has_crt = match visual.effect {
+    Some(@ui_protocol.VisualEffect::CrtGlass(..)) => true
+    _ => false
+  }
+  if has_crt && visual.effect is Some(crt_eff) {
+    ops.push(
+      DisplayOp::BeginContentCapture(
+        rect=draw_rect,
+        radius~,
+        effect=crt_eff,
+        opacity~,
+      ),
+    )
+  }
+  if visual.effect is Some(eff) {
+    match eff {
+      OuterGlow(color~, radius=gr, strength~) =>
+        ops.push(
+          DisplayOp::OuterGlow(
+            rect=draw_rect,
+            radius~,
+            glow_radius=max_f32((0.0 : Float), gr * eff_scale_min),
+            strength~,
+            color~,
+            opacity~,
+          ),
+        )
+      BackdropBlur(..) | FrostGlass(..) | JellyGlass(..) =>
+        ops.push(
+          DisplayOp::BackdropEffect(
+            rect=draw_rect,
+            radius~,
+            effect=eff,
+            opacity~,
+          ),
+        )
+      _ => ()
+    }
+  }
   if visual.shadow is Some(sh) && sh.color.a > b'\x00' {
     let sh_spread = sh.spread * eff_scale_min
     let sw = max_f32((0.0 : Float), draw_rect.width + sh_spread * (2.0 : Float))
@@ -2008,14 +2203,82 @@ fn NodeArena::emit_display_slot(
       )
     }
   }
-  if visual.bg_color is Some(bg) {
+  if visual.bg_gradient is Some(grad) {
+    ops.push(
+      DisplayOp::FillGradientRect(
+        rect=draw_rect,
+        radius~,
+        gradient=grad,
+        opacity~,
+      ),
+    )
+  } else if visual.bg_color is Some(bg) {
     ops.push(
       DisplayOp::FillRoundedRect(rect=draw_rect, radius~, color=bg, opacity~),
     )
   }
   if self.node_kind[slot] == @ui_protocol.NodeKind::Image ||
     self.node_kind[slot] == @ui_protocol.NodeKind::Custom {
-    if self.image_data.get(slot) is Some(img) &&
+    let raw_nid = self.slot_to_id[slot]
+    if self.node_kind[slot] == @ui_protocol.NodeKind::Custom &&
+      is_gpu_custom_effects_active() &&
+      get_gpu_effect_node(@ui_protocol.NodeId::new(raw_nid)) is Some(eff) {
+      let eff_rad = if radius > (0.0 : Float) {
+        radius
+      } else {
+        eff.radius * eff_scale_min
+      }
+      ops.push(
+        DisplayOp::DrawCustomEffect(
+          node_id=eff.node_id,
+          effect_id=eff.effect_id,
+          x=draw_rect.x,
+          y=draw_rect.y,
+          width=draw_rect.width,
+          height=draw_rect.height,
+          radius=eff_rad,
+          bleed=eff.bleed_px * eff_scale_min,
+          opacity~,
+          needs_backdrop=eff.needs_backdrop || eff.needs_raw_backdrop,
+          needs_history=eff.needs_history,
+        ),
+      )
+    } else if self.external_textures.get(slot) is Some(ext) &&
+      ext.handle != 0UL &&
+      ext.width > 0 &&
+      ext.height > 0 {
+      ops.push(
+        DisplayOp::DrawExternalTexture(
+          rect=draw_rect,
+          radius~,
+          handle=ext.handle,
+          generation=ext.generation,
+          width=ext.width,
+          height=ext.height,
+          opacity=opacity * ext.opacity,
+        ),
+      )
+    } else if self.streaming_surfaces.get(slot) is Some(surf) {
+      match get_streaming_surface(surf.surface_id) {
+        Some(frame) if frame.width > 0 &&
+          frame.height > 0 &&
+          frame.rgba.length() >= frame.width * frame.height * 4 =>
+          ops.push(
+            DisplayOp::DrawStreamingSurface(
+              rect=draw_rect,
+              radius~,
+              surface_id=surf.surface_id,
+              revision=frame.revision,
+              img_width=frame.width,
+              img_height=frame.height,
+              filter=surf.filter,
+              rgba=frame.rgba,
+              opacity~,
+            ),
+          )
+        _ => ()
+      }
+    } else if self.image_data.get(slot) is Some(img) &&
       img.width > 0 &&
       img.height > 0 &&
       img.rgba.length() >= img.width * img.height * 4 {
@@ -2033,8 +2296,34 @@ fn NodeArena::emit_display_slot(
       )
     }
   }
-  match (visual.border_width, visual.border_color) {
-    (Some(bw), Some(bc)) =>
+  if visual.inset_shadow is Some(ish) && ish.color.a > b'\x00' {
+    ops.push(
+      DisplayOp::InsetShadow(
+        rect=draw_rect,
+        radius~,
+        blur=max_f32((0.0 : Float), ish.blur * eff_scale_min),
+        offset_x=ish.offset_x * eff_sx,
+        offset_y=ish.offset_y * eff_sy,
+        spread=ish.spread * eff_scale_min,
+        color=ish.color,
+        opacity~,
+      ),
+    )
+  }
+  match (visual.border_width, visual.border_gradient, visual.border_color) {
+    (Some(bw), Some(bg_grad), _) =>
+      if bw > (0.0 : Float) {
+        ops.push(
+          DisplayOp::StrokeGradientRect(
+            rect=draw_rect,
+            radius~,
+            width=bw * eff_scale_min,
+            gradient=bg_grad,
+            opacity~,
+          ),
+        )
+      }
+    (Some(bw), None, Some(bc)) =>
       if bw > (0.0 : Float) {
         ops.push(
           DisplayOp::StrokeRoundedRect(
@@ -2169,8 +2458,13 @@ fn NodeArena::emit_display_slot(
     }
   }
   let is_scroll = self.node_kind[slot] == @ui_protocol.NodeKind::Scroll
-  if is_scroll {
-    ops.push(DisplayOp::PushClip(rect=draw_rect))
+  let do_clip = is_scroll || visual.clip_overflow == Some(true)
+  if do_clip {
+    if radius > (0.01 : Float) {
+      ops.push(DisplayOp::PushRoundedClip(rect=draw_rect, radius~))
+    } else {
+      ops.push(DisplayOp::PushClip(rect=draw_rect))
+    }
   }
   let child_ox = base_ox + tr.tx - Float::from_double(self.scroll_x[slot])
   let child_oy = base_oy + tr.ty - Float::from_double(self.scroll_y[slot])
@@ -2182,8 +2476,17 @@ fn NodeArena::emit_display_slot(
     )
     child = self.next_sibling[child]
   }
-  if is_scroll {
+  if do_clip {
     ops.push(DisplayOp::PopClip)
+  }
+  if has_crt {
+    ops.push(DisplayOp::EndContentCapture)
+  }
+  if has_rot {
+    ops.push(DisplayOp::PopRotation)
+  }
+  if has_additive {
+    ops.push(DisplayOp::PopBlendMode)
   }
 }
 
@@ -2496,6 +2799,7 @@ pub fn rasterize_display_list(
   ops : Array[DisplayOp],
   bg~ : @ui_protocol.Color = @ui_protocol.Color::hex(0xF8FAFCU),
   scale_factor~ : Double = 1.0,
+  effect_quality~ : @ui_protocol.EffectQuality = @ui_protocol.EffectQuality::Auto,
 ) -> Framebuffer {
   let s_d = if scale_factor < 0.5 {
     0.5
@@ -2507,6 +2811,11 @@ pub fn rasterize_display_list(
   let s = Float::from_double(s_d)
   let phys_w = (width.to_double() * s_d + 0.5).to_int()
   let phys_h = (height.to_double() * s_d + 0.5).to_int()
+  let quality_tier = match effect_quality {
+    Auto | Full => 0
+    Reduced => 1
+    Minimal => 2
+  }
   let fb = Framebuffer::new(phys_w, phys_h, bg~)
   let root_clip : Rect = {
     x: 0.0,
@@ -2514,36 +2823,259 @@ pub fn rasterize_display_list(
     width: Float::from_int(fb.width),
     height: Float::from_int(fb.height),
   }
-  let clip_stack : Array[Rect] = [root_clip]
+  let clip_stack : Array[(Rect, Float)] = [(root_clip, 0.0)]
+  let rot_stack : Array[(Float, Float, Float)] = [(0.0, 0.0, 0.0)]
+  let blend_stack : Array[@ui_protocol.BlendMode] = [
+    @ui_protocol.BlendMode::Normal,
+  ]
+  let content_stack : Array[
+    (Framebuffer, Rect, Float, @ui_protocol.VisualEffect, Float),
+  ] = []
+  let mut active_fb = fb
+  let mut content_ox : Float = 0.0
+  let mut content_oy : Float = 0.0
   for op in ops {
-    let cur_clip = clip_stack[clip_stack.length() - 1]
+    let (cur_clip, cur_clip_r) = clip_stack[clip_stack.length() - 1]
+    let (rot_cx, rot_cy, rot_ang) = rot_stack[rot_stack.length() - 1]
+    let cur_add = blend_stack[blend_stack.length() - 1] ==
+      @ui_protocol.BlendMode::Additive
+    let adj_clip : Rect = {
+      x: cur_clip.x - content_ox,
+      y: cur_clip.y - content_oy,
+      width: cur_clip.width,
+      height: cur_clip.height,
+    }
     match op {
-      FillRoundedRect(rect~, radius~, color~, opacity~) =>
-        fb.fill_rounded_rect(
-          scale_rect(rect, s),
+      FillRoundedRect(rect~, radius~, color~, opacity~) => {
+        let sr = scale_rect(rect, s)
+        let dr : Rect = {
+          x: sr.x - content_ox,
+          y: sr.y - content_oy,
+          width: sr.width,
+          height: sr.height,
+        }
+        let has_extra = cur_add ||
+          cur_clip_r > (0.01 : Float) ||
+          rot_ang > (0.0001 : Float) ||
+          rot_ang < (-0.0001 : Float)
+        if has_extra {
+          active_fb.fill_gradient_rect_ex(
+            dr,
+            radius * s,
+            @ui_protocol.Gradient::linear(color, color),
+            opacity,
+            adj_clip,
+            cur_clip_r,
+            rot_cx - content_ox,
+            rot_cy - content_oy,
+            rot_ang,
+            cur_add,
+          )
+        } else {
+          active_fb.fill_rounded_rect(dr, radius * s, color, opacity, adj_clip)
+        }
+      }
+      FillGradientRect(rect~, radius~, gradient~, opacity~) => {
+        let sr = scale_rect(rect, s)
+        let dr : Rect = {
+          x: sr.x - content_ox,
+          y: sr.y - content_oy,
+          width: sr.width,
+          height: sr.height,
+        }
+        active_fb.fill_gradient_rect_ex(
+          dr,
           radius * s,
-          color,
+          gradient,
           opacity,
-          cur_clip,
+          adj_clip,
+          cur_clip_r,
+          rot_cx - content_ox,
+          rot_cy - content_oy,
+          rot_ang,
+          cur_add,
         )
-      StrokeRoundedRect(rect~, radius~, width~, color~, opacity~) =>
-        fb.stroke_rounded_rect(
-          scale_rect(rect, s),
+      }
+      StrokeRoundedRect(rect~, radius~, width~, color~, opacity~) => {
+        let sr = scale_rect(rect, s)
+        let dr : Rect = {
+          x: sr.x - content_ox,
+          y: sr.y - content_oy,
+          width: sr.width,
+          height: sr.height,
+        }
+        let has_extra = cur_add ||
+          cur_clip_r > (0.01 : Float) ||
+          rot_ang > (0.0001 : Float) ||
+          rot_ang < (-0.0001 : Float)
+        if has_extra {
+          active_fb.stroke_gradient_rect_ex(
+            dr,
+            radius * s,
+            width * s,
+            @ui_protocol.Gradient::linear(color, color),
+            opacity,
+            adj_clip,
+            cur_clip_r,
+            rot_cx - content_ox,
+            rot_cy - content_oy,
+            rot_ang,
+            cur_add,
+          )
+        } else {
+          active_fb.stroke_rounded_rect(
+            dr,
+            radius * s,
+            width * s,
+            color,
+            opacity,
+            adj_clip,
+          )
+        }
+      }
+      StrokeGradientRect(rect~, radius~, width~, gradient~, opacity~) => {
+        let sr = scale_rect(rect, s)
+        let dr : Rect = {
+          x: sr.x - content_ox,
+          y: sr.y - content_oy,
+          width: sr.width,
+          height: sr.height,
+        }
+        active_fb.stroke_gradient_rect_ex(
+          dr,
           radius * s,
           width * s,
-          color,
+          gradient,
           opacity,
-          cur_clip,
+          adj_clip,
+          cur_clip_r,
+          rot_cx - content_ox,
+          rot_cy - content_oy,
+          rot_ang,
+          cur_add,
         )
-      BoxShadow(rect~, radius~, blur~, color~, opacity~) =>
-        fb.draw_box_shadow(
-          scale_rect(rect, s),
+      }
+      BoxShadow(rect~, radius~, blur~, color~, opacity~) => {
+        let sr = scale_rect(rect, s)
+        let dr : Rect = {
+          x: sr.x - content_ox,
+          y: sr.y - content_oy,
+          width: sr.width,
+          height: sr.height,
+        }
+        active_fb.draw_box_shadow(
+          dr,
           radius * s,
           blur * s,
           color,
           opacity,
-          cur_clip,
+          adj_clip,
         )
+      }
+      InsetShadow(
+        rect~,
+        radius~,
+        blur~,
+        offset_x~,
+        offset_y~,
+        spread~,
+        color~,
+        opacity~,
+      ) => {
+        let sr = scale_rect(rect, s)
+        let dr : Rect = {
+          x: sr.x - content_ox,
+          y: sr.y - content_oy,
+          width: sr.width,
+          height: sr.height,
+        }
+        active_fb.draw_inset_shadow_ex(
+          dr,
+          radius * s,
+          blur * s,
+          offset_x * s,
+          offset_y * s,
+          spread * s,
+          color,
+          opacity,
+          adj_clip,
+          cur_clip_r,
+          rot_cx - content_ox,
+          rot_cy - content_oy,
+          rot_ang,
+        )
+      }
+      OuterGlow(rect~, radius~, glow_radius~, strength~, color~, opacity~) => {
+        let sr = scale_rect(rect, s)
+        let dr : Rect = {
+          x: sr.x - content_ox,
+          y: sr.y - content_oy,
+          width: sr.width,
+          height: sr.height,
+        }
+        active_fb.draw_outer_glow_ex(
+          dr,
+          radius * s,
+          glow_radius * s,
+          strength,
+          color,
+          opacity,
+          adj_clip,
+          cur_clip_r,
+          rot_cx - content_ox,
+          rot_cy - content_oy,
+          rot_ang,
+          cur_add,
+        )
+      }
+      BackdropEffect(rect~, radius~, effect~, opacity~) => {
+        let sr = scale_rect(rect, s)
+        let dr : Rect = {
+          x: sr.x - content_ox,
+          y: sr.y - content_oy,
+          width: sr.width,
+          height: sr.height,
+        }
+        active_fb.draw_backdrop_effect_ex(
+          dr,
+          radius * s,
+          effect,
+          opacity,
+          adj_clip,
+          cur_clip_r,
+          quality_tier,
+          s,
+        )
+      }
+      BeginContentCapture(rect~, radius~, effect~, opacity~) => {
+        let sr = scale_rect(rect, s)
+        let cw = max_i32(1, (sr.width + (0.5 : Float)).to_int())
+        let ch = max_i32(1, (sr.height + (0.5 : Float)).to_int())
+        let sub = Framebuffer::new(
+          cw,
+          ch,
+          bg=@ui_protocol.Color::rgba(0, 0, 0, 0.0),
+        )
+        content_stack.push((active_fb, sr, radius * s, effect, opacity))
+        active_fb = sub
+        content_ox = sr.x
+        content_oy = sr.y
+      }
+      EndContentCapture =>
+        if content_stack.pop() is Some((parent_fb, sr, cr, eff, op_)) {
+          let captured = active_fb
+          active_fb = parent_fb
+          content_ox = 0.0
+          content_oy = 0.0
+          match eff {
+            CrtGlass(scanlines~, curvature~, vignette~) =>
+              active_fb.composite_crt_content(
+                captured, sr, cr, scanlines, curvature, vignette, op_, cur_clip,
+                cur_clip_r, quality_tier,
+              )
+            _ => ()
+          }
+        }
       DrawImageRgba(
         rect~,
         radius~,
@@ -2553,31 +3085,105 @@ pub fn rasterize_display_list(
         img_height~,
         rgba~,
         opacity~,
-      ) =>
-        fb.draw_image_rgba(
-          scale_rect(rect, s),
+      ) => {
+        let sr = scale_rect(rect, s)
+        let dr : Rect = {
+          x: sr.x - content_ox,
+          y: sr.y - content_oy,
+          width: sr.width,
+          height: sr.height,
+        }
+        active_fb.draw_image_rgba(
+          dr,
           radius * s,
           img_width,
           img_height,
           rgba,
           opacity,
-          cur_clip,
+          adj_clip,
         )
+      }
+      DrawStreamingSurface(
+        rect~,
+        radius~,
+        surface_id=_,
+        revision=_,
+        img_width~,
+        img_height~,
+        filter~,
+        rgba~,
+        opacity~,
+      ) => {
+        let sr = scale_rect(rect, s)
+        let dr : Rect = {
+          x: sr.x - content_ox,
+          y: sr.y - content_oy,
+          width: sr.width,
+          height: sr.height,
+        }
+        active_fb.draw_image_rgba_filtered(
+          dr,
+          radius * s,
+          img_width,
+          img_height,
+          rgba,
+          opacity,
+          adj_clip,
+          nearest=filter == @ui_protocol.FilterMode::Nearest,
+        )
+      }
+      DrawExternalTexture(
+        rect~,
+        radius~,
+        handle~,
+        generation~,
+        width=_,
+        height=_,
+        opacity~,
+      ) =>
+        if get_valid_external_texture_software(handle, generation) is Some(rec) {
+          let sr = scale_rect(rect, s)
+          let dr : Rect = {
+            x: sr.x - content_ox,
+            y: sr.y - content_oy,
+            width: sr.width,
+            height: sr.height,
+          }
+          active_fb.draw_image_rgba(
+            dr,
+            radius * s,
+            rec.width,
+            rec.height,
+            rec.rgba,
+            opacity,
+            adj_clip,
+          )
+        }
+      DrawCustomEffect(..) => ()
       DrawText(x~, y~, content~, style~, opacity~, scale_x~, scale_y~) =>
-        fb.draw_text(
-          x * s,
-          y * s,
+        active_fb.draw_text(
+          x * s - content_ox,
+          y * s - content_oy,
           content,
           style,
           opacity,
           scale_x,
           scale_y,
-          cur_clip,
+          adj_clip,
           s,
         )
       PushClip(rect~) =>
-        clip_stack.push(intersect_rect(cur_clip, scale_rect(rect, s)))
+        clip_stack.push((intersect_rect(cur_clip, scale_rect(rect, s)), 0.0))
+      PushRoundedClip(rect~, radius~) =>
+        clip_stack.push(
+          (intersect_rect(cur_clip, scale_rect(rect, s)), radius * s),
+        )
       PopClip => if clip_stack.length() > 1 { let _ = clip_stack.pop() }
+      PushRotation(cx~, cy~, angle~) =>
+        rot_stack.push((cx * s, cy * s, rot_ang + angle))
+      PopRotation => if rot_stack.length() > 1 { let _ = rot_stack.pop() }
+      PushBlendMode(mode~) => blend_stack.push(mode)
+      PopBlendMode => if blend_stack.length() > 1 { let _ = blend_stack.pop() }
     }
   }
   fb

@@ -157,23 +157,30 @@ pub fn use_node_rect(node : Node) -> @ui_reactive.ReadonlySignal[NodeRect] {
 }
 
 ///|
-/// Trigger an exit visual transition on `node` (fading opacity and optionally translating).
+/// Trigger an exit visual transition on `node` (fading opacity and optionally translating with `delay_ms`).
 pub fn animate_exit(
   node : Node,
   to_opacity~ : Float = (0.0 : Float),
   to_tx~ : Float = (0.0 : Float),
   to_ty~ : Float = (0.0 : Float),
+  delay_ms~ : Float = (0.0 : Float),
   transition~ : @ui_protocol.Transition = @ui_protocol.Transition::snappy(),
 ) -> Unit {
   @ui_protocol.emit_set_transition(node.id, 0xFFFFU, transition)
   @ui_protocol.emit_set_visual(node.id, {
     ..@ui_protocol.VisualStyle::empty(),
     opacity: Some(to_opacity),
+    transition_delay_ms: if delay_ms > (0.0 : Float) {
+      Some(delay_ms)
+    } else {
+      None
+    },
   })
   if to_tx != (0.0 : Float) || to_ty != (0.0 : Float) {
-    @ui_protocol.emit_set_transform(
+    @ui_protocol.emit_set_transform_with_velocity(
       node.id,
       @ui_protocol.Transform2D::translate(to_tx, to_ty),
+      delay_ms~,
     )
   }
 }

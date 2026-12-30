@@ -1,7 +1,13 @@
 // Generated file, DON'T EDIT IT
 package "unmbt/kaguya/packages/ui_image/native"
 
+import {
+  "unmbt/kaguya/packages/ui_image",
+}
+
 // Values
+pub fn decode_file_rgba(String, max_width? : Int32, max_height? : Int32) -> @ui_image.DecodedImage?
+
 pub fn install_native_image_backend(cache_dir? : String) -> Unit
 
 // Errors

@@ -67,6 +67,10 @@ pub const NODE_FLAG_EDITABLE_TEXT : UInt32 = 1U << 3
 pub const NODE_FLAG_OFFSCREEN_DEFERRED : UInt32 = 1U << 4
 
 ///|
+/// Marks a node participating in automatic 120Hz FLIP layout-change animations (`animate_layout`).
+pub const NODE_FLAG_ANIMATE_LAYOUT : UInt32 = 1U << 5
+
+///|
 /// Native engine-managed interaction state bits (updated in-engine without JS/V8 round-trips).
 pub const INTER_NONE : Byte = b'\x00'
 
