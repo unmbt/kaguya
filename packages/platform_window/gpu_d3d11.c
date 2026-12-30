@@ -7,6 +7,8 @@
 #define COBJMACROS
 #include <d3d11.h>
 #include <dxgi.h>
+#include <dxgi1_2.h>
+#include <dxgi1_5.h>
 #include <d3dcompiler.h>
 
 
@@ -14,9 +16,34 @@ static const GUID KGY_IID_IDXGIDevice = {
   0x54ec77fa, 0x1377, 0x44e6, { 0x8c, 0x32, 0x88, 0xfd, 0x5f, 0x44, 0xc8, 0x4c }
 };
 
+static const GUID KGY_IID_IDXGIFactory2 = {
+  0x50c83a1c, 0xe072, 0x4c48, { 0x87, 0xb0, 0x36, 0x30, 0xfa, 0x36, 0xa6, 0xd0 }
+};
+
+static const GUID KGY_IID_IDXGIFactory5 = {
+  0x7632e1f5, 0xee65, 0x4dca, { 0x87, 0xfd, 0x84, 0xcd, 0x75, 0xf8, 0x83, 0x8d }
+};
+
+static const GUID KGY_IID_IDXGISwapChain = {
+  0x310d36a0, 0xd2e7, 0x4c0a, { 0xaa, 0x04, 0x6a, 0x9d, 0x23, 0xb8, 0x88, 0x6a }
+};
+
 static const GUID KGY_IID_ID3D11Texture2D = {
   0x6f15aaf2, 0xd208, 0x4e89, { 0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c }
 };
+
+typedef HRESULT (WINAPI *KgyD3D11CreateDeviceFn)(
+  IDXGIAdapter *,
+  D3D_DRIVER_TYPE,
+  HMODULE,
+  UINT,
+  const D3D_FEATURE_LEVEL *,
+  UINT,
+  UINT,
+  ID3D11Device **,
+  D3D_FEATURE_LEVEL *,
+  ID3D11DeviceContext **
+);
 
 typedef HRESULT (WINAPI *KgyD3D11CreateDeviceAndSwapChainFn)(
   IDXGIAdapter *,
@@ -74,6 +101,9 @@ struct KgyD3D11Backend {
   int32_t rgba_h;
   int32_t swap_w;
   int32_t swap_h;
+  int32_t flip_model;
+  int32_t allow_tearing;
+  UINT swapchain_flags;
 };
 
 static const char *KGY_HLSL_SRC =
@@ -397,6 +427,8 @@ int kgy_d3d11_try_init(KgyNativeWindow *win, char *err_out, size_t err_cap) {
     kgy_copy_str(err_out, err_cap, "d3d11.dll unavailable");
     return 0;
   }
+  KgyD3D11CreateDeviceFn create_dev_fn =
+    (KgyD3D11CreateDeviceFn)(void *)GetProcAddress(d3d11_mod, "D3D11CreateDevice");
   KgyD3D11CreateDeviceAndSwapChainFn create_fn =
     (KgyD3D11CreateDeviceAndSwapChainFn)(void *)GetProcAddress(d3d11_mod, "D3D11CreateDeviceAndSwapChain");
   if (!create_fn) {
@@ -431,17 +463,6 @@ int kgy_d3d11_try_init(KgyNativeWindow *win, char *err_out, size_t err_cap) {
 
   int32_t w = win->width > 0 ? win->width : 1;
   int32_t h = win->height > 0 ? win->height : 1;
-  DXGI_SWAP_CHAIN_DESC scd;
-  memset(&scd, 0, sizeof(scd));
-  scd.BufferCount = 2;
-  scd.BufferDesc.Width = (UINT)w;
-  scd.BufferDesc.Height = (UINT)h;
-  scd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-  scd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-  scd.OutputWindow = win->hwnd;
-  scd.SampleDesc.Count = 1;
-  scd.Windowed = TRUE;
-  scd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
 
   static const D3D_FEATURE_LEVEL levels[3] = {
     D3D_FEATURE_LEVEL_11_0,
@@ -449,20 +470,112 @@ int kgy_d3d11_try_init(KgyNativeWindow *win, char *err_out, size_t err_cap) {
     D3D_FEATURE_LEVEL_10_0
   };
   D3D_FEATURE_LEVEL chosen = D3D_FEATURE_LEVEL_10_0;
-  HRESULT hr = create_fn(
-    NULL,
-    D3D_DRIVER_TYPE_HARDWARE,
-    NULL,
-    0,
-    levels,
-    3,
-    D3D11_SDK_VERSION,
-    &scd,
-    &d->swapchain,
-    &d->device,
-    &chosen,
-    &d->ctx
-  );
+  HRESULT hr = E_FAIL;
+
+  /* Prefer modern DXGI 1.2+ Flip-Model swapchain (DXGI_SWAP_EFFECT_FLIP_DISCARD, triple buffered,
+     with DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING when supported) for zero-copy DWM presentation
+     and high-FPS / low-jitter 4K performance. Fall back cleanly to legacy DISCARD on older OS. */
+  if (create_dev_fn) {
+    hr = create_dev_fn(
+      NULL,
+      D3D_DRIVER_TYPE_HARDWARE,
+      NULL,
+      0,
+      levels,
+      3,
+      D3D11_SDK_VERSION,
+      &d->device,
+      &chosen,
+      &d->ctx
+    );
+    if (SUCCEEDED(hr) && d->device && d->ctx) {
+      IDXGIDevice *dxgi_dev0 = NULL;
+      if (SUCCEEDED(ID3D11Device_QueryInterface(d->device, &KGY_IID_IDXGIDevice, (void **)&dxgi_dev0)) && dxgi_dev0) {
+        IDXGIAdapter *adapter0 = NULL;
+        if (SUCCEEDED(IDXGIDevice_GetAdapter(dxgi_dev0, &adapter0)) && adapter0) {
+          IDXGIFactory2 *factory2 = NULL;
+          if (SUCCEEDED(IDXGIAdapter_GetParent(adapter0, &KGY_IID_IDXGIFactory2, (void **)&factory2)) && factory2) {
+            IDXGIFactory5 *factory5 = NULL;
+            BOOL tearing_supported = FALSE;
+            if (SUCCEEDED(IDXGIFactory2_QueryInterface(factory2, &KGY_IID_IDXGIFactory5, (void **)&factory5)) && factory5) {
+              if (SUCCEEDED(IDXGIFactory5_CheckFeatureSupport(factory5, DXGI_FEATURE_PRESENT_ALLOW_TEARING, &tearing_supported, sizeof(tearing_supported))) && tearing_supported) {
+                d->allow_tearing = 1;
+              }
+              IDXGIFactory5_Release(factory5);
+            }
+            DXGI_SWAP_CHAIN_DESC1 scd1;
+            memset(&scd1, 0, sizeof(scd1));
+            scd1.Width = (UINT)w;
+            scd1.Height = (UINT)h;
+            scd1.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            scd1.SampleDesc.Count = 1;
+            scd1.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+            scd1.BufferCount = 3;
+            scd1.Scaling = DXGI_SCALING_STRETCH;
+            scd1.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+            scd1.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+            scd1.Flags = d->allow_tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0U;
+
+            IDXGISwapChain1 *sc1 = NULL;
+            HRESULT hr_sc = IDXGIFactory2_CreateSwapChainForHwnd(factory2, (IUnknown *)d->device, win->hwnd, &scd1, NULL, NULL, &sc1);
+            if (FAILED(hr_sc) && d->allow_tearing) {
+              d->allow_tearing = 0;
+              scd1.Flags = 0U;
+              hr_sc = IDXGIFactory2_CreateSwapChainForHwnd(factory2, (IUnknown *)d->device, win->hwnd, &scd1, NULL, NULL, &sc1);
+            }
+            if (SUCCEEDED(hr_sc) && sc1) {
+              IDXGIFactory2_MakeWindowAssociation(factory2, win->hwnd, DXGI_MWA_NO_ALT_ENTER);
+              if (SUCCEEDED(IDXGISwapChain1_QueryInterface(sc1, &KGY_IID_IDXGISwapChain, (void **)&d->swapchain)) && d->swapchain) {
+                d->flip_model = 1;
+                d->swapchain_flags = scd1.Flags;
+              }
+              IDXGISwapChain1_Release(sc1);
+            }
+            IDXGIFactory2_Release(factory2);
+          }
+          IDXGIAdapter_Release(adapter0);
+        }
+        IDXGIDevice_Release(dxgi_dev0);
+      }
+      if (!d->swapchain) {
+        ID3D11DeviceContext_Release(d->ctx);
+        ID3D11Device_Release(d->device);
+        d->ctx = NULL;
+        d->device = NULL;
+        d->allow_tearing = 0;
+        d->flip_model = 0;
+        d->swapchain_flags = 0U;
+      }
+    }
+  }
+
+  if (!d->swapchain) {
+    DXGI_SWAP_CHAIN_DESC scd;
+    memset(&scd, 0, sizeof(scd));
+    scd.BufferCount = 2;
+    scd.BufferDesc.Width = (UINT)w;
+    scd.BufferDesc.Height = (UINT)h;
+    scd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    scd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    scd.OutputWindow = win->hwnd;
+    scd.SampleDesc.Count = 1;
+    scd.Windowed = TRUE;
+    scd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+    hr = create_fn(
+      NULL,
+      D3D_DRIVER_TYPE_HARDWARE,
+      NULL,
+      0,
+      levels,
+      3,
+      D3D11_SDK_VERSION,
+      &scd,
+      &d->swapchain,
+      &d->device,
+      &chosen,
+      &d->ctx
+    );
+  }
   if (FAILED(hr) || !d->device || !d->ctx || !d->swapchain) {
     kgy_d3d11_destroy(d);
     kgy_copy_str(err_out, err_cap, "D3D11 hardware device creation failed");
@@ -678,7 +791,7 @@ int kgy_d3d11_resize(KgyD3D11Backend *d, int32_t w, int32_t h) {
     ID3D11RenderTargetView_Release(d->rtv);
     d->rtv = NULL;
   }
-  HRESULT hr = IDXGISwapChain_ResizeBuffers(d->swapchain, 0, (UINT)w, (UINT)h, DXGI_FORMAT_UNKNOWN, 0);
+  HRESULT hr = IDXGISwapChain_ResizeBuffers(d->swapchain, 0, (UINT)w, (UINT)h, DXGI_FORMAT_UNKNOWN, d->swapchain_flags);
   if (FAILED(hr)) return 0;
   d->swap_w = w;
   d->swap_h = h;
@@ -832,16 +945,22 @@ int32_t kgy_d3d11_render(
   int32_t quad_count,
   const int32_t (*damage_rects)[4],
   int32_t damage_count,
-  int32_t damage_full
+  int32_t damage_full,
+  int32_t vsync
 ) {
-  if (!kgy_d3d11_draw_pass_damaged(d, phys_w, phys_h, bg_r, bg_g, bg_b, bg_a, quad_bytes, quad_count, damage_rects, damage_count, damage_full)) {
+  /* Under FLIP_DISCARD, DXGI may discard backbuffer contents after Present, so always render full frame
+     in a single instanced draw pass for 100% artifact-free output and zero multi-scissor overhead. */
+  int32_t eff_full = d->flip_model ? 1 : damage_full;
+  if (!kgy_d3d11_draw_pass_damaged(d, phys_w, phys_h, bg_r, bg_g, bg_b, bg_a, quad_bytes, quad_count, damage_rects, damage_count, eff_full)) {
     return 0;
   }
-  HRESULT hr = IDXGISwapChain_Present(d->swapchain, 1, 0);
-  if (FAILED(hr)) {
+  UINT sync_interval = vsync ? 1U : 0U;
+  UINT present_flags = (!vsync && d->flip_model && d->allow_tearing) ? DXGI_PRESENT_ALLOW_TEARING : 0U;
+  HRESULT hr = IDXGISwapChain_Present(d->swapchain, sync_interval, present_flags);
+  if (FAILED(hr) && (sync_interval != 0U || present_flags != 0U)) {
     hr = IDXGISwapChain_Present(d->swapchain, 0, 0);
-    if (FAILED(hr)) return 0;
   }
+  if (FAILED(hr)) return 0;
   return 1;
 }
 

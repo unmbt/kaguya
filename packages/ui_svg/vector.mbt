@@ -1066,45 +1066,72 @@ fn sample_paint(
 }
 
 ///|
-/// Porter-Duff source-over composite onto straight-alpha RGBA8 pixel buffer.
-fn VectorCanvas::blend_pixel_cov(
+fn div255_svg(x : Int32) -> Int32 {
+  let t = x + 128
+  (t + (t >> 8)) >> 8
+}
+
+///|
+fn VectorCanvas::blend_pixel_u8_unchecked(
   self : VectorCanvas,
-  x : Int32,
-  y : Int32,
-  c : @ui_protocol.Color,
-  cov : Double,
+  off : Int32,
+  sr : Int32,
+  sg : Int32,
+  sb : Int32,
+  sa_u8 : Int32,
 ) -> Unit {
-  if x < 0 || x >= self.width || y < 0 || y >= self.height {
+  if sa_u8 <= 0 {
     return
   }
-  let sa = clamp_d(cov * (c.a.to_int().to_double() / 255.0), 0.0, 1.0)
-  if sa <= 0.001 {
+  if sa_u8 >= 255 {
+    self.pixels[off] = sr.to_byte()
+    self.pixels[off + 1] = sg.to_byte()
+    self.pixels[off + 2] = sb.to_byte()
+    self.pixels[off + 3] = b'\xFF'
     return
   }
-  let off = (y * self.width + x) * 4
-  let da = self.pixels[off + 3].to_int().to_double() / 255.0
-  let sr = c.r.to_int().to_double()
-  let sg = c.g.to_int().to_double()
-  let sb = c.b.to_int().to_double()
-  if da <= 0.001 {
-    self.pixels[off] = c.r
-    self.pixels[off + 1] = c.g
-    self.pixels[off + 2] = c.b
-    self.pixels[off + 3] = clamp_u8(sa * 255.0)
+  let da_u8 = self.pixels[off + 3].to_int()
+  if da_u8 == 0 {
+    self.pixels[off] = sr.to_byte()
+    self.pixels[off + 1] = sg.to_byte()
+    self.pixels[off + 2] = sb.to_byte()
+    self.pixels[off + 3] = sa_u8.to_byte()
     return
   }
-  let out_a = sa + da * (1.0 - sa)
+  let inv_sa = 255 - sa_u8
+  if da_u8 == 255 {
+    self.pixels[off] = div255_svg(
+      sr * sa_u8 + self.pixels[off].to_int() * inv_sa,
+    ).to_byte()
+    self.pixels[off + 1] = div255_svg(
+      sg * sa_u8 + self.pixels[off + 1].to_int() * inv_sa,
+    ).to_byte()
+    self.pixels[off + 2] = div255_svg(
+      sb * sa_u8 + self.pixels[off + 2].to_int() * inv_sa,
+    ).to_byte()
+    self.pixels[off + 3] = b'\xFF'
+    return
+  }
+  // General semi-transparent over semi-transparent straight-alpha Porter-Duff source-over
+  let sa = sa_u8.to_double() / 255.0
+  let da = da_u8.to_double() / 255.0
+  let k = da * (1.0 - sa)
+  let out_a = sa + k
   if out_a <= 0.001 {
     return
   }
   let inv_out = 1.0 / out_a
-  let dr = self.pixels[off].to_int().to_double()
-  let dg = self.pixels[off + 1].to_int().to_double()
-  let db = self.pixels[off + 2].to_int().to_double()
-  let k = da * (1.0 - sa)
-  self.pixels[off] = clamp_u8((sr * sa + dr * k) * inv_out)
-  self.pixels[off + 1] = clamp_u8((sg * sa + dg * k) * inv_out)
-  self.pixels[off + 2] = clamp_u8((sb * sa + db * k) * inv_out)
+  self.pixels[off] = clamp_u8(
+    (sr.to_double() * sa + self.pixels[off].to_int().to_double() * k) * inv_out,
+  )
+  self.pixels[off + 1] = clamp_u8(
+    (sg.to_double() * sa + self.pixels[off + 1].to_int().to_double() * k) *
+    inv_out,
+  )
+  self.pixels[off + 2] = clamp_u8(
+    (sb.to_double() * sa + self.pixels[off + 2].to_int().to_double() * k) *
+    inv_out,
+  )
   self.pixels[off + 3] = clamp_u8(out_a * 255.0)
 }
 
@@ -1112,8 +1139,8 @@ fn VectorCanvas::blend_pixel_cov(
 priv struct FillEdge {
   x0 : Double
   y0 : Double
-  x1 : Double
   y1 : Double
+  dx_dy : Double
   dir : Int32
 }
 
@@ -1169,13 +1196,26 @@ pub fn VectorCanvas::fill_path(
       if a.1 > max_y {
         max_y = a.1
       }
-      if (a.1 - b.1).abs() < 1.0e-9 {
+      let dy = b.1 - a.1
+      if dy.abs() < 1.0e-9 {
         continue
       }
-      if a.1 < b.1 {
-        edges.push({ x0: a.0, y0: a.1, x1: b.0, y1: b.1, dir: 1, })
+      if dy > 0.0 {
+        edges.push({
+          x0: a.0,
+          y0: a.1,
+          y1: b.1,
+          dx_dy: (b.0 - a.0) / dy,
+          dir: 1,
+        })
       } else {
-        edges.push({ x0: b.0, y0: b.1, x1: a.0, y1: a.1, dir: -1, })
+        edges.push({
+          x0: b.0,
+          y0: b.1,
+          y1: a.1,
+          dx_dy: (a.0 - b.0) / -dy,
+          dir: -1,
+        })
       }
     }
   }
@@ -1221,6 +1261,17 @@ pub fn VectorCanvas::fill_path(
   let row_cov = FixedArray::make(span_w, 0.0)
   let crossings : Array[(Double, Int32)] = []
   let sub_offsets : FixedArray[Double] = [0.125, 0.375, 0.625, 0.875]
+  let is_solid = paint is Solid(_)
+  let (solid_r, solid_g, solid_b, solid_a_scale) = match paint {
+    Solid(c) =>
+      (
+        c.r.to_int(),
+        c.g.to_int(),
+        c.b.to_int(),
+        c.a.to_int().to_double() * eff_op,
+      )
+    _ => (0, 0, 0, 0.0)
+  }
   for py in y0..<y1 {
     for i in 0..<span_w {
       row_cov[i] = 0.0
@@ -1230,8 +1281,7 @@ pub fn VectorCanvas::fill_path(
       crossings.clear()
       for e in edges {
         if sy >= e.y0 && sy < e.y1 {
-          let t = (sy - e.y0) / (e.y1 - e.y0)
-          crossings.push((e.x0 + (e.x1 - e.x0) * t, e.dir))
+          crossings.push((e.x0 + (sy - e.y0) * e.dx_dy, e.dir))
         }
       }
       if crossings.length() < 2 {
@@ -1281,13 +1331,115 @@ pub fn VectorCanvas::fill_path(
         }
       }
     }
-    let fy = py.to_double() + 0.5
-    for i in 0..<span_w {
-      let cov = row_cov[i]
-      if cov > 0.002 {
-        let px = x_lo + i
-        let c = sample_paint(paint, px.to_double() + 0.5, fy)
-        self.blend_pixel_cov(px, py, c, cov * eff_op)
+    let row_base = py * self.width
+    if is_solid {
+      for i in 0..<span_w {
+        let cov = row_cov[i]
+        if cov > 0.002 {
+          let sa_u8 = (clamp_d(cov, 0.0, 1.0) * solid_a_scale + 0.5).to_int()
+          if sa_u8 > 0 {
+            self.blend_pixel_u8_unchecked(
+              (row_base + x_lo + i) * 4,
+              solid_r,
+              solid_g,
+              solid_b,
+              if sa_u8 > 255 {
+                255
+              } else {
+                sa_u8
+              },
+            )
+          }
+        }
+      }
+    } else {
+      let fy = py.to_double() + 0.5
+      match paint {
+        LinearGradient(x0=gx0, y0=gy0, x1=gx1, y1=gy1, stops~) => {
+          let gdx = gx1 - gx0
+          let gdy = gy1 - gy0
+          let len_sq = gdx * gdx + gdy * gdy
+          let inv_len_sq = if len_sq <= 1.0e-9 { 0.0 } else { 1.0 / len_sq }
+          let dt_dx = gdx * inv_len_sq
+          let t_row = ((x_lo.to_double() + 0.5 - gx0) * gdx + (fy - gy0) * gdy) *
+            inv_len_sq
+          if dt_dx.abs() <= 1.0e-9 {
+            // Pure vertical gradient: evaluate color ONCE per row!
+            let c = eval_stops(stops, t_row)
+            let sr = c.r.to_int()
+            let sg = c.g.to_int()
+            let sb = c.b.to_int()
+            let a_scale = c.a.to_int().to_double() * eff_op
+            for i in 0..<span_w {
+              let cov = row_cov[i]
+              if cov > 0.002 {
+                let sa_u8 = (clamp_d(cov, 0.0, 1.0) * a_scale + 0.5).to_int()
+                if sa_u8 > 0 {
+                  self.blend_pixel_u8_unchecked(
+                    (row_base + x_lo + i) * 4,
+                    sr,
+                    sg,
+                    sb,
+                    if sa_u8 > 255 {
+                      255
+                    } else {
+                      sa_u8
+                    },
+                  )
+                }
+              }
+            }
+          } else {
+            for i in 0..<span_w {
+              let cov = row_cov[i]
+              if cov > 0.002 {
+                let c = eval_stops(stops, t_row + i.to_double() * dt_dx)
+                let sa_u8 = (clamp_d(cov, 0.0, 1.0) *
+                c.a.to_int().to_double() *
+                eff_op +
+                0.5).to_int()
+                if sa_u8 > 0 {
+                  self.blend_pixel_u8_unchecked(
+                    (row_base + x_lo + i) * 4,
+                    c.r.to_int(),
+                    c.g.to_int(),
+                    c.b.to_int(),
+                    if sa_u8 > 255 {
+                      255
+                    } else {
+                      sa_u8
+                    },
+                  )
+                }
+              }
+            }
+          }
+        }
+        _ =>
+          for i in 0..<span_w {
+            let cov = row_cov[i]
+            if cov > 0.002 {
+              let px = x_lo + i
+              let c = sample_paint(paint, px.to_double() + 0.5, fy)
+              let sa_u8 = (clamp_d(cov, 0.0, 1.0) *
+              c.a.to_int().to_double() *
+              eff_op +
+              0.5).to_int()
+              if sa_u8 > 0 {
+                self.blend_pixel_u8_unchecked(
+                  (row_base + px) * 4,
+                  c.r.to_int(),
+                  c.g.to_int(),
+                  c.b.to_int(),
+                  if sa_u8 > 255 {
+                    255
+                  } else {
+                    sa_u8
+                  },
+                )
+              }
+            }
+          }
       }
     }
   }
@@ -1314,7 +1466,14 @@ pub fn VectorCanvas::stroke_path(
     return
   }
   let half_w = style.width * 0.5
+  let max_d = half_w + 0.5
+  let max_d_sq = max_d * max_d
   let pad = half_w + 1.5
+  let cap_is_round = style.cap == LineCap::Round
+  let cap_ext = match style.cap {
+    LineCap::Square => half_w
+    _ => 0.0
+  }
   // Compute tight bounding box across all stroked segments to keep coverage mask small.
   let mut min_x = self.width.to_double()
   let mut min_y = self.height.to_double()
@@ -1450,35 +1609,39 @@ pub fn VectorCanvas::stroke_path(
     let inv_len = if seg_len > 1.0e-9 { 1.0 / seg_len } else { 0.0 }
     let ux = dx * inv_len
     let uy = dy * inv_len
+    let round_start = cap_is_round || !cap_start
+    let round_end = cap_is_round || !cap_end
     for py in sy0..<sy1 {
       let fy = py.to_double() + 0.5
+      let ry = fy - ay
       let row_off = (py - by0) * bw
       for px in sx0..<sx1 {
         let fx = px.to_double() + 0.5
+        let rx = fx - ax
         let dist = if seg_len <= 1.0e-7 {
-          dist2d(fx, fy, ax, ay) - half_w
+          let d2 = rx * rx + ry * ry
+          if d2 >= max_d_sq {
+            continue
+          }
+          d2.sqrt() - half_w
         } else {
-          let rx = fx - ax
-          let ry = fy - ay
-          let proj = rx * ux + ry * uy
           let perp = (rx * -uy + ry * ux).abs()
-          let round_start = match style.cap {
-            LineCap::Round => true
-            _ => !cap_start
+          if perp >= max_d {
+            continue
           }
-          let round_end = match style.cap {
-            LineCap::Round => true
-            _ => !cap_end
-          }
+          let proj = rx * ux + ry * uy
           if proj < 0.0 {
             if round_start {
-              (proj * proj + perp * perp).sqrt() - half_w
-            } else {
-              let ext = match style.cap {
-                LineCap::Square => half_w
-                _ => 0.0
+              let d2 = proj * proj + perp * perp
+              if d2 >= max_d_sq {
+                continue
               }
-              let ox = -proj - ext
+              d2.sqrt() - half_w
+            } else {
+              let ox = -proj - cap_ext
+              if ox >= 0.5 {
+                continue
+              }
               let oy = perp - half_w
               let out_x = if ox > 0.0 { ox } else { 0.0 }
               let out_y = if oy > 0.0 { oy } else { 0.0 }
@@ -1487,15 +1650,18 @@ pub fn VectorCanvas::stroke_path(
               (if inside < 0.0 { inside } else { 0.0 })
             }
           } else if proj > seg_len {
+            let e = proj - seg_len
             if round_end {
-              let e = proj - seg_len
-              (e * e + perp * perp).sqrt() - half_w
-            } else {
-              let ext = match style.cap {
-                LineCap::Square => half_w
-                _ => 0.0
+              let d2 = e * e + perp * perp
+              if d2 >= max_d_sq {
+                continue
               }
-              let ox = proj - seg_len - ext
+              d2.sqrt() - half_w
+            } else {
+              let ox = e - cap_ext
+              if ox >= 0.5 {
+                continue
+              }
               let oy = perp - half_w
               let out_x = if ox > 0.0 { ox } else { 0.0 }
               let out_y = if oy > 0.0 { oy } else { 0.0 }
@@ -1517,21 +1683,67 @@ pub fn VectorCanvas::stroke_path(
       }
     }
   }
-  for py in by0..<by1 {
-    let fy = py.to_double() + 0.5
-    let row_off = (py - by0) * bw
-    for px in bx0..<bx1 {
-      let cov = cov_mask[row_off + (px - bx0)]
-      if cov > 0.002 {
-        let color = sample_paint(style.paint, px.to_double() + 0.5, fy)
-        self.blend_pixel_cov(px, py, color, cov * eff_op)
+  match style.paint {
+    Solid(col) => {
+      let sr = col.r.to_int()
+      let sg = col.g.to_int()
+      let sb = col.b.to_int()
+      let a_scale = col.a.to_int().to_double() * eff_op
+      for py in by0..<by1 {
+        let row_off = (py - by0) * bw
+        let fb_row = py * self.width
+        for px in bx0..<bx1 {
+          let cov = cov_mask[row_off + (px - bx0)]
+          if cov > 0.002 {
+            let sa_u8 = (cov * a_scale + 0.5).to_int()
+            if sa_u8 > 0 {
+              self.blend_pixel_u8_unchecked(
+                (fb_row + px) * 4,
+                sr,
+                sg,
+                sb,
+                if sa_u8 > 255 {
+                  255
+                } else {
+                  sa_u8
+                },
+              )
+            }
+          }
+        }
       }
     }
+    _ =>
+      for py in by0..<by1 {
+        let fy = py.to_double() + 0.5
+        let row_off = (py - by0) * bw
+        let fb_row = py * self.width
+        for px in bx0..<bx1 {
+          let cov = cov_mask[row_off + (px - bx0)]
+          if cov > 0.002 {
+            let color = sample_paint(style.paint, px.to_double() + 0.5, fy)
+            let sa_u8 = (cov * color.a.to_int().to_double() * eff_op + 0.5).to_int()
+            if sa_u8 > 0 {
+              self.blend_pixel_u8_unchecked(
+                (fb_row + px) * 4,
+                color.r.to_int(),
+                color.g.to_int(),
+                color.b.to_int(),
+                if sa_u8 > 255 {
+                  255
+                } else {
+                  sa_u8
+                },
+              )
+            }
+          }
+        }
+      }
   }
 }
 
 ///|
-/// Convenience helper: fill a circle on this canvas.
+/// Convenience helper: fill a circle on this canvas using direct analytical SDF anti-aliasing.
 pub fn VectorCanvas::fill_circle(
   self : VectorCanvas,
   cx : Double,
@@ -1540,13 +1752,123 @@ pub fn VectorCanvas::fill_circle(
   paint : VectorPaint,
   opacity~ : Double = 1.0,
 ) -> Unit {
-  let pb = PathBuilder::new()
-  pb.add_circle(cx, cy, r)
-  self.fill_path(pb.build(), paint, opacity~)
+  let eff_op = clamp_d(opacity, 0.0, 1.0)
+  if eff_op <= 0.001 || r <= 1.0e-5 {
+    return
+  }
+  let x0 = {
+    let v = (cx - r - 1.0).floor().to_int()
+    if v < 0 {
+      0
+    } else {
+      v
+    }
+  }
+  let y0 = {
+    let v = (cy - r - 1.0).floor().to_int()
+    if v < 0 {
+      0
+    } else {
+      v
+    }
+  }
+  let x1 = {
+    let v = (cx + r + 1.0).ceil().to_int()
+    if v > self.width {
+      self.width
+    } else {
+      v
+    }
+  }
+  let y1 = {
+    let v = (cy + r + 1.0).ceil().to_int()
+    if v > self.height {
+      self.height
+    } else {
+      v
+    }
+  }
+  if x0 >= x1 || y0 >= y1 {
+    return
+  }
+  let outer_r = r + 0.5
+  let outer_r_sq = outer_r * outer_r
+  let inner_r = if r > 0.5 { r - 0.5 } else { 0.0 }
+  let inner_r_sq = inner_r * inner_r
+  let is_solid = paint is Solid(_)
+  let (sr0, sg0, sb0, sa_scale) = match paint {
+    Solid(c) =>
+      (
+        c.r.to_int(),
+        c.g.to_int(),
+        c.b.to_int(),
+        c.a.to_int().to_double() * eff_op,
+      )
+    _ => (0, 0, 0, 0.0)
+  }
+  let solid_full_a = (sa_scale + 0.5).to_int()
+  for py in y0..<y1 {
+    let fy = py.to_double() + 0.5
+    let dy = fy - cy
+    let dy2 = dy * dy
+    if dy2 >= outer_r_sq {
+      continue
+    }
+    let fb_row = py * self.width
+    for px in x0..<x1 {
+      let fx = px.to_double() + 0.5
+      let dx = fx - cx
+      let d2 = dx * dx + dy2
+      if d2 >= outer_r_sq {
+        continue
+      }
+      let cov = if d2 <= inner_r_sq {
+        1.0
+      } else {
+        clamp_d(outer_r - d2.sqrt(), 0.0, 1.0)
+      }
+      if is_solid {
+        let sa_u8 = if cov >= 0.999 {
+          solid_full_a
+        } else {
+          (cov * sa_scale + 0.5).to_int()
+        }
+        if sa_u8 > 0 {
+          self.blend_pixel_u8_unchecked(
+            (fb_row + px) * 4,
+            sr0,
+            sg0,
+            sb0,
+            if sa_u8 > 255 {
+              255
+            } else {
+              sa_u8
+            },
+          )
+        }
+      } else {
+        let col = sample_paint(paint, fx, fy)
+        let sa_u8 = (cov * col.a.to_int().to_double() * eff_op + 0.5).to_int()
+        if sa_u8 > 0 {
+          self.blend_pixel_u8_unchecked(
+            (fb_row + px) * 4,
+            col.r.to_int(),
+            col.g.to_int(),
+            col.b.to_int(),
+            if sa_u8 > 255 {
+              255
+            } else {
+              sa_u8
+            },
+          )
+        }
+      }
+    }
+  }
 }
 
 ///|
-/// Convenience helper: fill a rounded rectangle on this canvas.
+/// Convenience helper: fill a rounded rectangle on this canvas using direct analytical 9-slice SDF.
 pub fn VectorCanvas::fill_rounded_rect(
   self : VectorCanvas,
   x : Double,
@@ -1557,7 +1879,282 @@ pub fn VectorCanvas::fill_rounded_rect(
   paint : VectorPaint,
   opacity~ : Double = 1.0,
 ) -> Unit {
-  let pb = PathBuilder::new()
-  pb.add_rect(x, y, w, h, rx=radius, ry=radius)
-  self.fill_path(pb.build(), paint, opacity~)
+  let eff_op = clamp_d(opacity, 0.0, 1.0)
+  if eff_op <= 0.001 || w <= 1.0e-5 || h <= 1.0e-5 {
+    return
+  }
+  let x0 = {
+    let v = x.floor().to_int()
+    if v < 0 {
+      0
+    } else {
+      v
+    }
+  }
+  let y0 = {
+    let v = y.floor().to_int()
+    if v < 0 {
+      0
+    } else {
+      v
+    }
+  }
+  let x1 = {
+    let v = (x + w).ceil().to_int()
+    if v > self.width {
+      self.width
+    } else {
+      v
+    }
+  }
+  let y1 = {
+    let v = (y + h).ceil().to_int()
+    if v > self.height {
+      self.height
+    } else {
+      v
+    }
+  }
+  if x0 >= x1 || y0 >= y1 {
+    return
+  }
+  let hw = w * 0.5
+  let hh = h * 0.5
+  let cx = x + hw
+  let cy = y + hh
+  let min_half = if hw < hh { hw } else { hh }
+  let r = clamp_d(radius, 0.0, min_half)
+  let edge_x0 = {
+    let v = x.ceil().to_int()
+    if v < x0 {
+      x0
+    } else if v > x1 {
+      x1
+    } else {
+      v
+    }
+  }
+  let edge_x1 = {
+    let v = (x + w).floor().to_int()
+    if v < edge_x0 {
+      edge_x0
+    } else if v > x1 {
+      x1
+    } else {
+      v
+    }
+  }
+  let edge_y0 = {
+    let v = y.ceil().to_int()
+    if v < y0 {
+      y0
+    } else if v > y1 {
+      y1
+    } else {
+      v
+    }
+  }
+  let edge_y1 = {
+    let v = (y + h).floor().to_int()
+    if v < edge_y0 {
+      edge_y0
+    } else if v > y1 {
+      y1
+    } else {
+      v
+    }
+  }
+  let in_x0 = {
+    let v = (x + r - 0.5).ceil().to_int()
+    if v < edge_x0 {
+      edge_x0
+    } else if v > edge_x1 {
+      edge_x1
+    } else {
+      v
+    }
+  }
+  let in_x1 = {
+    let v = (x + w - r + 0.5).floor().to_int()
+    if v < in_x0 {
+      in_x0
+    } else if v > edge_x1 {
+      edge_x1
+    } else {
+      v
+    }
+  }
+  let in_y0 = {
+    let v = (y + r - 0.5).ceil().to_int()
+    if v < edge_y0 {
+      edge_y0
+    } else if v > edge_y1 {
+      edge_y1
+    } else {
+      v
+    }
+  }
+  let in_y1 = {
+    let v = (y + h - r + 0.5).floor().to_int()
+    if v < in_y0 {
+      in_y0
+    } else if v > edge_y1 {
+      edge_y1
+    } else {
+      v
+    }
+  }
+  let is_solid = paint is Solid(_)
+  let (sr0, sg0, sb0, sa_scale) = match paint {
+    Solid(c) =>
+      (
+        c.r.to_int(),
+        c.g.to_int(),
+        c.b.to_int(),
+        c.a.to_int().to_double() * eff_op,
+      )
+    _ => (0, 0, 0, 0.0)
+  }
+  let solid_full_a = {
+    let v = (sa_scale + 0.5).to_int()
+    if v > 255 {
+      255
+    } else {
+      v
+    }
+  }
+  for py in y0..<y1 {
+    let fy = py.to_double() + 0.5
+    let qy = (fy - cy).abs() - (hh - r)
+    let oy = if qy > 0.0 { qy } else { 0.0 }
+    let oy2 = oy * oy
+    let fb_row = py * self.width
+    let (span_x0, span_x1) = if py >= in_y0 && py < in_y1 {
+      (edge_x0, edge_x1)
+    } else if py >= edge_y0 && py < edge_y1 {
+      (in_x0, in_x1)
+    } else {
+      (x1, x1)
+    }
+    // Left corner / AA pixels
+    for px in x0..<span_x0 {
+      let fx = px.to_double() + 0.5
+      let qx = (fx - cx).abs() - (hw - r)
+      let ox = if qx > 0.0 { qx } else { 0.0 }
+      let m = if qx > qy { qx } else { qy }
+      let d = (ox * ox + oy2).sqrt() + (if m < 0.0 { m } else { 0.0 }) - r
+      if d < 0.5 {
+        let cov = clamp_d(0.5 - d, 0.0, 1.0)
+        if is_solid {
+          let sa_u8 = (cov * sa_scale + 0.5).to_int()
+          if sa_u8 > 0 {
+            self.blend_pixel_u8_unchecked(
+              (fb_row + px) * 4,
+              sr0,
+              sg0,
+              sb0,
+              if sa_u8 > 255 {
+                255
+              } else {
+                sa_u8
+              },
+            )
+          }
+        } else {
+          let col = sample_paint(paint, fx, fy)
+          let sa_u8 = (cov * col.a.to_int().to_double() * eff_op + 0.5).to_int()
+          if sa_u8 > 0 {
+            self.blend_pixel_u8_unchecked(
+              (fb_row + px) * 4,
+              col.r.to_int(),
+              col.g.to_int(),
+              col.b.to_int(),
+              if sa_u8 > 255 {
+                255
+              } else {
+                sa_u8
+              },
+            )
+          }
+        }
+      }
+    }
+    // Flat interior span (cov == 1.0, zero sqrt!)
+    if span_x0 < span_x1 {
+      if is_solid {
+        if solid_full_a > 0 {
+          for px in span_x0..<span_x1 {
+            self.blend_pixel_u8_unchecked(
+              (fb_row + px) * 4,
+              sr0,
+              sg0,
+              sb0,
+              solid_full_a,
+            )
+          }
+        }
+      } else {
+        for px in span_x0..<span_x1 {
+          let col = sample_paint(paint, px.to_double() + 0.5, fy)
+          let sa_u8 = (col.a.to_int().to_double() * eff_op + 0.5).to_int()
+          if sa_u8 > 0 {
+            self.blend_pixel_u8_unchecked(
+              (fb_row + px) * 4,
+              col.r.to_int(),
+              col.g.to_int(),
+              col.b.to_int(),
+              if sa_u8 > 255 {
+                255
+              } else {
+                sa_u8
+              },
+            )
+          }
+        }
+      }
+    }
+    // Right corner / AA pixels
+    for px in span_x1..<x1 {
+      let fx = px.to_double() + 0.5
+      let qx = (fx - cx).abs() - (hw - r)
+      let ox = if qx > 0.0 { qx } else { 0.0 }
+      let m = if qx > qy { qx } else { qy }
+      let d = (ox * ox + oy2).sqrt() + (if m < 0.0 { m } else { 0.0 }) - r
+      if d < 0.5 {
+        let cov = clamp_d(0.5 - d, 0.0, 1.0)
+        if is_solid {
+          let sa_u8 = (cov * sa_scale + 0.5).to_int()
+          if sa_u8 > 0 {
+            self.blend_pixel_u8_unchecked(
+              (fb_row + px) * 4,
+              sr0,
+              sg0,
+              sb0,
+              if sa_u8 > 255 {
+                255
+              } else {
+                sa_u8
+              },
+            )
+          }
+        } else {
+          let col = sample_paint(paint, fx, fy)
+          let sa_u8 = (cov * col.a.to_int().to_double() * eff_op + 0.5).to_int()
+          if sa_u8 > 0 {
+            self.blend_pixel_u8_unchecked(
+              (fb_row + px) * 4,
+              col.r.to_int(),
+              col.g.to_int(),
+              col.b.to_int(),
+              if sa_u8 > 255 {
+                255
+              } else {
+                sa_u8
+              },
+            )
+          }
+        }
+      }
+    }
+  }
 }

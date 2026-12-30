@@ -1,0 +1,73 @@
+// Generated file, DON'T EDIT IT
+package "unmbt/kaguya/cmd/bench"
+
+import {
+  "unmbt/kaguya/packages/ui_dsl",
+  "unmbt/kaguya/packages/ui_reactive",
+}
+
+// Values
+pub fn build_complex_scene(@ui_reactive.Signal[Bool], @ui_reactive.Signal[@ui_dsl.ThemeTokens], card_count? : Int32) -> @ui_dsl.Node
+
+pub fn build_simple_scene(@ui_reactive.Signal[Bool], @ui_reactive.Signal[@ui_dsl.ThemeTokens]) -> @ui_dsl.Node
+
+pub fn compute_bench_result(scene~ : String, requested_renderer~ : String, active_backend~ : String, gpu_adapter~ : String, is_gpu~ : Bool, vsync~ : Bool, logical_width~ : Int32, logical_height~ : Int32, scale_factor~ : Double, duration_s~ : Double, live_nodes~ : Int32, active_animations~ : Int32, last_quad_count~ : Int32, atlas_glyph_count~ : Int32, rss_bytes~ : UInt64, samples~ : Array[FrameSample]) -> BenchResult
+
+pub fn format_single_report(BenchResult) -> String
+
+pub fn format_summary_table(Array[BenchResult]) -> String
+
+pub fn results_to_json(Array[BenchResult]) -> String
+
+// Errors
+
+// Types and methods
+pub(all) struct BenchResult {
+  scene : String
+  requested_renderer : String
+  active_backend : String
+  gpu_adapter : String
+  is_gpu : Bool
+  vsync : Bool
+  logical_width : Int32
+  logical_height : Int32
+  scale_factor : Double
+  phys_width : Int32
+  phys_height : Int32
+  duration_s : Double
+  frame_count : Int32
+  live_nodes : Int32
+  active_animations : Int32
+  last_quad_count : Int32
+  atlas_glyph_count : Int32
+  rss_mb : Double
+  avg_fps : Double
+  median_fps : Double
+  fps_1pct_low : Double
+  fps_01pct_low : Double
+  min_fps : Double
+  max_fps : Double
+  avg_frame_ms : Double
+  p50_ms : Double
+  p95_ms : Double
+  p99_ms : Double
+  slow_1pct_ms : Double
+  slow_01pct_ms : Double
+  min_frame_ms : Double
+  max_frame_ms : Double
+  stddev_ms : Double
+  avg_advance_ms : Double
+  avg_render_ms : Double
+  pct_within_60fps : Double
+  pct_within_120fps : Double
+}
+
+pub(all) struct FrameSample {
+  frame_ms : Double
+  advance_ms : Double
+  render_ms : Double
+}
+
+// Type aliases
+
+// Traits

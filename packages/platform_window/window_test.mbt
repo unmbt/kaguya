@@ -960,3 +960,204 @@ test "Phase 10 zero-idle-wake budget: settled window triggers 0 spurious wakes w
   assert_eq(win.wake_count(), 1)
   win.close()
 }
+
+///|
+test "native multithreaded tile CPU rasterizer matches engine_core across all primitives and partial damage" {
+  @platform_window.install_native_text_renderer()
+  let app = @engine_core.HeadlessApp::new(width=480, height=320)
+  let root = @ui_protocol.NodeId::new(1U)
+  let card = @ui_protocol.NodeId::new(2U)
+  let badge = @ui_protocol.NodeId::new(3U)
+  let title = @ui_protocol.NodeId::new(4U)
+  let img_node = @ui_protocol.NodeId::new(5U)
+
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=root,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=root, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      direction: Some(@ui_protocol.Direction::Column),
+      padding: Some(@ui_protocol.Edge::all(20.0)),
+      gap: Some(14.0),
+      width: Some(@ui_protocol.Size::Fill),
+      height: Some(@ui_protocol.Size::Fill),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetVisualStyle(id=root, style={
+      ..@ui_protocol.VisualStyle::empty(),
+      bg_color: Some(@ui_protocol.Color::hex(0x0F172AU)),
+    }),
+  )
+
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=card,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=card, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      direction: Some(@ui_protocol.Direction::Column),
+      padding: Some(@ui_protocol.Edge::all(16.0)),
+      gap: Some(10.0),
+      width: Some(@ui_protocol.Size::Px(320.0)),
+      height: Some(@ui_protocol.Size::Px(150.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetVisualStyle(id=card, style={
+      ..@ui_protocol.VisualStyle::empty(),
+      bg_color: Some(@ui_protocol.Color::hex(0x1E293BU)),
+      border_width: Some(2.0),
+      border_color: Some(@ui_protocol.Color::hex(0x6366F1U)),
+      radius: Some(14.0),
+      shadow: Some({
+        offset_x: 0.0,
+        offset_y: 8.0,
+        blur: 16.0,
+        spread: 0.0,
+        color: @ui_protocol.Color::rgba(0, 0, 0, 0.45),
+      }),
+    }),
+  )
+
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=title,
+      kind=@ui_protocol.NodeKind::Text,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetText(id=title, content="Kaguya 辉夜 CPU Tile"),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetTextStyle(id=title, style={
+      ..@ui_protocol.TextStyle::default(),
+      font_size: 18.0,
+      weight: @ui_protocol.FontWeight::Bold,
+      color: @ui_protocol.Color::hex(0xF8FAFCU),
+    }),
+  )
+
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=badge,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=badge, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Px(120.0)),
+      height: Some(@ui_protocol.Size::Px(28.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetVisualStyle(id=badge, style={
+      ..@ui_protocol.VisualStyle::empty(),
+      bg_color: Some(@ui_protocol.Color::rgba(79, 70, 229, 0.75)),
+      radius: Some(8.0),
+    }),
+  )
+
+  // 24x24 RGBA image with gradient + alpha
+  let iw = 24
+  let ih = 24
+  let rgba_arr = FixedArray::make(iw * ih * 4, b'\x00')
+  for y in 0..<ih {
+    for x in 0..<iw {
+      let off = (y * iw + x) * 4
+      rgba_arr[off + 0] = (x * 10).to_byte()
+      rgba_arr[off + 1] = (y * 10).to_byte()
+      rgba_arr[off + 2] = (200).to_byte()
+      rgba_arr[off + 3] = (if (x + y) % 3 == 0 { 160 } else { 255 }).to_byte()
+    }
+  }
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=img_node,
+      kind=@ui_protocol.NodeKind::Image,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=img_node, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Px(24.0)),
+      height: Some(@ui_protocol.Size::Px(24.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetImage(
+      id=img_node,
+      image_id=42U,
+      width=iw,
+      height=ih,
+      rgba=Bytes::from_array(rgba_arr),
+    ),
+  )
+
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=card, child=title, index=-1),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=card, child=badge, index=-1),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=card, index=-1),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=img_node, index=-1),
+  )
+  app.advance()
+
+  let win = @platform_window.NativeWindow::create(
+    config=@platform_window.WindowConfig::default(
+      title="CPU Tile Parity",
+      width=480,
+      height=320,
+      headless=true,
+      renderer=@platform_window.RenderBackendPreference::CpuSoftware,
+    ),
+  )
+  assert_true(win.render_and_present(app))
+  let ref1 = app.render_framebuffer()
+  let cap1 = win.capture_framebuffer().unwrap()
+  let diff1 = @engine_core.diff_framebuffer(cap1, ref1, tolerance=1)
+  assert_eq(diff1.dimension_mismatch, false)
+  assert_eq(diff1.different_pixels, 0)
+
+  // Frame 2: Partial damage update (only badge color changes) must match fresh full render!
+  app.apply_command(
+    @ui_protocol.Command::SetVisualStyle(id=badge, style={
+      ..@ui_protocol.VisualStyle::empty(),
+      bg_color: Some(@ui_protocol.Color::hex(0x10B981U)),
+      radius: Some(8.0),
+    }),
+  )
+  app.advance()
+  assert_true(win.render_and_present(app))
+  let ref2 = app.render_framebuffer()
+  let cap2 = win.capture_framebuffer().unwrap()
+  let diff2 = @engine_core.diff_framebuffer(cap2, ref2, tolerance=1)
+  assert_eq(diff2.dimension_mismatch, false)
+  assert_eq(diff2.different_pixels, 0)
+
+  win.close()
+  @platform_window.clear_native_text_renderer()
+}

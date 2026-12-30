@@ -177,15 +177,16 @@ AnimationTrackArena (SoA Flat Arrays)
 
 1. **布局引擎（Layout Engine）**：
    - **Phase 1**：极简 Flexbox 子集（支持 `column`/`row`/`gap`/`padding`/`align`/`justify`/`flex_grow`），快速跑通闭环；
-   - **Phase 2**：接入成熟 C ABI 布局引擎（Taffy C ABI / Yoga）或完善纯 MoonBit Flexbox + Grid，保证 CSS 级布局完备性。
+   - **Phase 2+**：纯 MoonBit Flexbox + 2D Grid 布局器（`packages/engine_core/layout.mbt`），并在 `measure_slot` 中对宽/高均为确定尺寸（显式 `Px` 或有效 `Fill` 约束）的节点执行 $O(1)$ 测量短路，消除深层网格/卡片树在 `advance` 阶段的 $O(2^d)$ 重复递归测量，同时保持 `NODE_FLAG_TIGHT` 紧约束边界与 `nodes_laid_out` 统计语义完全不变。
 2. **文本与字形排版（Text & Glyph Engine）**：
    - **Phase 1**：内置零依赖 5x7 ASCII 位图字库，确保 Headless 与跨平台（Native / JS / Wasm-GC）像素确定性；
-   - **Phase 2**：在 `engine_core` 落地 **Tier-1 Shaping 缓存与 Tier-2 Line-Breaking 缓存严格分离**（窗口缩放时只重算断行，0 次重做 Shaping）、CJK/Emoji/BiDi 排版、IME 候选框锚点，以及可插拔 **`RasterizedGlyph` + 内存 `GlyphCache` + 物理 HiDPI 管线**（**Windows** 已接入 Per-Monitor HiDPI V2 + ClearType 矢量 Segoe UI / Microsoft YaHei UI + IMM32；**Linux** 已接入零 `-devel` 依赖 `dlopen` X11/XIM/HiDPI + Fontconfig/FreeType2 Noto Sans / Noto Sans CJK SC，稳态帧 0 次重光栅）；
-   - **Phase 2.5**：已落地纯 MoonBit 跨目标 **`GpuSceneCompiler` + 货架打包 R8 GPU Glyph Atlas**（`packages/engine_core/gpu_batch.mbt`，稳态帧 0 图集上传/0 扩容），并接入 **Windows（Direct3D 11 → OpenGL 3.3 Core → CPU GDI）**与 **Linux（GLX OpenGL 3.3 Core → EGL OpenGL ES 3.0 → CPU X11）**单次实例化 SDF/字形 GPU 2D 管线与自动 CPU 软光栅回退；macOS Core Text/Metal 与 DirectWrite 彩色 Emoji 待后续按需补齐。
+   - **Phase 2**：在 `engine_core` 落地 **Tier-1 Shaping 缓存与 Tier-2 Line-Breaking 缓存严格分离**（窗口缩放时只重算断行，0 次重做 Shaping）、CJK/Emoji/BiDi 排版、IME 候选框锚点，以及可插拔 **`RasterizedGlyph` + 内存 `GlyphCache` + 物理 HiDPI 管线**（**Windows** 已接入 Per-Monitor HiDPI V2 + DirectWrite/ClearType 矢量 Segoe UI / Microsoft YaHei UI + IMM32；**Linux** 已接入零 `-devel` 依赖 `dlopen` X11/XIM/HiDPI + Fontconfig/FreeType2/HarfBuzz Noto Sans / Noto Sans CJK SC，稳态帧 0 次重光栅）；
+   - **Phase 2.5 & 热路径硬化**：已落地纯 MoonBit 跨目标 **`GpuSceneCompiler` + 分架 LRU R8/RGBA8 GPU 图集**（`packages/engine_core/gpu_batch.mbt`，稳态帧 0 图集上传/0 扩容），并内嵌 `TextLayoutCache` 与 95 槽扁平 ASCII 字形缓存（按 `(phys_size, weight)` 直查，稳态帧 ASCII 字符 0 `String` 分配、0 `HashMap` 查找，彩色 Emoji 查询由 `has_color_glyphs` 守卫短路），同时统一使用无误差定点 `div255_round` 执行 RGBA 预乘。
 3. **渲染后端（Render Backend）**：
-   - 所有绘制指令统一输出为扁平 **DisplayList（展示列表）**（圆角矩形、描边、裁剪栈、字形批次；Phase 3 扩展解析外阴影与 RGBA 图片）；
-   - **Headless 软件光栅器**（Phase 0/1 交付）：零 GPU/窗口依赖，直接渲染 RGBA 帧缓冲并导出 PNG，并作为桌面窗口 GPU 不可用/设备丢失时的确定性自动回退后端；
-   - **原生窗口 GPU 2D 加速后端**（Phase 2.5 Windows + Linux 已落地）：通过 `packages/platform_window/gpu_backend.c` 运行时动态加载图形 API（零额外 SDK/`-devel` 构建依赖），在单次实例化 Draw Call 内完成解析 SDF 圆角/描边、每实例裁剪与 R8 GPU Glyph Atlas 采样；自动跳过无硬件加速的软件 GL/WARP 驱动并支持 `RenderBackendPreference`、`KAGUYA_RENDERER` 与运行时热回退。
+   - 所有绘制指令统一输出为扁平 **DisplayList（展示列表）**与 80 字节 **`GpuQuad` 实例化批次**（圆角矩形、描边、解析外阴影、R8 字形、预乘 RGBA 图片，支持自定义矢量 `packages/ui_svg/vector.mbt` 的解析 9-slice 圆角/解析圆 SDF 与预计算斜率扫描线光栅）；
+   - **纯 MoonBit Headless 软件光栅器**（`packages/engine_core/raster.mbt`）：100% 纯 MoonBit 跨全目标（`native`/`js`/`wasm`/`wasm-gc`），无窗口/GPU 依赖，采用定点 `div255_round` 混合、9-slice 圆角矩形、中空描边跳过、行提升/内部跳过阴影与 1:1 图像快路径，用于 Headless 确定性测试与 PNG 回归；
+   - **原生窗口多线程 Tile CPU 软件光栅后端**（`packages/platform_window/cpu_raster.c`，ADR-014）：当窗口运行在 CPU 模式或 GPU 设备回退时，原生窗口直接将同一份 `GpuQuad` 批次、R8/RGBA8 图集与脏矩形交由 C 侧全局 OS 线程池（Win32 `CreateThread` / POSIX `pthread`，可用 `KAGUYA_CPU_THREADS` 配置；工作线程仅读写 C 自有缓冲，严格不触碰 MoonBit GC 堆）按 **64×64 L1 驻留 Tile + 原子 work-stealing + 不透明遮挡剔除 + SSE2 4 像素宽精确 `div255_round` 混合 + 阴影内部 Tile/平直行快速跳过 + 16.16 定点双线性缩图** 并行光栅化；呈现阶段在 Windows 使用持久化 `CreateDIBSection` + 脏区 `BitBlt`，在 Linux 动态 `dlopen("libXext.so.6")` 使用 MIT-SHM `XShmPutImage`（失败自动回退 `XPutImage`），并与 `engine_core/raster.mbt` 通过自动化像素一致性单测对齐；
+   - **原生窗口 GPU 2D 加速后端**（Windows / Linux / macOS 已落地）：通过 `packages/platform_window/gpu_backend.c` 运行时动态加载图形 API（零额外 SDK/`-devel` 构建依赖），在单次实例化 Draw Call 内完成解析 SDF 圆角/描边、解析 `erf` 阴影与 R8/RGBA8 图集采样；Windows D3D11（`gpu_d3d11.c`）优先使用 **DXGI 1.2/1.5 `DXGI_SWAP_EFFECT_FLIP_DISCARD` 三缓冲 + `ALLOW_TEARING`**（支持无 VSync 撕裂直出与自动回退旧版 `DISCARD`，`FLIP_DISCARD` 下单 Pass 全帧绘制以杜绝后缓冲丢弃瑕疵，并在 `ResizeBuffers` 透传 `swapchain_flags`）；自动跳过软件 GL/WARP 驱动，支持 `RenderBackendPreference`、`KAGUYA_RENDERER`、`NativeWindow::set_vsync(Bool)` 与运行时热回退。
    - **Uber-Quad 精度与平台安全不变量（ADR-007）**：
      - **解析高斯外阴影（Analytic `erf` Box Shadow）**：Phase 3 在既有单管线 Uber-Quad 着色器中通过 `erf` 解析积分直接绘制圆角盒阴影，单次 Quad 完成柔和阴影，零多 Pass 模糊纹理开销；
      - **HiDPI 双边界像素对齐（Two-Edge Pixel Snapping）**：`NodeArena` 与布局全链路严格保持逻辑坐标（DIP）；在 Paint 发射图元与 Scissor 时统一乘以 `scale_factor` 并对静止矩形左右/上下边界分别对齐物理像素网格，避免 Retina（2x）或 150% 缩放屏出现半像素发虚或 1px 缝隙；

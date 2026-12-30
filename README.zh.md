@@ -233,7 +233,7 @@ mcp.enable_ui_tools(mode=@ui_mcp.UiToolMode::ReadOnly)
 | **L1** | `packages/ui_reactive` | `native` + `js` | `Signal[T]`、`Memo[T]`、`Effect`、无 Glitch 批量调度器、`ReactiveScope`、`store_native.mbt` / `store_js.mbt` |
 | **L2** | `packages/ui_protocol` | `native` + `js` | 单源 `Opcode`、样式/布局枚举、小端序二进制 Command Buffer 编解码器、事件帧与 `bridge_native.mbt` / `bridge_js.mbt` |
 | **L3** | `packages/ui_dsl` & `packages/ui_widgets` | `native` + `js` | 声明式原语（`column`、`row`、`grid`、`group`、`text`、`text_dyn`、`show`、`for_each`、`component`、`with_semantics`）、主题 Token 与标准组件（`button`、`text_input`、`text_area`、`scroll_view`、`virtual_list`） |
-| **L4** | `packages/engine_core` & `packages/platform_window` | 仅 `native` | SoA `NodeArena`、位掩码脏更新与紧约束重排边界、Flexbox/Grid、原生文本与 IME、120Hz 弹簧轨道、Uber-Quad GPU 2D + CPU 回退、无障碍语义树、Dev Inspector、**`HeadlessApp` + 虚拟时钟** |
+| **L4** | `packages/engine_core` & `packages/platform_window` | 仅 `native` | SoA `NodeArena`、位掩码脏更新与紧约束重排边界、Flexbox/Grid、原生文本与 IME、120Hz 弹簧轨道、Uber-Quad GPU 2D（DXGI Flip Model / GLX / Metal）+ 多线程 64×64 Tile CPU 软光栅回退（`DIBSection` / MIT-SHM）、无障碍语义树、Dev Inspector、**`HeadlessApp` + 虚拟时钟** |
 | **L5** | `packages/dev_host_v8` & `packages/hmr_injector` | 仅 `native`（仅 Dev） | 保留行号 HMR 注入器、`ShadowHmrProject`、`mbt-v8` `V8Buffer` 桥接、`HostStateStore` + 状态解码快照、子树热替换、Error Overlay、静默 Context 轮转、`DevAutomationServer` JSONL IPC、`RewindBuffer` 与 `kaguya_ctl` CLI |
 | **可选** | `packages/local_ipc`、`packages/ui_mcp` & `packages/ui_mcp/native` | `native` + `js`（契约）/ 仅 `native`（IPC） | 发布版 Agent-Native MCP 运行时与 `.unmbt/kaguya/` 本机 IPC：单二进制 `--mcp-stdio` 薄代理、多账号消歧（`AMBIGUOUS_INSTANCE`）、Tier 1 直连 `Signal` 业务 Tool/Resource（`Effect` 推送）与默认关闭的 Tier 2 UI 操控（**未引入 0 字节增幅、零 V8 依赖**） |
 | **可选** | `packages/ui_svg` & `packages/ui_lottie` | `native` + `js` + `wasm` | 纯 MoonBit 零 C 依赖矢量生态（**未引入 0 字节增幅**）：Iconify 静态图标（`currentColor` 主题零重排、稳态 0 GPU 上传）、`line-md` SMIL 动态描边/旋转 120Hz 渲染线程动画、Lottie JSON 播放器（Trim Path + 贝塞尔关键帧 + 进度拖拽）与声明式自绘矢量 `canvas(...)` |
@@ -278,7 +278,8 @@ Kaguya 遵循强门禁 **SDD** 节奏，先攻克最具差异化的双模式 HMR
 | [**`docs/spec/protocol-and-bridge-contract.md`**](./docs/spec/protocol-and-bridge-contract.md) | 二进制 Command Buffer 线协议、Opcode 清单、反向事件帧与双端 Bridge 契约 |
 | [**`docs/spec/moonbit-api-contract.md`**](./docs/spec/moonbit-api-contract.md) | `ui_reactive`、`ui_dsl`、`ui_widgets` 与 `HeadlessApp` 公开 MoonBit API 契约 |
 | [**`docs/spec/roadmap-and-acceptance.md`**](./docs/spec/roadmap-and-acceptance.md) | Phase 0 ~ Phase 9 交付切片、Agent/MCP 门禁、macOS Metal、SVG/Lottie/Canvas 与 ASan / Headless 验收门禁 |
-| [**`docs/decisions/README.md`**](./docs/decisions/README.md) | 架构决策记录（**ADR-001 ~ ADR-013**） |
+| [**`docs/benchmarks.md`**](./docs/benchmarks.md) | `cmd/bench` GPU 与多线程 Tile CPU 性能基准用法及 1080p/2K/4K 实测基线 |
+| [**`docs/decisions/README.md`**](./docs/decisions/README.md) | 架构决策记录（**ADR-001 ~ ADR-014**） |
 
 ---
 

@@ -450,6 +450,126 @@ fn intersect_rect(a : Rect, b : Rect) -> Rect {
 }
 
 ///|
+/// Exact rounded division by 255 for `0 <= x <= 65025` (`(x + 127) / 255`).
+fn div255_round(x : Int32) -> Int32 {
+  let t = x + 128
+  (t + (t >> 8)) >> 8
+}
+
+///|
+fn floor_f32_to_i32(v : Float) -> Int32 {
+  let i = v.to_int()
+  if Float::from_int(i) > v {
+    i - 1
+  } else {
+    i
+  }
+}
+
+///|
+fn ceil_f32_to_i32(v : Float) -> Int32 {
+  let i = v.to_int()
+  if Float::from_int(i) < v {
+    i + 1
+  } else {
+    i
+  }
+}
+
+///|
+fn Framebuffer::fill_span_opaque(
+  self : Framebuffer,
+  y : Int32,
+  x0 : Int32,
+  x1 : Int32,
+  r : Byte,
+  g : Byte,
+  b : Byte,
+) -> Unit {
+  if x0 >= x1 {
+    return
+  }
+  let mut idx = (y * self.width + x0) * 4
+  let end = (y * self.width + x1) * 4
+  while idx < end {
+    self.pixels[idx] = r
+    self.pixels[idx + 1] = g
+    self.pixels[idx + 2] = b
+    self.pixels[idx + 3] = b'\xFF'
+    idx = idx + 4
+  }
+}
+
+///|
+fn Framebuffer::fill_span_alpha(
+  self : Framebuffer,
+  y : Int32,
+  x0 : Int32,
+  x1 : Int32,
+  sr : Int32,
+  sg : Int32,
+  sb : Int32,
+  a_u8 : Int32,
+) -> Unit {
+  if x0 >= x1 || a_u8 <= 0 {
+    return
+  }
+  if a_u8 >= 255 {
+    self.fill_span_opaque(y, x0, x1, sr.to_byte(), sg.to_byte(), sb.to_byte())
+    return
+  }
+  let inv = 255 - a_u8
+  let sr_a = sr * a_u8
+  let sg_a = sg * a_u8
+  let sb_a = sb * a_u8
+  let mut idx = (y * self.width + x0) * 4
+  let end = (y * self.width + x1) * 4
+  while idx < end {
+    self.pixels[idx] = div255_round(sr_a + self.pixels[idx].to_int() * inv).to_byte()
+    self.pixels[idx + 1] = div255_round(
+      sg_a + self.pixels[idx + 1].to_int() * inv,
+    ).to_byte()
+    self.pixels[idx + 2] = div255_round(
+      sb_a + self.pixels[idx + 2].to_int() * inv,
+    ).to_byte()
+    self.pixels[idx + 3] = b'\xFF'
+    idx = idx + 4
+  }
+}
+
+///|
+fn Framebuffer::blend_pixel_unchecked_u8(
+  self : Framebuffer,
+  x : Int32,
+  y : Int32,
+  sr : Int32,
+  sg : Int32,
+  sb : Int32,
+  a_u8 : Int32,
+) -> Unit {
+  if a_u8 <= 0 {
+    return
+  }
+  let idx = (y * self.width + x) * 4
+  if a_u8 >= 255 {
+    self.pixels[idx] = sr.to_byte()
+    self.pixels[idx + 1] = sg.to_byte()
+    self.pixels[idx + 2] = sb.to_byte()
+    self.pixels[idx + 3] = b'\xFF'
+    return
+  }
+  let inv = 255 - a_u8
+  self.pixels[idx] = div255_round(sr * a_u8 + self.pixels[idx].to_int() * inv).to_byte()
+  self.pixels[idx + 1] = div255_round(
+    sg * a_u8 + self.pixels[idx + 1].to_int() * inv,
+  ).to_byte()
+  self.pixels[idx + 2] = div255_round(
+    sb * a_u8 + self.pixels[idx + 2].to_int() * inv,
+  ).to_byte()
+  self.pixels[idx + 3] = b'\xFF'
+}
+
+///|
 fn Framebuffer::blend_pixel(
   self : Framebuffer,
   x : Int32,
@@ -465,43 +585,18 @@ fn Framebuffer::blend_pixel(
     0.0,
     1.0,
   )
-  if effective_alpha <= (0.001 : Float) {
+  let a_u8 = (effective_alpha * (255.0 : Float) + (0.5 : Float)).to_int()
+  if a_u8 <= 0 {
     return
   }
-  let idx = (y * self.width + x) * 4
-  if effective_alpha >= (0.999 : Float) {
-    self.pixels[idx] = color.r
-    self.pixels[idx + 1] = color.g
-    self.pixels[idx + 2] = color.b
-    self.pixels[idx + 3] = b'\xFF'
-    return
-  }
-  let inv = (1.0 : Float) - effective_alpha
-  let dr = Float::from_int(self.pixels[idx].to_int())
-  let dg = Float::from_int(self.pixels[idx + 1].to_int())
-  let db = Float::from_int(self.pixels[idx + 2].to_int())
-  let sr = Float::from_int(color.r.to_int())
-  let sg = Float::from_int(color.g.to_int())
-  let sb = Float::from_int(color.b.to_int())
-  let or_ = clamp_i32(
-    (sr * effective_alpha + dr * inv + (0.5 : Float)).to_int(),
-    0,
-    255,
+  self.blend_pixel_unchecked_u8(
+    x,
+    y,
+    color.r.to_int(),
+    color.g.to_int(),
+    color.b.to_int(),
+    a_u8,
   )
-  let og_ = clamp_i32(
-    (sg * effective_alpha + dg * inv + (0.5 : Float)).to_int(),
-    0,
-    255,
-  )
-  let ob_ = clamp_i32(
-    (sb * effective_alpha + db * inv + (0.5 : Float)).to_int(),
-    0,
-    255,
-  )
-  self.pixels[idx] = or_.to_byte()
-  self.pixels[idx + 1] = og_.to_byte()
-  self.pixels[idx + 2] = ob_.to_byte()
-  self.pixels[idx + 3] = b'\xFF'
 }
 
 ///|
@@ -650,6 +745,15 @@ fn Framebuffer::draw_box_shadow(
   if rect.width <= (0.0 : Float) || rect.height <= (0.0 : Float) {
     return
   }
+  let eff_alpha = clamp_f32(
+    opacity * (Float::from_int(color.a.to_int()) / (255.0 : Float)),
+    0.0,
+    1.0,
+  )
+  let eff_alpha_255 = eff_alpha * (255.0 : Float)
+  if eff_alpha_255 < (0.5 : Float) {
+    return
+  }
   let sigma = max_f32((0.0 : Float), blur * (0.5 : Float))
   let pad = Float::from_int(((3.0 : Float) * sigma + (1.999 : Float)).to_int())
   let expanded : Rect = {
@@ -674,13 +778,265 @@ fn Framebuffer::draw_box_shadow(
     0,
     self.height,
   )
+  if x0 >= x1 || y0 >= y1 {
+    return
+  }
+  let half_w = rect.width * (0.5 : Float)
+  let half_h = rect.height * (0.5 : Float)
+  let cx = rect.x + half_w
+  let cy = rect.y + half_h
+  let r = clamp_f32(radius, 0.0, min_f32(half_w, half_h))
+  let sr = color.r.to_int()
+  let sg = color.g.to_int()
+  let sb = color.b.to_int()
+  if sigma <= (0.05 : Float) {
+    for py in y0..<y1 {
+      let fy = Float::from_int(py) + (0.5 : Float)
+      for px in x0..<x1 {
+        let fx = Float::from_int(px) + (0.5 : Float)
+        let d = rounded_box_sdf(fx, fy, cx, cy, half_w, half_h, r)
+        let cov = clamp_f32((0.5 : Float) - d, 0.0, 1.0)
+        if cov > (0.001 : Float) {
+          let a_u8 = (eff_alpha_255 * cov + (0.5 : Float)).to_int()
+          self.blend_pixel_unchecked_u8(px, py, sr, sg, sb, a_u8)
+        }
+      }
+    }
+    return
+  }
+  let inv_s = (1.0 : Float) / ((1.41421356 : Float) * sigma)
+  let bw = x1 - x0
+  // Precompute flat-box horizontal error function sx_flat[px - x0] once.
+  let sx_flat = FixedArray::make(bw, (0.0 : Float))
+  for i in 0..<bw {
+    let rel_x = Float::from_int(x0 + i) + (0.5 : Float) - cx
+    sx_flat[i] = (0.5 : Float) *
+      (
+        erf_approx((rel_x + half_w) * inv_s) -
+        erf_approx((rel_x - half_w) * inv_s)
+      )
+  }
+  if r <= (0.01 : Float) {
+    for py in y0..<y1 {
+      let rel_y = Float::from_int(py) + (0.5 : Float) - cy
+      let sy = (0.5 : Float) *
+        (
+          erf_approx((rel_y + half_h) * inv_s) -
+          erf_approx((rel_y - half_h) * inv_s)
+        )
+      if sy <= (0.001 : Float) {
+        continue
+      }
+      let row_scale = eff_alpha_255 * sy
+      for i in 0..<bw {
+        let cov = sx_flat[i]
+        if cov > (0.001 : Float) {
+          let a_u8 = clamp_i32(
+            (row_scale * cov + (0.5 : Float)).to_int(),
+            0,
+            255,
+          )
+          self.blend_pixel_unchecked_u8(x0 + i, py, sr, sg, sb, a_u8)
+        }
+      }
+    }
+    return
+  }
+  let span = (3.0 : Float) * sigma
+  let flat_margin = (3.5 : Float) * sigma
+  let flat_half_x = half_w - flat_margin
+  let flat_x0 = if flat_half_x > (0.0 : Float) {
+    clamp_i32(ceil_f32_to_i32(cx - flat_half_x - (0.5 : Float)), x0, x1)
+  } else {
+    x1
+  }
+  let flat_x1 = if flat_half_x > (0.0 : Float) {
+    clamp_i32(floor_f32_to_i32(cx + flat_half_x + (0.5 : Float)), flat_x0, x1)
+  } else {
+    flat_x0
+  }
   for py in y0..<y1 {
-    let fy = Float::from_int(py) + (0.5 : Float)
-    for px in x0..<x1 {
-      let fx = Float::from_int(px) + (0.5 : Float)
-      let cov = analytic_box_shadow_coverage(fx, fy, rect, radius, sigma)
-      if cov > (0.001 : Float) {
-        self.blend_pixel(px, py, color, opacity * cov)
+    let rel_y = Float::from_int(py) + (0.5 : Float) - cy
+    let low = max_f32(-half_h, rel_y - span)
+    let high = min_f32(half_h, rel_y + span)
+    if high <= low {
+      continue
+    }
+    let step = (high - low) * (0.25 : Float)
+    let mut ya = low
+    let mut erf_prev = erf_approx((ya - rel_y) * inv_s)
+    // Hoist the 4 vertical slice weights and curved half-widths out of the px loop!
+    let mut w0 : Float = 0.0
+    let mut w1 : Float = 0.0
+    let mut w2 : Float = 0.0
+    let mut w3 : Float = 0.0
+    let mut c0 : Float = half_w
+    let mut c1 : Float = half_w
+    let mut c2 : Float = half_w
+    let mut c3 : Float = half_w
+    let mut all_flat = true
+    let mut c_min : Float = half_w
+    for k in 0..<4 {
+      let yb = ya + step
+      let erf_next = erf_approx((yb - rel_y) * inv_s)
+      let wk = (0.5 : Float) * (erf_next - erf_prev)
+      let ym = (0.5 : Float) * (ya + yb)
+      let delta = min_f32(half_h - r - abs_f32(ym), (0.0 : Float))
+      let ck = if delta < (0.0 : Float) {
+        all_flat = false
+        let rad_sq = r * r - delta * delta
+        half_w -
+        r +
+        (if rad_sq > (0.0 : Float) { rad_sq.sqrt() } else { (0.0 : Float) })
+      } else {
+        half_w
+      }
+      if ck < c_min {
+        c_min = ck
+      }
+      if k == 0 {
+        w0 = wk
+        c0 = ck
+      } else if k == 1 {
+        w1 = wk
+        c1 = ck
+      } else if k == 2 {
+        w2 = wk
+        c2 = ck
+      } else {
+        w3 = wk
+        c3 = ck
+      }
+      ya = yb
+      erf_prev = erf_next
+    }
+    let w_sum = w0 + w1 + w2 + w3
+    if w_sum <= (0.001 : Float) {
+      continue
+    }
+    if all_flat {
+      let row_scale = eff_alpha_255 * w_sum
+      // Left wing before flat interior
+      for px in x0..<flat_x0 {
+        let cov = sx_flat[px - x0]
+        if cov > (0.001 : Float) {
+          let a_u8 = clamp_i32(
+            (row_scale * cov + (0.5 : Float)).to_int(),
+            0,
+            255,
+          )
+          self.blend_pixel_unchecked_u8(px, py, sr, sg, sb, a_u8)
+        }
+      }
+      // Constant flat interior span (zero erf, zero sqrt!)
+      if flat_x0 < flat_x1 {
+        let a_mid = clamp_i32((row_scale + (0.5 : Float)).to_int(), 0, 255)
+        self.fill_span_alpha(py, flat_x0, flat_x1, sr, sg, sb, a_mid)
+      }
+      // Right wing after flat interior
+      for px in flat_x1..<x1 {
+        let cov = sx_flat[px - x0]
+        if cov > (0.001 : Float) {
+          let a_u8 = clamp_i32(
+            (row_scale * cov + (0.5 : Float)).to_int(),
+            0,
+            255,
+          )
+          self.blend_pixel_unchecked_u8(px, py, sr, sg, sb, a_u8)
+        }
+      }
+    } else {
+      let mid_half = c_min - flat_margin
+      let mx0 = if mid_half > (0.0 : Float) {
+        clamp_i32(ceil_f32_to_i32(cx - mid_half - (0.5 : Float)), x0, x1)
+      } else {
+        x1
+      }
+      let mx1 = if mid_half > (0.0 : Float) {
+        clamp_i32(floor_f32_to_i32(cx + mid_half + (0.5 : Float)), mx0, x1)
+      } else {
+        mx0
+      }
+      // Left rounded corner wing
+      for px in x0..<mx0 {
+        let rel_x = Float::from_int(px) + (0.5 : Float) - cx
+        let acc = (0.5 : Float) *
+          (
+            w0 *
+            (
+              erf_approx((rel_x + c0) * inv_s) -
+              erf_approx((rel_x - c0) * inv_s)
+            ) +
+            w1 *
+            (
+              erf_approx((rel_x + c1) * inv_s) -
+              erf_approx((rel_x - c1) * inv_s)
+            ) +
+            w2 *
+            (
+              erf_approx((rel_x + c2) * inv_s) -
+              erf_approx((rel_x - c2) * inv_s)
+            ) +
+            w3 *
+            (
+              erf_approx((rel_x + c3) * inv_s) -
+              erf_approx((rel_x - c3) * inv_s)
+            )
+          )
+        let cov = clamp_f32(acc, 0.0, 1.0)
+        if cov > (0.001 : Float) {
+          let a_u8 = clamp_i32(
+            (eff_alpha_255 * cov + (0.5 : Float)).to_int(),
+            0,
+            255,
+          )
+          self.blend_pixel_unchecked_u8(px, py, sr, sg, sb, a_u8)
+        }
+      }
+      // Flat top/bottom edge middle span (zero erf!)
+      if mx0 < mx1 {
+        let a_mid = clamp_i32(
+          (eff_alpha_255 * clamp_f32(w_sum, 0.0, 1.0) + (0.5 : Float)).to_int(),
+          0,
+          255,
+        )
+        self.fill_span_alpha(py, mx0, mx1, sr, sg, sb, a_mid)
+      }
+      // Right rounded corner wing
+      for px in mx1..<x1 {
+        let rel_x = Float::from_int(px) + (0.5 : Float) - cx
+        let acc = (0.5 : Float) *
+          (
+            w0 *
+            (
+              erf_approx((rel_x + c0) * inv_s) -
+              erf_approx((rel_x - c0) * inv_s)
+            ) +
+            w1 *
+            (
+              erf_approx((rel_x + c1) * inv_s) -
+              erf_approx((rel_x - c1) * inv_s)
+            ) +
+            w2 *
+            (
+              erf_approx((rel_x + c2) * inv_s) -
+              erf_approx((rel_x - c2) * inv_s)
+            ) +
+            w3 *
+            (
+              erf_approx((rel_x + c3) * inv_s) -
+              erf_approx((rel_x - c3) * inv_s)
+            )
+          )
+        let cov = clamp_f32(acc, 0.0, 1.0)
+        if cov > (0.001 : Float) {
+          let a_u8 = clamp_i32(
+            (eff_alpha_255 * cov + (0.5 : Float)).to_int(),
+            0,
+            255,
+          )
+          self.blend_pixel_unchecked_u8(px, py, sr, sg, sb, a_u8)
+        }
       }
     }
   }
@@ -744,6 +1100,60 @@ fn Framebuffer::draw_image_rgba(
   let cx = rect.x + half_w
   let cy = rect.y + half_h
   let r = clamp_f32(radius, 0.0, min_f32(half_w, half_h))
+  // Fast 1:1 integer-aligned path (no 4-tap bilinear overhead for SVG/Lottie/Emoji at native size).
+  let rx_i = floor_f32_to_i32(rect.x + (0.5 : Float))
+  let ry_i = floor_f32_to_i32(rect.y + (0.5 : Float))
+  if r <= (0.01 : Float) &&
+    abs_f32(rect.width - Float::from_int(img_w)) < (0.01 : Float) &&
+    abs_f32(rect.height - Float::from_int(img_h)) < (0.01 : Float) &&
+    abs_f32(rect.x - Float::from_int(rx_i)) < (0.01 : Float) &&
+    abs_f32(rect.y - Float::from_int(ry_i)) < (0.01 : Float) {
+    let op_u8 = clamp_i32(
+      (clamp_f32(opacity, 0.0, 1.0) * (255.0 : Float) + (0.5 : Float)).to_int(),
+      0,
+      255,
+    )
+    if op_u8 <= 0 {
+      return
+    }
+    for py in y0..<y1 {
+      let sy = clamp_i32(py - ry_i, 0, img_h - 1)
+      let src_row = sy * img_w * 4
+      let dst_row = py * self.width * 4
+      for px in x0..<x1 {
+        let sx = clamp_i32(px - rx_i, 0, img_w - 1)
+        let soff = src_row + sx * 4
+        let sa = rgba[soff + 3].to_int()
+        if sa == 0 {
+          continue
+        }
+        let a = if op_u8 == 255 { sa } else { div255_round(sa * op_u8) }
+        if a <= 0 {
+          continue
+        }
+        let doff = dst_row + px * 4
+        if a >= 255 {
+          self.pixels[doff] = rgba[soff]
+          self.pixels[doff + 1] = rgba[soff + 1]
+          self.pixels[doff + 2] = rgba[soff + 2]
+          self.pixels[doff + 3] = b'\xFF'
+        } else {
+          let inv = 255 - a
+          self.pixels[doff] = div255_round(
+            rgba[soff].to_int() * a + self.pixels[doff].to_int() * inv,
+          ).to_byte()
+          self.pixels[doff + 1] = div255_round(
+            rgba[soff + 1].to_int() * a + self.pixels[doff + 1].to_int() * inv,
+          ).to_byte()
+          self.pixels[doff + 2] = div255_round(
+            rgba[soff + 2].to_int() * a + self.pixels[doff + 2].to_int() * inv,
+          ).to_byte()
+          self.pixels[doff + 3] = b'\xFF'
+        }
+      }
+    }
+    return
+  }
   let iw_f = Float::from_int(img_w)
   let ih_f = Float::from_int(img_h)
   for py in y0..<y1 {
@@ -828,6 +1238,16 @@ fn Framebuffer::fill_rounded_rect(
   if bounds.width <= (0.0 : Float) || bounds.height <= (0.0 : Float) {
     return
   }
+  let eff_alpha = clamp_f32(
+    opacity * (Float::from_int(color.a.to_int()) / (255.0 : Float)),
+    0.0,
+    1.0,
+  )
+  let eff_alpha_255 = eff_alpha * (255.0 : Float)
+  let base_a = (eff_alpha_255 + (0.5 : Float)).to_int()
+  if base_a <= 0 {
+    return
+  }
   let x0 = clamp_i32(bounds.x.to_int(), 0, self.width)
   let y0 = clamp_i32(bounds.y.to_int(), 0, self.height)
   let x1 = clamp_i32(
@@ -840,6 +1260,12 @@ fn Framebuffer::fill_rounded_rect(
     0,
     self.height,
   )
+  if x0 >= x1 || y0 >= y1 {
+    return
+  }
+  let sr = color.r.to_int()
+  let sg = color.g.to_int()
+  let sb = color.b.to_int()
   let half_w = rect.width * (0.5 : Float)
   let half_h = rect.height * (0.5 : Float)
   let cx = rect.x + half_w
@@ -847,20 +1273,73 @@ fn Framebuffer::fill_rounded_rect(
   let r = clamp_f32(radius, 0.0, min_f32(half_w, half_h))
   if r <= (0.01 : Float) {
     for py in y0..<y1 {
-      for px in x0..<x1 {
-        self.blend_pixel(px, py, color, opacity)
-      }
+      self.fill_span_alpha(py, x0, x1, sr, sg, sb, base_a)
     }
     return
   }
+  // Exact 9-slice decomposition: interior flat spans skip SDF & sqrt completely!
+  let edge_x0 = clamp_i32(ceil_f32_to_i32(rect.x), x0, x1)
+  let edge_x1 = clamp_i32(floor_f32_to_i32(rect.x + rect.width), edge_x0, x1)
+  let edge_y0 = clamp_i32(ceil_f32_to_i32(rect.y), y0, y1)
+  let edge_y1 = clamp_i32(floor_f32_to_i32(rect.y + rect.height), edge_y0, y1)
+  let in_x0 = clamp_i32(
+    ceil_f32_to_i32(rect.x + r - (0.5 : Float)),
+    edge_x0,
+    edge_x1,
+  )
+  let in_x1 = clamp_i32(
+    floor_f32_to_i32(rect.x + rect.width - r + (0.5 : Float)),
+    in_x0,
+    edge_x1,
+  )
+  let in_y0 = clamp_i32(
+    ceil_f32_to_i32(rect.y + r - (0.5 : Float)),
+    edge_y0,
+    edge_y1,
+  )
+  let in_y1 = clamp_i32(
+    floor_f32_to_i32(rect.y + rect.height - r + (0.5 : Float)),
+    in_y0,
+    edge_y1,
+  )
   for py in y0..<y1 {
     let fy = Float::from_int(py) + (0.5 : Float)
-    for px in x0..<x1 {
+    let span_x0 = if py >= in_y0 && py < in_y1 {
+      edge_x0
+    } else if py >= edge_y0 && py < edge_y1 {
+      in_x0
+    } else {
+      x1
+    }
+    let span_x1 = if py >= in_y0 && py < in_y1 {
+      edge_x1
+    } else if py >= edge_y0 && py < edge_y1 {
+      in_x1
+    } else {
+      x1
+    }
+    // Left corner / AA pixels
+    for px in x0..<span_x0 {
       let fx = Float::from_int(px) + (0.5 : Float)
       let d = rounded_box_sdf(fx, fy, cx, cy, half_w, half_h, r)
       if d < (0.5 : Float) {
         let cov = clamp_f32((0.5 : Float) - d, 0.0, 1.0)
-        self.blend_pixel(px, py, color, opacity * cov)
+        let a_u8 = (eff_alpha_255 * cov + (0.5 : Float)).to_int()
+        self.blend_pixel_unchecked_u8(px, py, sr, sg, sb, a_u8)
+      }
+    }
+    // Flat interior span (cov == 1.0, zero SDF/sqrt)
+    if span_x0 < span_x1 {
+      self.fill_span_alpha(py, span_x0, span_x1, sr, sg, sb, base_a)
+    }
+    // Right corner / AA pixels
+    for px in span_x1..<x1 {
+      let fx = Float::from_int(px) + (0.5 : Float)
+      let d = rounded_box_sdf(fx, fy, cx, cy, half_w, half_h, r)
+      if d < (0.5 : Float) {
+        let cov = clamp_f32((0.5 : Float) - d, 0.0, 1.0)
+        let a_u8 = (eff_alpha_255 * cov + (0.5 : Float)).to_int()
+        self.blend_pixel_unchecked_u8(px, py, sr, sg, sb, a_u8)
       }
     }
   }
@@ -883,6 +1362,15 @@ fn Framebuffer::stroke_rounded_rect(
   if bounds.width <= (0.0 : Float) || bounds.height <= (0.0 : Float) {
     return
   }
+  let eff_alpha = clamp_f32(
+    opacity * (Float::from_int(color.a.to_int()) / (255.0 : Float)),
+    0.0,
+    1.0,
+  )
+  let eff_alpha_255 = eff_alpha * (255.0 : Float)
+  if eff_alpha_255 < (0.5 : Float) {
+    return
+  }
   let x0 = clamp_i32(bounds.x.to_int(), 0, self.width)
   let y0 = clamp_i32(bounds.y.to_int(), 0, self.height)
   let x1 = clamp_i32(
@@ -895,20 +1383,61 @@ fn Framebuffer::stroke_rounded_rect(
     0,
     self.height,
   )
+  if x0 >= x1 || y0 >= y1 {
+    return
+  }
+  let sr = color.r.to_int()
+  let sg = color.g.to_int()
+  let sb = color.b.to_int()
   let half_w = rect.width * (0.5 : Float)
   let half_h = rect.height * (0.5 : Float)
   let cx = rect.x + half_w
   let cy = rect.y + half_h
   let r = clamp_f32(radius, 0.0, min_f32(half_w, half_h))
+  // Hollow interior where d < -stroke_w - 0.5 -> cov == 0 (skip completely!)
+  let hole_margin = max_f32(r, stroke_w + (1.0 : Float))
+  let hole_y0 = clamp_i32(
+    ceil_f32_to_i32(rect.y + hole_margin - (0.5 : Float)),
+    y0,
+    y1,
+  )
+  let hole_y1 = clamp_i32(
+    floor_f32_to_i32(rect.y + rect.height - hole_margin + (0.5 : Float)),
+    hole_y0,
+    y1,
+  )
+  let hole_x0 = clamp_i32(
+    ceil_f32_to_i32(rect.x + stroke_w + (0.5 : Float)),
+    x0,
+    x1,
+  )
+  let hole_x1 = clamp_i32(
+    floor_f32_to_i32(rect.x + rect.width - stroke_w - (0.5 : Float)),
+    hole_x0,
+    x1,
+  )
   for py in y0..<y1 {
     let fy = Float::from_int(py) + (0.5 : Float)
-    for px in x0..<x1 {
+    let skip_x0 = if py >= hole_y0 && py < hole_y1 { hole_x0 } else { x1 }
+    let skip_x1 = if py >= hole_y0 && py < hole_y1 { hole_x1 } else { x1 }
+    for px in x0..<skip_x0 {
       let fx = Float::from_int(px) + (0.5 : Float)
       let d = rounded_box_sdf(fx, fy, cx, cy, half_w, half_h, r)
       if d <= (0.5 : Float) && d >= -stroke_w - (0.5 : Float) {
         let outer = clamp_f32((0.5 : Float) - d, 0.0, 1.0)
         let inner = clamp_f32(d + stroke_w + (0.5 : Float), 0.0, 1.0)
-        self.blend_pixel(px, py, color, opacity * min_f32(outer, inner))
+        let a_u8 = (eff_alpha_255 * min_f32(outer, inner) + (0.5 : Float)).to_int()
+        self.blend_pixel_unchecked_u8(px, py, sr, sg, sb, a_u8)
+      }
+    }
+    for px in skip_x1..<x1 {
+      let fx = Float::from_int(px) + (0.5 : Float)
+      let d = rounded_box_sdf(fx, fy, cx, cy, half_w, half_h, r)
+      if d <= (0.5 : Float) && d >= -stroke_w - (0.5 : Float) {
+        let outer = clamp_f32((0.5 : Float) - d, 0.0, 1.0)
+        let inner = clamp_f32(d + stroke_w + (0.5 : Float), 0.0, 1.0)
+        let a_u8 = (eff_alpha_255 * min_f32(outer, inner) + (0.5 : Float)).to_int()
+        self.blend_pixel_unchecked_u8(px, py, sr, sg, sb, a_u8)
       }
     }
   }

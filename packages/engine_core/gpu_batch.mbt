@@ -144,6 +144,9 @@ pub struct GpuSceneCompiler {
   priv mut last_raster_epoch : Int32
   priv entries : Map[String, AtlasGlyphSlot]
   priv rgba_entries : Map[String, AtlasImageSlot]
+  priv text_cache : TextLayoutCache
+  priv ascii_glyph_cache : Map[UInt64, FixedArray[AtlasGlyphSlot?]]
+  priv mut has_color_glyphs : Bool
   priv mut quad_buf : FixedArray[Byte]
   priv mut prev_quad_buf : FixedArray[Byte]
   priv mut prev_quad_count : Int32
@@ -185,6 +188,9 @@ pub fn GpuSceneCompiler::new(
     last_raster_epoch: native_glyph_rasterizer_epoch(),
     entries: Map([]),
     rgba_entries: Map([]),
+    text_cache: TextLayoutCache::new(max_entries=1024),
+    ascii_glyph_cache: Map([]),
+    has_color_glyphs: false,
     quad_buf: FixedArray::make(GPU_QUAD_STRIDE_BYTES * 256, b'\x00'),
     prev_quad_buf: FixedArray::make(0, b'\x00'),
     prev_quad_count: 0,
@@ -208,6 +214,9 @@ pub fn GpuSceneCompiler::reset_atlas(self : GpuSceneCompiler) -> Unit {
   self.rgba_shelves.clear()
   self.next_rgba_shelf_y = 1
   self.rgba_atlas_dirty_reset = true
+  self.text_cache.clear()
+  self.ascii_glyph_cache.clear()
+  self.has_color_glyphs = false
   self.has_prev_frame = false
 }
 
@@ -509,6 +518,7 @@ fn GpuSceneCompiler::alloc_atlas_slot(
       for old_k in victim.keys {
         self.entries.remove(old_k)
       }
+      self.ascii_glyph_cache.clear()
       victim.keys.clear()
       victim.cursor_x = 1
       victim.last_used_frame = self.frame_seq
@@ -517,6 +527,7 @@ fn GpuSceneCompiler::alloc_atlas_slot(
     } else {
       // Extreme fallback: every shelf was touched in the current frame -> reset page.
       self.entries.clear()
+      self.ascii_glyph_cache.clear()
       self.shelves.clear()
       uploads.clear()
       self.next_shelf_y = 1
@@ -571,9 +582,9 @@ fn premultiply_rgba_bytes(width : Int32, height : Int32, rgba : Bytes) -> Bytes 
       out[off + 2] = rgba[off + 2]
       out[off + 3] = b'\xFF'
     } else if a > 0 {
-      out[off + 0] = ((rgba[off + 0].to_int() * a + 127) / 255).to_byte()
-      out[off + 1] = ((rgba[off + 1].to_int() * a + 127) / 255).to_byte()
-      out[off + 2] = ((rgba[off + 2].to_int() * a + 127) / 255).to_byte()
+      out[off + 0] = div255_round(rgba[off + 0].to_int() * a).to_byte()
+      out[off + 1] = div255_round(rgba[off + 1].to_int() * a).to_byte()
+      out[off + 2] = div255_round(rgba[off + 2].to_int() * a).to_byte()
       out[off + 3] = a.to_byte()
     }
   }
@@ -1159,8 +1170,29 @@ pub fn GpuSceneCompiler::compile(
         let bmp_scale = fallback_5x7_scale(phys_size)
         let base_y_pad = ((line_h - Float::from_int(bmp_scale * 7)) *
         (0.5 : Float)).to_int()
-        let shaped = shape_text(content, effective_size, weight=style.weight)
-        let laid = break_shaped_lines(shaped, None, style.align)
+        let eff_style : @ui_protocol.TextStyle = if effective_size ==
+          style.font_size {
+          style
+        } else {
+          { ..style, font_size: effective_size, }
+        }
+        let laid = self.text_cache.get_or_layout(content, eff_style, None)
+        let ascii_table : FixedArray[AtlasGlyphSlot?]? = if has_native_raster {
+          let ak = ascii_table_key(phys_size, style.weight)
+          match self.ascii_glyph_cache.get(ak) {
+            Some(t) => Some(t)
+            None => {
+              if self.ascii_glyph_cache.length() >= 64 {
+                self.ascii_glyph_cache.clear()
+              }
+              let t : FixedArray[AtlasGlyphSlot?] = FixedArray::make(95, None)
+              self.ascii_glyph_cache[ak] = t
+              Some(t)
+            }
+          }
+        } else {
+          None
+        }
         let sx = x * s
         let sy = y * s
         let is_scaled = scale_x != (1.0 : Float) || scale_y != (1.0 : Float)
@@ -1172,65 +1204,88 @@ pub fn GpuSceneCompiler::compile(
             let mut slot_opt : AtlasGlyphSlot? = None
             let mut color_slot_opt : (AtlasImageSlot, Int32, Int32)? = None
             if has_native_raster {
-              let base_key = make_shaping_key(
-                cluster.text,
-                phys_size,
-                style.weight,
-              )
-              let key = "N:" + base_key
-              let color_key = "E:" + base_key
-              if self.rgba_entries.get(color_key) is Some(c_slot) {
-                if c_slot.shelf_idx >= 0 &&
-                  c_slot.shelf_idx < self.rgba_shelves.length() {
-                  self.rgba_shelves[c_slot.shelf_idx].last_used_frame = self.frame_seq
-                }
-                if lookup_or_rasterize_glyph(
-                    cluster.text,
-                    phys_size,
-                    style.weight,
-                  )
-                  is Some(glyph) {
-                  color_slot_opt = Some(
-                    (c_slot, glyph.bearing_x, glyph.bearing_y),
-                  )
-                }
-              } else {
-                match self.entries.get(key) {
-                  Some(existing) => {
-                    if existing.shelf_idx >= 0 &&
-                      existing.shelf_idx < self.shelves.length() {
-                      self.shelves[existing.shelf_idx].last_used_frame = self.frame_seq
+              // Zero-allocation ASCII fast lookup (skip String key creation & HashMap probing)
+              let mut ascii_idx = -1
+              if ascii_table is Some(atab) && cluster.text.length() == 1 {
+                let cu = cluster.text[0].to_int()
+                if cu >= 0x20 && cu <= 0x7E {
+                  ascii_idx = cu - 0x20
+                  if atab[ascii_idx] is Some(cached_slot) {
+                    if cached_slot.shelf_idx >= 0 &&
+                      cached_slot.shelf_idx < self.shelves.length() {
+                      self.shelves[cached_slot.shelf_idx].last_used_frame = self.frame_seq
                     }
-                    slot_opt = Some(existing)
+                    slot_opt = Some(cached_slot)
                   }
-                  None =>
-                    if lookup_or_rasterize_glyph(
-                        cluster.text,
-                        phys_size,
-                        style.weight,
-                      )
-                      is Some(glyph) {
-                      if glyph.is_color() {
-                        let c_slot = self.alloc_rgba_slot(
-                          color_key,
-                          1U,
-                          glyph.width,
-                          glyph.height,
-                          glyph.alpha,
-                          rgba_uploads,
-                          rgba_reset_flag,
-                        )
-                        color_slot_opt = Some(
-                          (c_slot, glyph.bearing_x, glyph.bearing_y),
-                        )
-                      } else {
-                        slot_opt = Some(
-                          self.alloc_atlas_slot(
-                            key, glyph, uploads, atlas_reset_flag,
-                          ),
-                        )
+                }
+              }
+              if slot_opt is None {
+                let base_key = make_shaping_key(
+                  cluster.text,
+                  phys_size,
+                  style.weight,
+                )
+                let key = "N:" + base_key
+                if self.has_color_glyphs &&
+                  self.rgba_entries.get("E:" + base_key) is Some(c_slot) {
+                  if c_slot.shelf_idx >= 0 &&
+                    c_slot.shelf_idx < self.rgba_shelves.length() {
+                    self.rgba_shelves[c_slot.shelf_idx].last_used_frame = self.frame_seq
+                  }
+                  if lookup_or_rasterize_glyph(
+                      cluster.text,
+                      phys_size,
+                      style.weight,
+                    )
+                    is Some(glyph) {
+                    color_slot_opt = Some(
+                      (c_slot, glyph.bearing_x, glyph.bearing_y),
+                    )
+                  }
+                } else {
+                  match self.entries.get(key) {
+                    Some(existing) => {
+                      if existing.shelf_idx >= 0 &&
+                        existing.shelf_idx < self.shelves.length() {
+                        self.shelves[existing.shelf_idx].last_used_frame = self.frame_seq
                       }
+                      if ascii_idx >= 0 && ascii_table is Some(atab) {
+                        atab[ascii_idx] = Some(existing)
+                      }
+                      slot_opt = Some(existing)
                     }
+                    None =>
+                      if lookup_or_rasterize_glyph(
+                          cluster.text,
+                          phys_size,
+                          style.weight,
+                        )
+                        is Some(glyph) {
+                        if glyph.is_color() {
+                          self.has_color_glyphs = true
+                          let c_slot = self.alloc_rgba_slot(
+                            "E:" + base_key,
+                            1U,
+                            glyph.width,
+                            glyph.height,
+                            glyph.alpha,
+                            rgba_uploads,
+                            rgba_reset_flag,
+                          )
+                          color_slot_opt = Some(
+                            (c_slot, glyph.bearing_x, glyph.bearing_y),
+                          )
+                        } else {
+                          let alloc_slot = self.alloc_atlas_slot(
+                            key, glyph, uploads, atlas_reset_flag,
+                          )
+                          if ascii_idx >= 0 && ascii_table is Some(atab) {
+                            atab[ascii_idx] = Some(alloc_slot)
+                          }
+                          slot_opt = Some(alloc_slot)
+                        }
+                      }
+                  }
                 }
               }
             }

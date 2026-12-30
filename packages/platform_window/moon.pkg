@@ -20,6 +20,7 @@ options(
     "text_backend.c",
     "gpu_backend.c",
     "gpu_d3d11.c",
+    "cpu_raster.c",
     "a11y_bridge.c",
     "macos_backend.c",
   ],

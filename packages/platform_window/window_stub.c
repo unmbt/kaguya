@@ -19,6 +19,8 @@
 #include <pthread.h>
 #include <stdio.h>
 #include <sys/eventfd.h>
+#include <sys/ipc.h>
+#include <sys/shm.h>
 #include <unistd.h>
 #else
 #include <poll.h>
@@ -292,23 +294,38 @@ static LRESULT CALLBACK kgy_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
         PAINTSTRUCT ps;
         HDC hdc = BeginPaint(hwnd, &ps);
         if (hdc) {
-          BITMAPINFO bmi;
-          memset(&bmi, 0, sizeof(bmi));
-          bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-          bmi.bmiHeader.biWidth = win->bgra_w;
-          bmi.bmiHeader.biHeight = -win->bgra_h;
-          bmi.bmiHeader.biPlanes = 1;
-          bmi.bmiHeader.biBitCount = 32;
-          bmi.bmiHeader.biCompression = BI_RGB;
-          StretchDIBits(
-            hdc,
-            0, 0, win->width, win->height,
-            0, 0, win->bgra_w, win->bgra_h,
-            win->bgra_buf,
-            &bmi,
-            DIB_RGB_COLORS,
-            SRCCOPY
-          );
+          if (win->win32_dib && win->win32_mem_dc) {
+            if (win->bgra_w == win->width && win->bgra_h == win->height) {
+              BitBlt(hdc, 0, 0, win->width, win->height, win->win32_mem_dc, 0, 0, SRCCOPY);
+            } else {
+              SetStretchBltMode(hdc, COLORONCOLOR);
+              StretchBlt(
+                hdc,
+                0, 0, win->width, win->height,
+                win->win32_mem_dc,
+                0, 0, win->bgra_w, win->bgra_h,
+                SRCCOPY
+              );
+            }
+          } else {
+            BITMAPINFO bmi;
+            memset(&bmi, 0, sizeof(bmi));
+            bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+            bmi.bmiHeader.biWidth = win->bgra_w;
+            bmi.bmiHeader.biHeight = -win->bgra_h;
+            bmi.bmiHeader.biPlanes = 1;
+            bmi.bmiHeader.biBitCount = 32;
+            bmi.bmiHeader.biCompression = BI_RGB;
+            StretchDIBits(
+              hdc,
+              0, 0, win->width, win->height,
+              0, 0, win->bgra_w, win->bgra_h,
+              win->bgra_buf,
+              &bmi,
+              DIB_RGB_COLORS,
+              SRCCOPY
+            );
+          }
           EndPaint(hwnd, &ps);
           return 0;
         }
@@ -748,10 +765,60 @@ typedef struct {
   int (*XSync)(void *, KgyBool);
   void *(*XVaCreateNestedList)(int, ...);
   char *(*XSetICValues)(void *, ...);
+  int (*(*XSetErrorHandler)(int (*)(void *, void *)))(void *, void *);
 } KgyX11Api;
 
+typedef struct {
+  unsigned long shmseg;
+  int shmid;
+  char *shmaddr;
+  KgyBool readOnly;
+} KgyXShmSegmentInfo;
+
+typedef struct {
+  int tried;
+  int ok;
+  void *lib;
+  KgyBool (*XShmQueryExtension)(void *);
+  KgyXImage *(*XShmCreateImage)(void *, void *, unsigned int, int, char *, KgyXShmSegmentInfo *, unsigned int, unsigned int);
+  KgyStatus (*XShmAttach)(void *, KgyXShmSegmentInfo *);
+  KgyStatus (*XShmDetach)(void *, KgyXShmSegmentInfo *);
+  KgyBool (*XShmPutImage)(void *, KgyXID, void *, KgyXImage *, int, int, int, int, unsigned int, unsigned int, KgyBool);
+} KgyXShmApi;
+
 static KgyX11Api g_kgy_x11;
+static KgyXShmApi g_kgy_xshm;
+static volatile int g_kgy_xshm_error_flag = 0;
 static KgyNativeWindow *g_kgy_active_x11_win = NULL;
+
+static int kgy_xshm_error_handler(void *dpy, void *err) {
+  (void)dpy;
+  (void)err;
+  g_kgy_xshm_error_flag = 1;
+  return 0;
+}
+
+static int kgy_load_xshm(void) {
+  if (g_kgy_xshm.tried) return g_kgy_xshm.ok;
+  g_kgy_xshm.tried = 1;
+  void *lib = dlopen("libXext.so.6", RTLD_LAZY | RTLD_LOCAL);
+  if (!lib) lib = dlopen("libXext.so", RTLD_LAZY | RTLD_LOCAL);
+  if (!lib) return 0;
+  g_kgy_xshm.lib = lib;
+  #define KGY_XSHM_SYM(name) \
+    do { \
+      *(void **)(&g_kgy_xshm.name) = dlsym(lib, #name); \
+      if (!g_kgy_xshm.name) return 0; \
+    } while (0)
+  KGY_XSHM_SYM(XShmQueryExtension);
+  KGY_XSHM_SYM(XShmCreateImage);
+  KGY_XSHM_SYM(XShmAttach);
+  KGY_XSHM_SYM(XShmDetach);
+  KGY_XSHM_SYM(XShmPutImage);
+  #undef KGY_XSHM_SYM
+  g_kgy_xshm.ok = 1;
+  return 1;
+}
 
 static void kgy_clip_store_fallback(const char *src, int32_t len);
 static const char *kgy_clip_get_buf(int32_t *out_len);
@@ -816,6 +883,7 @@ static int kgy_load_x11(void) {
   KGY_X11_OPT(XSync);
   KGY_X11_OPT(XVaCreateNestedList);
   KGY_X11_OPT(XSetICValues);
+  KGY_X11_OPT(XSetErrorHandler);
   #undef KGY_X11_OPT
   g_kgy_x11.ok = 1;
   return 1;
@@ -916,9 +984,158 @@ static uint32_t kgy_x11_keysym_to_vk(KgyKeySym ks) {
   }
 }
 
-static void kgy_x11_blit(KgyNativeWindow *win) {
+static void kgy_x11_destroy_shm(KgyNativeWindow *win) {
+  if (!win) return;
+  if (win->x_shm_attached && win->x_display && g_kgy_xshm.ok) {
+    g_kgy_xshm.XShmDetach(win->x_display, (KgyXShmSegmentInfo *)win->x_shm_info);
+    if (g_kgy_x11.XSync) g_kgy_x11.XSync(win->x_display, 0);
+    win->x_shm_attached = 0;
+  }
+  if (win->x_shm_image) {
+    KgyXImage *img = (KgyXImage *)win->x_shm_image;
+    img->data = NULL;
+    if (img->f.destroy_image) {
+      img->f.destroy_image(img);
+    }
+    win->x_shm_image = NULL;
+  }
+  if (win->x_shm_addr && win->x_shm_addr != (void *)-1) {
+    shmdt(win->x_shm_addr);
+    win->x_shm_addr = NULL;
+  }
+  if (win->x_shm_id >= 0) {
+    shmctl(win->x_shm_id, IPC_RMID, NULL);
+    win->x_shm_id = -1;
+  }
+  win->x_shm_w = 0;
+  win->x_shm_h = 0;
+}
+
+static int32_t kgy_x11_ensure_shm(KgyNativeWindow *win, int32_t width, int32_t height) {
+  if (!win || win->headless || !win->x_display || !win->x_window) return 0;
+  if (win->x_shm_attached && win->x_shm_image && win->x_shm_addr &&
+      win->x_shm_w == width && win->x_shm_h == height) {
+    win->bgra_buf = (uint8_t *)win->x_shm_addr;
+    win->bgra_cap = width * height * 4;
+    return 1;
+  }
+  if (!kgy_load_xshm() || !g_kgy_xshm.XShmQueryExtension(win->x_display)) {
+    return 0;
+  }
+  int was_shm = (win->x_shm_addr != NULL && win->bgra_buf == (uint8_t *)win->x_shm_addr);
+  if (was_shm) {
+    win->bgra_buf = NULL;
+    win->bgra_cap = 0;
+  } else if (win->bgra_buf) {
+    free(win->bgra_buf);
+    win->bgra_buf = NULL;
+    win->bgra_cap = 0;
+  }
+  kgy_x11_destroy_shm(win);
+
+  KgyXShmSegmentInfo *info = (KgyXShmSegmentInfo *)win->x_shm_info;
+  memset(info, 0, sizeof(*info));
+  KgyXImage *img = g_kgy_xshm.XShmCreateImage(
+    win->x_display,
+    win->x_visual,
+    (unsigned int)win->x_depth,
+    KGY_X_ZPIXMAP,
+    NULL,
+    info,
+    (unsigned int)width,
+    (unsigned int)height
+  );
+  if (!img) return 0;
+  if (img->bits_per_pixel != 32 || img->bytes_per_line != width * 4) {
+    if (img->f.destroy_image) img->f.destroy_image(img);
+    return 0;
+  }
+  size_t shm_bytes = (size_t)img->bytes_per_line * (size_t)img->height;
+  int shmid = shmget(IPC_PRIVATE, shm_bytes, IPC_CREAT | 0600);
+  if (shmid < 0) {
+    if (img->f.destroy_image) img->f.destroy_image(img);
+    return 0;
+  }
+  void *addr = shmat(shmid, NULL, 0);
+  if (!addr || addr == (void *)-1) {
+    shmctl(shmid, IPC_RMID, NULL);
+    if (img->f.destroy_image) img->f.destroy_image(img);
+    return 0;
+  }
+  info->shmid = shmid;
+  info->shmaddr = (char *)addr;
+  info->readOnly = 0;
+  img->data = (char *)addr;
+
+  g_kgy_xshm_error_flag = 0;
+  int (*prev_handler)(void *, void *) = NULL;
+  if (g_kgy_x11.XSetErrorHandler) {
+    prev_handler = g_kgy_x11.XSetErrorHandler(kgy_xshm_error_handler);
+  }
+  KgyStatus ok = g_kgy_xshm.XShmAttach(win->x_display, info);
+  if (g_kgy_x11.XSync) {
+    g_kgy_x11.XSync(win->x_display, 0);
+  }
+  if (g_kgy_x11.XSetErrorHandler) {
+    g_kgy_x11.XSetErrorHandler(prev_handler);
+  }
+  /* Mark SHM segment for kernel cleanup as soon as both client and X server detach. */
+  shmctl(shmid, IPC_RMID, NULL);
+
+  if (!ok || g_kgy_xshm_error_flag) {
+    img->data = NULL;
+    if (img->f.destroy_image) img->f.destroy_image(img);
+    shmdt(addr);
+    return 0;
+  }
+
+  win->x_shm_image = img;
+  win->x_shm_addr = addr;
+  win->x_shm_id = -1;
+  win->x_shm_attached = 1;
+  win->x_shm_w = width;
+  win->x_shm_h = height;
+  win->bgra_buf = (uint8_t *)addr;
+  win->bgra_cap = width * height * 4;
+  return 1;
+}
+
+static void kgy_x11_blit_region(
+  KgyNativeWindow *win,
+  int32_t x,
+  int32_t y,
+  int32_t w,
+  int32_t h
+) {
   if (!win || !win->x_display || !win->x_window || !win->x_gc || !win->bgra_buf) return;
-  if (win->bgra_w <= 0 || win->bgra_h <= 0) return;
+  if (win->bgra_w <= 0 || win->bgra_h <= 0 || w <= 0 || h <= 0) return;
+  if (x < 0) { w += x; x = 0; }
+  if (y < 0) { h += y; y = 0; }
+  if (x + w > win->bgra_w) w = win->bgra_w - x;
+  if (y + h > win->bgra_h) h = win->bgra_h - y;
+  if (w <= 0 || h <= 0) return;
+
+  if (win->x_shm_attached && win->x_shm_image && g_kgy_xshm.ok &&
+      win->x_shm_w == win->bgra_w && win->x_shm_h == win->bgra_h) {
+    g_kgy_xshm.XShmPutImage(
+      win->x_display,
+      win->x_window,
+      win->x_gc,
+      (KgyXImage *)win->x_shm_image,
+      x, y,
+      x, y,
+      (unsigned int)w,
+      (unsigned int)h,
+      0
+    );
+    if (g_kgy_x11.XSync) {
+      g_kgy_x11.XSync(win->x_display, 0);
+    } else {
+      g_kgy_x11.XFlush(win->x_display);
+    }
+    return;
+  }
+
   KgyXImage *img = g_kgy_x11.XCreateImage(
     win->x_display,
     win->x_visual,
@@ -937,10 +1154,10 @@ static void kgy_x11_blit(KgyNativeWindow *win) {
     win->x_window,
     win->x_gc,
     img,
-    0, 0,
-    0, 0,
-    (unsigned int)win->bgra_w,
-    (unsigned int)win->bgra_h
+    x, y,
+    x, y,
+    (unsigned int)w,
+    (unsigned int)h
   );
   /* Detach borrowed buffer pointer before destroying XImage wrapper. */
   img->data = NULL;
@@ -948,6 +1165,11 @@ static void kgy_x11_blit(KgyNativeWindow *win) {
     img->f.destroy_image(img);
   }
   g_kgy_x11.XFlush(win->x_display);
+}
+
+static void kgy_x11_blit(KgyNativeWindow *win) {
+  if (!win) return;
+  kgy_x11_blit_region(win, 0, 0, win->bgra_w, win->bgra_h);
 }
 
 static void kgy_x11_pump_events(KgyNativeWindow *win) {
@@ -1089,12 +1311,39 @@ static void kgy_win_cleanup(KgyNativeWindow *win) {
   if (!win) return;
   kgy_a11y_shutdown(win);
   kgy_gpu_shutdown(win);
+  kgy_cpu_raster_destroy(win);
   for (int32_t i = 0; i < KGY_EVT_QUEUE_CAP; i++) {
     kgy_event_clear(&win->queue[i]);
   }
   win->q_head = 0;
   win->q_tail = 0;
   win->q_count = 0;
+#if defined(_WIN32)
+  if (win->win32_dib) {
+    if (win->win32_mem_dc && win->win32_old_bmp) {
+      SelectObject(win->win32_mem_dc, win->win32_old_bmp);
+      win->win32_old_bmp = NULL;
+    }
+    DeleteObject(win->win32_dib);
+    win->win32_dib = NULL;
+    win->win32_dib_w = 0;
+    win->win32_dib_h = 0;
+    win->bgra_buf = NULL;
+    win->bgra_cap = 0;
+  }
+  if (win->win32_mem_dc) {
+    DeleteDC(win->win32_mem_dc);
+    win->win32_mem_dc = NULL;
+  }
+#elif defined(__linux__)
+  if (win->x_shm_attached || win->x_shm_image || win->x_shm_addr || win->x_shm_id >= 0) {
+    if (win->x_shm_addr && win->bgra_buf == (uint8_t *)win->x_shm_addr) {
+      win->bgra_buf = NULL;
+      win->bgra_cap = 0;
+    }
+    kgy_x11_destroy_shm(win);
+  }
+#endif
   if (win->bgra_buf) {
     free(win->bgra_buf);
     win->bgra_buf = NULL;
@@ -1202,6 +1451,7 @@ KgyNativeWindow *kaguya_win_create(
   win->wake_event = CreateEventW(NULL, FALSE, FALSE, NULL);
 #elif defined(__linux__)
   win->wake_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+  win->x_shm_id = -1;
 #else
   win->wake_pipe[0] = -1;
   win->wake_pipe[1] = -1;
@@ -1244,6 +1494,14 @@ KgyNativeWindow *kaguya_win_create(
         wtitle[0] = L'\0';
       }
     }
+    const char *env_borderless = getenv("KAGUYA_WIN_BORDERLESS");
+    int is_borderless = (env_borderless && (env_borderless[0] == '1' || env_borderless[0] == 't' || env_borderless[0] == 'T'));
+    DWORD win_style = is_borderless ? WS_POPUP : WS_OVERLAPPEDWINDOW;
+    const char *env_x = getenv("KAGUYA_WIN_X");
+    const char *env_y = getenv("KAGUYA_WIN_Y");
+    int pos_x = (env_x && env_x[0]) ? atoi(env_x) : CW_USEDEFAULT;
+    int pos_y = (env_y && env_y[0]) ? atoi(env_y) : CW_USEDEFAULT;
+
     RECT rc = { 0, 0, phys_w, phys_h };
     UINT init_dpi = (UINT)(initial_scale * 96.0f + 0.5f);
     HMODULE user32_mod = GetModuleHandleW(L"user32.dll");
@@ -1254,17 +1512,17 @@ KgyNativeWindow *kaguya_win_create(
         )
       : NULL;
     if (adj_dpi) {
-      adj_dpi(&rc, WS_OVERLAPPEDWINDOW, FALSE, 0, init_dpi);
+      adj_dpi(&rc, win_style, FALSE, 0, init_dpi);
     } else {
-      AdjustWindowRect(&rc, WS_OVERLAPPEDWINDOW, FALSE);
+      AdjustWindowRect(&rc, win_style, FALSE);
     }
     HWND hwnd = CreateWindowExW(
       0,
       cls_name,
       wtitle ? wtitle : L"Kaguya",
-      WS_OVERLAPPEDWINDOW,
-      CW_USEDEFAULT,
-      CW_USEDEFAULT,
+      win_style,
+      pos_x,
+      pos_y,
       rc.right - rc.left,
       rc.bottom - rc.top,
       NULL,
@@ -1438,6 +1696,141 @@ int32_t kaguya_win_is_open(KgyNativeWindow *win) {
   return (win && win->open) ? 1 : 0;
 }
 
+int32_t kgy_win_ensure_bgra_buffer(KgyNativeWindow *win, int32_t width, int32_t height) {
+  if (!win || width <= 0 || height <= 0) return 0;
+  int32_t needed = width * height * 4;
+#if defined(_WIN32)
+  if (!win->headless && win->hwnd) {
+    if (win->win32_dib && win->win32_mem_dc && win->bgra_buf &&
+        win->win32_dib_w == width && win->win32_dib_h == height) {
+      return 1;
+    }
+    if (win->win32_dib) {
+      if (win->win32_mem_dc && win->win32_old_bmp) {
+        SelectObject(win->win32_mem_dc, win->win32_old_bmp);
+        win->win32_old_bmp = NULL;
+      }
+      DeleteObject(win->win32_dib);
+      win->win32_dib = NULL;
+      win->win32_dib_w = 0;
+      win->win32_dib_h = 0;
+      win->bgra_buf = NULL;
+      win->bgra_cap = 0;
+    } else if (win->bgra_buf) {
+      free(win->bgra_buf);
+      win->bgra_buf = NULL;
+      win->bgra_cap = 0;
+    }
+    if (!win->win32_mem_dc) {
+      win->win32_mem_dc = CreateCompatibleDC(NULL);
+    }
+    if (win->win32_mem_dc) {
+      BITMAPINFO bmi;
+      memset(&bmi, 0, sizeof(bmi));
+      bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+      bmi.bmiHeader.biWidth = width;
+      bmi.bmiHeader.biHeight = -height; /* top-down DIB */
+      bmi.bmiHeader.biPlanes = 1;
+      bmi.bmiHeader.biBitCount = 32;
+      bmi.bmiHeader.biCompression = BI_RGB;
+      void *bits = NULL;
+      HBITMAP dib = CreateDIBSection(win->win32_mem_dc, &bmi, DIB_RGB_COLORS, &bits, NULL, 0);
+      if (dib && bits) {
+        win->win32_old_bmp = (HBITMAP)SelectObject(win->win32_mem_dc, dib);
+        win->win32_dib = dib;
+        win->win32_dib_w = width;
+        win->win32_dib_h = height;
+        win->bgra_buf = (uint8_t *)bits;
+        win->bgra_cap = needed;
+        return 1;
+      }
+      if (dib) DeleteObject(dib);
+    }
+  }
+#elif defined(__linux__)
+  if (!win->headless && win->x_display && win->x_window) {
+    if (kgy_x11_ensure_shm(win, width, height)) {
+      return 1;
+    }
+  }
+#endif
+  if (win->bgra_cap < needed || !win->bgra_buf) {
+    uint8_t *next = (uint8_t *)realloc(win->bgra_buf, (size_t)needed);
+    if (!next) return 0;
+    win->bgra_buf = next;
+    win->bgra_cap = needed;
+  }
+  return 1;
+}
+
+void kgy_win_present_bgra_region(
+  KgyNativeWindow *win,
+  int32_t x,
+  int32_t y,
+  int32_t w,
+  int32_t h
+) {
+  if (!win || win->headless || !win->bgra_buf || win->bgra_w <= 0 || win->bgra_h <= 0) return;
+  if (w <= 0 || h <= 0) return;
+#if defined(_WIN32)
+  if (win->hwnd) {
+    HDC hdc = GetDC(win->hwnd);
+    if (hdc) {
+      if (win->win32_dib && win->win32_mem_dc) {
+        if (win->bgra_w == win->width && win->bgra_h == win->height) {
+          BitBlt(hdc, x, y, w, h, win->win32_mem_dc, x, y, SRCCOPY);
+        } else {
+          SetStretchBltMode(hdc, COLORONCOLOR);
+          StretchBlt(
+            hdc,
+            0, 0, win->width, win->height,
+            win->win32_mem_dc,
+            0, 0, win->bgra_w, win->bgra_h,
+            SRCCOPY
+          );
+        }
+      } else {
+        BITMAPINFO bmi;
+        memset(&bmi, 0, sizeof(bmi));
+        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bmi.bmiHeader.biWidth = win->bgra_w;
+        bmi.bmiHeader.biHeight = -win->bgra_h; /* top-down DIB */
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+        StretchDIBits(
+          hdc,
+          0, 0, win->width, win->height,
+          0, 0, win->bgra_w, win->bgra_h,
+          win->bgra_buf,
+          &bmi,
+          DIB_RGB_COLORS,
+          SRCCOPY
+        );
+      }
+      ReleaseDC(win->hwnd, hdc);
+    }
+  }
+#elif defined(__linux__)
+  if (win->x_display && win->x_window) {
+    kgy_x11_blit_region(win, x, y, w, h);
+  }
+#elif defined(__APPLE__)
+  (void)x;
+  (void)y;
+  (void)w;
+  (void)h;
+  if (win->ns_view) {
+    kgy_macos_win_present_cpu_bgra(win);
+  }
+#else
+  (void)x;
+  (void)y;
+  (void)w;
+  (void)h;
+#endif
+}
+
 MOONBIT_FFI_EXPORT
 int32_t kaguya_win_present_rgba(
   KgyNativeWindow *win,
@@ -1453,51 +1846,16 @@ int32_t kaguya_win_present_rgba(
   if (src_len < needed) {
     return 0;
   }
-  if (win->bgra_cap < needed) {
-    uint8_t *next = (uint8_t *)realloc(win->bgra_buf, (size_t)needed);
-    if (!next) return 0;
-    win->bgra_buf = next;
-    win->bgra_cap = needed;
+  if (!kgy_win_ensure_bgra_buffer(win, width, height)) {
+    return 0;
   }
   double t0 = kgy_monotonic_ms();
   kgy_rgba_to_bgra_impl(rgba, win->bgra_buf, width * height);
+  kgy_cpu_raster_invalidate_frame(win);
   win->bgra_w = width;
   win->bgra_h = height;
   win->present_count++;
-
-#if defined(_WIN32)
-  if (!win->headless && win->hwnd) {
-    HDC hdc = GetDC(win->hwnd);
-    if (hdc) {
-      BITMAPINFO bmi;
-      memset(&bmi, 0, sizeof(bmi));
-      bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-      bmi.bmiHeader.biWidth = width;
-      bmi.bmiHeader.biHeight = -height; /* top-down DIB */
-      bmi.bmiHeader.biPlanes = 1;
-      bmi.bmiHeader.biBitCount = 32;
-      bmi.bmiHeader.biCompression = BI_RGB;
-      StretchDIBits(
-        hdc,
-        0, 0, win->width, win->height,
-        0, 0, width, height,
-        win->bgra_buf,
-        &bmi,
-        DIB_RGB_COLORS,
-        SRCCOPY
-      );
-      ReleaseDC(win->hwnd, hdc);
-    }
-  }
-#elif defined(__linux__)
-  if (!win->headless && win->x_display && win->x_window) {
-    kgy_x11_blit(win);
-  }
-#elif defined(__APPLE__)
-  if (!win->headless && win->ns_view) {
-    kgy_macos_win_present_cpu_bgra(win);
-  }
-#endif
+  kgy_win_present_bgra_region(win, 0, 0, width, height);
   win->gpu.last_frame_ms = (float)(kgy_monotonic_ms() - t0);
   return 1;
 }
@@ -1629,6 +1987,72 @@ int32_t kaguya_win_gpu_render_quads(
     return 0;
   }
   return kgy_gpu_render_quads(win, phys_w, phys_h, bg_r, bg_g, bg_b, bg_a, quad_bytes, quad_count);
+}
+
+MOONBIT_FFI_EXPORT
+int32_t kaguya_win_cpu_atlas_reset(KgyNativeWindow *win, int32_t atlas_w, int32_t atlas_h) {
+  return kgy_cpu_atlas_reset(win, atlas_w, atlas_h);
+}
+
+MOONBIT_FFI_EXPORT
+int32_t kaguya_win_cpu_atlas_upload(
+  KgyNativeWindow *win,
+  int32_t x,
+  int32_t y,
+  int32_t w,
+  int32_t h,
+  moonbit_bytes_t alpha
+) {
+  int32_t len = Moonbit_array_length(alpha);
+  return kgy_cpu_atlas_upload(win, x, y, w, h, (const uint8_t *)alpha, len);
+}
+
+MOONBIT_FFI_EXPORT
+int32_t kaguya_win_cpu_rgba_atlas_reset(KgyNativeWindow *win, int32_t atlas_w, int32_t atlas_h) {
+  return kgy_cpu_rgba_atlas_reset(win, atlas_w, atlas_h);
+}
+
+MOONBIT_FFI_EXPORT
+int32_t kaguya_win_cpu_rgba_atlas_upload(
+  KgyNativeWindow *win,
+  int32_t x,
+  int32_t y,
+  int32_t w,
+  int32_t h,
+  moonbit_bytes_t rgba
+) {
+  int32_t len = Moonbit_array_length(rgba);
+  return kgy_cpu_rgba_atlas_upload(win, x, y, w, h, (const uint8_t *)rgba, len);
+}
+
+MOONBIT_FFI_EXPORT
+int32_t kaguya_win_cpu_render_quads(
+  KgyNativeWindow *win,
+  int32_t phys_w,
+  int32_t phys_h,
+  float bg_r,
+  float bg_g,
+  float bg_b,
+  float bg_a,
+  uint8_t *quad_bytes,
+  int32_t quad_count
+) {
+  if (!win || !win->open) return 0;
+  int32_t buf_len = quad_bytes ? Moonbit_array_length(quad_bytes) : 0;
+  if (quad_count > 0 && buf_len < quad_count * KGY_GPU_QUAD_STRIDE) {
+    return 0;
+  }
+  return kgy_cpu_render_quads(win, phys_w, phys_h, bg_r, bg_g, bg_b, bg_a, quad_bytes, quad_count);
+}
+
+MOONBIT_FFI_EXPORT
+double kaguya_monotonic_ms(void) {
+  return kgy_monotonic_ms();
+}
+
+MOONBIT_FFI_EXPORT
+void kaguya_win_set_vsync(KgyNativeWindow *win, int32_t enabled) {
+  kgy_gpu_set_vsync(win, enabled);
 }
 
 MOONBIT_FFI_EXPORT
@@ -2401,6 +2825,57 @@ MOONBIT_FFI_EXPORT moonbit_bytes_t kaguya_metal_offscreen_render_rgba(
 MOONBIT_FFI_EXPORT uint64_t kaguya_process_resident_memory_bytes(void) {
 #if defined(__APPLE__)
   return kgy_macos_resident_memory_bytes();
+#elif defined(_WIN32)
+  typedef struct {
+    DWORD cb;
+    DWORD PageFaultCount;
+    SIZE_T PeakWorkingSetSize;
+    SIZE_T WorkingSetSize;
+    SIZE_T QuotaPeakPagedPoolUsage;
+    SIZE_T QuotaPagedPoolUsage;
+    SIZE_T QuotaPeakNonPagedPoolUsage;
+    SIZE_T QuotaNonPagedPoolUsage;
+    SIZE_T PagefileUsage;
+    SIZE_T PeakPagefileUsage;
+  } KgyProcessMemoryCounters;
+  typedef BOOL (WINAPI *KgyGetProcessMemoryInfoFn)(HANDLE, KgyProcessMemoryCounters *, DWORD);
+  KgyGetProcessMemoryInfoFn pfn = NULL;
+  HMODULE k32 = GetModuleHandleW(L"kernel32.dll");
+  if (k32) {
+    pfn = (KgyGetProcessMemoryInfoFn)(void *)GetProcAddress(k32, "K32GetProcessMemoryInfo");
+  }
+  HMODULE psapi = NULL;
+  if (!pfn) {
+    psapi = LoadLibraryW(L"psapi.dll");
+    if (psapi) {
+      pfn = (KgyGetProcessMemoryInfoFn)(void *)GetProcAddress(psapi, "GetProcessMemoryInfo");
+    }
+  }
+  uint64_t rss = 0ULL;
+  if (pfn) {
+    KgyProcessMemoryCounters pmc;
+    memset(&pmc, 0, sizeof(pmc));
+    pmc.cb = (DWORD)sizeof(pmc);
+    if (pfn(GetCurrentProcess(), &pmc, (DWORD)sizeof(pmc))) {
+      rss = (uint64_t)pmc.WorkingSetSize;
+    }
+  }
+  if (psapi) FreeLibrary(psapi);
+  return rss;
+#elif defined(__linux__)
+  FILE *fp = fopen("/proc/self/statm", "r");
+  if (!fp) return 0ULL;
+  unsigned long size_pages = 0UL;
+  unsigned long rss_pages = 0UL;
+  int matched = fscanf(fp, "%lu %lu", &size_pages, &rss_pages);
+  fclose(fp);
+  if (matched == 2) {
+    long page_sz = sysconf(_SC_PAGESIZE);
+    if (page_sz > 0) {
+      return (uint64_t)rss_pages * (uint64_t)page_sz;
+    }
+  }
+  return 0ULL;
 #else
   return 0ULL;
 #endif

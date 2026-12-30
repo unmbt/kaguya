@@ -241,6 +241,58 @@ extern "c" fn c_win_gpu_render_quads(
 ) -> Bool = "kaguya_win_gpu_render_quads"
 
 ///|
+#borrow(win)
+extern "c" fn c_win_cpu_atlas_reset(
+  win : RawWindow,
+  atlas_w : Int32,
+  atlas_h : Int32,
+) -> Bool = "kaguya_win_cpu_atlas_reset"
+
+///|
+#borrow(win, alpha)
+extern "c" fn c_win_cpu_atlas_upload(
+  win : RawWindow,
+  x : Int32,
+  y : Int32,
+  w : Int32,
+  h : Int32,
+  alpha : Bytes,
+) -> Bool = "kaguya_win_cpu_atlas_upload"
+
+///|
+#borrow(win)
+extern "c" fn c_win_cpu_rgba_atlas_reset(
+  win : RawWindow,
+  atlas_w : Int32,
+  atlas_h : Int32,
+) -> Bool = "kaguya_win_cpu_rgba_atlas_reset"
+
+///|
+#borrow(win, rgba)
+extern "c" fn c_win_cpu_rgba_atlas_upload(
+  win : RawWindow,
+  x : Int32,
+  y : Int32,
+  w : Int32,
+  h : Int32,
+  rgba : Bytes,
+) -> Bool = "kaguya_win_cpu_rgba_atlas_upload"
+
+///|
+#borrow(win, quad_bytes)
+extern "c" fn c_win_cpu_render_quads(
+  win : RawWindow,
+  phys_w : Int32,
+  phys_h : Int32,
+  bg_r : Float,
+  bg_g : Float,
+  bg_b : Float,
+  bg_a : Float,
+  quad_bytes : FixedArray[Byte],
+  quad_count : Int32,
+) -> Bool = "kaguya_win_cpu_render_quads"
+
+///|
 #borrow(win, reason_utf8)
 extern "c" fn c_win_force_cpu_fallback(
   win : RawWindow,
@@ -276,6 +328,13 @@ extern "c" fn c_metal_offscreen_render_rgba(
 
 ///|
 extern "c" fn c_process_resident_memory_bytes() -> UInt64 = "kaguya_process_resident_memory_bytes"
+
+///|
+extern "c" fn c_monotonic_ms() -> Double = "kaguya_monotonic_ms"
+
+///|
+#borrow(win)
+extern "c" fn c_win_set_vsync(win : RawWindow, enabled : Int32) -> Unit = "kaguya_win_set_vsync"
 
 ///|
 #borrow(path_utf8)
@@ -670,11 +729,43 @@ pub fn NativeWindow::force_cpu_fallback(
 }
 
 ///|
+fn NativeWindow::sync_damage_rects(
+  self : NativeWindow,
+  batch : @engine_core.GpuFrameBatch,
+) -> Unit {
+  if batch.is_full_damage {
+    c_win_gpu_set_damage_rects(self.raw, Bytes::make(0, b'\x00'), 0, 1)
+  } else {
+    let dcount = if batch.damage_rects.length() > 8 {
+      8
+    } else {
+      batch.damage_rects.length()
+    }
+    let dbytes = FixedArray::make(dcount * 16, b'\x00')
+    for i in 0..<dcount {
+      let r = batch.damage_rects[i]
+      let vals = [r.x, r.y, r.width, r.height]
+      for k in 0..<4 {
+        let u = vals[k].reinterpret_as_uint()
+        let off = i * 16 + k * 4
+        dbytes[off] = (u & 0xFFU).to_byte()
+        dbytes[off + 1] = ((u >> 8) & 0xFFU).to_byte()
+        dbytes[off + 2] = ((u >> 16) & 0xFFU).to_byte()
+        dbytes[off + 3] = ((u >> 24) & 0xFFU).to_byte()
+      }
+    }
+    c_win_gpu_set_damage_rects(self.raw, Bytes::from_array(dbytes), dcount, 0)
+  }
+}
+
+///|
 /// Render and present `app`'s current frame using the active backend:
 /// - In GPU 2D mode: compiles the flat `DisplayList` into instanced SDF/glyph quads, uploads
 ///   only newly seen glyphs to the R8 GPU Glyph Atlas, and draws in a single instanced call.
-/// - In CPU fallback mode (or if GPU rendering fails mid-flight): seamlessly falls back to
-///   `app.render_framebuffer(bg~)` and presents the software RGBA framebuffer without flicker.
+/// - In CPU fallback mode (or if GPU rendering fails mid-flight): compiles the same flat
+///   `GpuFrameBatch` (with `buffer_age=1` dirty-tile tracking) and dispatches it to the
+///   multithreaded C tile CPU rasterizer (`cpu_raster.c`), falling back to `app.render_framebuffer`
+///   if native rasterization ever fails.
 pub fn NativeWindow::render_and_present(
   self : NativeWindow,
   app : @engine_core.HeadlessApp,
@@ -688,8 +779,8 @@ pub fn NativeWindow::render_and_present(
     app.viewport_height() <= 0 {
     return true
   }
+  let ops = app.build_display_list()
   if self.is_gpu_accelerated() {
-    let ops = app.build_display_list()
     let batch = self.gpu_compiler.compile(
       app.viewport_width(),
       app.viewport_height(),
@@ -743,34 +834,7 @@ pub fn NativeWindow::render_and_present(
       }
     }
     if gpu_ok {
-      if batch.is_full_damage {
-        c_win_gpu_set_damage_rects(self.raw, Bytes::make(0, b'\x00'), 0, 1)
-      } else {
-        let dcount = if batch.damage_rects.length() > 8 {
-          8
-        } else {
-          batch.damage_rects.length()
-        }
-        let dbytes = FixedArray::make(dcount * 16, b'\x00')
-        for i in 0..<dcount {
-          let r = batch.damage_rects[i]
-          let vals = [r.x, r.y, r.width, r.height]
-          for k in 0..<4 {
-            let u = vals[k].reinterpret_as_uint()
-            let off = i * 16 + k * 4
-            dbytes[off] = (u & 0xFFU).to_byte()
-            dbytes[off + 1] = ((u >> 8) & 0xFFU).to_byte()
-            dbytes[off + 2] = ((u >> 16) & 0xFFU).to_byte()
-            dbytes[off + 3] = ((u >> 24) & 0xFFU).to_byte()
-          }
-        }
-        c_win_gpu_set_damage_rects(
-          self.raw,
-          Bytes::from_array(dbytes),
-          dcount,
-          0,
-        )
-      }
+      self.sync_damage_rects(batch)
       let bg_r = Float::from_int(batch.bg.r.to_int()) / (255.0 : Float)
       let bg_g = Float::from_int(batch.bg.g.to_int()) / (255.0 : Float)
       let bg_b = Float::from_int(batch.bg.b.to_int()) / (255.0 : Float)
@@ -792,6 +856,79 @@ pub fn NativeWindow::render_and_present(
     // GPU path failed at runtime (e.g. device lost / surface error): reset atlas and
     // immediately complete this frame on the CPU software rasterizer with zero blank frames.
     self.gpu_compiler.reset_atlas()
+  }
+  let cpu_batch = self.gpu_compiler.compile(
+    app.viewport_width(),
+    app.viewport_height(),
+    ops,
+    bg~,
+    scale_factor=app.scale_factor(),
+    buffer_age=1,
+  )
+  let mut cpu_ok = true
+  if cpu_batch.atlas_reset {
+    cpu_ok = c_win_cpu_atlas_reset(
+      self.raw,
+      cpu_batch.atlas_width,
+      cpu_batch.atlas_height,
+    )
+  }
+  if cpu_ok {
+    for up in cpu_batch.atlas_uploads {
+      if !c_win_cpu_atlas_upload(
+          self.raw,
+          up.x,
+          up.y,
+          up.width,
+          up.height,
+          up.alpha,
+        ) {
+        cpu_ok = false
+        break
+      }
+    }
+  }
+  if cpu_ok && cpu_batch.rgba_atlas_reset {
+    cpu_ok = c_win_cpu_rgba_atlas_reset(
+      self.raw,
+      cpu_batch.rgba_atlas_width,
+      cpu_batch.rgba_atlas_height,
+    )
+  }
+  if cpu_ok {
+    for up in cpu_batch.rgba_atlas_uploads {
+      if !c_win_cpu_rgba_atlas_upload(
+          self.raw,
+          up.x,
+          up.y,
+          up.width,
+          up.height,
+          up.rgba,
+        ) {
+        cpu_ok = false
+        break
+      }
+    }
+  }
+  if cpu_ok {
+    self.sync_damage_rects(cpu_batch)
+    let bg_r = Float::from_int(cpu_batch.bg.r.to_int()) / (255.0 : Float)
+    let bg_g = Float::from_int(cpu_batch.bg.g.to_int()) / (255.0 : Float)
+    let bg_b = Float::from_int(cpu_batch.bg.b.to_int()) / (255.0 : Float)
+    let bg_a = Float::from_int(cpu_batch.bg.a.to_int()) / (255.0 : Float)
+    if c_win_cpu_render_quads(
+        self.raw,
+        cpu_batch.phys_width,
+        cpu_batch.phys_height,
+        bg_r,
+        bg_g,
+        bg_b,
+        bg_a,
+        cpu_batch.quad_bytes,
+        cpu_batch.quad_count,
+      ) {
+      return true
+    }
   }
   self.present_framebuffer(app.render_framebuffer(bg~))
 }
@@ -1786,7 +1923,22 @@ pub fn metal_offscreen_render_batch(
 }
 
 ///|
-/// Return current process resident set size (RSS) in bytes (`mach_task_basic_info` on macOS, `0` elsewhere).
+/// Return a high-resolution monotonic timestamp in milliseconds (`QueryPerformanceCounter` on Windows,
+/// `CLOCK_MONOTONIC` on Linux/macOS), suitable for frame-time benchmarking and pacing.
+pub fn monotonic_ms() -> Double {
+  c_monotonic_ms()
+}
+
+///|
+/// Enable or disable vertical synchronization (VSync) on the window's GPU presentation backend
+/// (defaults to enabled; disable for uncapped throughput benchmarking).
+pub fn NativeWindow::set_vsync(self : NativeWindow, enabled : Bool) -> Unit {
+  c_win_set_vsync(self.raw, if enabled { 1 } else { 0 })
+}
+
+///|
+/// Return current process resident set size (RSS) in bytes (`GetProcessMemoryInfo` on Windows,
+/// `mach_task_basic_info` on macOS, `0` elsewhere).
 pub fn process_resident_memory_bytes() -> UInt64 {
   c_process_resident_memory_bytes()
 }

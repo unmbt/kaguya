@@ -17,3 +17,4 @@
 | [ADR-011](011-composable-style-bundles-and-untracked-signal-guards.md) | 无 `Some(...)` 可选参数、可组合 `Style::of` 样式包与响应式诊断护栏 | `Implemented` |
 | [ADR-012](012-monotonic-semantic-refs-scoped-mcp-and-agent-security.md) | 单调持久化 `@eN` 语义引用、作用域动态 MCP 与 Agent 安全护栏 | `Implemented` |
 | [ADR-013](013-system-text-shaping-swapchain-damage-and-platform-shell.md) | 现代系统文本塑形、交换链脏矩形局部重绘、macOS 后端与可选外壳边界 | `Implemented` |
+| [ADR-014](014-multithreaded-tile-cpu-rasterizer-and-flip-model.md) | C 侧多线程 Tile CPU 软光栅后端、DXGI Flip Model 与渲染热路径优化 | `Implemented` |

@@ -573,6 +573,35 @@ fn NodeArena::measure_slot(
   let inner_avail_w = max_f32((0.0 : Float), avail_w - pad_h)
   let inner_avail_h = max_f32((0.0 : Float), avail_h - pad_v)
 
+  // Fast O(1) short-circuit: when both width and height are fully determined by explicit Px or
+  // Fill (with positive available space), intrinsic child measurement is unused and can be skipped.
+  let fixed_w_only = match style.width {
+    Some(@ui_protocol.Size::Px(_)) => true
+    Some(@ui_protocol.Size::Fill) => avail_w > (0.0 : Float)
+    _ => false
+  }
+  let fixed_h_only = match style.height {
+    Some(@ui_protocol.Size::Px(_)) => true
+    Some(@ui_protocol.Size::Fill) => avail_h > (0.0 : Float)
+    _ => false
+  }
+  if fixed_w_only && fixed_h_only {
+    return (
+      clamp_min_max(
+        resolve_size_dim(style.width, (0.0 : Float), avail_w),
+        style.min_width,
+        style.max_width,
+        avail_w,
+      ),
+      clamp_min_max(
+        resolve_size_dim(style.height, (0.0 : Float), avail_h),
+        style.min_height,
+        style.max_height,
+        avail_h,
+      ),
+    )
+  }
+
   if resolve_display(style) == @ui_protocol.DisplayMode::Grid {
     let children : Array[Int32] = []
     self.collect_flow_children(slot, children)

@@ -29,6 +29,8 @@ pub fn measure_cluster_native(String, Float, @ui_protocol.FontWeight) -> Float
 
 pub fn metal_offscreen_render_batch(@engine_core.GpuFrameBatch) -> @engine_core.Framebuffer?
 
+pub fn monotonic_ms() -> Double
+
 pub fn platform_backend_name() -> String
 
 pub fn process_resident_memory_bytes() -> UInt64
@@ -103,6 +105,7 @@ pub fn NativeWindow::run_loop(Self, @engine_core.HeadlessApp, bg? : @ui_protocol
 pub fn NativeWindow::scale_factor(Self) -> Double
 pub fn NativeWindow::set_dark_titlebar(Self, Bool) -> Unit
 pub fn NativeWindow::set_ime_candidate_rect(Self, @engine_core.Rect) -> Unit
+pub fn NativeWindow::set_vsync(Self, Bool) -> Unit
 pub fn NativeWindow::sync_a11y(Self, @engine_core.HeadlessApp) -> @engine_core.A11yTreeUpdate
 pub fn NativeWindow::wait_events(Self, timeout_ms? : Int32) -> Unit
 pub fn NativeWindow::wake(Self) -> Unit

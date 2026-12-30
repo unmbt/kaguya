@@ -17,7 +17,8 @@
 9. [分阶段路线图与验收门禁](spec/roadmap-and-acceptance.md)：Phase 0 ~ Phase 6 交付切片与 Phase 7 ~ Phase 9 演进路线、HMR 延迟/零泄漏门禁、Headless 截图回归、Agent 自动化/MCP、浮层/主题/组件套件、可选 SVG/Lottie/`canvas` 与稳态帧零分配基准。
 10. [Phase 7–9 架构审计与演进规划](spec/phase7-evolution-and-hardening.md)：基于 `0ce3afd` 基线的源码核验勘误清单、跨框架能力取舍矩阵、DX 降噪方案与 AI-Native 双闭环演进规范（已落地）。
 11. [Phase 10–12 架构优化、DX 跃升与 AI 原生演进方案](spec/phase10-evolution-and-ai-native-roadmap.md)：基于 `30e5e71` 核验后的 P0 安全与跨平台无障碍补齐、HMR 动态依赖镜像、无头 `ui_base` / `kaguya vet`、Dev MCP 13 工具闭环、`ui_mcp` 可撤销事务栈与 `ui_dynamic` GenUI 沙箱（Phase 10–12 `Implemented`）。
-12. [架构决策记录（ADR）](decisions/README.md)：关键架构选型与不可变约束（ADR-001 ~ ADR-010 已落地，ADR-011 ~ ADR-013 `Proposed`）。
+12. [架构决策记录（ADR）](decisions/README.md)：关键架构选型与不可变约束（ADR-001 ~ ADR-014 均已落地）。
+13. [渲染与动画性能基准（`cmd/bench`）](benchmarks.md)：GPU 与多线程 Tile CPU 软光栅在 Windows（1080p / 4K）及 Linux（2K）下的压测参数、环境变量与实测基线。
 
 ## 文档目录结构
 
@@ -25,6 +26,7 @@
 docs/
 ├── README.md                                              # 本导航文档
 ├── sdd.md                                                 # SDD 规约、不可变红线与 AI Vibe Coding 守则
+├── benchmarks.md                                          # cmd/bench GPU/CPU 性能基准指南与 1080p/2K/4K 基线
 ├── architecture/
 │   ├── system-overview.md                                 # 五层包拓扑、双模式运行架构与框架基因融合
 │   ├── hmr-and-v8-bridge.md                               # mbt-v8 V8Buffer 命令流、状态外置与组件级 HMR
@@ -51,9 +53,10 @@ docs/
     ├── 008-agent-native-automation-and-optional-ui-mcp.md # Agent-Native 自动化、Dev IPC 闭环与可选 ui_mcp 双角色运行时
     ├── 009-overlay-layering-reactive-theme-and-widget-kit.md # 离流浮层、Z-Index 分层、响应式 Theme 与核心桌面组件库
     ├── 010-optional-vector-svg-lottie-and-canvas.md       # 可选纯 MoonBit 矢量引擎（ui_svg / ui_lottie）与自绘 canvas
-    ├── 011-composable-style-bundles-and-untracked-signal-guards.md # [Proposed] 无 Some(...) 可选参数、Style::of 与诊断护栏
-    ├── 012-monotonic-semantic-refs-scoped-mcp-and-agent-security.md # [Proposed] 单调 @eN、作用域动态 MCP 与 Agent 安全护栏
-    └── 013-system-text-shaping-swapchain-damage-and-platform-shell.md # [Proposed] 系统文本塑形、交换链脏矩形、macOS 与可选外壳
+    ├── 011-composable-style-bundles-and-untracked-signal-guards.md # 无 Some(...) 可选参数、Style::of 与诊断护栏
+    ├── 012-monotonic-semantic-refs-scoped-mcp-and-agent-security.md # 单调 @eN、作用域动态 MCP 与 Agent 安全护栏
+    ├── 013-system-text-shaping-swapchain-damage-and-platform-shell.md # 系统文本塑形、交换链脏矩形、macOS 与可选外壳
+    └── 014-multithreaded-tile-cpu-rasterizer-and-flip-model.md # C 侧多线程 Tile CPU 软光栅、DXGI Flip Model 与渲染热路径优化
 ```
 
 ## 运行模式与目标矩阵
@@ -69,8 +72,8 @@ docs/
 
 | 平台 | 架构 | 文本与字形原生后端 | 窗口 / GPU 后端 | 状态 |
 | :--- | :--- | :--- | :--- | :--- |
-| Windows | `x86_64`（MSVC） | Win32 ClearType 矢量光栅（Segoe UI / Microsoft YaHei UI）+ IMM32 | Win32 Per-Monitor HiDPI V2 + 零 SDK 动态加载 GPU 2D（D3D11 → OpenGL 3.3 Core → GDI CPU 回退） | **Phase 2.5 已实机落地** |
-| Linux | `x86_64`（glibc） | 零 `-devel` 依赖 `dlopen` Fontconfig + FreeType2（Noto Sans / Noto Sans CJK SC）+ XIM | X11 HiDPI + 零 `-devel` 依赖 GPU 2D（GLX OpenGL 3.3 Core → EGL GLES 3.0 → X11 CPU 回退） | **Phase 2.5 已实机落地** |
+| Windows | `x86_64`（MSVC） | Win32 DirectWrite/ClearType 矢量光栅（Segoe UI / Microsoft YaHei UI）+ IMM32 | Win32 Per-Monitor HiDPI V2 + 零 SDK 动态加载 GPU 2D（D3D11 DXGI `FLIP_DISCARD` → OpenGL 3.3 Core → 多线程 Tile CPU + `DIBSection` 回退） | **已实机落地** |
+| Linux | `x86_64`（glibc） | 零 `-devel` 依赖 `dlopen` Fontconfig + FreeType2/HarfBuzz（Noto Sans / Noto Sans CJK SC）+ XIM | X11 HiDPI + 零 `-devel` 依赖 GPU 2D（GLX OpenGL 3.3 Core → EGL GLES 3.0 → 多线程 Tile CPU + MIT-SHM 回退） | **已实机落地** |
 | macOS | `arm64`（Apple Silicon） | Core Text | Cocoa + Metal（延续零外部 SDK 胶水路线，按需补齐） | Deferred（待真机验证） |
 
 ## 状态标记约定

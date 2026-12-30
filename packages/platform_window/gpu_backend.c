@@ -257,6 +257,7 @@ typedef struct {
   HGLRC hglrc;
   BOOL (WINAPI *wglMakeCurrent)(HDC, HGLRC);
   BOOL (WINAPI *wglDeleteContext)(HGLRC);
+  BOOL (WINAPI *wglSwapIntervalEXT)(int);
 #elif defined(__linux__)
   int is_egl;
   /* GLX handles */
@@ -860,6 +861,7 @@ static int kgy_win32_gl_try_init(KgyNativeWindow *win, char *err_out, size_t err
   gl->hglrc = final_ctx;
   gl->wglMakeCurrent = wgl_make;
   gl->wglDeleteContext = wgl_del;
+  gl->wglSwapIntervalEXT = (BOOL (WINAPI *)(int))(void *)wgl_get("wglSwapIntervalEXT");
   gl->is_gles = 0;
 
   #define KGY_LOAD_WGL(name) \
@@ -931,6 +933,9 @@ static int kgy_win32_gl_try_init(KgyNativeWindow *win, char *err_out, size_t err
     kgy_copy_str(err_out, err_cap, "OpenGL 3.3 shader pipeline init failed");
     return 0;
   }
+  if (gl->wglSwapIntervalEXT) {
+    gl->wglSwapIntervalEXT(win->gpu.vsync ? 1 : 0);
+  }
 
   win->gpu.impl = gl;
   win->gpu.backend = KGY_RENDER_BACKEND_WIN32_OPENGL3;
@@ -979,6 +984,8 @@ typedef struct {
   void (*glXSwapBuffers)(void *, unsigned long);
   void *(*glXGetProcAddressARB)(const unsigned char *);
   void *(*glXCreateContextAttribsARB)(void *, void *, void *, int, const int *);
+  void (*glXSwapIntervalEXT)(void *, unsigned long, int);
+  int (*glXSwapIntervalMESA)(unsigned int);
 } KgyGlxApi;
 
 static KgyGlxApi g_kgy_glx;
@@ -1027,6 +1034,10 @@ static int kgy_load_glx(void) {
 
   *(void **)(&g_kgy_glx.glXCreateContextAttribsARB) =
     g_kgy_glx.glXGetProcAddressARB((const unsigned char *)"glXCreateContextAttribsARB");
+  *(void **)(&g_kgy_glx.glXSwapIntervalEXT) =
+    g_kgy_glx.glXGetProcAddressARB((const unsigned char *)"glXSwapIntervalEXT");
+  *(void **)(&g_kgy_glx.glXSwapIntervalMESA) =
+    g_kgy_glx.glXGetProcAddressARB((const unsigned char *)"glXSwapIntervalMESA");
   g_kgy_glx.ok = 1;
   return 1;
 }
@@ -1107,6 +1118,7 @@ typedef struct {
   unsigned int (*eglDestroyContext)(void *, void *);
   unsigned int (*eglMakeCurrent)(void *, void *, void *, void *);
   unsigned int (*eglSwapBuffers)(void *, void *);
+  unsigned int (*eglSwapInterval)(void *, int);
   void *(*eglGetProcAddress)(const char *);
 } KgyEglApi;
 
@@ -1142,6 +1154,7 @@ static int kgy_load_egl(void) {
   KGY_EGL_SYM(eglSwapBuffers);
   KGY_EGL_SYM(eglGetProcAddress);
   #undef KGY_EGL_SYM
+  *(void **)(&g_kgy_egl.eglSwapInterval) = dlsym(lib_egl, "eglSwapInterval");
   g_kgy_egl.ok = 1;
   return 1;
 }
@@ -1308,6 +1321,11 @@ static int kgy_linux_glx_try_init(KgyNativeWindow *win, char *err_out, size_t er
     kgy_copy_str(err_out, err_cap, "GLX OpenGL 3.3 shader compilation failed");
     return 0;
   }
+  if (g_kgy_glx.glXSwapIntervalEXT) {
+    g_kgy_glx.glXSwapIntervalEXT(win->x_display, win->x_window, win->gpu.vsync ? 1 : 0);
+  } else if (g_kgy_glx.glXSwapIntervalMESA) {
+    g_kgy_glx.glXSwapIntervalMESA(win->gpu.vsync ? 1U : 0U);
+  }
 
   win->gpu.impl = gl;
   win->gpu.backend = KGY_RENDER_BACKEND_LINUX_GLX_OPENGL3;
@@ -1416,6 +1434,9 @@ static int kgy_linux_egl_try_init(KgyNativeWindow *win, char *err_out, size_t er
     kgy_copy_str(err_out, err_cap, "EGL GLES3 shader compilation failed");
     return 0;
   }
+  if (g_kgy_egl.eglSwapInterval) {
+    g_kgy_egl.eglSwapInterval(gl->egl_display, win->gpu.vsync ? 1 : 0);
+  }
 
   win->gpu.impl = gl;
   win->gpu.backend = KGY_RENDER_BACKEND_LINUX_EGL_GLES3;
@@ -1444,6 +1465,12 @@ static void kgy_set_cpu_fallback_state(KgyNativeWindow *win, const char *reason)
 void kgy_gpu_init(KgyNativeWindow *win, int32_t requested_pref) {
   if (!win) return;
   memset(&win->gpu, 0, sizeof(win->gpu));
+  win->gpu.vsync = 1;
+  const char *vsync_env = getenv("KAGUYA_VSYNC");
+  if (vsync_env && (vsync_env[0] == '0' || vsync_env[0] == 'f' || vsync_env[0] == 'F' ||
+                    kgy_str_contains_ci(vsync_env, "off"))) {
+    win->gpu.vsync = 0;
+  }
   char pref_reason[192] = "";
   int32_t pref = kgy_resolve_render_pref(requested_pref, pref_reason, sizeof(pref_reason));
   win->gpu.pref = pref;
@@ -1529,6 +1556,36 @@ void kgy_gpu_init(KgyNativeWindow *win, int32_t requested_pref) {
   kgy_set_cpu_fallback_state(win, combined);
 #else
   kgy_set_cpu_fallback_state(win, "GPU backend not implemented on this OS; using CPU");
+#endif
+}
+
+void kgy_gpu_set_vsync(KgyNativeWindow *win, int32_t enabled) {
+  if (!win) return;
+  win->gpu.vsync = enabled ? 1 : 0;
+#if defined(_WIN32)
+  if (win->gpu.backend == KGY_RENDER_BACKEND_WIN32_OPENGL3 && win->gpu.impl) {
+    KgyGlBackend *gl = (KgyGlBackend *)win->gpu.impl;
+    if (gl->wglMakeCurrent && gl->wglSwapIntervalEXT && gl->wglMakeCurrent(gl->hdc, gl->hglrc)) {
+      gl->wglSwapIntervalEXT(win->gpu.vsync);
+    }
+  }
+#elif defined(__linux__)
+  if (win->gpu.backend == KGY_RENDER_BACKEND_LINUX_GLX_OPENGL3 && win->gpu.impl && win->x_display && win->x_window) {
+    KgyGlBackend *gl = (KgyGlBackend *)win->gpu.impl;
+    if (g_kgy_glx.glXMakeCurrent && g_kgy_glx.glXMakeCurrent(win->x_display, win->x_window, gl->glx_ctx)) {
+      if (g_kgy_glx.glXSwapIntervalEXT) {
+        g_kgy_glx.glXSwapIntervalEXT(win->x_display, win->x_window, win->gpu.vsync);
+      } else if (g_kgy_glx.glXSwapIntervalMESA) {
+        g_kgy_glx.glXSwapIntervalMESA((unsigned int)win->gpu.vsync);
+      }
+    }
+  } else if (win->gpu.backend == KGY_RENDER_BACKEND_LINUX_EGL_GLES3 && win->gpu.impl) {
+    KgyGlBackend *gl = (KgyGlBackend *)win->gpu.impl;
+    if (g_kgy_egl.eglMakeCurrent && g_kgy_egl.eglSwapInterval &&
+        g_kgy_egl.eglMakeCurrent(gl->egl_display, gl->egl_surface, gl->egl_surface, gl->egl_ctx)) {
+      g_kgy_egl.eglSwapInterval(gl->egl_display, win->gpu.vsync);
+    }
+  }
 #endif
 }
 
@@ -1764,7 +1821,7 @@ static int32_t kgy_gpu_render_impl(
   int32_t dcount = use_full ? 0 : win->gpu.damage_count;
 #if defined(_WIN32)
   if (win->gpu.backend == KGY_RENDER_BACKEND_WIN32_D3D11) {
-    ok = kgy_d3d11_render((KgyD3D11Backend *)win->gpu.impl, target_w, target_h, bg_r, bg_g, bg_b, bg_a, quad_bytes, quad_count, drects, dcount, use_full);
+    ok = kgy_d3d11_render((KgyD3D11Backend *)win->gpu.impl, target_w, target_h, bg_r, bg_g, bg_b, bg_a, quad_bytes, quad_count, drects, dcount, use_full, win->gpu.vsync);
   } else if (win->gpu.backend == KGY_RENDER_BACKEND_WIN32_OPENGL3) {
     KgyGlBackend *gl = (KgyGlBackend *)win->gpu.impl;
     if (gl->wglMakeCurrent(gl->hdc, gl->hglrc)) {

@@ -238,7 +238,7 @@ Kaguya enforces a strict 5-layer unidirectional dependency graph so dual-target 
 | **L1** | `packages/ui_reactive` | `native` + `js` | `Signal[T]`, `Memo[T]`, `Effect`, glitch-free Batch Scheduler, `ReactiveScope`, dual-target `store_native.mbt` / `store_js.mbt` |
 | **L2** | `packages/ui_protocol` | `native` + `js` | Single-source-of-truth `Opcode`, `Style` enums, Little-Endian binary Command Buffer codec, Event frames, `bridge_native.mbt` / `bridge_js.mbt` |
 | **L3** | `packages/ui_dsl` & `packages/ui_widgets` | `native` + `js` | Declarative primitives (`column`, `row`, `grid`, `group`, `text`, `text_dyn`, `show`, `for_each`, `component`, `with_semantics`), Theme tokens, standard widgets (`button`, `text_input`, `text_area`, `scroll_view`, `virtual_list`) |
-| **L4** | `packages/engine_core` & `packages/platform_window` | `native` only | SoA `NodeArena`, Dirty Bitmask & tight relayout boundaries, Flexbox/Grid, native text/IME, 120Hz springs, Uber-Quad GPU 2D + CPU fallback, A11y tree, Dev Inspector, **`HeadlessApp` + Virtual Clock** |
+| **L4** | `packages/engine_core` & `packages/platform_window` | `native` only | SoA `NodeArena`, Dirty Bitmask & tight relayout boundaries, Flexbox/Grid, native text/IME, 120Hz springs, Uber-Quad GPU 2D (DXGI Flip Model / GLX / Metal) + multithreaded 64×64 Tile CPU fallback (`DIBSection` / MIT-SHM), A11y tree, Dev Inspector, **`HeadlessApp` + Virtual Clock** |
 | **L5** | `packages/dev_host_v8` & `packages/hmr_injector` | `native` (Dev only) | Line-preserving HMR injector, `ShadowHmrProject`, `mbt-v8` `V8Buffer` runtime, `HostStateStore` + decoded snapshots, subtree hot-swap, Error Overlay, silent Context recycling, `DevAutomationServer` JSONL IPC, `RewindBuffer` & `kaguya_ctl` CLI |
 | **Opt** | `packages/local_ipc`, `packages/ui_mcp` & `packages/ui_mcp/native` | `native` + `js` (contract) / `native` (IPC) | Optional Agent-Native MCP runtime & `.unmbt/kaguya/` local IPC: single-binary `--mcp-stdio` thin proxy, multi-instance disambiguation (`AMBIGUOUS_INSTANCE`), Tier 1 Signal-bound business Tools/Resources (`Effect` push) & opt-in Tier 2 UI Tools (**0B DCE cost when unused, 0 V8**) |
 | **Opt** | `packages/ui_svg` & `packages/ui_lottie` | `native` + `js` + `wasm` | Optional pure-MoonBit 2D vector ecosystem (zero C deps, **0B when unused**): Iconify static SVGs (`currentColor` theme-reactive, 0 steady-state GPU uploads), `line-md` SMIL stroke-dashoffset/transform 120Hz render-thread animations, Lottie JSON player (Trim Path + cubic Bezier keyframes + scrubbing), and declarative custom `canvas(...)` |
@@ -283,7 +283,8 @@ All design specifications, wire contracts, invariants, and Architecture Decision
 | [**`docs/spec/protocol-and-bridge-contract.md`**](./docs/spec/protocol-and-bridge-contract.md) | Binary Command Buffer wire format, Opcode table, Event frames & Bridge contract |
 | [**`docs/spec/moonbit-api-contract.md`**](./docs/spec/moonbit-api-contract.md) | Public MoonBit API contracts for `ui_reactive`, `ui_dsl`, `ui_widgets` & `HeadlessApp` |
 | [**`docs/spec/roadmap-and-acceptance.md`**](./docs/spec/roadmap-and-acceptance.md) | Phase 0 ~ Phase 9 delivery slices, Agent/MCP gates, SVG/Lottie/Canvas, macOS Metal & ASan / Headless gates |
-| [**`docs/decisions/README.md`**](./docs/decisions/README.md) | Architecture Decision Records (**ADR-001 ~ ADR-013**) |
+| [**`docs/benchmarks.md`**](./docs/benchmarks.md) | `cmd/bench` GPU vs. multithreaded Tile CPU benchmark guide & 1080p/2K/4K reference metrics |
+| [**`docs/decisions/README.md`**](./docs/decisions/README.md) | Architecture Decision Records (**ADR-001 ~ ADR-014**) |
 
 ---
 

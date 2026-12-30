@@ -79,6 +79,7 @@ typedef struct {
   int32_t damage_rects[8][4];
   int32_t damage_count;
   int32_t damage_full;
+  int32_t vsync;
   void *impl;
 } KgyGpuState;
 
@@ -144,6 +145,8 @@ typedef struct {
 #endif
 } KgyA11yState;
 
+typedef struct KgyCpuRasterState KgyCpuRasterState;
+
 typedef struct {
   int32_t open;
   int32_t headless;
@@ -165,10 +168,16 @@ typedef struct {
   int32_t q_count;
   KgyGpuState gpu;
   KgyA11yState a11y;
+  KgyCpuRasterState *cpu_rast;
   int32_t wake_count;
 #if defined(_WIN32)
   HWND hwnd;
   HANDLE wake_event;
+  HDC win32_mem_dc;
+  HBITMAP win32_dib;
+  HBITMAP win32_old_bmp;
+  int32_t win32_dib_w;
+  int32_t win32_dib_h;
 #elif defined(__linux__)
   void *x_display;
   unsigned long x_window;
@@ -182,6 +191,13 @@ typedef struct {
   unsigned long x_colormap;
   void *x_glx_fbconfig;
   void *x_glx_visinfo;
+  void *x_shm_image;
+  void *x_shm_addr;
+  int x_shm_id;
+  int x_shm_attached;
+  int32_t x_shm_w;
+  int32_t x_shm_h;
+  unsigned char x_shm_info[64];
   int wake_fd;
 #elif defined(__APPLE__)
   void *ns_window;
@@ -236,7 +252,8 @@ int32_t kgy_d3d11_render(
   int32_t quad_count,
   const int32_t (*damage_rects)[4],
   int32_t damage_count,
-  int32_t damage_full
+  int32_t damage_full,
+  int32_t vsync
 );
 int32_t kgy_d3d11_readback_rgba(
   KgyD3D11Backend *d,
@@ -265,6 +282,7 @@ int32_t kgy_resolve_render_pref(int32_t requested_pref, char *reason_out, size_t
 const char *kgy_render_backend_id(int32_t backend);
 
 void kgy_gpu_init(KgyNativeWindow *win, int32_t requested_pref);
+void kgy_gpu_set_vsync(KgyNativeWindow *win, int32_t enabled);
 void kgy_gpu_shutdown(KgyNativeWindow *win);
 void kgy_a11y_init(KgyNativeWindow *win);
 void kgy_a11y_shutdown(KgyNativeWindow *win);
@@ -329,6 +347,49 @@ int32_t kgy_gpu_readback_rgba(
   uint8_t **out_rgba,
   int32_t *out_w,
   int32_t *out_h
+);
+
+int32_t kgy_win_ensure_bgra_buffer(KgyNativeWindow *win, int32_t width, int32_t height);
+void kgy_win_present_bgra_region(
+  KgyNativeWindow *win,
+  int32_t x,
+  int32_t y,
+  int32_t w,
+  int32_t h
+);
+
+void kgy_cpu_raster_destroy(KgyNativeWindow *win);
+void kgy_cpu_raster_invalidate_frame(KgyNativeWindow *win);
+int32_t kgy_cpu_atlas_reset(KgyNativeWindow *win, int32_t atlas_w, int32_t atlas_h);
+int32_t kgy_cpu_atlas_upload(
+  KgyNativeWindow *win,
+  int32_t x,
+  int32_t y,
+  int32_t w,
+  int32_t h,
+  const uint8_t *alpha,
+  int32_t alpha_len
+);
+int32_t kgy_cpu_rgba_atlas_reset(KgyNativeWindow *win, int32_t atlas_w, int32_t atlas_h);
+int32_t kgy_cpu_rgba_atlas_upload(
+  KgyNativeWindow *win,
+  int32_t x,
+  int32_t y,
+  int32_t w,
+  int32_t h,
+  const uint8_t *rgba,
+  int32_t rgba_len
+);
+int32_t kgy_cpu_render_quads(
+  KgyNativeWindow *win,
+  int32_t phys_w,
+  int32_t phys_h,
+  float bg_r,
+  float bg_g,
+  float bg_b,
+  float bg_a,
+  const uint8_t *quad_bytes,
+  int32_t quad_count
 );
 
 #if defined(__linux__)
