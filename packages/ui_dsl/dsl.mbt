@@ -952,6 +952,7 @@ pub fn text(
   weight~ : @ui_protocol.FontWeight = @ui_protocol.FontWeight::Regular,
   color~ : @ui_protocol.Color = theme_text_primary(),
   align~ : @ui_protocol.TextAlign = @ui_protocol.TextAlign::Left,
+  monospace~ : Bool = false,
   animate~ : @ui_protocol.Transition = @ui_protocol.Transition::Instant,
   test_id? : String,
 ) -> Node {
@@ -962,6 +963,7 @@ pub fn text(
     weight,
     color,
     align,
+    monospace,
   })
   @ui_protocol.emit_set_text(id, content)
   if animate != @ui_protocol.Transition::Instant {
@@ -981,6 +983,7 @@ pub fn text_dyn(
   weight~ : @ui_protocol.FontWeight = @ui_protocol.FontWeight::Regular,
   color~ : @ui_protocol.Color = theme_text_primary(),
   align~ : @ui_protocol.TextAlign = @ui_protocol.TextAlign::Left,
+  monospace~ : Bool = false,
   animate~ : @ui_protocol.Transition = @ui_protocol.Transition::Instant,
   test_id? : String,
 ) -> Node {
@@ -991,6 +994,7 @@ pub fn text_dyn(
     weight,
     color,
     align,
+    monospace,
   })
   if animate != @ui_protocol.Transition::Instant {
     @ui_protocol.emit_set_transition(id, 0xFFFFU, animate)

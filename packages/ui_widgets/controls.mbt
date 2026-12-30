@@ -216,6 +216,7 @@ pub fn badge(
       weight: @ui_protocol.FontWeight::SemiBold,
       color: fg,
       align: @ui_protocol.TextAlign::Left,
+      monospace: false,
     }
   })
   node
@@ -302,6 +303,7 @@ pub fn checkbox(
       weight: @ui_protocol.FontWeight::Bold,
       color: t.text_on_accent,
       align: @ui_protocol.TextAlign::Center,
+      monospace: false,
     }
   })
   let row_children : Array[@ui_dsl.Node] = [box_node]
@@ -319,6 +321,7 @@ pub fn checkbox(
         weight: @ui_protocol.FontWeight::Regular,
         color: t.text_primary,
         align: @ui_protocol.TextAlign::Left,
+        monospace: false,
       }
     })
     row_children.push(lbl)
@@ -450,6 +453,7 @@ pub fn switch_toggle(
         weight: @ui_protocol.FontWeight::Regular,
         color: t.text_primary,
         align: @ui_protocol.TextAlign::Left,
+        monospace: false,
       }
     })
     row_children.push(lbl)
@@ -555,6 +559,7 @@ pub fn radio_group(
         weight: @ui_protocol.FontWeight::Regular,
         color: t.text_primary,
         align: @ui_protocol.TextAlign::Left,
+        monospace: false,
       }
     })
     let opt_tid = match test_id {

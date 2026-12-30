@@ -74,6 +74,7 @@ pub fn button(
         weight: @ui_protocol.FontWeight::Medium,
         color: resolve_fg(t),
         align: @ui_protocol.TextAlign::Left,
+        monospace: false,
       }
     })
   }
@@ -184,6 +185,7 @@ pub fn text_input(
         weight: @ui_protocol.FontWeight::Regular,
         color: t.text_primary,
         align: @ui_protocol.TextAlign::Left,
+        monospace: false,
       }
     })
   }
@@ -367,6 +369,7 @@ pub fn text_area(
         weight: @ui_protocol.FontWeight::Regular,
         color: t.text_primary,
         align: @ui_protocol.TextAlign::Left,
+        monospace: false,
       }
     })
   }

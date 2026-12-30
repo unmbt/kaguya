@@ -300,6 +300,7 @@ pub fn GpuSceneCompiler::reset_atlas(self : GpuSceneCompiler) -> Unit {
   self.rgba_shelves.clear()
   self.next_rgba_shelf_y = 1
   self.rgba_atlas_dirty_reset = true
+  self.streaming_revisions.clear()
   self.text_cache.clear()
   self.ascii_glyph_cache.clear()
   self.uploaded_effect_ids.clear()
@@ -1794,7 +1795,7 @@ pub fn GpuSceneCompiler::compile(
         }
         let laid = self.text_cache.get_or_layout(content, eff_style, None)
         let ascii_table : FixedArray[AtlasGlyphSlot?]? = if has_native_raster {
-          let ak = ascii_table_key(phys_size, style.weight)
+          let ak = ascii_table_key(phys_size, style.weight, style.monospace)
           match self.ascii_glyph_cache.get(ak) {
             Some(t) => Some(t)
             None => {
@@ -1840,6 +1841,7 @@ pub fn GpuSceneCompiler::compile(
                   cluster.text,
                   phys_size,
                   style.weight,
+                  style.monospace,
                 )
                 let key = "N:" + base_key
                 if self.has_color_glyphs &&
@@ -1852,6 +1854,7 @@ pub fn GpuSceneCompiler::compile(
                       cluster.text,
                       phys_size,
                       style.weight,
+                      monospace=style.monospace,
                     )
                     is Some(glyph) {
                     color_slot_opt = Some(
@@ -1875,6 +1878,7 @@ pub fn GpuSceneCompiler::compile(
                           cluster.text,
                           phys_size,
                           style.weight,
+                          monospace=style.monospace,
                         )
                         is Some(glyph) {
                         if glyph.is_color() {

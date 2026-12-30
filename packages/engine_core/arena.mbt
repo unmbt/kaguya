@@ -2711,7 +2711,8 @@ pub fn NodeArena::apply_command(
         let cur = self.text_style[slot]
         let layout_changed = cur.font_size != style.font_size ||
           cur.weight != style.weight ||
-          cur.align != style.align
+          cur.align != style.align ||
+          cur.monospace != style.monospace
         let cfg = self.transition_cfg[slot]
         let bits = self.transition_bits[slot]
         if !layout_changed &&

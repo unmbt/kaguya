@@ -103,7 +103,12 @@ test "native window shell pumps clicks, resize, IME preedit/commit, and reuses B
 
   // Inject click on button (x=40, y=25) -> focuses btn, then IME preedit + commit.
   win.inject_event(
-    @platform_window.WindowEvent::PointerDown(x=40.0, y=25.0, modifiers=b'\x00'),
+    @platform_window.WindowEvent::PointerDown(
+      x=40.0,
+      y=25.0,
+      button=b'\x00',
+      modifiers=b'\x00',
+    ),
   )
   win.inject_event(@platform_window.WindowEvent::ImePreedit(preedit="kaguya"))
   assert_true(win.pump_frame(app))
@@ -307,6 +312,7 @@ test "native clipboard hook roundtrips UTF-8 text and F12/Alt+Click drive Dev In
     @platform_window.WindowEvent::PointerDown(
       x=40.0,
       y=20.0,
+      button=b'\x00',
       modifiers=@ui_protocol.KEY_MOD_ALT,
     ),
   )
@@ -1464,4 +1470,313 @@ test "phase18: NativeWindow StreamingSurface CPU upload, ExternalGpuTexture regi
   win.close()
   @engine_core.clear_streaming_surfaces()
   @engine_core.clear_external_textures()
+}
+
+///|
+test "cpu_raster.c preserves Z-order: StreamingSurface (Kind 10) behind solid rect (Kind 0) stays behind" {
+  let app = @engine_core.HeadlessApp::new(width=200, height=140)
+  let root = @ui_protocol.NodeId::new(1U)
+  let surf_node = @ui_protocol.NodeId::new(2U)
+  let hud_overlay = @ui_protocol.NodeId::new(3U)
+
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=root,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=surf_node,
+      kind=@ui_protocol.NodeKind::Custom,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=hud_overlay,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=root, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Fill),
+      height: Some(@ui_protocol.Size::Fill),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=surf_node, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Fill),
+      height: Some(@ui_protocol.Size::Fill),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=hud_overlay, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      position: Some(@ui_protocol.PositionMode::Absolute),
+      left: Some(40.0),
+      top: Some(30.0),
+      width: Some(@ui_protocol.Size::Px(60.0)),
+      height: Some(@ui_protocol.Size::Px(40.0)),
+      z_index: Some(10),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetVisualStyle(id=hud_overlay, style={
+      ..@ui_protocol.VisualStyle::empty(),
+      bg_color: Some(@ui_protocol.Color::rgb(240, 20, 20)),
+    }),
+  )
+  let sid = @engine_core.alloc_streaming_surface_id()
+  let px = FixedArray::make(8 * 8 * 4, b'\xFF')
+  for i in 0..<(8 * 8) {
+    px[i * 4 + 0] = b'\x10'
+    px[i * 4 + 1] = b'\xE0'
+    px[i * 4 + 2] = b'\xF0'
+  }
+  let _ = @engine_core.update_streaming_surface(
+    sid,
+    8,
+    8,
+    Bytes::from_array(px),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetStreamingSurface(
+      id=surf_node,
+      surface_id=sid,
+      width=8,
+      height=8,
+      filter=@ui_protocol.FilterMode::Linear,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=surf_node, index=-1),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=hud_overlay, index=-1),
+  )
+  app.advance()
+
+  let win = @platform_window.NativeWindow::create(
+    config=@platform_window.WindowConfig::default(
+      title="Z-Order Test",
+      width=200,
+      height=140,
+      headless=true,
+      renderer=@platform_window.RenderBackendPreference::CpuSoftware,
+    ),
+  )
+  assert_true(win.render_and_present(app))
+  let cap = win.capture_framebuffer().unwrap()
+  // Inside HUD overlay (70, 50) must be bright RED (overlay on top of StreamingSurface).
+  let hud_off = (50 * 200 + 70) * 4
+  assert_true(cap.pixels[hud_off + 0].to_int() > 220)
+  assert_true(cap.pixels[hud_off + 2].to_int() < 40)
+  // Outside HUD overlay (150, 100) must be CYAN from the StreamingSurface.
+  let bg_off = (100 * 200 + 150) * 4
+  assert_true(cap.pixels[bg_off + 0].to_int() < 40)
+  assert_true(cap.pixels[bg_off + 2].to_int() > 220)
+  win.close()
+  @engine_core.clear_streaming_surfaces()
+}
+
+///|
+test "NativeWindow forwards pointer buttons, modifiers, KeyUp, and global on_key" {
+  @ui_protocol.reset_bridge()
+  let app = @engine_core.HeadlessApp::new(width=300, height=200)
+  let root = @ui_protocol.NodeId::new(1U)
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=root,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=root, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Fill),
+      height: Some(@ui_protocol.Size::Fill),
+    }),
+  )
+  let clicks : Ref[Int32] = Ref(0)
+  let last_btn : Ref[Byte] = Ref(b'\xFF')
+  let last_mod : Ref[Byte] = Ref(b'\x00')
+  let last_up_key : Ref[UInt32] = Ref(0U)
+  let h_click = @ui_protocol.register_handler(fn(_) {
+    clicks.val = clicks.val + 1
+  })
+  let h_down = @ui_protocol.register_handler(fn(ev) {
+    match ev {
+      @ui_protocol.EventFrame::Pointer(button~, modifiers~, ..) => {
+        last_btn.val = button
+        last_mod.val = modifiers
+      }
+      _ => ()
+    }
+  })
+  let h_keyup = @ui_protocol.register_handler(fn(ev) {
+    match ev {
+      @ui_protocol.EventFrame::Key(
+        kind=@ui_protocol.EventKind::KeyUp,
+        key_code~,
+        ..
+      ) => last_up_key.val = key_code
+      _ => ()
+    }
+  })
+  app.apply_command(
+    @ui_protocol.Command::BindEvent(
+      id=root,
+      kind=@ui_protocol.EventKind::Click,
+      handler_id=h_click,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::BindEvent(
+      id=root,
+      kind=@ui_protocol.EventKind::PointerDown,
+      handler_id=h_down,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::BindEvent(
+      id=root,
+      kind=@ui_protocol.EventKind::KeyUp,
+      handler_id=h_keyup,
+    ),
+  )
+  app.advance()
+
+  let win = @platform_window.NativeWindow::create(
+    config=@platform_window.WindowConfig::default(
+      title="Input Plumbing",
+      width=300,
+      height=200,
+      headless=true,
+    ),
+  )
+  // Right-click should report button=2 + ALT modifier and NOT trigger Click fallback.
+  win.inject_event(
+    @platform_window.WindowEvent::PointerDown(
+      x=50.0,
+      y=50.0,
+      button=b'\x02',
+      modifiers=@ui_protocol.KEY_MOD_ALT,
+    ),
+  )
+  win.inject_event(
+    @platform_window.WindowEvent::KeyUp(key_code=18U, modifiers=b'\x00'),
+  )
+  assert_true(win.pump_frame(app))
+  assert_eq(last_btn.val, b'\x02')
+  assert_eq(last_mod.val, @ui_protocol.KEY_MOD_ALT)
+  assert_eq(clicks.val, 0)
+  assert_eq(last_up_key.val, 18U)
+
+  // Verify global on_key hook in run_loop receives both KeyDown (true) and KeyUp (false).
+  let seen_keys : Array[(UInt32, Bool)] = []
+  win.inject_event(
+    @platform_window.WindowEvent::KeyDown(key_code=87U, modifiers=b'\x00'),
+  )
+  win.inject_event(
+    @platform_window.WindowEvent::KeyUp(key_code=87U, modifiers=b'\x00'),
+  )
+  win.inject_event(@platform_window.WindowEvent::Close)
+  win.run_loop(app, idle_wait_ms=1, on_key=fn(code, _mods, is_down) {
+    seen_keys.push((code, is_down))
+    true
+  })
+  assert_eq(seen_keys, [(87U, true), (87U, false)])
+  win.close()
+}
+
+///|
+test "WindowFrameStyle, system_accent_color, FocusChanged, and render_frameless_png_bytes" {
+  let accent = @platform_window.system_accent_color()
+  assert_eq(accent.a, b'\xFF')
+
+  let cfg = @platform_window.WindowConfig::default(
+    title="Frameless Chrome",
+    width=120,
+    height=80,
+    headless=true,
+    title_bar_style=@platform_window.TitleBarStyle::Hidden,
+  )
+  assert_eq(cfg.window_frame, @platform_window.WindowFrameStyle::System)
+
+  let win = @platform_window.NativeWindow::create(config=cfg)
+  assert_true(win.is_focused())
+
+  // FocusChanged event inject/poll round-trip
+  win.inject_event(@platform_window.WindowEvent::FocusChanged(focused=false))
+  assert_eq(
+    win.poll_event(),
+    Some(@platform_window.WindowEvent::FocusChanged(focused=false)),
+  )
+  win.inject_event(@platform_window.WindowEvent::FocusChanged(focused=true))
+  assert_eq(
+    win.poll_event(),
+    Some(@platform_window.WindowEvent::FocusChanged(focused=true)),
+  )
+
+  // Runtime switching between None, Custom, and System
+  win.set_window_frame(@platform_window.WindowFrameStyle::None)
+  win.set_window_frame(
+    @platform_window.WindowFrameStyle::Custom(
+      radius=12.0,
+      focused_border=@ui_protocol.Color::hex(0x22C55EU),
+      unfocused_border=@ui_protocol.Color::hex(0x334155U),
+    ),
+  )
+  win.set_window_frame(@platform_window.WindowFrameStyle::System)
+
+  // Offscreen PNG capture helper: None vs System(focused) vs System(unfocused) vs Custom
+  let app = @engine_core.HeadlessApp::new(width=80, height=60)
+  app.advance()
+  let bg = @ui_protocol.Color::hex(0x0F172AU)
+  let png_none = @platform_window.render_frameless_png_bytes(
+    app,
+    bg~,
+    frame=@platform_window.WindowFrameStyle::None,
+  )
+  let png_sys_focused = @platform_window.render_frameless_png_bytes(
+    app,
+    bg~,
+    frame=@platform_window.WindowFrameStyle::System,
+    focused=true,
+  )
+  let png_sys_unfocused = @platform_window.render_frameless_png_bytes(
+    app,
+    bg~,
+    frame=@platform_window.WindowFrameStyle::System,
+    focused=false,
+  )
+  let png_custom = @platform_window.render_frameless_png_bytes(
+    app,
+    bg~,
+    frame=@platform_window.WindowFrameStyle::Custom(
+      radius=10.0,
+      focused_border=@ui_protocol.Color::hex(0xF97316U),
+      unfocused_border=@ui_protocol.Color::hex(0x475569U),
+    ),
+    focused=true,
+  )
+  assert_eq(png_none, app.render_png_bytes(bg~))
+  assert_eq(png_sys_focused[0], b'\x89')
+  assert_eq(png_sys_focused[1], b'P')
+  assert_eq(png_sys_focused[2], b'N')
+  assert_eq(png_sys_focused[3], b'G')
+  assert_true(png_sys_focused != png_none)
+  assert_true(png_sys_unfocused != png_none)
+  assert_true(png_custom != png_none)
+  win.close()
 }

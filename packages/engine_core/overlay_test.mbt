@@ -268,6 +268,7 @@ test "scaled container text preserves layout font size without glyph atlas churn
       weight: @ui_protocol.FontWeight::Bold,
       color: @ui_protocol.Color::hex(0x0F172AU),
       align: @ui_protocol.TextAlign::Left,
+      monospace: false,
     }),
   )
   arena.apply_command(

@@ -371,6 +371,7 @@ typedef struct {
   const void *ct_font_attr_key;
   const void *ct_fg_from_ctx_key;
   const void *(*CTFontCreateUIFontForLanguage)(uint32_t, double, const void *);
+  const void *(*CTFontCreateWithName)(const void *, double, const void *);
   const void *(*CTFontCreateCopyWithSymbolicTraits)(const void *, double, const void *, uint32_t, uint32_t);
   const void *(*CTFontCreateForString)(const void *, const void *, KgyCFRange);
   uint32_t (*CTFontGetSymbolicTraits)(const void *);
@@ -399,6 +400,7 @@ typedef struct {
 typedef struct {
   int32_t size_x2;
   int32_t weight_bucket;
+  int32_t monospace;
   const void *font;
 } KgyCtFontCacheEntry;
 
@@ -446,6 +448,7 @@ static int kgy_mac_load_coretext(void) {
   const void **fg_ctx_ptr = (const void **)dlsym(g_ct.ct_lib, "kCTForegroundColorFromContextAttributeName");
   g_ct.ct_fg_from_ctx_key = fg_ctx_ptr ? *fg_ctx_ptr : NULL;
   *(void **)(&g_ct.CTFontCreateUIFontForLanguage) = dlsym(g_ct.ct_lib, "CTFontCreateUIFontForLanguage");
+  *(void **)(&g_ct.CTFontCreateWithName) = dlsym(g_ct.ct_lib, "CTFontCreateWithName");
   *(void **)(&g_ct.CTFontCreateCopyWithSymbolicTraits) = dlsym(g_ct.ct_lib, "CTFontCreateCopyWithSymbolicTraits");
   *(void **)(&g_ct.CTFontCreateForString) = dlsym(g_ct.ct_lib, "CTFontCreateForString");
   *(void **)(&g_ct.CTFontGetSymbolicTraits) = dlsym(g_ct.ct_lib, "CTFontGetSymbolicTraits");
@@ -477,16 +480,31 @@ static int kgy_mac_load_coretext(void) {
   return g_ct.ok;
 }
 
-static const void *kgy_ct_get_base_font(float font_size, int32_t weight) {
+static const void *kgy_ct_get_base_font(float font_size, int32_t weight, int32_t monospace) {
   float eff = font_size < 6.0f ? 6.0f : font_size;
   int32_t size_x2 = (int32_t)(eff * 2.0f + 0.5f);
   int32_t wb = weight >= 600 ? 700 : 400;
+  int32_t mono = monospace ? 1 : 0;
   for (int32_t i = 0; i < g_ct_font_count; i++) {
-    if (g_ct_fonts[i].size_x2 == size_x2 && g_ct_fonts[i].weight_bucket == wb) {
+    if (g_ct_fonts[i].size_x2 == size_x2 &&
+        g_ct_fonts[i].weight_bucket == wb &&
+        g_ct_fonts[i].monospace == mono) {
       return g_ct_fonts[i].font;
     }
   }
-  const void *base = g_ct.CTFontCreateUIFontForLanguage(2U /* kCTFontUIFontSystem */, (double)eff, NULL);
+  const void *base = NULL;
+  if (mono && g_ct.CTFontCreateWithName && g_ct.CFStringCreateWithBytes) {
+    const void *name_cf = g_ct.CFStringCreateWithBytes(
+      NULL, (const uint8_t *)"Menlo", 5, 0x08000100U /* UTF8 */, 0
+    );
+    if (name_cf) {
+      base = g_ct.CTFontCreateWithName(name_cf, (double)eff, NULL);
+      g_ct.CFRelease(name_cf);
+    }
+  }
+  if (!base) {
+    base = g_ct.CTFontCreateUIFontForLanguage(2U /* kCTFontUIFontSystem */, (double)eff, NULL);
+  }
   if (!base) return NULL;
   if (wb >= 700 && g_ct.CTFontCreateCopyWithSymbolicTraits) {
     const void *bold = g_ct.CTFontCreateCopyWithSymbolicTraits(
@@ -500,6 +518,7 @@ static const void *kgy_ct_get_base_font(float font_size, int32_t weight) {
   if (g_ct_font_count < 64) {
     g_ct_fonts[g_ct_font_count].size_x2 = size_x2;
     g_ct_fonts[g_ct_font_count].weight_bucket = wb;
+    g_ct_fonts[g_ct_font_count].monospace = mono;
     g_ct_fonts[g_ct_font_count].font = base;
     g_ct_font_count++;
   }
@@ -543,7 +562,13 @@ static void kgy_mac_write_f32_le(uint8_t *dst, float v) {
   kgy_mac_write_u32_le(dst, bits);
 }
 
-float kgy_macos_measure_cluster_utf8(const char *utf8, int32_t len, float font_size, int32_t weight) {
+float kgy_macos_measure_cluster_utf8(
+  const char *utf8,
+  int32_t len,
+  float font_size,
+  int32_t weight,
+  int32_t monospace
+) {
   if (!utf8 || len <= 0) return 0.0f;
   float eff = font_size < 6.0f ? 6.0f : font_size;
   if (!kgy_mac_load_coretext()) {
@@ -552,7 +577,7 @@ float kgy_macos_measure_cluster_utf8(const char *utf8, int32_t len, float font_s
   }
   void *pool = kgy_mac_pool_push();
   float result = 0.0f;
-  const void *base_font = kgy_ct_get_base_font(eff, weight);
+  const void *base_font = kgy_ct_get_base_font(eff, weight, monospace);
   const void *cf_str = g_ct.CFStringCreateWithBytes(
     NULL, (const uint8_t *)utf8, (intptr_t)len, 0x08000100U /* UTF8 */, 0
   );
@@ -599,6 +624,7 @@ uint8_t *kgy_macos_rasterize_glyph_utf8(
   int32_t len,
   float font_size,
   int32_t weight,
+  int32_t monospace,
   int32_t *out_len
 ) {
   if (out_len) *out_len = 0;
@@ -609,7 +635,7 @@ uint8_t *kgy_macos_rasterize_glyph_utf8(
 
   void *pool = kgy_mac_pool_push();
   uint8_t *packet = NULL;
-  const void *base_font = kgy_ct_get_base_font(eff, weight);
+  const void *base_font = kgy_ct_get_base_font(eff, weight, monospace);
   const void *cf_str = g_ct.CFStringCreateWithBytes(
     NULL, (const uint8_t *)utf8, (intptr_t)len, 0x08000100U, 0
   );

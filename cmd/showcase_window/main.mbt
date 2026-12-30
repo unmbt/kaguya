@@ -135,6 +135,7 @@ fn build_showcase_view(
           weight: @ui_protocol.FontWeight::Bold,
           color: t.text_primary,
           align: @ui_protocol.TextAlign::Left,
+          monospace: false,
         }
       })
       n
@@ -157,6 +158,7 @@ fn build_showcase_view(
             t.text_secondary
           },
           align: @ui_protocol.TextAlign::Left,
+          monospace: false,
         }
       })
       n

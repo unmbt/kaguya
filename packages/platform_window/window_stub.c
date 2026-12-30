@@ -108,32 +108,73 @@ typedef struct {
 } KgyDwmMargins;
 typedef HRESULT(WINAPI *KgyDwmExtendFrameIntoClientAreaFn)(HWND, const KgyDwmMargins *);
 
-static void kgy_win32_apply_frameless_dwm(HWND hwnd, int32_t title_bar_style, int32_t backdrop) {
-  if (!hwnd) return;
+static uint32_t kgy_rgb_to_colorref(uint32_t rgb) {
+  uint32_t r = (rgb >> 16) & 0xFFU;
+  uint32_t g = (rgb >> 8) & 0xFFU;
+  uint32_t b = rgb & 0xFFU;
+  return (b << 16) | (g << 8) | r;
+}
+
+static uint32_t kgy_system_accent_color(void);
+static int32_t kgy_system_color_prevalence(void);
+
+static void kgy_win32_apply_dwm_frame_style(KgyNativeWindow *win) {
+  if (!win || !win->hwnd) return;
+  HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
+  if (!dwm) return;
+  KgyDwmSetWindowAttributeFn p_set_attr =
+    (KgyDwmSetWindowAttributeFn)(void *)GetProcAddress(dwm, "DwmSetWindowAttribute");
+  if (p_set_attr) {
+    /* DWMWA_WINDOW_CORNER_PREFERENCE = 33 (1=DONOTROUND, 2=ROUND) */
+    /* DWMWA_BORDER_COLOR = 34 (0xFFFFFFFF=DEFAULT, 0xFFFFFFFE=NONE, or COLORREF 0x00BBGGRR) */
+    if (win->frame_style == 1) {
+      DWORD corner = 1;
+      DWORD border = 0xFFFFFFFEU;
+      (void)p_set_attr(win->hwnd, 33, &corner, sizeof(corner));
+      (void)p_set_attr(win->hwnd, 34, &border, sizeof(border));
+    } else if (win->frame_style == 2) {
+      DWORD corner = (win->frame_radius > 0.5f) ? 2U : 1U;
+      uint32_t rgb = win->is_focused ? win->frame_focused_rgb : win->frame_unfocused_rgb;
+      DWORD border = (DWORD)kgy_rgb_to_colorref(rgb);
+      (void)p_set_attr(win->hwnd, 33, &corner, sizeof(corner));
+      (void)p_set_attr(win->hwnd, 34, &border, sizeof(border));
+    } else {
+      if (win->title_bar_style != 0) {
+        DWORD corner = 2;
+        (void)p_set_attr(win->hwnd, 33, &corner, sizeof(corner));
+      }
+      DWORD border = 0xFFFFFFFFU;
+      if (win->is_focused && kgy_system_color_prevalence() != 0) {
+        border = (DWORD)kgy_rgb_to_colorref(kgy_system_accent_color());
+      }
+      (void)p_set_attr(win->hwnd, 34, &border, sizeof(border));
+    }
+  }
+  FreeLibrary(dwm);
+}
+
+static void kgy_win32_apply_frameless_dwm(KgyNativeWindow *win) {
+  if (!win || !win->hwnd) return;
   HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
   if (!dwm) return;
   KgyDwmSetWindowAttributeFn p_set_attr =
     (KgyDwmSetWindowAttributeFn)(void *)GetProcAddress(dwm, "DwmSetWindowAttribute");
   KgyDwmExtendFrameIntoClientAreaFn p_extend =
     (KgyDwmExtendFrameIntoClientAreaFn)(void *)GetProcAddress(dwm, "DwmExtendFrameIntoClientArea");
-  if (title_bar_style != 0 && p_extend) {
+  if (win->title_bar_style != 0 && p_extend) {
     /* 1px bottom margin preserves native DWM drop shadow and Win11 rounded corners on frameless windows. */
-    KgyDwmMargins m = (backdrop != 0) ? (KgyDwmMargins){ -1, -1, -1, -1 } : (KgyDwmMargins){ 0, 0, 0, 1 };
-    (void)p_extend(hwnd, &m);
+    KgyDwmMargins m = (win->window_backdrop != 0) ? (KgyDwmMargins){ -1, -1, -1, -1 } : (KgyDwmMargins){ 0, 0, 0, 1 };
+    (void)p_extend(win->hwnd, &m);
   }
   if (p_set_attr) {
-    /* DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWCP_ROUND = 2 */
-    if (title_bar_style != 0) {
-      DWORD corner = 2;
-      (void)p_set_attr(hwnd, 33, &corner, sizeof(corner));
-    }
     /* DWMWA_SYSTEMBACKDROP_TYPE = 38: 1=None, 2=Mica, 3=Acrylic */
     DWORD sb = 1;
-    if (backdrop == 1) sb = 2;
-    else if (backdrop == 2) sb = 3;
-    (void)p_set_attr(hwnd, 38, &sb, sizeof(sb));
+    if (win->window_backdrop == 1) sb = 2;
+    else if (win->window_backdrop == 2) sb = 3;
+    (void)p_set_attr(win->hwnd, 38, &sb, sizeof(sb));
   }
   FreeLibrary(dwm);
+  kgy_win32_apply_dwm_frame_style(win);
 }
 
 static LRESULT kgy_win32_hit_test_frameless(KgyNativeWindow *win, HWND hwnd, LPARAM lp) {
@@ -208,6 +249,84 @@ static int32_t kgy_system_prefers_dark_theme(void) {
   FreeLibrary(adv);
   return is_dark;
 }
+
+static uint32_t kgy_system_accent_color(void) {
+  HMODULE adv = LoadLibraryW(L"advapi32.dll");
+  if (!adv) return 0x007C7CF8U;
+  KgyRegOpenKeyExWFn p_open =
+    (KgyRegOpenKeyExWFn)(void *)GetProcAddress(adv, "RegOpenKeyExW");
+  KgyRegQueryValueExWFn p_query =
+    (KgyRegQueryValueExWFn)(void *)GetProcAddress(adv, "RegQueryValueExW");
+  KgyRegCloseKeyFn p_close =
+    (KgyRegCloseKeyFn)(void *)GetProcAddress(adv, "RegCloseKey");
+  uint32_t rgb = 0x007C7CF8U;
+  if (p_open && p_query && p_close) {
+    HKEY hkey = NULL;
+    if (p_open(
+          HKEY_CURRENT_USER,
+          L"Software\\Microsoft\\Windows\\DWM",
+          0,
+          KEY_READ,
+          &hkey) == ERROR_SUCCESS && hkey) {
+      DWORD val = 0;
+      DWORD type = 0;
+      DWORD cb = sizeof(val);
+      if (p_query(hkey, L"AccentColor", NULL, &type, (LPBYTE)&val, &cb) ==
+            ERROR_SUCCESS &&
+          type == REG_DWORD) {
+        /* AccentColor is 0xAABBGGRR -> convert to 0x00RRGGBB */
+        uint32_t r = (uint32_t)(val & 0xFFU);
+        uint32_t g = (uint32_t)((val >> 8) & 0xFFU);
+        uint32_t b = (uint32_t)((val >> 16) & 0xFFU);
+        rgb = (r << 16) | (g << 8) | b;
+      } else {
+        cb = sizeof(val);
+        if (p_query(hkey, L"ColorizationColor", NULL, &type, (LPBYTE)&val, &cb) ==
+              ERROR_SUCCESS &&
+            type == REG_DWORD) {
+          /* ColorizationColor is 0xAARRGGBB */
+          rgb = (uint32_t)(val & 0x00FFFFFFU);
+        }
+      }
+      p_close(hkey);
+    }
+  }
+  FreeLibrary(adv);
+  return rgb;
+}
+
+static int32_t kgy_system_color_prevalence(void) {
+  HMODULE adv = LoadLibraryW(L"advapi32.dll");
+  if (!adv) return 1;
+  KgyRegOpenKeyExWFn p_open =
+    (KgyRegOpenKeyExWFn)(void *)GetProcAddress(adv, "RegOpenKeyExW");
+  KgyRegQueryValueExWFn p_query =
+    (KgyRegQueryValueExWFn)(void *)GetProcAddress(adv, "RegQueryValueExW");
+  KgyRegCloseKeyFn p_close =
+    (KgyRegCloseKeyFn)(void *)GetProcAddress(adv, "RegCloseKey");
+  int32_t enabled = 0;
+  if (p_open && p_query && p_close) {
+    HKEY hkey = NULL;
+    if (p_open(
+          HKEY_CURRENT_USER,
+          L"Software\\Microsoft\\Windows\\DWM",
+          0,
+          KEY_READ,
+          &hkey) == ERROR_SUCCESS && hkey) {
+      DWORD val = 0;
+      DWORD type = 0;
+      DWORD cb = sizeof(val);
+      if (p_query(hkey, L"ColorPrevalence", NULL, &type, (LPBYTE)&val, &cb) ==
+            ERROR_SUCCESS &&
+          type == REG_DWORD) {
+        enabled = (val != 0) ? 1 : 0;
+      }
+      p_close(hkey);
+    }
+  }
+  FreeLibrary(adv);
+  return enabled;
+}
 #elif defined(__linux__)
 static int kgy_str_contains_ci(const char *hay, const char *needle) {
   if (!hay || !needle || !*needle) return 0;
@@ -280,13 +399,54 @@ static int32_t kgy_system_prefers_dark_theme(void) {
   }
   return 0;
 }
+
+static uint32_t kgy_system_accent_color(void) {
+  const char *home = getenv("HOME");
+  if (home && *home) {
+    char path[512];
+    snprintf(path, sizeof(path), "%s/.config/kdeglobals", home);
+    FILE *fp = fopen(path, "r");
+    if (fp) {
+      char line[256];
+      uint32_t found = 0x007C7CF8U;
+      while (fgets(line, sizeof(line), fp)) {
+        const char *p = line;
+        while (*p == ' ' || *p == '\t') p++;
+        if (strncmp(p, "AccentColor=", 12) == 0) {
+          int r = 0, g = 0, b = 0;
+          if (sscanf(p + 12, "%d,%d,%d", &r, &g, &b) == 3) {
+            if (r < 0) r = 0;
+            else if (r > 255) r = 255;
+            if (g < 0) g = 0;
+            else if (g > 255) g = 255;
+            if (b < 0) b = 0;
+            else if (b > 255) b = 255;
+            found = ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
+            break;
+          }
+        }
+      }
+      fclose(fp);
+      return found;
+    }
+  }
+  return 0x007C7CF8U;
+}
 #elif defined(__APPLE__)
 static int32_t kgy_system_prefers_dark_theme(void) {
   return kgy_macos_system_prefers_dark_theme();
 }
+
+static uint32_t kgy_system_accent_color(void) {
+  return 0x007C7CF8U;
+}
 #else
 static int32_t kgy_system_prefers_dark_theme(void) {
   return 0;
+}
+
+static uint32_t kgy_system_accent_color(void) {
+  return 0x007C7CF8U;
 }
 #endif
 
@@ -486,6 +646,19 @@ static LRESULT CALLBACK kgy_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
         kgy_queue_push(win, KGY_EVT_CLOSE, 0.0f, 0.0f, 0, 0, NULL, 0);
       }
       return 0;
+    case WM_ACTIVATE:
+      if (win) {
+        int32_t focused = (LOWORD(wp) != WA_INACTIVE) ? 1 : 0;
+        int32_t changed = (win->is_focused != focused);
+        win->is_focused = focused;
+        if (win->frame_style == 0 || win->frame_style == 2) {
+          kgy_win32_apply_dwm_frame_style(win);
+        }
+        if (changed) {
+          kgy_queue_push(win, KGY_EVT_FOCUS_CHANGED, 0.0f, 0.0f, (uint32_t)focused, 0, NULL, 0);
+        }
+      }
+      break;
     case WM_SIZE:
       if (win) {
         win->is_maximized = (wp == SIZE_MAXIMIZED) ? 1 : 0;
@@ -540,6 +713,46 @@ static LRESULT CALLBACK kgy_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
         float x = (float)(short)LOWORD(lp) / sc;
         float y = (float)(short)HIWORD(lp) / sc;
         kgy_queue_push(win, KGY_EVT_PTR_UP, x, y, 0, kgy_win32_modifiers(), NULL, 0);
+      }
+      return 0;
+    case WM_RBUTTONDOWN:
+      if (win) {
+        SetCapture(hwnd);
+        float sc = win->scale_factor > 0.0f ? win->scale_factor : 1.0f;
+        float x = (float)(short)LOWORD(lp) / sc;
+        float y = (float)(short)HIWORD(lp) / sc;
+        kgy_queue_push(win, KGY_EVT_PTR_DOWN, x, y, 2, kgy_win32_modifiers(), NULL, 0);
+      }
+      return 0;
+    case WM_RBUTTONUP:
+      if (win) {
+        if (GetCapture() == hwnd) {
+          ReleaseCapture();
+        }
+        float sc = win->scale_factor > 0.0f ? win->scale_factor : 1.0f;
+        float x = (float)(short)LOWORD(lp) / sc;
+        float y = (float)(short)HIWORD(lp) / sc;
+        kgy_queue_push(win, KGY_EVT_PTR_UP, x, y, 2, kgy_win32_modifiers(), NULL, 0);
+      }
+      return 0;
+    case WM_MBUTTONDOWN:
+      if (win) {
+        SetCapture(hwnd);
+        float sc = win->scale_factor > 0.0f ? win->scale_factor : 1.0f;
+        float x = (float)(short)LOWORD(lp) / sc;
+        float y = (float)(short)HIWORD(lp) / sc;
+        kgy_queue_push(win, KGY_EVT_PTR_DOWN, x, y, 1, kgy_win32_modifiers(), NULL, 0);
+      }
+      return 0;
+    case WM_MBUTTONUP:
+      if (win) {
+        if (GetCapture() == hwnd) {
+          ReleaseCapture();
+        }
+        float sc = win->scale_factor > 0.0f ? win->scale_factor : 1.0f;
+        float x = (float)(short)LOWORD(lp) / sc;
+        float y = (float)(short)HIWORD(lp) / sc;
+        kgy_queue_push(win, KGY_EVT_PTR_UP, x, y, 1, kgy_win32_modifiers(), NULL, 0);
       }
       return 0;
     case WM_MOUSEMOVE:
@@ -597,6 +810,19 @@ static LRESULT CALLBACK kgy_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
       }
       return 0;
     case WM_KEYUP:
+      if (win) {
+        kgy_queue_push(win, KGY_EVT_KEY_UP, 0.0f, 0.0f, (uint32_t)wp, kgy_win32_modifiers(), NULL, 0);
+      }
+      return 0;
+    case WM_SYSKEYDOWN:
+      if (wp == VK_F4 && (GetKeyState(VK_MENU) & 0x8000)) {
+        break;
+      }
+      if (win) {
+        kgy_queue_push(win, KGY_EVT_KEY_DOWN, 0.0f, 0.0f, (uint32_t)wp, kgy_win32_modifiers(), NULL, 0);
+      }
+      return 0;
+    case WM_SYSKEYUP:
       if (win) {
         kgy_queue_push(win, KGY_EVT_KEY_UP, 0.0f, 0.0f, (uint32_t)wp, kgy_win32_modifiers(), NULL, 0);
       }
@@ -669,6 +895,9 @@ static LRESULT CALLBACK kgy_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
       if (win && lp != 0) {
         const wchar_t *area = (const wchar_t *)lp;
         if (wcscmp(area, L"ImmersiveColorSet") == 0) {
+          if (win->frame_style == 0) {
+            kgy_win32_apply_dwm_frame_style(win);
+          }
           uint32_t dark = (uint32_t)(kgy_system_prefers_dark_theme() ? 1 : 0);
           kgy_queue_push(win, KGY_EVT_THEME_CHANGED, 0.0f, 0.0f, dark, 0, NULL, 0);
         }
@@ -702,6 +931,8 @@ typedef int KgyStatus;
 #define KGY_X_BUTTON_PRESS         4
 #define KGY_X_BUTTON_RELEASE       5
 #define KGY_X_MOTION_NOTIFY        6
+#define KGY_X_FOCUS_IN             9
+#define KGY_X_FOCUS_OUT            10
 #define KGY_X_EXPOSE               12
 #define KGY_X_CONFIGURE_NOTIFY     22
 #define KGY_X_SELECTION_CLEAR      29
@@ -1166,6 +1397,12 @@ static uint32_t kgy_x11_keysym_to_vk(KgyKeySym ks) {
     case 0xFF54: return 40U;  /* Down */
     case 0xFF57: return 35U;  /* End */
     case 0xFFC9: return 123U; /* F12 */
+    case 0xFFE1:
+    case 0xFFE2: return 16U;  /* Shift_L / Shift_R */
+    case 0xFFE3:
+    case 0xFFE4: return 17U;  /* Control_L / Control_R */
+    case 0xFFE9:
+    case 0xFFEA: return 18U;  /* Alt_L / Alt_R */
     case 0xFFFF: return 46U;  /* Delete */
     default:
       if (ks >= 'a' && ks <= 'z') return (uint32_t)(ks - 'a' + 'A');
@@ -1407,13 +1644,14 @@ static void kgy_x11_pump_events(KgyNativeWindow *win) {
         }
         break;
       case KGY_X_BUTTON_PRESS:
-        if (ev.xbutton.button == 1) {
+        if (ev.xbutton.button == 1 || ev.xbutton.button == 2 || ev.xbutton.button == 3) {
+          uint32_t btn = ev.xbutton.button == 1 ? 0U : (ev.xbutton.button == 2 ? 1U : 2U);
           kgy_queue_push(
             win,
             KGY_EVT_PTR_DOWN,
             (float)ev.xbutton.x / sc,
             (float)ev.xbutton.y / sc,
-            0,
+            btn,
             kgy_x11_modifiers(ev.xbutton.state),
             NULL, 0
           );
@@ -1424,13 +1662,14 @@ static void kgy_x11_pump_events(KgyNativeWindow *win) {
         }
         break;
       case KGY_X_BUTTON_RELEASE:
-        if (ev.xbutton.button == 1) {
+        if (ev.xbutton.button == 1 || ev.xbutton.button == 2 || ev.xbutton.button == 3) {
+          uint32_t btn = ev.xbutton.button == 1 ? 0U : (ev.xbutton.button == 2 ? 1U : 2U);
           kgy_queue_push(
             win,
             KGY_EVT_PTR_UP,
             (float)ev.xbutton.x / sc,
             (float)ev.xbutton.y / sc,
-            0,
+            btn,
             kgy_x11_modifiers(ev.xbutton.state),
             NULL, 0
           );
@@ -1490,6 +1729,18 @@ static void kgy_x11_pump_events(KgyNativeWindow *win) {
         );
         break;
       }
+      case KGY_X_FOCUS_IN:
+        if (!win->is_focused) {
+          win->is_focused = 1;
+          kgy_queue_push(win, KGY_EVT_FOCUS_CHANGED, 0.0f, 0.0f, 1U, 0, NULL, 0);
+        }
+        break;
+      case KGY_X_FOCUS_OUT:
+        if (win->is_focused) {
+          win->is_focused = 0;
+          kgy_queue_push(win, KGY_EVT_FOCUS_CHANGED, 0.0f, 0.0f, 0U, 0, NULL, 0);
+        }
+        break;
       default:
         break;
     }
@@ -1648,6 +1899,11 @@ KgyNativeWindow *kaguya_win_create_ex(
   win->title_bar_style = title_bar_style;
   win->transparent = transparent ? 1 : 0;
   win->window_backdrop = window_backdrop;
+  win->is_focused = 1;
+  win->frame_style = 0;
+  win->frame_radius = 8.0f;
+  win->frame_focused_rgb = 0x007C7CF8U;
+  win->frame_unfocused_rgb = 0x004B4B52U;
   win->titlebar_inset_left = 0.0f;
   win->titlebar_height = (title_bar_style != 0) ? 38.0f : 0.0f;
   win->effect_quality = 0;
@@ -1741,7 +1997,7 @@ KgyNativeWindow *kaguya_win_create_ex(
       SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)win);
       win->hwnd = hwnd;
       if (win->title_bar_style != 0 || win->window_backdrop != 0) {
-        kgy_win32_apply_frameless_dwm(hwnd, win->title_bar_style, win->window_backdrop);
+        kgy_win32_apply_frameless_dwm(win);
         SetWindowPos(
           hwnd, NULL, 0, 0, 0, 0,
           SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER
@@ -1754,6 +2010,8 @@ KgyNativeWindow *kaguya_win_create_ex(
       }
       ShowWindow(hwnd, SW_SHOW);
       UpdateWindow(hwnd);
+      win->is_focused = (GetForegroundWindow() == hwnd) ? 1 : 0;
+      kgy_win32_apply_dwm_frame_style(win);
     }
   }
 #elif defined(__linux__)
@@ -2074,9 +2332,34 @@ void kaguya_win_set_backdrop(KgyNativeWindow *win, int32_t backdrop) {
   win->window_backdrop = backdrop;
 #if defined(_WIN32)
   if (!win->headless && win->hwnd) {
-    kgy_win32_apply_frameless_dwm(win->hwnd, win->title_bar_style, backdrop);
+    kgy_win32_apply_frameless_dwm(win);
   }
 #endif
+}
+
+MOONBIT_FFI_EXPORT
+void kaguya_win_set_frame_style(
+  KgyNativeWindow *win,
+  int32_t mode,
+  float radius,
+  uint32_t focused_rgb,
+  uint32_t unfocused_rgb
+) {
+  if (!win) return;
+  win->frame_style = (mode < 0 || mode > 2) ? 0 : mode;
+  win->frame_radius = radius >= 0.0f ? radius : 0.0f;
+  win->frame_focused_rgb = focused_rgb & 0x00FFFFFFU;
+  win->frame_unfocused_rgb = unfocused_rgb & 0x00FFFFFFU;
+#if defined(_WIN32)
+  if (!win->headless && win->hwnd) {
+    kgy_win32_apply_dwm_frame_style(win);
+  }
+#endif
+}
+
+MOONBIT_FFI_EXPORT
+int32_t kaguya_win_is_focused(KgyNativeWindow *win) {
+  return win ? win->is_focused : 0;
 }
 
 MOONBIT_FFI_EXPORT
@@ -3304,6 +3587,10 @@ MOONBIT_FFI_EXPORT moonbit_bytes_t kaguya_clipboard_get_utf8(void) {
 
 MOONBIT_FFI_EXPORT int32_t kaguya_sys_prefers_dark_theme(void) {
   return kgy_system_prefers_dark_theme();
+}
+
+MOONBIT_FFI_EXPORT uint32_t kaguya_sys_accent_color(void) {
+  return kgy_system_accent_color();
 }
 
 MOONBIT_FFI_EXPORT void kaguya_win_set_dark_titlebar(

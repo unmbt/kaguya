@@ -340,7 +340,12 @@ pub fn NodeArena::audit_layout(
       self.text_content[slot].length() > 0 {
       let content = self.text_content[slot]
       let tstyle = self.text_style[slot]
-      let shaped = shape_text(content, tstyle.font_size, weight=tstyle.weight)
+      let shaped = shape_text(
+        content,
+        tstyle.font_size,
+        weight=tstyle.weight,
+        monospace=tstyle.monospace,
+      )
       // Check against own rect (when non-zero) and nearest fixed/constrained non-scroll ancestor
       let mut clipped = false
       let mut clip_reason = ""

@@ -1352,6 +1352,7 @@ pub fn HeadlessApp::pointer_move(
   self : HeadlessApp,
   x : Float,
   y : Float,
+  modifiers~ : Byte = b'\x00',
 ) -> Bool {
   self.record_pointer_sample(x, y)
   let prev = self.arena.hovered_slot
@@ -1418,7 +1419,7 @@ pub fn HeadlessApp::pointer_move(
         local_x=x - r.x,
         local_y=y - r.y,
         button=b'\x00',
-        modifiers=b'\x00',
+        modifiers~,
       )
       (self.event_dispatcher)(@ui_protocol.HandlerId::new(hid), evt)
       return true
@@ -1433,7 +1434,7 @@ pub fn HeadlessApp::pointer_move(
         local_x=hit.local_x,
         local_y=hit.local_y,
         button=b'\x00',
-        modifiers=b'\x00',
+        modifiers~,
       )
       (self.event_dispatcher)(hit.handler_id, evt)
       true
@@ -1451,6 +1452,7 @@ pub fn HeadlessApp::pointer_down(
   x : Float,
   y : Float,
   button~ : Byte = b'\x00',
+  modifiers~ : Byte = b'\x00',
 ) -> Bool {
   self.record_pointer_sample(x, y, reset=true)
   let prev = self.arena.pressed_slot
@@ -1514,7 +1516,7 @@ pub fn HeadlessApp::pointer_down(
         local_x=hit.local_x,
         local_y=hit.local_y,
         button~,
-        modifiers=b'\x00',
+        modifiers~,
       )
       (self.event_dispatcher)(hit.handler_id, evt)
       true
@@ -1534,6 +1536,7 @@ pub fn HeadlessApp::pointer_up(
   x : Float,
   y : Float,
   button~ : Byte = b'\x00',
+  modifiers~ : Byte = b'\x00',
 ) -> Bool {
   self.record_pointer_sample(x, y)
   if self.arena.pressed_slot >= 0 {
@@ -1575,7 +1578,7 @@ pub fn HeadlessApp::pointer_up(
         local_x=x - r.x,
         local_y=y - r.y,
         button~,
-        modifiers=b'\x00',
+        modifiers~,
       )
       (self.event_dispatcher)(@ui_protocol.HandlerId::new(hid), evt)
       return true
@@ -1590,7 +1593,7 @@ pub fn HeadlessApp::pointer_up(
         local_x=hit.local_x,
         local_y=hit.local_y,
         button~,
-        modifiers=b'\x00',
+        modifiers~,
       )
       (self.event_dispatcher)(hit.handler_id, evt)
       true
@@ -1839,7 +1842,36 @@ pub fn HeadlessApp::press_key(
 }
 
 ///|
-/// Scroll the deepest `Scroll` container at `(x, y)` by `(dx, dy)` and emit a `Scroll` event if bound.
+/// Dispatch a `KeyUp` event to the currently focused node's handler.
+pub fn HeadlessApp::release_key(
+  self : HeadlessApp,
+  key_code : UInt32,
+  modifiers~ : Byte = b'\x00',
+) -> Bool {
+  let slot = self.arena.focused_slot
+  if slot < 0 || !self.arena.alive[slot] {
+    return false
+  }
+  match
+    self.arena.event_handlers[slot].get(@ui_protocol.EventKind::KeyUp.to_byte()) {
+    Some(hid) => {
+      let evt = @ui_protocol.EventFrame::Key(
+        kind=@ui_protocol.EventKind::KeyUp,
+        key_code~,
+        modifiers~,
+        repeat=false,
+      )
+      (self.event_dispatcher)(@ui_protocol.HandlerId::new(hid), evt)
+      true
+    }
+    None => false
+  }
+}
+
+///|
+/// Scroll the deepest `Scroll` container at `(x, y)` by `(dx, dy)` and emit a `Scroll` event if bound,
+/// or fall back to dispatching `EventKind::Scroll` to any hit node with a `Scroll` handler
+/// (such as `streaming_surface`, `Custom`, or interactive canvas viewports).
 pub fn HeadlessApp::scroll(
   self : HeadlessApp,
   x : Float,
@@ -1878,7 +1910,20 @@ pub fn HeadlessApp::scroll(
       }
       true
     }
-    None => false
+    None =>
+      match self.arena.hit_test(x, y, @ui_protocol.EventKind::Scroll) {
+        Some(hit) => {
+          let evt = @ui_protocol.EventFrame::Scroll(
+            dx~,
+            dy~,
+            scroll_x=0.0,
+            scroll_y=0.0,
+          )
+          (self.event_dispatcher)(hit.handler_id, evt)
+          true
+        }
+        None => false
+      }
   }
 }
 
@@ -1918,11 +1963,46 @@ pub fn HeadlessApp::render_framebuffer(
 
 ///|
 /// Rasterize the current frame and encode it as deterministic RGBA PNG bytes.
+/// Optionally applies rounded window corners (`frame_radius`) and a focus-aware border
+/// (`frame_border_color`, `frame_border_width`) when requested.
 pub fn HeadlessApp::render_png_bytes(
   self : HeadlessApp,
   bg~ : @ui_protocol.Color = @ui_protocol.Color::hex(0xF8FAFCU),
+  frame_radius~ : Float = 0.0,
+  frame_border_color? : @ui_protocol.Color,
+  frame_border_width~ : Float = 1.0,
 ) -> Bytes {
-  encode_png(self.render_framebuffer(bg~))
+  let fb = self.render_framebuffer(bg~)
+  if frame_radius <= (0.0 : Float) && frame_border_color is None {
+    return encode_png(fb)
+  }
+  let scale = Float::from_double(self.scale_factor)
+  let scaled_radius = if frame_radius > (0.0 : Float) {
+    frame_radius * scale
+  } else {
+    (0.0 : Float)
+  }
+  let (bcolor, bwidth) = match frame_border_color {
+    Some(c) =>
+      (
+        c,
+        if frame_border_width > (0.0 : Float) {
+          frame_border_width * scale
+        } else {
+          (0.0 : Float)
+        },
+      )
+    None => (@ui_protocol.Color::rgba(0, 0, 0, 0), (0.0 : Float))
+  }
+  let framed = apply_window_frame_rgba(
+    Bytes::from_array(fb.raw_pixels()),
+    fb.width(),
+    fb.height(),
+    radius=scaled_radius,
+    border_color=bcolor,
+    border_width=bwidth,
+  )
+  encode_png_rgba(fb.width(), fb.height(), framed)
 }
 
 ///|

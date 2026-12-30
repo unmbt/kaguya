@@ -182,6 +182,8 @@ pub fn alloc_streaming_surface_id() -> UInt32
 
 pub fn analytic_box_shadow_coverage(Float, Float, Rect, Float, Float) -> Float
 
+pub fn apply_window_frame_rgba(Bytes, Int32, Int32, radius? : Float, border_color? : @ui_protocol.Color, border_width? : Float) -> Bytes
+
 pub fn break_shaped_lines(ShapedParagraph, Float?, @ui_protocol.TextAlign) -> LaidOutText
 
 pub fn clear_custom_animators() -> Unit
@@ -209,6 +211,8 @@ pub fn diff_framebuffer(Framebuffer, Framebuffer, tolerance? : Int32) -> PixelDi
 pub fn diff_framebuffer_visual(Framebuffer, Framebuffer, tolerance? : Int32) -> VisualDiffResult
 
 pub fn encode_png(Framebuffer) -> Bytes
+
+pub fn encode_png_rgba(Int32, Int32, Bytes) -> Bytes
 
 pub fn erf_approx(Float) -> Float
 
@@ -248,17 +252,17 @@ pub fn is_gpu_custom_effects_active() -> Bool
 
 pub fn list_active_effects() -> Array[ActiveEffectInfo]
 
-pub fn lookup_or_rasterize_glyph(String, Float, @ui_protocol.FontWeight) -> RasterizedGlyph?
+pub fn lookup_or_rasterize_glyph(String, Float, @ui_protocol.FontWeight, monospace? : Bool) -> RasterizedGlyph?
 
-pub fn measure_ascii_width_fast(String, Float, weight? : @ui_protocol.FontWeight) -> Float?
+pub fn measure_ascii_width_fast(String, Float, weight? : @ui_protocol.FontWeight, monospace? : Bool) -> Float?
 
-pub fn measure_deterministic_cluster(String, Float, @ui_protocol.FontWeight) -> Float
+pub fn measure_deterministic_cluster(String, Float, @ui_protocol.FontWeight, monospace? : Bool) -> Float
 
 pub fn measure_text_intrinsic(String, Float) -> (Float, Float)
 
 pub fn native_glyph_rasterizer_epoch() -> Int32
 
-pub fn rasterize_deterministic_glyph(String, Float, @ui_protocol.FontWeight) -> RasterizedGlyph?
+pub fn rasterize_deterministic_glyph(String, Float, @ui_protocol.FontWeight, monospace? : Bool) -> RasterizedGlyph?
 
 pub fn rasterize_display_list(Int32, Int32, Array[DisplayOp], bg? : @ui_protocol.Color, scale_factor? : Double, effect_quality? : @ui_protocol.EffectQuality) -> Framebuffer
 
@@ -290,11 +294,15 @@ pub fn set_gpu_effect_node(@ui_protocol.NodeId, GpuCustomEffectNodeState) -> Uni
 
 pub fn set_native_cluster_measurer(((String, Float, @ui_protocol.FontWeight) -> Float)?) -> Unit
 
+pub fn set_native_cluster_measurer_ex(((String, Float, @ui_protocol.FontWeight, Bool) -> Float)?) -> Unit
+
 pub fn set_native_glyph_rasterizer(((String, Float, @ui_protocol.FontWeight) -> RasterizedGlyph?)?) -> Unit
+
+pub fn set_native_glyph_rasterizer_ex(((String, Float, @ui_protocol.FontWeight, Bool) -> RasterizedGlyph?)?) -> Unit
 
 pub fn set_native_glyph_scale(Float) -> Unit
 
-pub fn shape_text(String, Float, weight? : @ui_protocol.FontWeight) -> ShapedParagraph
+pub fn shape_text(String, Float, weight? : @ui_protocol.FontWeight, monospace? : Bool) -> ShapedParagraph
 
 pub fn snap_rect_to_physical(Rect, Float) -> Rect
 
@@ -917,15 +925,16 @@ pub fn HeadlessApp::last_causal_trace(Self) -> CausalFrameTrace?
 pub fn HeadlessApp::live_node_count(Self) -> Int32
 pub fn HeadlessApp::new(width? : Int32, height? : Int32, scale_factor? : Double) -> Self
 pub fn HeadlessApp::pending_tasks(Self) -> Int32
-pub fn HeadlessApp::pointer_down(Self, Float, Float, button? : Byte) -> Bool
-pub fn HeadlessApp::pointer_move(Self, Float, Float) -> Bool
-pub fn HeadlessApp::pointer_up(Self, Float, Float, button? : Byte) -> Bool
+pub fn HeadlessApp::pointer_down(Self, Float, Float, button? : Byte, modifiers? : Byte) -> Bool
+pub fn HeadlessApp::pointer_move(Self, Float, Float, modifiers? : Byte) -> Bool
+pub fn HeadlessApp::pointer_up(Self, Float, Float, button? : Byte, modifiers? : Byte) -> Bool
 pub fn HeadlessApp::pointer_velocity(Self) -> (Float, Float)
 pub fn HeadlessApp::press_key(Self, UInt32, modifiers? : Byte, repeat? : Bool) -> Bool
 pub fn HeadlessApp::query_rect(Self, String) -> Rect?
 pub fn HeadlessApp::record_causal_trace(Self, Array[CausalMutation], frame_ms? : Double) -> CausalFrameTrace
+pub fn HeadlessApp::release_key(Self, UInt32, modifiers? : Byte) -> Bool
 pub fn HeadlessApp::render_framebuffer(Self, bg? : @ui_protocol.Color) -> Framebuffer
-pub fn HeadlessApp::render_png_bytes(Self, bg? : @ui_protocol.Color) -> Bytes
+pub fn HeadlessApp::render_png_bytes(Self, bg? : @ui_protocol.Color, frame_radius? : Float, frame_border_color? : @ui_protocol.Color, frame_border_width? : Float) -> Bytes
 pub fn HeadlessApp::resize(Self, Int32, Int32) -> Unit
 pub fn HeadlessApp::resolved_effect_quality_tier(Self) -> Int32
 pub fn HeadlessApp::scale_factor(Self) -> Double

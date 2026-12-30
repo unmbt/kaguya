@@ -110,10 +110,12 @@ let ascii_advance_tables : Map[UInt64, FixedArray[Float]] = Map([])
 fn ascii_table_key(
   effective_size : Float,
   weight : @ui_protocol.FontWeight,
+  monospace : Bool,
 ) -> UInt64 {
   let sb = effective_size.reinterpret_as_uint().to_uint64()
   let wb = weight.to_u16().to_uint().to_uint64()
-  (sb << 16) | wb
+  let mb : UInt64 = if monospace { 1UL } else { 0UL }
+  (sb << 17) | (wb << 1) | mb
 }
 
 ///|
@@ -134,6 +136,7 @@ fn lookup_ascii_advance(
   idx : Int32,
   effective_size : Float,
   weight : @ui_protocol.FontWeight,
+  monospace : Bool,
   char_w : Float,
 ) -> Float {
   let cached = table[idx]
@@ -142,10 +145,16 @@ fn lookup_ascii_advance(
   }
   let ch_str = ascii_char_strings[idx]
   let adv = match native_cluster_measurer.val {
-    Some(measurer) => measurer(ch_str, effective_size, weight)
+    Some(measurer) => measurer(ch_str, effective_size, weight, monospace)
     None => {
       let s = native_glyph_scale.val
-      match lookup_or_rasterize_glyph(ch_str, effective_size * s, weight) {
+      match
+        lookup_or_rasterize_glyph(
+          ch_str,
+          effective_size * s,
+          weight,
+          monospace~,
+        ) {
         Some(glyph) => glyph.advance / s
         None => char_w
       }
@@ -159,8 +168,9 @@ fn lookup_ascii_advance(
 fn get_or_create_ascii_table(
   effective_size : Float,
   weight : @ui_protocol.FontWeight,
+  monospace : Bool,
 ) -> FixedArray[Float] {
-  let k = ascii_table_key(effective_size, weight)
+  let k = ascii_table_key(effective_size, weight, monospace)
   match ascii_advance_tables.get(k) {
     Some(t) => t
     None => {
@@ -181,6 +191,7 @@ pub fn measure_ascii_width_fast(
   content : String,
   font_size : Float,
   weight~ : @ui_protocol.FontWeight = @ui_protocol.FontWeight::Regular,
+  monospace~ : Bool = false,
 ) -> Float? {
   if !is_pure_printable_ascii(content) {
     return None
@@ -191,13 +202,15 @@ pub fn measure_ascii_width_fast(
     font_size
   }
   let char_w = effective_size * (0.6 : Float)
-  let table = get_or_create_ascii_table(effective_size, weight)
+  let table = get_or_create_ascii_table(effective_size, weight, monospace)
   let mut total : Float = 0.0
   let len = content.length()
   for i in 0..<len {
     let idx = content[i].to_int() - 0x20
     total = total +
-      lookup_ascii_advance(table, idx, effective_size, weight, char_w)
+      lookup_ascii_advance(
+        table, idx, effective_size, weight, monospace, char_w,
+      )
   }
   Some(total)
 }
@@ -206,13 +219,13 @@ pub fn measure_ascii_width_fast(
 /// Optional platform-native text cluster advance measurer (Core Text / DirectWrite / Pango+HarfBuzz).
 /// When `None`, the deterministic cross-platform Unicode metrics are used (Headless & Wasm/JS).
 let native_cluster_measurer : Ref[
-  ((String, Float, @ui_protocol.FontWeight) -> Float)?,
+  ((String, Float, @ui_protocol.FontWeight, Bool) -> Float)?,
 ] = Ref(None)
 
 ///|
 /// Optional platform-native anti-aliased glyph rasterizer (Win32/DirectWrite, Core Text, FreeType).
 let native_glyph_rasterizer : Ref[
-  ((String, Float, @ui_protocol.FontWeight) -> RasterizedGlyph?)?,
+  ((String, Float, @ui_protocol.FontWeight, Bool) -> RasterizedGlyph?)?,
 ] = Ref(None)
 
 ///|
@@ -272,6 +285,18 @@ pub fn set_native_glyph_scale(scale : Float) -> Unit {
 pub fn set_native_cluster_measurer(
   measurer : ((String, Float, @ui_protocol.FontWeight) -> Float)?,
 ) -> Unit {
+  native_cluster_measurer.val = match measurer {
+    Some(f) => Some(fn(c, sz, w, _mono) { f(c, sz, w) })
+    None => None
+  }
+  ascii_advance_tables.clear()
+}
+
+///|
+/// Register or clear a font-family-aware (`monospace`) platform-native glyph advance measurer.
+pub fn set_native_cluster_measurer_ex(
+  measurer : ((String, Float, @ui_protocol.FontWeight, Bool) -> Float)?,
+) -> Unit {
   native_cluster_measurer.val = measurer
   ascii_advance_tables.clear()
 }
@@ -292,6 +317,22 @@ pub fn native_glyph_rasterizer_epoch() -> Int32 {
 /// Automatically clears the glyph cache whenever the backend changes.
 pub fn set_native_glyph_rasterizer(
   rasterizer : ((String, Float, @ui_protocol.FontWeight) -> RasterizedGlyph?)?,
+) -> Unit {
+  native_glyph_rasterizer.val = match rasterizer {
+    Some(f) => Some(fn(c, sz, w, _mono) { f(c, sz, w) })
+    None => None
+  }
+  glyph_cache_hot.val.clear()
+  glyph_cache_cold.val.clear()
+  ascii_advance_tables.clear()
+  native_glyph_epoch.val = native_glyph_epoch.val + 1
+}
+
+///|
+/// Register or clear a font-family-aware (`monospace`) platform-native anti-aliased glyph rasterizer.
+/// Automatically clears the glyph cache whenever the backend changes.
+pub fn set_native_glyph_rasterizer_ex(
+  rasterizer : ((String, Float, @ui_protocol.FontWeight, Bool) -> RasterizedGlyph?)?,
 ) -> Unit {
   native_glyph_rasterizer.val = rasterizer
   glyph_cache_hot.val.clear()
@@ -332,6 +373,7 @@ pub fn lookup_or_rasterize_glyph(
   cluster : String,
   font_size : Float,
   weight : @ui_protocol.FontWeight,
+  monospace~ : Bool = false,
 ) -> RasterizedGlyph? {
   match native_glyph_rasterizer.val {
     None => None
@@ -341,7 +383,7 @@ pub fn lookup_or_rasterize_glyph(
       } else {
         font_size
       }
-      let key = make_shaping_key(cluster, eff, weight)
+      let key = make_shaping_key(cluster, eff, weight, monospace)
       if glyph_cache_hot.val.get(key) is Some(cached) {
         return Some(cached)
       }
@@ -351,7 +393,7 @@ pub fn lookup_or_rasterize_glyph(
         glyph_cache_hot.val[key] = cached
         return Some(cached)
       }
-      match rasterizer(cluster, eff, weight) {
+      match rasterizer(cluster, eff, weight, monospace) {
         Some(glyph) => {
           glyph_rasterize_total.val = glyph_rasterize_total.val + 1
           rotate_glyph_cache_if_full()
@@ -438,6 +480,7 @@ pub fn shape_text(
   content : String,
   font_size : Float,
   weight~ : @ui_protocol.FontWeight = @ui_protocol.FontWeight::Regular,
+  monospace~ : Bool = false,
 ) -> ShapedParagraph {
   let effective_size = if font_size < (6.0 : Float) {
     (6.0 : Float)
@@ -451,13 +494,15 @@ pub fn shape_text(
   // Fast path: pure printable ASCII (0x20..0x7E) skips Char array, BiDi scan, and StringBuilder allocs.
   if is_pure_printable_ascii(content) {
     let len = content.length()
-    let table = get_or_create_ascii_table(effective_size, weight)
+    let table = get_or_create_ascii_table(effective_size, weight, monospace)
     let clusters : Array[ShapedCluster] = Array(capacity=len)
     let mut total_w : Float = 0.0
     for i in 0..<len {
       let cu = content[i].to_int()
       let idx = cu - 0x20
-      let adv = lookup_ascii_advance(table, idx, effective_size, weight, char_w)
+      let adv = lookup_ascii_advance(
+        table, idx, effective_size, weight, monospace, char_w,
+      )
       let is_ws = cu == 0x20
       clusters.push({
         text: ascii_char_strings[idx],
@@ -595,11 +640,17 @@ pub fn shape_text(
       char_w * (4.0 : Float)
     } else {
       match native_cluster_measurer.val {
-        Some(measurer) => measurer(cluster_text, effective_size, weight)
+        Some(measurer) =>
+          measurer(cluster_text, effective_size, weight, monospace)
         None => {
           let s = native_glyph_scale.val
           match
-            lookup_or_rasterize_glyph(cluster_text, effective_size * s, weight) {
+            lookup_or_rasterize_glyph(
+              cluster_text,
+              effective_size * s,
+              weight,
+              monospace~,
+            ) {
             Some(glyph) => glyph.advance / s
             None =>
               if is_cjk || cluster_emoji {
@@ -979,10 +1030,12 @@ fn make_shaping_key(
   content : String,
   font_size : Float,
   weight : @ui_protocol.FontWeight,
+  monospace : Bool,
 ) -> String {
   let fs_bits = font_size.reinterpret_as_uint()
   let w_u16 = weight.to_u16().to_int()
-  "\{fs_bits}:\{w_u16}:\{content}"
+  let m_i = if monospace { 1 } else { 0 }
+  "\{fs_bits}:\{w_u16}:\{m_i}:\{content}"
 }
 
 ///|
@@ -1006,7 +1059,12 @@ pub fn TextLayoutCache::get_or_shape(
   content : String,
   style : @ui_protocol.TextStyle,
 ) -> ShapedParagraph {
-  let key = make_shaping_key(content, style.font_size, style.weight)
+  let key = make_shaping_key(
+    content,
+    style.font_size,
+    style.weight,
+    style.monospace,
+  )
   match self.shaping.get(key) {
     Some(cached) => {
       self.shaping_hits = self.shaping_hits + 1
@@ -1017,7 +1075,12 @@ pub fn TextLayoutCache::get_or_shape(
         self.shaping.clear()
       }
       self.shaping_misses = self.shaping_misses + 1
-      let shaped = shape_text(content, style.font_size, weight=style.weight)
+      let shaped = shape_text(
+        content,
+        style.font_size,
+        weight=style.weight,
+        monospace=style.monospace,
+      )
       self.shaping[key] = shaped
       shaped
     }
@@ -1032,7 +1095,12 @@ pub fn TextLayoutCache::get_or_layout(
   style : @ui_protocol.TextStyle,
   max_width : Float?,
 ) -> LaidOutText {
-  let skey = make_shaping_key(content, style.font_size, style.weight)
+  let skey = make_shaping_key(
+    content,
+    style.font_size,
+    style.weight,
+    style.monospace,
+  )
   let lkey = make_linebreak_key(skey, max_width, style.align)
   match self.linebreaks.get(lkey) {
     Some(cached) => {

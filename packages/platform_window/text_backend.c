@@ -17,11 +17,11 @@
 typedef struct {
   int32_t px_height;
   int32_t weight;
-  int32_t is_cjk;
+  int32_t family_kind; /* 0=Segoe UI, 1=Microsoft YaHei UI, 3=Monospace */
   HFONT hfont;
 } KgyFontCacheEntry;
 
-#define KGY_FONT_CACHE_CAP 16
+#define KGY_FONT_CACHE_CAP 24
 
 static HDC g_kgy_text_dc = NULL;
 static HBITMAP g_kgy_text_bmp = NULL;
@@ -72,16 +72,47 @@ static int kgy_ensure_text_surface(int32_t min_w, int32_t min_h) {
   return 1;
 }
 
-static HFONT kgy_get_cached_font(int32_t px_height, int32_t weight, int32_t is_cjk) {
+static const wchar_t *kgy_win_mono_face_name(void) {
+  static int probed = 0;
+  static const wchar_t *chosen = L"Consolas";
+  if (!probed) {
+    probed = 1;
+    HDC dc = CreateCompatibleDC(NULL);
+    if (dc) {
+      HFONT hf = CreateFontW(
+        -16, 0, 0, 0, 400, FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
+        DEFAULT_QUALITY, FIXED_PITCH | FF_MODERN, L"Cascadia Mono"
+      );
+      if (hf) {
+        HGDIOBJ old = SelectObject(dc, hf);
+        wchar_t actual[64];
+        memset(actual, 0, sizeof(actual));
+        if (GetTextFaceW(dc, 64, actual) > 0 && wcscmp(actual, L"Cascadia Mono") == 0) {
+          chosen = L"Cascadia Mono";
+        }
+        SelectObject(dc, old);
+        DeleteObject(hf);
+      }
+      DeleteDC(dc);
+    }
+  }
+  return chosen;
+}
+
+static HFONT kgy_get_cached_font(int32_t px_height, int32_t weight, int32_t family_kind) {
   for (int32_t i = 0; i < KGY_FONT_CACHE_CAP; i++) {
     if (g_kgy_font_cache[i].hfont &&
         g_kgy_font_cache[i].px_height == px_height &&
         g_kgy_font_cache[i].weight == weight &&
-        g_kgy_font_cache[i].is_cjk == is_cjk) {
+        g_kgy_font_cache[i].family_kind == family_kind) {
       return g_kgy_font_cache[i].hfont;
     }
   }
-  const wchar_t *face = is_cjk ? L"Microsoft YaHei UI" : L"Segoe UI";
+  const wchar_t *face = family_kind == 3
+    ? kgy_win_mono_face_name()
+    : (family_kind == 1 ? L"Microsoft YaHei UI" : L"Segoe UI");
+  DWORD pitch_fam = family_kind == 3 ? (FIXED_PITCH | FF_MODERN) : (DEFAULT_PITCH | FF_DONTCARE);
   HFONT hfont = CreateFontW(
     -px_height,
     0, 0, 0,
@@ -91,7 +122,7 @@ static HFONT kgy_get_cached_font(int32_t px_height, int32_t weight, int32_t is_c
     OUT_TT_PRECIS,
     CLIP_DEFAULT_PRECIS,
     6, /* CLEARTYPE_NATURAL_QUALITY: smooth vector outlines, no jagged CJK bitmaps */
-    DEFAULT_PITCH | FF_DONTCARE,
+    pitch_fam,
     face
   );
   if (!hfont) return NULL;
@@ -102,7 +133,7 @@ static HFONT kgy_get_cached_font(int32_t px_height, int32_t weight, int32_t is_c
   }
   g_kgy_font_cache[slot].px_height = px_height;
   g_kgy_font_cache[slot].weight = weight;
-  g_kgy_font_cache[slot].is_cjk = is_cjk;
+  g_kgy_font_cache[slot].family_kind = family_kind;
   g_kgy_font_cache[slot].hfont = hfont;
   return hfont;
 }
@@ -164,11 +195,11 @@ typedef HRESULT (WINAPI *KgyD2D1CreateFactoryFn)(int32_t, const GUID *, const vo
 typedef struct {
   int32_t px_height_tenths;
   int32_t weight;
-  int32_t family_kind; /* 0=Segoe UI, 1=Microsoft YaHei UI, 2=Segoe UI Emoji */
+  int32_t family_kind; /* 0=Segoe UI, 1=Microsoft YaHei UI, 2=Segoe UI Emoji, 3=Monospace */
   void *fmt;
 } KgyDWriteFmtEntry;
 
-#define KGY_DWRITE_FMT_CAP 24
+#define KGY_DWRITE_FMT_CAP 32
 
 typedef struct {
   int tried;
@@ -257,9 +288,11 @@ static void *kgy_win_dwrite_get_format(float font_size, int32_t weight, int32_t 
       return g_kgy_dw.fmts[i].fmt;
     }
   }
-  const wchar_t *family = family_kind == 2
-    ? L"Segoe UI Emoji"
-    : (family_kind == 1 ? L"Microsoft YaHei UI" : L"Segoe UI");
+  const wchar_t *family = family_kind == 3
+    ? kgy_win_mono_face_name()
+    : (family_kind == 2
+        ? L"Segoe UI Emoji"
+        : (family_kind == 1 ? L"Microsoft YaHei UI" : L"Segoe UI"));
   void *fmt = NULL;
   typedef HRESULT (STDMETHODCALLTYPE *CreateTextFormatFn)(
     void *, const wchar_t *, void *, int32_t, int32_t, int32_t, float, const wchar_t *, void **
@@ -436,9 +469,9 @@ typedef struct {
   void *hb_so;
   void *cairo_so;
   void *ft_lib;
-  /* 6 slots: [0]=latin-reg, [1]=latin-bold, [2]=cjk-reg, [3]=cjk-bold, [4]=color-emoji, [5]=mono-emoji */
-  KgyFTFaceRec *faces[6];
-  int32_t face_px[6];
+  /* 8 slots: [0]=latin-reg, [1]=latin-bold, [2]=cjk-reg, [3]=cjk-bold, [4]=color-emoji, [5]=mono-emoji, [6]=mono-reg, [7]=mono-bold */
+  KgyFTFaceRec *faces[8];
+  int32_t face_px[8];
   KgyFTError (*FT_Init_FreeType)(void **);
   KgyFTError (*FT_Done_FreeType)(void *);
   KgyFTError (*FT_New_Face)(void *, const char *, KgyFTLong, KgyFTFaceRec **);
@@ -486,7 +519,7 @@ static KgyLinuxTextState g_kgy_linux_text;
 
 static void kgy_linux_text_shutdown(void) {
   if (!g_kgy_linux_text.ok) return;
-  for (int i = 0; i < 6; i++) {
+  for (int i = 0; i < 8; i++) {
     if (g_kgy_linux_text.faces[i] && g_kgy_linux_text.FT_Done_Face) {
       g_kgy_linux_text.FT_Done_Face(g_kgy_linux_text.faces[i]);
       g_kgy_linux_text.faces[i] = NULL;
@@ -635,6 +668,11 @@ static int kgy_linux_text_init(void) {
   g_kgy_linux_text.faces[3] = kgy_linux_open_fc_face("sans-serif:lang=zh-cn:weight=bold");
   g_kgy_linux_text.faces[4] = kgy_linux_open_fc_face("emoji");
   g_kgy_linux_text.faces[5] = kgy_linux_open_fc_face("Noto Emoji:color=false");
+  g_kgy_linux_text.faces[6] = kgy_linux_open_fc_face("monospace:lang=en:weight=regular");
+  g_kgy_linux_text.faces[7] = kgy_linux_open_fc_face("monospace:lang=en:weight=bold");
+  if (!g_kgy_linux_text.faces[6]) {
+    g_kgy_linux_text.faces[6] = kgy_linux_open_fc_face("monospace");
+  }
   if (!g_kgy_linux_text.faces[0] && !g_kgy_linux_text.faces[2]) {
     g_kgy_linux_text.faces[0] = kgy_linux_open_fc_face("sans-serif");
   }
@@ -686,11 +724,12 @@ static void kgy_linux_set_face_px(KgyFTFaceRec *face, int slot, int32_t px_h) {
   g_kgy_linux_text.face_px[slot] = px_h;
 }
 
-static KgyFTFaceRec *kgy_linux_pick_face(uint32_t cp, int32_t weight, int32_t px_h, KgyFTUInt *out_gid) {
+static KgyFTFaceRec *kgy_linux_pick_face(uint32_t cp, int32_t weight, int32_t monospace, int32_t px_h, KgyFTUInt *out_gid) {
   int is_bold = weight >= 600 ? 1 : 0;
   int is_emoji = kgy_is_emoji_cp(cp);
   int is_cjk = cp >= 0x2E80U ? 1 : 0;
-  int order[5];
+  int order[7];
+  int order_len = 5;
   if (is_emoji) {
     order[0] = 4;
     order[1] = is_bold ? 1 : 0;
@@ -703,6 +742,15 @@ static KgyFTFaceRec *kgy_linux_pick_face(uint32_t cp, int32_t weight, int32_t px
     order[2] = is_bold ? 1 : 0;
     order[3] = is_bold ? 0 : 1;
     order[4] = 4;
+  } else if (monospace) {
+    order[0] = is_bold ? 7 : 6;
+    order[1] = is_bold ? 6 : 7;
+    order[2] = is_bold ? 1 : 0;
+    order[3] = is_bold ? 0 : 1;
+    order[4] = is_bold ? 3 : 2;
+    order[5] = is_bold ? 2 : 3;
+    order[6] = 4;
+    order_len = 7;
   } else {
     order[0] = is_bold ? 1 : 0;
     order[1] = is_bold ? 0 : 1;
@@ -712,7 +760,7 @@ static KgyFTFaceRec *kgy_linux_pick_face(uint32_t cp, int32_t weight, int32_t px
   }
   KgyFTFaceRec *fallback_face = NULL;
   int fallback_slot = -1;
-  for (int i = 0; i < 5; i++) {
+  for (int i = 0; i < order_len; i++) {
     int slot = order[i];
     KgyFTFaceRec *f = g_kgy_linux_text.faces[slot];
     if (!f) continue;
@@ -886,7 +934,8 @@ MOONBIT_FFI_EXPORT
 float kaguya_text_measure_cluster_native(
   moonbit_bytes_t cluster_utf8,
   float font_size,
-  int32_t weight
+  int32_t weight,
+  int32_t monospace
 ) {
   int32_t len = Moonbit_array_length(cluster_utf8);
   if (len <= 0) return 0.0f;
@@ -901,7 +950,7 @@ float kaguya_text_measure_cluster_native(
       int32_t is_emoji = kgy_is_emoji_utf16(wbuf, wlen);
       int32_t is_cjk = (!is_emoji && (wlen > 1 || wbuf[0] >= 0x2E80)) ? 1 : 0;
       if (kgy_win_dwrite_init()) {
-        int32_t fam_kind = is_emoji ? 2 : (is_cjk ? 1 : 0);
+        int32_t fam_kind = is_emoji ? 2 : (is_cjk ? 1 : (monospace ? 3 : 0));
         void *fmt = kgy_win_dwrite_get_format(eff, weight, fam_kind);
         if (fmt) {
           void *layout = NULL;
@@ -926,7 +975,8 @@ float kaguya_text_measure_cluster_native(
       }
       int32_t px_h = (int32_t)(eff + 0.5f);
       if (kgy_ensure_text_surface(64, 64)) {
-        HFONT hfont = kgy_get_cached_font(px_h, weight, is_cjk);
+        int32_t gdi_fam = is_cjk ? 1 : (monospace ? 3 : 0);
+        HFONT hfont = kgy_get_cached_font(px_h, weight, gdi_fam);
         if (hfont) {
           SelectObject(g_kgy_text_dc, hfont);
           SIZE sz;
@@ -947,7 +997,7 @@ float kaguya_text_measure_cluster_native(
     uint32_t cp = kgy_utf8_first_cp((const uint8_t *)cluster_utf8, len);
     int32_t px_h = (int32_t)(eff + 0.5f);
     KgyFTUInt gid = 0;
-    KgyFTFaceRec *face = kgy_linux_pick_face(cp, weight, px_h, &gid);
+    KgyFTFaceRec *face = kgy_linux_pick_face(cp, weight, monospace, px_h, &gid);
     if (face) {
       float hb_adv = 0.0f;
       if (kgy_linux_hb_shape_cluster(face, (const char *)cluster_utf8, len, &gid, &hb_adv) && hb_adv > 0.0f) {
@@ -960,9 +1010,10 @@ float kaguya_text_measure_cluster_native(
     }
   }
 #elif defined(__APPLE__)
-  return kgy_macos_measure_cluster_utf8((const char *)cluster_utf8, len, eff, weight);
+  return kgy_macos_measure_cluster_utf8((const char *)cluster_utf8, len, eff, weight, monospace);
 #else
   (void)weight;
+  (void)monospace;
 #endif
   /* Cross-platform fallback metric when no OS font server is available. */
   uint8_t lead = ((const uint8_t *)cluster_utf8)[0];
@@ -979,7 +1030,8 @@ MOONBIT_FFI_EXPORT
 moonbit_bytes_t kaguya_text_rasterize_glyph_native(
   moonbit_bytes_t cluster_utf8,
   float font_size,
-  int32_t weight
+  int32_t weight,
+  int32_t monospace
 ) {
   int32_t len = Moonbit_array_length(cluster_utf8);
   if (len <= 0) return moonbit_make_bytes(0, 0);
@@ -1001,7 +1053,7 @@ moonbit_bytes_t kaguya_text_rasterize_glyph_native(
 
   /* Primary Windows path: DirectWrite + Direct2D (crisp grayscale AA + true COLR/CPAL color Emoji). */
   if (kgy_win_dwrite_init()) {
-    int32_t fam_kind = is_emoji ? 2 : (is_cjk ? 1 : 0);
+    int32_t fam_kind = is_emoji ? 2 : (is_cjk ? 1 : (monospace ? 3 : 0));
     void *fmt = kgy_win_dwrite_get_format(eff, weight, fam_kind);
     if (fmt) {
       void *layout = NULL;
@@ -1158,7 +1210,8 @@ moonbit_bytes_t kaguya_text_rasterize_glyph_native(
     if (wbuf != stack_buf) free(wbuf);
     return moonbit_make_bytes(0, 0);
   }
-  HFONT hfont = kgy_get_cached_font(px_h, weight, is_cjk);
+  int32_t gdi_fam = is_cjk ? 1 : (monospace ? 3 : 0);
+  HFONT hfont = kgy_get_cached_font(px_h, weight, gdi_fam);
   if (!hfont) {
     if (wbuf != stack_buf) free(wbuf);
     return moonbit_make_bytes(0, 0);
@@ -1255,7 +1308,7 @@ moonbit_bytes_t kaguya_text_rasterize_glyph_native(
   int32_t px_h = (int32_t)(eff + 0.5f);
   int32_t line_h = (int32_t)(eff * 1.25f + 0.5f);
   KgyFTUInt gid = 0;
-  KgyFTFaceRec *face = kgy_linux_pick_face(cp, weight, px_h, &gid);
+  KgyFTFaceRec *face = kgy_linux_pick_face(cp, weight, monospace, px_h, &gid);
   if (!face) {
     return moonbit_make_bytes(0, 0);
   }
@@ -1381,7 +1434,7 @@ moonbit_bytes_t kaguya_text_rasterize_glyph_native(
   return out;
 #elif defined(__APPLE__)
   int32_t out_len = 0;
-  uint8_t *pkt = kgy_macos_rasterize_glyph_utf8((const char *)cluster_utf8, len, eff, weight, &out_len);
+  uint8_t *pkt = kgy_macos_rasterize_glyph_utf8((const char *)cluster_utf8, len, eff, weight, monospace, &out_len);
   if (!pkt || out_len <= 0) {
     if (pkt) free(pkt);
     return moonbit_make_bytes(0, 0);
@@ -1393,6 +1446,7 @@ moonbit_bytes_t kaguya_text_rasterize_glyph_native(
 #else
   (void)eff;
   (void)weight;
+  (void)monospace;
   return moonbit_make_bytes(0, 0);
 #endif
 }

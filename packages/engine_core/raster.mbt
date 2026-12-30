@@ -1799,7 +1799,12 @@ fn Framebuffer::draw_text(
   let phys_size = effective_size * dpi_scale
   let line_h = phys_size * (1.25 : Float)
   let scale = fallback_5x7_scale(phys_size)
-  let shaped = shape_text(content, effective_size, weight=style.weight)
+  let shaped = shape_text(
+    content,
+    effective_size,
+    weight=style.weight,
+    monospace=style.monospace,
+  )
   let laid = break_shaped_lines(shaped, None, style.align)
   let has_native_raster = native_glyph_rasterizer.val is Some(_)
   let base_y_pad = (line_h - Float::from_int(scale * 7)) * (0.5 : Float)
@@ -1811,7 +1816,12 @@ fn Framebuffer::draw_text(
     let cursor_y = line_y + base_y_pad * scale_y
     for cluster in line.clusters {
       if has_native_raster {
-        if lookup_or_rasterize_glyph(cluster.text, phys_size, style.weight)
+        if lookup_or_rasterize_glyph(
+            cluster.text,
+            phys_size,
+            style.weight,
+            monospace=style.monospace,
+          )
           is Some(glyph) {
           let gw = glyph.width
           let gh = glyph.height
@@ -2572,6 +2582,7 @@ pub fn NodeArena::build_display_list(
           weight: @ui_protocol.FontWeight::Regular,
           color: @ui_protocol.Color::hex(0x4F46E5U),
           align: @ui_protocol.TextAlign::Left,
+          monospace: false,
         },
         opacity=1.0,
         scale_x=1.0,
@@ -2646,6 +2657,7 @@ pub fn NodeArena::build_display_list(
           weight: @ui_protocol.FontWeight::Bold,
           color: @ui_protocol.Color::hex(0xFFFFFFU),
           align: @ui_protocol.TextAlign::Left,
+          monospace: false,
         },
         opacity=1.0,
         scale_x=1.0,
@@ -2662,6 +2674,7 @@ pub fn NodeArena::build_display_list(
           weight: @ui_protocol.FontWeight::Medium,
           color: @ui_protocol.Color::hex(0xFCA5A5U),
           align: @ui_protocol.TextAlign::Left,
+          monospace: false,
         },
         opacity=1.0,
         scale_x=1.0,
@@ -2679,6 +2692,7 @@ pub fn NodeArena::build_display_list(
             weight: @ui_protocol.FontWeight::Regular,
             color: @ui_protocol.Color::hex(0xCBD5E1U),
             align: @ui_protocol.TextAlign::Left,
+            monospace: true,
           },
           opacity=1.0,
           scale_x=1.0,
@@ -2697,6 +2711,7 @@ pub fn NodeArena::build_display_list(
             weight: @ui_protocol.FontWeight::Regular,
             color: @ui_protocol.Color::hex(0x94A3B8U),
             align: @ui_protocol.TextAlign::Left,
+            monospace: true,
           },
           opacity=1.0,
           scale_x=1.0,
@@ -2728,6 +2743,7 @@ pub fn NodeArena::build_display_list(
             weight: @ui_protocol.FontWeight::SemiBold,
             color: @ui_protocol.Color::hex(0xFFFFFFU),
             align: @ui_protocol.TextAlign::Left,
+            monospace: false,
           },
           opacity=1.0,
           scale_x=1.0,
@@ -3187,4 +3203,106 @@ pub fn rasterize_display_list(
     }
   }
   fb
+}
+
+///|
+/// Apply Windows 11-style frameless window chrome to a tightly-packed RGBA8 pixel buffer:
+/// - Smoothly anti-aliases outer rounded corners (`radius`) to transparent alpha (`0`),
+/// - Blends a crisp anti-aliased `border_width` rounded border (`border_color`) along the inside edge.
+/// Returns `rgba` unchanged when both `radius <= 0.0` and `border_width <= 0.0`.
+pub fn apply_window_frame_rgba(
+  rgba : Bytes,
+  width : Int32,
+  height : Int32,
+  radius~ : Float = 8.0,
+  border_color~ : @ui_protocol.Color = @ui_protocol.Color::hex(0x7C7CF8U),
+  border_width~ : Float = 1.0,
+) -> Bytes {
+  if width <= 0 || height <= 0 {
+    return rgba
+  }
+  let total = width * height * 4
+  if rgba.length() < total {
+    return rgba
+  }
+  let wf = Float::from_int(width)
+  let hf = Float::from_int(height)
+  let max_r = min_f32(wf, hf) * (0.5 : Float)
+  let r = if radius > (0.0 : Float) {
+    min_f32(radius, max_r)
+  } else {
+    (0.0 : Float)
+  }
+  let bw = if border_width > (0.0 : Float) {
+    border_width
+  } else {
+    (0.0 : Float)
+  }
+  if r <= (0.0 : Float) && bw <= (0.0 : Float) {
+    return rgba
+  }
+  let out = FixedArray::make(total, b'\x00')
+  let hw = wf * (0.5 : Float)
+  let hh = hf * (0.5 : Float)
+  let cx = hw
+  let cy = hh
+  let br = Float::from_int(border_color.r.to_int())
+  let bg = Float::from_int(border_color.g.to_int())
+  let bb = Float::from_int(border_color.b.to_int())
+  let ba_base = Float::from_int(border_color.a.to_int()) / (255.0 : Float)
+  let inner_margin = (r + bw + (2.0 : Float)).to_int()
+  let y_fast_lo = inner_margin
+  let y_fast_hi = height - inner_margin
+  let x_fast_lo = inner_margin
+  let x_fast_hi = width - inner_margin
+  let half : Float = 0.5
+  let one : Float = 1.0
+  let zero : Float = 0.0
+  let eps : Float = 0.001
+  let f255 : Float = 255.0
+  for y in 0..<height {
+    let fy = Float::from_int(y) + half
+    let y_interior = y >= y_fast_lo && y < y_fast_hi
+    let row_off = y * width * 4
+    for x in 0..<width {
+      let idx = row_off + x * 4
+      if y_interior && x >= x_fast_lo && x < x_fast_hi {
+        out[idx] = rgba[idx]
+        out[idx + 1] = rgba[idx + 1]
+        out[idx + 2] = rgba[idx + 2]
+        out[idx + 3] = rgba[idx + 3]
+        continue
+      }
+      let fx = Float::from_int(x) + half
+      let d = rounded_box_sdf(fx, fy, cx, cy, hw, hh, r)
+      let outer_cov = clamp_f32(half - d, zero, one)
+      if outer_cov <= eps {
+        continue
+      }
+      let sr = Float::from_int(rgba[idx].to_int())
+      let sg = Float::from_int(rgba[idx + 1].to_int())
+      let sb = Float::from_int(rgba[idx + 2].to_int())
+      let sa = Float::from_int(rgba[idx + 3].to_int())
+      if bw > eps && ba_base > eps && d >= -bw - half {
+        let inner_cov = clamp_f32(d + bw + half, zero, one)
+        let b_alpha = ba_base * inner_cov
+        let inv = one - b_alpha
+        let rr = sr * inv + br * b_alpha
+        let rg = sg * inv + bg * b_alpha
+        let rb = sb * inv + bb * b_alpha
+        let eff_sa = sa + (f255 - sa) * b_alpha
+        let ra = eff_sa * outer_cov
+        out[idx] = clamp_byte_f32(rr)
+        out[idx + 1] = clamp_byte_f32(rg)
+        out[idx + 2] = clamp_byte_f32(rb)
+        out[idx + 3] = clamp_byte_f32(ra)
+      } else {
+        out[idx] = rgba[idx]
+        out[idx + 1] = rgba[idx + 1]
+        out[idx + 2] = rgba[idx + 2]
+        out[idx + 3] = clamp_byte_f32(sa * outer_cov)
+      }
+    }
+  }
+  Bytes::from_array(out)
 }

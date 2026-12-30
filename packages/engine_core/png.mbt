@@ -138,3 +138,18 @@ pub fn encode_png(fb : Framebuffer) -> Bytes {
   write_png_chunk(png, [b'I', b'E', b'N', b'D'], Bytes::make(0, b'\x00'))
   png.to_bytes()
 }
+
+///|
+/// Encode a tightly-packed RGBA8 pixel buffer (`4 * width * height` bytes) into a
+/// deterministic, spec-compliant PNG byte buffer.
+pub fn encode_png_rgba(width : Int32, height : Int32, rgba : Bytes) -> Bytes {
+  let w = if width < 1 { 1 } else { width }
+  let h = if height < 1 { 1 } else { height }
+  let expected = w * h * 4
+  let pixels = FixedArray::make(expected, b'\x00')
+  let n = if rgba.length() < expected { rgba.length() } else { expected }
+  for i in 0..<n {
+    pixels[i] = rgba[i]
+  }
+  encode_png(Framebuffer::from_rgba_pixels(w, h, pixels))
+}

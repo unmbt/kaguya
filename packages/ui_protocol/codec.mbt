@@ -591,7 +591,8 @@ pub fn CommandWriter::write_command(
       write_utf8_u32(self.buf, content)
     }
     SetTextStyle(id~, style~) => {
-      self.write_cmd_prefix(Opcode::SetTextStyle, b'\x00', id)
+      let sub_flags : Byte = if style.monospace { b'\x01' } else { b'\x00' }
+      self.write_cmd_prefix(Opcode::SetTextStyle, sub_flags, id)
       write_f32_le(self.buf, style.font_size)
       write_u16_le(self.buf, style.weight.to_u16())
       write_u32_le(self.buf, style.color.to_rgba_u32())
@@ -871,7 +872,7 @@ pub fn decode_batch(
   let mut decoded_count = 0U
   while reader.remaining() > 0 {
     let opcode = Opcode::from_byte(reader.read_u8())
-    let _sub_flags = reader.read_u8()
+    let sub_flags = reader.read_u8()
     let target_id = NodeId::new(reader.read_u32_le())
     let cmd = match opcode {
       CreateNode => {
@@ -1350,11 +1351,13 @@ pub fn decode_batch(
         let weight = FontWeight::from_u16(reader.read_u16_le())
         let color = Color::from_rgba_u32(reader.read_u32_le())
         let align = TextAlign::from_byte(reader.read_u8())
+        let monospace = (sub_flags.to_int() & 1) != 0
         Command::SetTextStyle(id=target_id, style={
           font_size,
           weight,
           color,
           align,
+          monospace,
         })
       }
       SetImage => {

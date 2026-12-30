@@ -25,7 +25,7 @@ pub fn install_native_text_measurer() -> Unit
 
 pub fn install_native_text_renderer() -> Unit
 
-pub fn measure_cluster_native(String, Float, @ui_protocol.FontWeight) -> Float
+pub fn measure_cluster_native(String, Float, @ui_protocol.FontWeight, monospace? : Bool) -> Float
 
 pub fn metal_offscreen_render_batch(@engine_core.GpuFrameBatch) -> @engine_core.Framebuffer?
 
@@ -35,13 +35,17 @@ pub fn platform_backend_name() -> String
 
 pub fn process_resident_memory_bytes() -> UInt64
 
-pub fn rasterize_glyph_native(String, Float, @ui_protocol.FontWeight) -> @engine_core.RasterizedGlyph?
+pub fn rasterize_glyph_native(String, Float, @ui_protocol.FontWeight, monospace? : Bool) -> @engine_core.RasterizedGlyph?
 
 pub fn read_file_bytes(String) -> Bytes
 
 pub fn read_utf8_file(String) -> String?
 
-pub fn run_window(app~ : () -> @ui_dsl.Node, title? : String, width? : Int32, height? : Int32, headless? : Bool, renderer? : RenderBackendPreference, title_bar_style? : TitleBarStyle, transparent? : Bool, window_backdrop? : WindowBackdrop, bg? : @ui_protocol.Color, bg_provider? : (() -> @ui_protocol.Color)?, idle_wait_ms? : Int32, on_ready? : (NativeWindow, @engine_core.HeadlessApp) -> Unit, on_external_tasks? : (NativeWindow, @engine_core.HeadlessApp) -> Bool, on_theme_change? : (Bool) -> Unit, on_close? : () -> Unit) -> Unit
+pub fn render_frameless_png_bytes(@engine_core.HeadlessApp, bg? : @ui_protocol.Color, frame? : WindowFrameStyle, focused? : Bool) -> Bytes
+
+pub fn run_window(app~ : () -> @ui_dsl.Node, title? : String, width? : Int32, height? : Int32, headless? : Bool, renderer? : RenderBackendPreference, title_bar_style? : TitleBarStyle, transparent? : Bool, window_backdrop? : WindowBackdrop, window_frame? : WindowFrameStyle, bg? : @ui_protocol.Color, bg_provider? : (() -> @ui_protocol.Color)?, idle_wait_ms? : Int32, on_ready? : (NativeWindow, @engine_core.HeadlessApp) -> Unit, on_external_tasks? : (NativeWindow, @engine_core.HeadlessApp) -> Bool, on_theme_change? : (Bool) -> Unit, on_key? : (UInt32, Byte, Bool) -> Bool, on_close? : () -> Unit) -> Unit
+
+pub fn system_accent_color() -> @ui_protocol.Color
 
 pub fn system_prefers_dark_theme() -> Bool
 
@@ -78,6 +82,9 @@ pub(all) enum ActiveRenderBackend {
 pub struct NativeWindow {
   raw : RawWindow
   gpu_compiler : @engine_core.GpuSceneCompiler
+  headless : Bool
+  title_bar_style : TitleBarStyle
+  mut window_frame : WindowFrameStyle
   mut last_pointer_x : Float
   mut last_pointer_y : Float
 }
@@ -95,6 +102,7 @@ pub fn NativeWindow::device_generation(Self) -> UInt64
 pub fn NativeWindow::force_cpu_fallback(Self, reason? : String) -> Unit
 pub fn NativeWindow::inject_a11y_action(Self, @ui_protocol.NodeId, @ui_protocol.A11yAction) -> Unit
 pub fn NativeWindow::inject_event(Self, WindowEvent) -> Unit
+pub fn NativeWindow::is_focused(Self) -> Bool
 pub fn NativeWindow::is_gpu_accelerated(Self) -> Bool
 pub fn NativeWindow::is_open(Self) -> Bool
 pub fn NativeWindow::minimize(Self) -> Unit
@@ -106,13 +114,14 @@ pub fn NativeWindow::pump_frame(Self, @engine_core.HeadlessApp, dt_ms? : Double,
 pub fn NativeWindow::register_external_texture(Self, native_handle~ : UInt64, width~ : Int32, height~ : Int32) -> (UInt64, UInt64)
 pub fn NativeWindow::render_and_present(Self, @engine_core.HeadlessApp, bg? : @ui_protocol.Color) -> Bool
 pub fn NativeWindow::renderer_info(Self) -> RendererInfo
-pub fn NativeWindow::run_loop(Self, @engine_core.HeadlessApp, bg? : @ui_protocol.Color, bg_provider? : (() -> @ui_protocol.Color)?, idle_wait_ms? : Int32, on_external_tasks? : () -> Bool, on_theme_change? : (Bool) -> Unit) -> Unit
+pub fn NativeWindow::run_loop(Self, @engine_core.HeadlessApp, bg? : @ui_protocol.Color, bg_provider? : (() -> @ui_protocol.Color)?, idle_wait_ms? : Int32, on_external_tasks? : () -> Bool, on_theme_change? : (Bool) -> Unit, on_key? : (UInt32, Byte, Bool) -> Bool) -> Unit
 pub fn NativeWindow::scale_factor(Self) -> Double
 pub fn NativeWindow::set_dark_titlebar(Self, Bool) -> Unit
 pub fn NativeWindow::set_effect_quality(Self, @ui_protocol.EffectQuality) -> Unit
 pub fn NativeWindow::set_ime_candidate_rect(Self, @engine_core.Rect) -> Unit
 pub fn NativeWindow::set_vsync(Self, Bool) -> Unit
 pub fn NativeWindow::set_window_backdrop(Self, WindowBackdrop) -> Unit
+pub fn NativeWindow::set_window_frame(Self, WindowFrameStyle) -> Unit
 pub fn NativeWindow::shared_gpu_device_handle(Self) -> UInt64
 pub fn NativeWindow::simulate_device_reset(Self) -> UInt64
 pub fn NativeWindow::start_drag(Self) -> Unit
@@ -177,15 +186,16 @@ pub(all) struct WindowConfig {
   title_bar_style : TitleBarStyle
   transparent : Bool
   window_backdrop : WindowBackdrop
+  window_frame : WindowFrameStyle
 }
-pub fn WindowConfig::default(title? : String, width? : Int32, height? : Int32, headless? : Bool, renderer? : RenderBackendPreference, title_bar_style? : TitleBarStyle, transparent? : Bool, window_backdrop? : WindowBackdrop) -> Self
+pub fn WindowConfig::default(title? : String, width? : Int32, height? : Int32, headless? : Bool, renderer? : RenderBackendPreference, title_bar_style? : TitleBarStyle, transparent? : Bool, window_backdrop? : WindowBackdrop, window_frame? : WindowFrameStyle) -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) enum WindowEvent {
   Close
   Resize(width~ : Int32, height~ : Int32)
-  PointerDown(x~ : Float, y~ : Float, modifiers~ : Byte)
-  PointerUp(x~ : Float, y~ : Float, modifiers~ : Byte)
+  PointerDown(x~ : Float, y~ : Float, button~ : Byte, modifiers~ : Byte)
+  PointerUp(x~ : Float, y~ : Float, button~ : Byte, modifiers~ : Byte)
   PointerMove(x~ : Float, y~ : Float, modifiers~ : Byte)
   Scroll(dx~ : Float, dy~ : Float, modifiers~ : Byte)
   KeyDown(key_code~ : UInt32, modifiers~ : Byte)
@@ -195,6 +205,14 @@ pub(all) enum WindowEvent {
   ImeCommit(content~ : String)
   ImeEnd
   ThemeChanged(dark~ : Bool)
+  FocusChanged(focused~ : Bool)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum WindowFrameStyle {
+  System
+  None
+  Custom(radius~ : Float, focused_border~ : @ui_protocol.Color, unfocused_border~ : @ui_protocol.Color)
 }
 
 // Type aliases

@@ -66,6 +66,7 @@ pub fn tabs(
             t.text_secondary
           },
           align: @ui_protocol.TextAlign::Center,
+          monospace: false,
         }
       })
       let tab_tid = match test_id {
@@ -154,6 +155,7 @@ pub fn accordion(
       weight: @ui_protocol.FontWeight::SemiBold,
       color: t.text_primary,
       align: @ui_protocol.TextAlign::Left,
+      monospace: false,
     }
   })
   let header_tid = match test_id {
@@ -301,6 +303,7 @@ pub fn select(
       weight: @ui_protocol.FontWeight::Regular,
       color: t.text_primary,
       align: @ui_protocol.TextAlign::Left,
+      monospace: false,
     }
   })
   let trigger = @ui_dsl.row(
@@ -541,6 +544,7 @@ pub fn modal(
       weight: @ui_protocol.FontWeight::Bold,
       color: t.text_primary,
       align: @ui_protocol.TextAlign::Left,
+      monospace: false,
     }
   })
   let header_row = @ui_dsl.row(

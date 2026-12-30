@@ -993,6 +993,7 @@ static int32_t kgy_gl_atlas_reset(KgyGlBackend *gl, int32_t w, int32_t h) {
   if (!gl || !gl->atlas_tex || w <= 0 || h <= 0) return 0;
   uint8_t *zeros = (uint8_t *)calloc((size_t)w * (size_t)h, 1);
   if (!zeros) return 0;
+  gl->fn.glActiveTexture(KGY_GL_TEXTURE0);
   gl->fn.glBindTexture(KGY_GL_TEXTURE_2D, gl->atlas_tex);
   gl->fn.glPixelStorei(KGY_GL_UNPACK_ALIGNMENT, 1);
   gl->fn.glTexImage2D(KGY_GL_TEXTURE_2D, 0, KGY_GL_R8, w, h, 0, KGY_GL_RED, KGY_GL_UNSIGNED_BYTE, zeros);
@@ -1013,6 +1014,7 @@ static int32_t kgy_gl_atlas_upload(
 ) {
   if (!gl || !gl->atlas_tex || !alpha || w <= 0 || h <= 0) return 0;
   if (x < 0 || y < 0 || x + w > gl->atlas_w || y + h > gl->atlas_h) return 0;
+  gl->fn.glActiveTexture(KGY_GL_TEXTURE0);
   gl->fn.glBindTexture(KGY_GL_TEXTURE_2D, gl->atlas_tex);
   gl->fn.glPixelStorei(KGY_GL_UNPACK_ALIGNMENT, 1);
   gl->fn.glTexSubImage2D(KGY_GL_TEXTURE_2D, 0, x, y, w, h, KGY_GL_RED, KGY_GL_UNSIGNED_BYTE, alpha);
@@ -1024,10 +1026,12 @@ static int32_t kgy_gl_rgba_atlas_reset(KgyGlBackend *gl, int32_t w, int32_t h) {
   if (!gl || !gl->rgba_tex || w <= 0 || h <= 0) return 0;
   uint8_t *zeros = (uint8_t *)calloc((size_t)w * (size_t)h * 4, 1);
   if (!zeros) return 0;
+  gl->fn.glActiveTexture(KGY_GL_TEXTURE1);
   gl->fn.glBindTexture(KGY_GL_TEXTURE_2D, gl->rgba_tex);
   gl->fn.glPixelStorei(KGY_GL_UNPACK_ALIGNMENT, 1);
   gl->fn.glTexImage2D(KGY_GL_TEXTURE_2D, 0, KGY_GL_RGBA8, w, h, 0, KGY_GL_RGBA, KGY_GL_UNSIGNED_BYTE, zeros);
   gl->fn.glBindTexture(KGY_GL_TEXTURE_2D, 0);
+  gl->fn.glActiveTexture(KGY_GL_TEXTURE0);
   free(zeros);
   gl->rgba_w = w;
   gl->rgba_h = h;
@@ -1044,10 +1048,12 @@ static int32_t kgy_gl_rgba_atlas_upload(
 ) {
   if (!gl || !gl->rgba_tex || !rgba || w <= 0 || h <= 0) return 0;
   if (x < 0 || y < 0 || x + w > gl->rgba_w || y + h > gl->rgba_h) return 0;
+  gl->fn.glActiveTexture(KGY_GL_TEXTURE1);
   gl->fn.glBindTexture(KGY_GL_TEXTURE_2D, gl->rgba_tex);
   gl->fn.glPixelStorei(KGY_GL_UNPACK_ALIGNMENT, 1);
   gl->fn.glTexSubImage2D(KGY_GL_TEXTURE_2D, 0, x, y, w, h, KGY_GL_RGBA, KGY_GL_UNSIGNED_BYTE, rgba);
   gl->fn.glBindTexture(KGY_GL_TEXTURE_2D, 0);
+  gl->fn.glActiveTexture(KGY_GL_TEXTURE0);
   return 1;
 }
 
@@ -1127,9 +1133,14 @@ static void kgy_gl_restore_main_state(
   }
   if (gl->content_tex) {
     gl->fn.glActiveTexture(KGY_GL_TEXTURE4);
-    gl->fn.glBindTexture(KGY_GL_TEXTURE_2D, gl->content_tex);
+    /* Avoid GL framebuffer feedback loop when rendering into fbo_content (which attaches content_tex). */
+    gl->fn.glBindTexture(
+      KGY_GL_TEXTURE_2D,
+      (cur_fbo != 0 && cur_fbo == gl->fbo_content) ? gl->fallback_tex : gl->content_tex
+    );
     gl->fn.glUniform1i(gl->u_content_tex, 4);
   }
+  gl->fn.glActiveTexture(KGY_GL_TEXTURE0);
   gl->fn.glBindVertexArray(gl->vao);
   gl->fn.glBindBuffer(KGY_GL_ARRAY_BUFFER, gl->vbo);
 }
@@ -1510,8 +1521,12 @@ static void kgy_gl_draw_quads_damaged(
         if (kgy_gl_ensure_offscreen(gl, phys_w, phys_h)) {
           cur_fbo = gl->fbo_content;
           gl->fn.glBindFramebuffer(KGY_GL_FRAMEBUFFER, cur_fbo);
+          gl->fn.glViewport(0, 0, phys_w, phys_h);
+          gl->fn.glDisable(KGY_GL_SCISSOR_TEST);
           gl->fn.glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
           gl->fn.glClear(KGY_GL_COLOR_BUFFER_BIT);
+          /* Re-bind main program, VAO/VBO, and TEXTURE0/TEXTURE1 after ensure_offscreen. */
+          kgy_gl_restore_main_state(gl, cur_fbo, phys_w, phys_h, effect_quality);
         }
         i++;
       } else if (k >= 8.5f && k < 9.5f) {
@@ -1530,12 +1545,15 @@ static void kgy_gl_draw_quads_damaged(
           if (gl->streams[s].id == sid && gl->streams[s].tex) { stex = gl->streams[s].tex; break; }
         }
         if (stex) {
+          gl->fn.glViewport(0, 0, phys_w, phys_h);
+          gl->fn.glDisable(KGY_GL_SCISSOR_TEST);
           gl->fn.glEnable(KGY_GL_BLEND);
           gl->fn.glBlendFuncSeparate(KGY_GL_ONE, KGY_GL_ONE_MINUS_SRC_ALPHA, KGY_GL_ONE, KGY_GL_ONE_MINUS_SRC_ALPHA);
           gl->fn.glUseProgram(gl->program);
           gl->fn.glActiveTexture(KGY_GL_TEXTURE1);
           gl->fn.glBindTexture(KGY_GL_TEXTURE_2D, stex);
-          KgyGLint flt = filter_tag > 0.5f ? 0x2600 /* GL_NEAREST */ : 0x2601 /* GL_LINEAR */;
+          gl->fn.glUniform1i(gl->u_rgba_atlas, 1);
+          KgyGLint flt = filter_tag > 0.5f ? KGY_GL_NEAREST : KGY_GL_LINEAR;
           gl->fn.glTexParameteri(KGY_GL_TEXTURE_2D, KGY_GL_TEXTURE_MIN_FILTER, flt);
           gl->fn.glTexParameteri(KGY_GL_TEXTURE_2D, KGY_GL_TEXTURE_MAG_FILTER, flt);
           gl->fn.glBindVertexArray(gl->vao);
@@ -1543,6 +1561,7 @@ static void kgy_gl_draw_quads_damaged(
           kgy_gl_set_instance_base(gl, i);
           gl->fn.glDrawArraysInstanced(KGY_GL_TRIANGLES, 0, 6, 1);
           gl->fn.glBindTexture(KGY_GL_TEXTURE_2D, gl->rgba_tex);
+          gl->fn.glActiveTexture(KGY_GL_TEXTURE0);
         }
         i++;
       } else if (k >= 10.5f && k < 11.5f) {
@@ -1561,16 +1580,20 @@ static void kgy_gl_draw_quads_damaged(
           }
         }
         if (etex) {
+          gl->fn.glViewport(0, 0, phys_w, phys_h);
+          gl->fn.glDisable(KGY_GL_SCISSOR_TEST);
           gl->fn.glEnable(KGY_GL_BLEND);
           gl->fn.glBlendFuncSeparate(KGY_GL_ONE, KGY_GL_ONE_MINUS_SRC_ALPHA, KGY_GL_ONE, KGY_GL_ONE_MINUS_SRC_ALPHA);
           gl->fn.glUseProgram(gl->program);
           gl->fn.glActiveTexture(KGY_GL_TEXTURE1);
           gl->fn.glBindTexture(KGY_GL_TEXTURE_2D, etex);
+          gl->fn.glUniform1i(gl->u_rgba_atlas, 1);
           gl->fn.glBindVertexArray(gl->vao);
           gl->fn.glBindBuffer(KGY_GL_ARRAY_BUFFER, gl->vbo);
           kgy_gl_set_instance_base(gl, i);
           gl->fn.glDrawArraysInstanced(KGY_GL_TRIANGLES, 0, 6, 1);
           gl->fn.glBindTexture(KGY_GL_TEXTURE_2D, gl->rgba_tex);
+          gl->fn.glActiveTexture(KGY_GL_TEXTURE0);
         }
         i++;
       } else if (k >= 11.5f) {
@@ -2894,6 +2917,8 @@ static int32_t kgy_gl_streaming_upload(
   gl->fn.glBindTexture(KGY_GL_TEXTURE_2D, gl->streams[slot].tex);
   gl->fn.glPixelStorei(KGY_GL_UNPACK_ALIGNMENT, 4);
   if (gl->streams[slot].w != w || gl->streams[slot].h != h || gl->streams[slot].id != surface_id) {
+    gl->fn.glTexParameteri(KGY_GL_TEXTURE_2D, KGY_GL_TEXTURE_MIN_FILTER, KGY_GL_LINEAR);
+    gl->fn.glTexParameteri(KGY_GL_TEXTURE_2D, KGY_GL_TEXTURE_MAG_FILTER, KGY_GL_LINEAR);
     gl->fn.glTexParameteri(KGY_GL_TEXTURE_2D, KGY_GL_TEXTURE_WRAP_S, KGY_GL_CLAMP_TO_EDGE);
     gl->fn.glTexParameteri(KGY_GL_TEXTURE_2D, KGY_GL_TEXTURE_WRAP_T, KGY_GL_CLAMP_TO_EDGE);
     gl->fn.glTexImage2D(KGY_GL_TEXTURE_2D, 0, KGY_GL_RGBA8, w, h, 0, KGY_GL_RGBA, KGY_GL_UNSIGNED_BYTE, rgba);
@@ -2904,6 +2929,7 @@ static int32_t kgy_gl_streaming_upload(
     gl->fn.glTexSubImage2D(KGY_GL_TEXTURE_2D, 0, 0, 0, w, h, KGY_GL_RGBA, KGY_GL_UNSIGNED_BYTE, rgba);
   }
   gl->fn.glBindTexture(KGY_GL_TEXTURE_2D, gl->rgba_tex);
+  gl->fn.glActiveTexture(KGY_GL_TEXTURE0);
   return 1;
 }
 #endif
