@@ -1,0 +1,14 @@
+import {
+  "moonbitlang/core/math",
+  "unmbt/kaguya/packages/ui_base",
+  "unmbt/kaguya/packages/ui_dsl",
+  "unmbt/kaguya/packages/ui_protocol",
+  "unmbt/kaguya/packages/ui_reactive",
+  "unmbt/kaguya/packages/ui_shader",
+  "unmbt/kaguya/packages/ui_svg",
+}
+
+import {
+  "unmbt/kaguya",
+  "unmbt/kaguya/packages/engine_core",
+} for "test"

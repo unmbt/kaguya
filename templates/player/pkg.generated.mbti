@@ -1,0 +1,86 @@
+// Generated file, DON'T EDIT IT
+package "unmbt/kaguya/templates/player"
+
+import {
+  "moonbitlang/core/debug",
+  "unmbt/kaguya/packages/ui_dsl",
+  "unmbt/kaguya/packages/ui_protocol",
+  "unmbt/kaguya/packages/ui_reactive",
+  "unmbt/kaguya/packages/ui_shader",
+}
+
+// Values
+pub fn bass_energy(Array[Float]) -> Float
+
+pub fn build_player_app(state? : PlayerState, frameless? : Bool) -> @ui_dsl.Node
+
+pub fn compute_track_fft(Int32, Float, Bool) -> Array[Float]
+
+pub fn demo_tracks() -> Array[TrackInfo]
+
+pub fn format_duration(Float) -> String
+
+pub fn player_aurora_effect() -> @ui_shader.EffectDef
+
+pub fn player_spectrum_effect() -> @ui_shader.EffectDef
+
+// Errors
+
+// Types and methods
+pub struct PlayerState {
+  tracks : Array[TrackInfo]
+  covers : Map[String, (Bytes, Int32, Int32)]
+  current_index : @ui_reactive.Signal[Int32]
+  playing : @ui_reactive.Signal[Bool]
+  elapsed_s : @ui_reactive.Signal[Float]
+  progress_ratio : @ui_reactive.Signal[Float]
+  volume : @ui_reactive.Signal[Float]
+  muted : @ui_reactive.Signal[Bool]
+  shuffle : @ui_reactive.Signal[Bool]
+  repeat_one : @ui_reactive.Signal[Bool]
+  nav_filter : @ui_reactive.Signal[String]
+  favorites : @ui_reactive.Signal[Array[String]]
+  recent_ids : @ui_reactive.Signal[Array[String]]
+  beat_time : @ui_reactive.Signal[Float]
+  kick_time : @ui_reactive.Signal[Float]
+  mut bass_avg : Float
+  fft_bins : @ui_reactive.Signal[Array[Float]]
+}
+pub fn PlayerState::cover_for(Self, String) -> (Bytes, Int32, Int32)?
+pub fn PlayerState::current_track(Self) -> TrackInfo
+pub fn PlayerState::current_track_peek(Self) -> TrackInfo
+pub fn PlayerState::filtered_tracks(Self) -> Array[(Int32, TrackInfo)]
+pub fn PlayerState::is_favorite(Self, String) -> Bool
+pub fn PlayerState::is_favorite_peek(Self, String) -> Bool
+pub fn PlayerState::new(initial_track? : Int32, initial_playing? : Bool, covers? : Map[String, (Bytes, Int32, Int32)]) -> Self
+pub fn PlayerState::next_track(Self) -> Unit
+pub fn PlayerState::prev_track(Self) -> Unit
+pub fn PlayerState::recent_tracks(Self) -> Array[(Int32, TrackInfo)]
+pub fn PlayerState::seek_ratio(Self, Float) -> Unit
+pub fn PlayerState::select_track(Self, Int32) -> Unit
+pub fn PlayerState::set_filter(Self, String) -> Unit
+pub fn PlayerState::set_volume(Self, Float) -> Unit
+pub fn PlayerState::tick(Self, Float) -> Unit
+pub fn PlayerState::toggle_favorite(Self, track_id? : String) -> Unit
+pub fn PlayerState::toggle_mute(Self) -> Unit
+pub fn PlayerState::toggle_play(Self) -> Unit
+pub fn PlayerState::toggle_repeat(Self) -> Unit
+pub fn PlayerState::toggle_shuffle(Self) -> Unit
+
+#derive(Eq, @debug.Debug)
+pub(all) struct TrackInfo {
+  id : String
+  title : String
+  artist : String
+  album : String
+  duration_s : Float
+  bpm : Int32
+  palette_primary : @ui_protocol.Color
+  palette_secondary : @ui_protocol.Color
+  palette_accent : @ui_protocol.Color
+  palette_heat : Float
+}
+
+// Type aliases
+
+// Traits

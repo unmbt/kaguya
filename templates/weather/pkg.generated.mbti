@@ -1,0 +1,213 @@
+// Generated file, DON'T EDIT IT
+package "unmbt/kaguya/templates/weather"
+
+import {
+  "moonbitlang/core/debug",
+  "unmbt/kaguya/packages/ui_dsl",
+  "unmbt/kaguya/packages/ui_protocol",
+  "unmbt/kaguya/packages/ui_reactive",
+  "unmbt/kaguya/packages/ui_shader",
+}
+
+// Values
+pub fn build_weather_app(state? : WeatherState, frameless? : Bool) -> @ui_dsl.Node
+
+pub fn calendar_14_days(CityWeather) -> Array[DailySlot]
+
+pub fn condition_from_str(String) -> WeatherCondition?
+
+pub fn condition_label(WeatherCondition) -> String
+
+pub fn condition_short(WeatherCondition) -> String
+
+pub fn convert_temp(Int32, Bool) -> Int32
+
+pub fn format_pressure(Int32, Bool) -> String
+
+pub fn format_speed(Int32, Bool) -> String
+
+pub fn format_temp(Int32, Bool) -> String
+
+pub fn format_visibility(Int32, Bool) -> String
+
+pub fn phase_daylight(DayPhase) -> Float
+
+pub fn phase_from_str(String) -> DayPhase?
+
+pub fn phase_label(DayPhase) -> String
+
+pub fn phase_next(DayPhase) -> DayPhase
+
+pub fn rain_radar_effect() -> @ui_shader.EffectDef
+
+pub fn sample_cities() -> Array[CityWeather]
+
+pub fn sky_palette(WeatherCondition, DayPhase) -> SkyPalette
+
+pub fn uv_category(Int32) -> (String, @ui_protocol.Color)
+
+pub fn view_from_str(String) -> WeatherView?
+
+pub fn weather_glass_pane_effect() -> @ui_shader.EffectDef
+
+pub fn weather_scene_effect() -> @ui_shader.EffectDef
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct BlendedAtmosphere {
+  rain : Float
+  snow : Float
+  storm : Float
+  cloud : Float
+  daylight : Float
+  sun_y : Float
+  top_r : Float
+  top_g : Float
+  top_b : Float
+  horizon_r : Float
+  horizon_g : Float
+  horizon_b : Float
+  accent_r : Float
+  accent_g : Float
+  accent_b : Float
+  radar_intensity : Float
+}
+pub fn BlendedAtmosphere::bg_color(Self) -> @ui_protocol.Color
+pub fn BlendedAtmosphere::from_weather(WeatherCondition, DayPhase) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct CityWeather {
+  id : String
+  name : String
+  short_name : String
+  region : String
+  country : String
+  lat_lon : String
+  temp_c : Int32
+  feels_like_c : Int32
+  high_c : Int32
+  low_c : Int32
+  condition : WeatherCondition
+  phase : DayPhase
+  humidity : Int32
+  wind_kmh : Int32
+  wind_dir : String
+  uv_index : Int32
+  pressure_hpa : Int32
+  visibility_km : Int32
+  dew_point_c : Int32
+  aqi : Int32
+  sunrise : String
+  sunset : String
+  daylight_label : String
+  sun_progress : Float
+  radar_seed : Float
+  nowcast_mm : Array[Float]
+  hourly : Array[HourlySlot]
+  hourly_24 : Array[Int32]
+  precip_24 : Array[Int32]
+  daily : Array[DailySlot]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct DailySlot {
+  day : String
+  date : String
+  condition : WeatherCondition
+  low_c : Int32
+  high_c : Int32
+  precip_pct : Int32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum DayPhase {
+  Dawn
+  Day
+  Dusk
+  Night
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct HourlySlot {
+  label : String
+  temp_c : Int32
+  condition : WeatherCondition
+  precip_pct : Int32
+  is_day : Bool
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct SkyPalette {
+  top : (Float, Float, Float)
+  mid : (Float, Float, Float)
+  horizon : (Float, Float, Float)
+  accent : (Float, Float, Float)
+  precip_kind : Float
+  precip_intensity : Float
+  cloud_cover : Float
+  sun_y : Float
+  daylight : Float
+  bg_fallback : @ui_protocol.Color
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum WeatherCondition {
+  Clear
+  Cloudy
+  Rain
+  Snow
+  Storm
+}
+
+pub struct WeatherState {
+  city_index : @ui_reactive.Signal[Int32]
+  condition : @ui_reactive.Signal[WeatherCondition]
+  phase : @ui_reactive.Signal[DayPhase]
+  blended : @ui_reactive.Signal[BlendedAtmosphere]
+  mut transition_active : Bool
+  view : @ui_reactive.Signal[WeatherView]
+  use_fahrenheit : @ui_reactive.Signal[Bool]
+  effect_quality : @ui_reactive.Signal[@ui_protocol.EffectQuality]
+  animate_backdrop : @ui_reactive.Signal[Bool]
+  radar_playing : @ui_reactive.Signal[Bool]
+  radar_intensity_override : @ui_reactive.Signal[Float]
+  city_menu_open : @ui_reactive.Signal[Bool]
+  preview_popover_open : @ui_reactive.Signal[Bool]
+  cities : Array[CityWeather]
+  textures : WeatherTextures
+}
+pub fn WeatherState::current_city(Self) -> CityWeather
+pub fn WeatherState::current_city_peek(Self) -> CityWeather
+pub fn WeatherState::needs_transition(Self) -> Bool
+pub fn WeatherState::new(initial_city? : Int32, initial_condition? : WeatherCondition, initial_phase? : DayPhase, initial_view? : WeatherView, use_fahrenheit? : Bool, effect_quality? : @ui_protocol.EffectQuality, animate_backdrop? : Bool, textures? : WeatherTextures) -> Self
+pub fn WeatherState::next_city(Self) -> Unit
+pub fn WeatherState::select_city(Self, Int32) -> Unit
+pub fn WeatherState::snap_transition(Self) -> Unit
+pub fn WeatherState::tick_transition(Self, Float) -> Bool
+
+pub(all) struct WeatherTextures {
+  sky_day : @ui_shader.EffectTexture?
+  land_day : @ui_shader.EffectTexture?
+  sky_dusk : @ui_shader.EffectTexture?
+  land_dusk : @ui_shader.EffectTexture?
+  sky_night : @ui_shader.EffectTexture?
+  land_night : @ui_shader.EffectTexture?
+  frost : @ui_shader.EffectTexture?
+  glass_normal : @ui_shader.EffectTexture?
+}
+pub fn WeatherTextures::empty() -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum WeatherView {
+  Now
+  Radar
+  Calendar
+  Charts
+  Settings
+}
+
+// Type aliases
+
+// Traits

@@ -1,0 +1,111 @@
+// Generated file, DON'T EDIT IT
+package "unmbt/kaguya/templates/sequencer"
+
+import {
+  "moonbitlang/core/debug",
+  "unmbt/kaguya/packages/ui_dsl",
+  "unmbt/kaguya/packages/ui_protocol",
+  "unmbt/kaguya/packages/ui_reactive",
+  "unmbt/kaguya/packages/ui_shader",
+}
+
+// Values
+pub const BAND_COUNT : Int32 = 16
+
+pub const PATTERN_COUNT : Int32 = 4
+
+pub const STEP_ACCENT : Int32 = 2
+
+pub const STEP_COUNT : Int32 = 16
+
+pub const STEP_NORMAL : Int32 = 1
+
+pub const STEP_OFF : Int32 = 0
+
+pub const VOICE_COUNT : Int32 = 6
+
+pub fn build_sequencer_app(state? : SequencerState, frameless? : Bool) -> @ui_dsl.Node
+
+pub fn metal_plate_effect() -> @ui_shader.EffectDef
+
+pub fn pattern_name(Int32) -> String
+
+pub fn sk16_knob_effect() -> @ui_shader.EffectDef
+
+pub fn sk16_meter_effect() -> @ui_shader.EffectDef
+
+pub fn sk16_pad_effect() -> @ui_shader.EffectDef
+
+pub fn voice_specs() -> Array[VoiceSpec]
+
+// Errors
+
+// Types and methods
+pub struct SequencerState {
+  voices : Array[VoiceSpec]
+  playing : @ui_reactive.Signal[Bool]
+  bpm : @ui_reactive.Signal[Int32]
+  swing : @ui_reactive.Signal[Float]
+  master_drive : @ui_reactive.Signal[Float]
+  master_echo : @ui_reactive.Signal[Float]
+  master_room : @ui_reactive.Signal[Float]
+  master_gain : @ui_reactive.Signal[Float]
+  pattern_idx : @ui_reactive.Signal[Int32]
+  chain : @ui_reactive.Signal[Bool]
+  bar_index : @ui_reactive.Signal[Int32]
+  current_step : @ui_reactive.Signal[Int32]
+  clock_s : @ui_reactive.Signal[Float]
+  kick_at : @ui_reactive.Signal[Float]
+  quality_key : @ui_reactive.Signal[String]
+  copied_feedback : @ui_reactive.Signal[Bool]
+  steps : Array[Array[@ui_reactive.Signal[Int32]]]
+  hit_times : Array[Array[@ui_reactive.Signal[Float]]]
+  voice_muted : Array[@ui_reactive.Signal[Bool]]
+  voice_gain : Array[@ui_reactive.Signal[Float]]
+  voice_decay : Array[@ui_reactive.Signal[Int32]]
+  voice_level : Array[@ui_reactive.Signal[Float]]
+  spectrum_bands : @ui_reactive.Signal[Array[Float]]
+  knob_touched : Array[@ui_reactive.Signal[Float]]
+  play_started_at : @ui_reactive.Signal[Float]
+  // private fields
+}
+pub fn SequencerState::adjust_knob_gain(Self, Int32, Float) -> Unit
+pub fn SequencerState::clear_pattern(Self) -> Unit
+pub fn SequencerState::clear_voice(Self, Int32) -> Unit
+pub fn SequencerState::copy_pattern_text(Self) -> String
+pub fn SequencerState::cycle_quality(Self) -> Unit
+pub fn SequencerState::cycle_step(Self, Int32, Int32) -> Unit
+pub fn SequencerState::duplicate_pattern(Self) -> Unit
+pub fn SequencerState::effect_quality(Self) -> @ui_protocol.EffectQuality
+pub fn SequencerState::has_active_meters(Self) -> Bool
+pub fn SequencerState::load_pattern(Self, Int32) -> Unit
+pub fn SequencerState::new() -> Self
+pub fn SequencerState::randomize_pattern(Self) -> Unit
+pub fn SequencerState::rotate_voice(Self, Int32, Int32) -> Unit
+pub fn SequencerState::set_bpm(Self, Int32) -> Unit
+pub fn SequencerState::set_quality(Self, String) -> Unit
+pub fn SequencerState::step_drive(Self) -> Unit
+pub fn SequencerState::step_echo(Self) -> Unit
+pub fn SequencerState::step_room(Self) -> Unit
+pub fn SequencerState::step_swing(Self) -> Unit
+pub fn SequencerState::step_tempo(Self) -> Unit
+pub fn SequencerState::step_voice_decay(Self, Int32) -> Unit
+pub fn SequencerState::step_volume(Self) -> Unit
+pub fn SequencerState::tick(Self, Float) -> Unit
+pub fn SequencerState::toggle_chain(Self) -> Unit
+pub fn SequencerState::toggle_mute(Self, Int32) -> Unit
+pub fn SequencerState::toggle_play(Self) -> Unit
+
+#derive(Eq, @debug.Debug)
+pub(all) struct VoiceSpec {
+  id : String
+  name : String
+  short_name : String
+  color : @ui_protocol.Color
+  default_vol : Float
+  default_decay : Int32
+}
+
+// Type aliases
+
+// Traits
