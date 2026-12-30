@@ -612,7 +612,7 @@ fn glsl_preamble(is_es : Bool) -> String {
     #|  return clamp(a + b * cos(6.2831853 * (c * t + d)), 0.0, 1.0);
     #|}
     #|vec3 kgy_bevel_normal(float sd, float bevel_px) {
-    #|  vec2 g = vec2(dFdx(sd), dFdy(sd));
+    #|  vec2 g = vec2(dFdx(sd), -dFdy(sd));
     #|  float gl = max(length(g), 1e-4);
     #|  float edge = clamp(1.0 - max(-sd, 0.0) / max(bevel_px, 1.0), 0.0, 1.0);
     #|  vec2 nxy = (g / gl) * edge;
@@ -788,10 +788,10 @@ pub fn compile_effect(
     def.shade_ir
   }
   let sb = StringBuilder(capacity=4096)
-  sb.write_string("// Kaguya ui_shader: \{def.name}\n")
   let apply_clip = !update_pass
   match target {
     Hlsl50 => {
+      sb.write_string("// Kaguya ui_shader: \{def.name}\n")
       sb.write_string(hlsl_preamble())
       let fn_name = if update_pass { "ps_effect_update" } else { "ps_effect" }
       sb.write_string("float4 \{fn_name}(PSIn inp) : SV_Target {\n")
@@ -801,12 +801,14 @@ pub fn compile_effect(
     }
     Glsl330 | Gles300 => {
       sb.write_string(glsl_preamble(target == EffectTarget::Gles300))
+      sb.write_string("// Kaguya ui_shader: \{def.name}\n")
       sb.write_string("vec4 kgy_eval() {\n")
       emit_input_prologue(sb, target)
       emit_program_body(sb, prog, target, apply_rounded_clip=apply_clip)
       sb.write_string("}\nvoid main() { frag_color = kgy_eval(); }\n")
     }
     Msl21 => {
+      sb.write_string("// Kaguya ui_shader: \{def.name}\n")
       sb.write_string(msl_preamble())
       let fn_name = if update_pass { "ps_effect_update" } else { "ps_effect" }
       sb.write_string(

@@ -950,6 +950,9 @@ typedef struct {
   void *(*XVaCreateNestedList)(int, ...);
   char *(*XSetICValues)(void *, ...);
   int (*(*XSetErrorHandler)(int (*)(void *, void *)))(void *, void *);
+  KgyStatus (*XIconifyWindow)(void *, KgyXID, int);
+  int (*XUngrabPointer)(void *, KgyTime);
+  KgyBool (*XQueryPointer)(void *, KgyXID, KgyXID *, KgyXID *, int *, int *, int *, int *, unsigned int *);
 } KgyX11Api;
 
 typedef struct {
@@ -1068,6 +1071,9 @@ static int kgy_load_x11(void) {
   KGY_X11_OPT(XVaCreateNestedList);
   KGY_X11_OPT(XSetICValues);
   KGY_X11_OPT(XSetErrorHandler);
+  KGY_X11_OPT(XIconifyWindow);
+  KGY_X11_OPT(XUngrabPointer);
+  KGY_X11_OPT(XQueryPointer);
   #undef KGY_X11_OPT
   g_kgy_x11.ok = 1;
   return 1;
@@ -1961,6 +1967,11 @@ void kaguya_win_minimize(KgyNativeWindow *win) {
   if (win->hwnd) ShowWindow(win->hwnd, SW_MINIMIZE);
 #elif defined(__APPLE__)
   kgy_macos_win_minimize(win);
+#elif defined(__linux__)
+  if (win->x_display && win->x_window && g_kgy_x11.ok && g_kgy_x11.XIconifyWindow) {
+    g_kgy_x11.XIconifyWindow(win->x_display, win->x_window, win->x_screen);
+    g_kgy_x11.XFlush(win->x_display);
+  }
 #else
   (void)win;
 #endif
@@ -1980,6 +1991,30 @@ void kaguya_win_toggle_maximize(KgyNativeWindow *win) {
   }
 #elif defined(__APPLE__)
   kgy_macos_win_toggle_maximize(win);
+#elif defined(__linux__)
+  win->is_maximized = win->is_maximized ? 0 : 1;
+  if (win->x_display && win->x_window && g_kgy_x11.ok && g_kgy_x11.XSendEvent) {
+    KgyAtom wm_state = g_kgy_x11.XInternAtom(win->x_display, "_NET_WM_STATE", 0);
+    KgyAtom max_vert = g_kgy_x11.XInternAtom(win->x_display, "_NET_WM_STATE_MAXIMIZED_VERT", 0);
+    KgyAtom max_horz = g_kgy_x11.XInternAtom(win->x_display, "_NET_WM_STATE_MAXIMIZED_HORZ", 0);
+    if (wm_state && max_vert && max_horz) {
+      KgyXEvent ev;
+      memset(&ev, 0, sizeof(ev));
+      ev.xclient.type = KGY_X_CLIENT_MESSAGE;
+      ev.xclient.display = win->x_display;
+      ev.xclient.window = win->x_window;
+      ev.xclient.message_type = wm_state;
+      ev.xclient.format = 32;
+      ev.xclient.data.l[0] = 2; /* _NET_WM_STATE_TOGGLE */
+      ev.xclient.data.l[1] = (long)max_vert;
+      ev.xclient.data.l[2] = (long)max_horz;
+      ev.xclient.data.l[3] = 1; /* source indication: normal app */
+      KgyXID root = g_kgy_x11.XRootWindow(win->x_display, win->x_screen);
+      /* SubstructureRedirectMask (1<<20) | SubstructureNotifyMask (1<<19) */
+      g_kgy_x11.XSendEvent(win->x_display, root, 0, (1L << 20) | (1L << 19), &ev);
+      g_kgy_x11.XFlush(win->x_display);
+    }
+  }
 #else
   win->is_maximized = win->is_maximized ? 0 : 1;
 #endif
@@ -1995,6 +2030,39 @@ void kaguya_win_start_drag(KgyNativeWindow *win) {
   }
 #elif defined(__APPLE__)
   kgy_macos_win_start_drag(win);
+#elif defined(__linux__)
+  if (win->x_display && win->x_window && g_kgy_x11.ok &&
+      g_kgy_x11.XSendEvent && g_kgy_x11.XQueryPointer) {
+    KgyAtom moveresize = g_kgy_x11.XInternAtom(win->x_display, "_NET_WM_MOVERESIZE", 0);
+    if (moveresize) {
+      KgyXID root = g_kgy_x11.XRootWindow(win->x_display, win->x_screen);
+      KgyXID ret_root = 0, ret_child = 0;
+      int root_x = 0, root_y = 0, win_x = 0, win_y = 0;
+      unsigned int mask = 0;
+      if (g_kgy_x11.XQueryPointer(
+            win->x_display, win->x_window,
+            &ret_root, &ret_child,
+            &root_x, &root_y, &win_x, &win_y, &mask)) {
+        if (g_kgy_x11.XUngrabPointer) {
+          g_kgy_x11.XUngrabPointer(win->x_display, 0UL /* CurrentTime */);
+        }
+        KgyXEvent ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.xclient.type = KGY_X_CLIENT_MESSAGE;
+        ev.xclient.display = win->x_display;
+        ev.xclient.window = win->x_window;
+        ev.xclient.message_type = moveresize;
+        ev.xclient.format = 32;
+        ev.xclient.data.l[0] = (long)root_x;
+        ev.xclient.data.l[1] = (long)root_y;
+        ev.xclient.data.l[2] = 8; /* _NET_WM_MOVERESIZE_MOVE */
+        ev.xclient.data.l[3] = 1; /* Button1 */
+        ev.xclient.data.l[4] = 1; /* source indication: normal app */
+        g_kgy_x11.XSendEvent(win->x_display, root, 0, (1L << 20) | (1L << 19), &ev);
+        g_kgy_x11.XFlush(win->x_display);
+      }
+    }
+  }
 #else
   (void)win;
 #endif

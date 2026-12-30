@@ -793,7 +793,8 @@ pub fn NativeWindow::create(
     config.transparent,
     config.window_backdrop.to_c_tag(),
   )
-  if c_win_render_backend_id(raw) == 1 {
+  let bid = c_win_render_backend_id(raw)
+  if bid == 1 || bid == 2 || bid == 3 || bid == 4 {
     @engine_core.set_gpu_custom_effects_active(true)
   }
   {
@@ -939,7 +940,8 @@ pub fn NativeWindow::force_cpu_fallback(
   self : NativeWindow,
   reason~ : String = "manually switched to CPU software rasterizer",
 ) -> Unit {
-  if c_win_render_backend_id(self.raw) == 1 {
+  let bid = c_win_render_backend_id(self.raw)
+  if bid == 1 || bid == 2 || bid == 3 || bid == 4 {
     @engine_core.set_gpu_custom_effects_active(false)
   }
   c_win_force_cpu_fallback(self.raw, @utf8.encode(reason))
@@ -1068,12 +1070,20 @@ pub fn NativeWindow::render_and_present(
       }
     }
     if gpu_ok {
+      let bid = c_win_render_backend_id(self.raw)
+      let use_glsl = bid == 2 || bid == 3 || bid == 4
       for def in batch.custom_effect_defs {
+        let ps_src = if use_glsl { def.glsl_ps } else { def.hlsl_ps }
+        let upd_src = if use_glsl {
+          def.glsl_update_ps
+        } else {
+          def.hlsl_update_ps
+        }
         let _ = c_win_gpu_register_effect(
           self.raw,
           def.effect_id,
-          @utf8.encode(def.hlsl_ps),
-          @utf8.encode(def.hlsl_update_ps),
+          @utf8.encode(ps_src),
+          @utf8.encode(upd_src),
         )
       }
       for tex in batch.custom_effect_textures {
@@ -1216,7 +1226,8 @@ pub fn NativeWindow::render_and_present(
 ///|
 /// Explicitly close the OS window and release its native resources immediately.
 pub fn NativeWindow::close(self : NativeWindow) -> Unit {
-  if c_win_render_backend_id(self.raw) == 1 {
+  let bid = c_win_render_backend_id(self.raw)
+  if bid == 1 || bid == 2 || bid == 3 || bid == 4 {
     @engine_core.set_gpu_custom_effects_active(false)
   }
   c_win_close(self.raw)
