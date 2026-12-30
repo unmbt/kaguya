@@ -583,3 +583,160 @@ pub fn player_spectrum_effect() -> @ui_shader.EffectDef {
     },
   )
 }
+
+///|
+fn hearts_hash_f(a : Double, b : Double) -> Double {
+  let mut px = a * 0.1031
+  px = px - px.floor()
+  let mut py = b * 0.1030
+  py = py - py.floor()
+  let mut pz = a * 0.0973
+  pz = pz - pz.floor()
+  let d = px * (py + 33.33) + py * (pz + 33.33) + pz * (px + 33.33)
+  let r = (px + d + (py + d)) * (pz + d)
+  r - r.floor()
+}
+
+///|
+fn hearts_candy_rgb(h : Double) -> (Float, Float, Float) {
+  if h < 0.3 {
+    (0.969, 0.659, 0.816) // candy pink `#F7A8D0`
+  } else if h < 0.55 {
+    (0.788, 0.655, 0.961) // lilac `#C9A7F5`
+  } else if h < 0.8 {
+    (0.624, 0.804, 0.961) // sky blue `#9FCDF5`
+  } else {
+    (0.984, 0.878, 0.627) // butter gold `#FBE0A0`
+  }
+}
+
+///|
+/// Full-window candy hearts particle burst shader triggered when liking a track,
+/// modeled directly on `skathi-player/shaders/hearts.slang`.
+///
+/// Uses `EffectClock::window(trigger_slot=2, duration_s=2.6)` so the overlay costs
+/// 0% idle GPU/CPU wakeups when no burst is active.
+///
+/// Uniform layout:
+/// - `slot 0`: burst origin X in logical px from left edge (default `263.0`)
+/// - `slot 1`: burst origin Y in logical px from bottom edge (default `38.0`)
+/// - `slot 2`: `born` trigger timestamp (set monotonically on each like)
+pub fn player_hearts_effect() -> @ui_shader.EffectDef {
+  @ui_shader.define_effect(
+    "player_hearts",
+    caps=@ui_shader.EffectCaps::of(),
+    clock=@ui_shader.EffectClock::window(trigger_slot=2, duration_s=2.6),
+    shade=fn(b) {
+      let px = b.let_v2(b.px())
+      let sz = b.let_v2(b.size())
+      let sc = b.let_f(b.scale().max(b.f(1.0)))
+      let age = b.let_f(b.time().sub(b.param(2)))
+      let age_valid = b.let_f(
+        age.step(b.f(0.0)).mul(b.f(2.6).sub(age).step(b.f(0.0))),
+      )
+      let ox_raw = b.let_f(b.param(0))
+      let oy_raw = b.let_f(b.param(1))
+      let from_x = b.let_f(
+        ox_raw.select(ox_raw.mul(sc), sz.x().mul(b.f(0.212))),
+      )
+      let from_y = b.let_f(
+        oy_raw.select(sz.y().sub(oy_raw.mul(sc)), sz.y().sub(b.f(38.0).mul(sc))),
+      )
+      let aa_half = b.let_f(b.f(0.65).mul(sc))
+      let glow_denom = b.let_f(b.f(5.0).mul(sc))
+      let white = b.v3(1.0, 1.0, 1.0)
+
+      let mut acc_rgb = b.let_v3(b.v3(0.0, 0.0, 0.0))
+      let mut acc_a = b.let_f(b.f(0.0))
+
+      for i in 0..<16 {
+        let fi = i.to_double()
+        let hx = hearts_hash_f(fi + 1.0, 7.3)
+        let hy = hearts_hash_f(fi + 13.7, 19.1)
+        let kx = hearts_hash_f(fi + 3.1, 1.9)
+        let ky = hearts_hash_f(fi + 29.3, 11.7)
+        let delay = Float::from_double(hy * 0.35)
+        let spread = Float::from_double((hx - 0.5) * 2.0)
+        let rise = Float::from_double(60.0 + 200.0 * ky)
+        let sway_phase = Float::from_double(kx * 6.2831853)
+        let base_sz = Float::from_double(12.0 + 12.0 * kx)
+        let (tr, tg, tb) = hearts_candy_rgb(kx * 0.6 + hx * 0.4)
+        let tint = b.v3(tr, tg, tb)
+
+        let life = b.let_f(
+          age.sub(b.f(delay)).div(b.f(2.2)).clamp(b.f(0.0), b.f(1.0)),
+        )
+        let alive = b.let_f(
+          life
+          .step(b.f(0.001))
+          .mul(b.f(1.0).sub(life.step(b.f(0.999))))
+          .mul(age_valid),
+        )
+        let at_x = b.let_f(
+          from_x
+          .add(b.f(spread * (150.0 : Float)).mul(sc).mul(life.sqrt()))
+          .add(
+            life.mul(b.f(9.0)).add(b.f(sway_phase)).sin().mul(b.f(12.0)).mul(sc),
+          ),
+        )
+        let at_y = b.let_f(from_y.sub(b.f(rise).mul(sc).mul(life)))
+        let h_sz = b.let_f(
+          b.f(base_sz).mul(sc).mul(life.smoothstep(b.f(0.0), b.f(0.15))),
+        )
+        let inv_sz = b.let_f(b.f(1.0).div(h_sz.max(b.f(0.001))))
+        let lx = b.let_f(px.x().sub(at_x).mul(inv_sz))
+        let ly = b.let_f(px.y().sub(at_y).mul(inv_sz))
+
+        // Gentle sway rotation (`sk_rotate(p, spread * 0.4 * life)`)
+        let ang = b.let_f(b.f(spread * (0.4 : Float)).mul(life))
+        let ca = b.let_f(ang.cos())
+        let sa = b.let_f(ang.sin())
+        let rx = b.let_f(lx.mul(ca).sub(ly.mul(sa)))
+        let ry = b.let_f(lx.mul(sa).add(ly.mul(ca)))
+
+        // Inigo Quilez heart SDF on (|rx|, 0.55 - ry)
+        let qx = b.let_f(rx.abs())
+        let qy = b.let_f(b.f(0.55).sub(ry))
+        let sum_q = b.let_f(qx.add(qy))
+        let d_lobe = b.let_f(
+          b
+          .vec2(qx.sub(b.f(0.25)), qy.sub(b.f(0.75)))
+          .length()
+          .sub(b.f(0.35355339)),
+        )
+        let ax = qx
+        let ay = b.let_f(qy.sub(b.f(1.0)))
+        let aa_sq = b.let_f(ax.mul(ax).add(ay.mul(ay)))
+        let half_s = b.let_f(sum_q.max(b.f(0.0)).mul(b.f(0.5)))
+        let bx = b.let_f(qx.sub(half_s))
+        let by = b.let_f(qy.sub(half_s))
+        let bb_sq = b.let_f(bx.mul(bx).add(by.mul(by)))
+        let sgn = b.let_f(qx.sub(qy).select(b.f(1.0), b.f(-1.0)))
+        let d_point = b.let_f(aa_sq.min(bb_sq).sqrt().mul(sgn))
+        let d = b.let_f(sum_q.sub(b.f(1.0)).select(d_lobe, d_point).mul(h_sz))
+
+        let fade = b.let_f(
+          b.f(1.0).sub(life.smoothstep(b.f(0.6), b.f(1.0))).mul(alive),
+        )
+        let body = b.let_f(
+          b.f(1.0).sub(d.smoothstep(aa_half.neg(), aa_half)).mul(fade),
+        )
+        let glow = b.let_f(
+          d.max(b.f(0.0)).neg().div(glow_denom).exp().mul(b.f(0.35)).mul(fade),
+        )
+        let shine_d = b.let_f(
+          b.vec2(rx.add(b.f(0.28)), ry.add(b.f(0.12))).length(),
+        )
+        let shine = b.let_f(
+          b.f(1.0).sub(shine_d.smoothstep(b.f(0.0), b.f(0.35))),
+        )
+        let a = b.let_f(body.max(glow))
+        let h_rgb = b.let_v3(tint.mix(white, shine.mul(b.f(0.6)).mul(body)))
+        acc_rgb = b.let_v3(acc_rgb.mix(h_rgb, a))
+        acc_a = b.let_f(acc_a.max(a))
+      }
+
+      b.rgba(acc_rgb.clamp01(), acc_a.clamp(b.f(0.0), b.f(1.0)))
+    },
+  )
+}

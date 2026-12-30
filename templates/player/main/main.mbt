@@ -1,6 +1,7 @@
 ///|
 priv struct PlayerCli {
   mut capture_png : String?
+  mut assets_dir : String?
   mut headless : Bool
   mut track_idx : Int32
   mut renderer : @platform_window.RenderBackendPreference
@@ -25,6 +26,7 @@ fn parse_nonneg_int(s : String) -> Int32? {
 fn parse_cli(args : Array[String]) -> PlayerCli {
   let cfg : PlayerCli = {
     capture_png: None,
+    assets_dir: None,
     headless: false,
     track_idx: 5,
     renderer: @platform_window.RenderBackendPreference::Auto,
@@ -34,6 +36,9 @@ fn parse_cli(args : Array[String]) -> PlayerCli {
     let a = args[i]
     if a == "--capture-png" && i + 1 < args.length() {
       cfg.capture_png = Some(args[i + 1])
+      i = i + 2
+    } else if a == "--assets" && i + 1 < args.length() {
+      cfg.assets_dir = Some(args[i + 1])
       i = i + 2
     } else if a == "--headless" {
       cfg.headless = true
@@ -54,20 +59,36 @@ fn parse_cli(args : Array[String]) -> PlayerCli {
 }
 
 ///|
-fn load_cover_art() -> Map[String, (Bytes, Int32, Int32)] {
+fn load_cover_art(custom_dir : String?) -> Map[String, (Bytes, Int32, Int32)] {
   let covers : Map[String, (Bytes, Int32, Int32)] = Map([])
+  let dirs : Array[String] = []
+  if custom_dir is Some(d) {
+    dirs.push(d)
+  }
+  if @env.get_env_vars().get("KAGUYA_PLAYER_ASSETS") is Some(env_d) &&
+    env_d.length() > 0 {
+    dirs.push(env_d)
+  }
+  dirs.push("templates/player/assets/covers")
+  dirs.push("../skathi/skathi-player/assets/covers")
+  dirs.push("../skathi-player/assets/covers")
+  dirs.push("E:/project/bun/skathi/skathi-player/assets/covers")
+  dirs.push("D:/project/bun/skathi-player/assets/covers")
   let ids = [
     "neon-petals", "sugar-halo", "oh-yes", "skathi", "emberline", "demons",
   ]
   for id in ids {
-    let path = "D:/project/bun/skathi-player/assets/covers/\{id}.jpg"
-    let decoded : @ui_image.DecodedImage? = @native.decode_file_rgba(
-      path,
-      max_width=256,
-      max_height=256,
-    )
-    if decoded is Some(img) {
-      covers[id] = (img.rgba, img.width, img.height)
+    for dir in dirs {
+      let path = "\{dir}/\{id}.jpg"
+      let decoded : @ui_image.DecodedImage? = @native.decode_file_rgba(
+        path,
+        max_width=256,
+        max_height=256,
+      )
+      if decoded is Some(img) {
+        covers[id] = (img.rgba, img.width, img.height)
+        break
+      }
     }
   }
   covers
@@ -78,7 +99,7 @@ fn main {
   let cli = parse_cli(@env.args())
   let dark_bg = @ui_protocol.Color::hex(0x17161EU)
   let _ = @ui_dsl.ThemeTokens::dark()
-  let covers = load_cover_art()
+  let covers = load_cover_art(cli.assets_dir)
 
   if cli.capture_png is Some(out_path) {
     @platform_window.install_native_text_renderer()

@@ -1,6 +1,7 @@
 ///|
 priv struct WeatherCli {
   mut capture_png : String?
+  mut assets_dir : String?
   mut condition : @weather.WeatherCondition?
   mut phase : @weather.DayPhase?
   mut view : @weather.WeatherView
@@ -25,6 +26,7 @@ fn parse_city_arg(s : String) -> Int32 {
 fn parse_cli(args : Array[String]) -> WeatherCli {
   let cfg : WeatherCli = {
     capture_png: None,
+    assets_dir: None,
     condition: None,
     phase: None,
     view: @weather.WeatherView::Now,
@@ -37,6 +39,9 @@ fn parse_cli(args : Array[String]) -> WeatherCli {
     let a = args[i]
     if a == "--capture-png" && i + 1 < args.length() {
       cfg.capture_png = Some(args[i + 1])
+      i = i + 2
+    } else if a == "--assets" && i + 1 < args.length() {
+      cfg.assets_dir = Some(args[i + 1])
       i = i + 2
     } else if a == "--condition" && i + 1 < args.length() {
       cfg.condition = @weather.condition_from_str(args[i + 1])
@@ -85,43 +90,89 @@ fn load_effect_texture(
 }
 
 ///|
-fn load_skathi_textures() -> @weather.WeatherTextures {
-  let dir = "D:/project/bun/skathi-weather/assets/textures"
+fn load_effect_texture_from_dirs(
+  dirs : Array[String],
+  file : String,
+  max_w : Int32,
+  max_h : Int32,
+  repeat~ : Bool = false,
+) -> @ui_shader.EffectTexture? {
+  for dir in dirs {
+    if load_effect_texture("\{dir}/\{file}", max_w, max_h, repeat~) is Some(tex) {
+      return Some(tex)
+    }
+  }
+  None
+}
+
+///|
+fn load_skathi_textures(custom_dir : String?) -> @weather.WeatherTextures {
+  let dirs : Array[String] = []
+  if custom_dir is Some(d) {
+    dirs.push(d)
+  }
+  if @env.get_env_vars().get("KAGUYA_WEATHER_ASSETS") is Some(env_d) &&
+    env_d.length() > 0 {
+    dirs.push(env_d)
+  }
+  dirs.push("templates/weather/assets/textures")
+  dirs.push("../skathi/skathi-weather/assets/textures")
+  dirs.push("../skathi-weather/assets/textures")
+  dirs.push("E:/project/bun/skathi/skathi-weather/assets/textures")
+  dirs.push("D:/project/bun/skathi-weather/assets/textures")
   {
-    sky_day: load_effect_texture("\{dir}/sky-day.jpg", 1586, 992, repeat=false),
-    land_day: load_effect_texture(
-      "\{dir}/land-day.webp",
+    sky_day: load_effect_texture_from_dirs(
+      dirs,
+      "sky-day.jpg",
       1586,
       992,
       repeat=false,
     ),
-    sky_dusk: load_effect_texture(
-      "\{dir}/sky-dusk.jpg",
+    land_day: load_effect_texture_from_dirs(
+      dirs,
+      "land-day.webp",
       1586,
       992,
       repeat=false,
     ),
-    land_dusk: load_effect_texture(
-      "\{dir}/land-dusk.webp",
+    sky_dusk: load_effect_texture_from_dirs(
+      dirs,
+      "sky-dusk.jpg",
       1586,
       992,
       repeat=false,
     ),
-    sky_night: load_effect_texture(
-      "\{dir}/sky-night.jpg",
+    land_dusk: load_effect_texture_from_dirs(
+      dirs,
+      "land-dusk.webp",
       1586,
       992,
       repeat=false,
     ),
-    land_night: load_effect_texture(
-      "\{dir}/land-night.webp",
+    sky_night: load_effect_texture_from_dirs(
+      dirs,
+      "sky-night.jpg",
       1586,
       992,
       repeat=false,
     ),
-    frost: load_effect_texture("\{dir}/frost.jpg", 512, 512, repeat=true),
-    glass_normal: load_effect_texture(
-      "\{dir}/glass-normal.png",
+    land_night: load_effect_texture_from_dirs(
+      dirs,
+      "land-night.webp",
+      1586,
+      992,
+      repeat=false,
+    ),
+    frost: load_effect_texture_from_dirs(
+      dirs,
+      "frost.jpg",
+      512,
+      512,
+      repeat=true,
+    ),
+    glass_normal: load_effect_texture_from_dirs(
+      dirs,
+      "glass-normal.png",
       512,
       512,
       repeat=true,
@@ -132,7 +183,7 @@ fn load_skathi_textures() -> @weather.WeatherTextures {
 ///|
 fn main {
   let cli = parse_cli(@env.args())
-  let textures = load_skathi_textures()
+  let textures = load_skathi_textures(cli.assets_dir)
   let has_day = textures.sky_day is Some(_) && textures.land_day is Some(_)
   let has_night = textures.sky_night is Some(_) &&
     textures.land_night is Some(_)
