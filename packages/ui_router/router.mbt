@@ -87,16 +87,36 @@ pub fn use_navigation() -> RouterNavigationHandle? {
 }
 
 ///|
+/// Register a component-scoped `before_leave(from, to) -> Bool` guard on the nearest
+/// provided `Router[R]` from `router_ctx`. Automatically unregisters when the enclosing
+/// `ReactiveScope` disposes.
+pub fn[R] use_before_leave(
+  router_ctx : RouterContext[R],
+  nav_guard : (R, R) -> Bool,
+) -> Unit {
+  if use_router(router_ctx) is Some(router) {
+    router.before_leave(nav_guard)
+  }
+}
+
+///|
 /// Strongly-typed ADT desktop router with HMR-retained history stack (via `HostStateStore`
-/// slot `"__kaguya_router__"`), sync/async navigation guards, component-scoped `before_leave`,
-/// `after_each` hooks, history cap, Deep Link URL codec, and MCP helpers.
+/// slot `"__kaguya_router__"`), Vue Router-grade sync/async navigation guards
+/// (`before_leave`, `before_each` / `on_before_each`, per-route `before_enter`,
+/// `before_resolve`, `after_each` / `on_after_each`, `on_error`), history cap, Deep Link URL
+/// codec, and MCP helpers.
 pub struct Router[R] {
   priv history : @ui_reactive.Signal[RouterHistoryState[R]]
   codec : RouteCodec[R]?
   guards : Array[(R, R) -> GuardDecision[R]]
+  priv indexed_before_guards : Array[(UInt32, (R, R) -> GuardDecision[R])]
+  priv enter_guards : Array[(UInt32, (R) -> Bool, (R, R) -> GuardDecision[R])]
+  priv resolve_guards_list : Array[(UInt32, (R, R) -> GuardDecision[R])]
   priv leave_guards : Array[(UInt32, (R, R) -> Bool)]
   priv async_guards : Array[(R, R, (GuardDecision[R]) -> Unit) -> Unit]
   priv after_hooks : Array[(R, R) -> Unit]
+  priv indexed_after_hooks : Array[(UInt32, (R, R) -> Unit)]
+  priv error_hooks : Array[(UInt32, (R, R, String) -> Unit)]
   priv mut next_guard_id : UInt32
   priv max_history : Int32
 }
@@ -120,9 +140,14 @@ pub fn[R : ToJson + @json.FromJson] Router::new(
     history,
     codec,
     guards: [],
+    indexed_before_guards: [],
+    enter_guards: [],
+    resolve_guards_list: [],
     leave_guards: [],
     async_guards: [],
     after_hooks: [],
+    indexed_after_hooks: [],
+    error_hooks: [],
     next_guard_id: 1U,
     max_history: cap,
   }
@@ -180,6 +205,82 @@ pub fn[R] Router::before_each(
 }
 
 ///|
+/// Register a removable synchronous `before_each(from, to)` navigation guard.
+/// Call the returned closure to unregister the guard (idempotent).
+pub fn[R] Router::on_before_each(
+  self : Router[R],
+  nav_guard : (R, R) -> GuardDecision[R],
+) -> () -> Unit {
+  let id = self.next_guard_id
+  self.next_guard_id = id + 1U
+  self.indexed_before_guards.push((id, nav_guard))
+  fn() {
+    let kept : Array[(UInt32, (R, R) -> GuardDecision[R])] = []
+    for item in self.indexed_before_guards {
+      if item.0 != id {
+        kept.push(item)
+      }
+    }
+    self.indexed_before_guards.clear()
+    for item in kept {
+      self.indexed_before_guards.push(item)
+    }
+  }
+}
+
+///|
+/// Register a per-route `before_enter(from, to)` guard that runs only when `predicate(to)`
+/// matches the target route (analogous to Vue Router route-level `beforeEnter`).
+/// Call the returned closure to unregister the guard (idempotent).
+pub fn[R] Router::before_enter(
+  self : Router[R],
+  predicate : (R) -> Bool,
+  nav_guard : (R, R) -> GuardDecision[R],
+) -> () -> Unit {
+  let id = self.next_guard_id
+  self.next_guard_id = id + 1U
+  self.enter_guards.push((id, predicate, nav_guard))
+  fn() {
+    let kept : Array[(UInt32, (R) -> Bool, (R, R) -> GuardDecision[R])] = []
+    for item in self.enter_guards {
+      if item.0 != id {
+        kept.push(item)
+      }
+    }
+    self.enter_guards.clear()
+    for item in kept {
+      self.enter_guards.push(item)
+    }
+  }
+}
+
+///|
+/// Register a global `before_resolve(from, to)` guard that runs AFTER all `before_leave`,
+/// `before_each`, `before_enter`, and `before_each_async` guards pass, right before committing
+/// navigation (analogous to Vue Router `router.beforeResolve`).
+/// Call the returned closure to unregister the guard (idempotent).
+pub fn[R] Router::before_resolve(
+  self : Router[R],
+  nav_guard : (R, R) -> GuardDecision[R],
+) -> () -> Unit {
+  let id = self.next_guard_id
+  self.next_guard_id = id + 1U
+  self.resolve_guards_list.push((id, nav_guard))
+  fn() {
+    let kept : Array[(UInt32, (R, R) -> GuardDecision[R])] = []
+    for item in self.resolve_guards_list {
+      if item.0 != id {
+        kept.push(item)
+      }
+    }
+    self.resolve_guards_list.clear()
+    for item in kept {
+      self.resolve_guards_list.push(item)
+    }
+  }
+}
+
+///|
 /// Register an asynchronous `before_each_async(from, to, resolve)` navigation guard executed
 /// by `push_async`. During execution, `@ui_protocol.begin_async_task` / `end_async_task` keeps
 /// `HeadlessApp --settle` synchronized.
@@ -223,10 +324,77 @@ pub fn[R] Router::after_each(self : Router[R], hook : (R, R) -> Unit) -> Unit {
 }
 
 ///|
+/// Register a removable `after_each(from, to)` post-navigation hook.
+/// Call the returned closure to unregister the hook (idempotent).
+pub fn[R] Router::on_after_each(
+  self : Router[R],
+  hook : (R, R) -> Unit,
+) -> () -> Unit {
+  let id = self.next_guard_id
+  self.next_guard_id = id + 1U
+  self.indexed_after_hooks.push((id, hook))
+  fn() {
+    let kept : Array[(UInt32, (R, R) -> Unit)] = []
+    for item in self.indexed_after_hooks {
+      if item.0 != id {
+        kept.push(item)
+      }
+    }
+    self.indexed_after_hooks.clear()
+    for item in kept {
+      self.indexed_after_hooks.push(item)
+    }
+  }
+}
+
+///|
+/// Register a navigation error / denial listener `hook(from, to, reason)`.
+/// Invoked whenever navigation is denied by `before_leave`, `before_each`, `before_enter`,
+/// `before_each_async`, `before_resolve`, or aborted due to exceeding the redirect hop limit.
+/// Call the returned closure to unregister the hook (idempotent).
+pub fn[R] Router::on_error(
+  self : Router[R],
+  hook : (R, R, String) -> Unit,
+) -> () -> Unit {
+  let id = self.next_guard_id
+  self.next_guard_id = id + 1U
+  self.error_hooks.push((id, hook))
+  fn() {
+    let kept : Array[(UInt32, (R, R, String) -> Unit)] = []
+    for item in self.error_hooks {
+      if item.0 != id {
+        kept.push(item)
+      }
+    }
+    self.error_hooks.clear()
+    for item in kept {
+      self.error_hooks.push(item)
+    }
+  }
+}
+
+///|
 fn[R] Router::notify_after_each(self : Router[R], from : R, to : R) -> Unit {
   let hooks = self.after_hooks.copy()
   for h in hooks {
     h(from, to)
+  }
+  let indexed = self.indexed_after_hooks.copy()
+  for item in indexed {
+    (item.1)(from, to)
+  }
+}
+
+///|
+fn[R] Router::notify_error(
+  self : Router[R],
+  from : R,
+  to : R,
+  reason : String,
+) -> Unit {
+  let hooks = self.error_hooks.copy()
+  for item in hooks {
+    (item.1)(from, to, reason)
   }
 }
 
@@ -242,18 +410,26 @@ fn[R] Router::check_leave_guards(self : Router[R], from : R, to : R) -> Bool {
 }
 
 ///|
-fn[R] Router::resolve_guards(self : Router[R], from : R, to : R) -> R? {
-  if !self.check_leave_guards(from, to) {
-    return None
-  }
+/// Run `before_each`, removable `on_before_each`, and per-route `before_enter` guards in a
+/// redirect loop starting at `start_hops`. Returns `Some((resolved_target, final_hops))` when
+/// all pre-resolve guards allow, or `None` after firing `on_error` on denial/redirect limit.
+fn[R] Router::resolve_pre_async_guards(
+  self : Router[R],
+  from : R,
+  to : R,
+  start_hops : Int32,
+) -> (R, Int32)? {
   let mut target = to
-  let mut hops = 0
+  let mut hops = start_hops
   while hops < 8 {
     let mut redirected = false
-    for g in self.guards {
+    for g in self.guards.copy() {
       match g(from, target) {
         Allow => ()
-        Deny => return None
+        Deny => {
+          self.notify_error(from, target, "before_each")
+          return None
+        }
         Redirect(next) => {
           target = next
           redirected = true
@@ -261,11 +437,98 @@ fn[R] Router::resolve_guards(self : Router[R], from : R, to : R) -> R? {
         }
       }
     }
+    if redirected {
+      hops = hops + 1
+      continue
+    }
+    for item in self.indexed_before_guards.copy() {
+      match (item.1)(from, target) {
+        Allow => ()
+        Deny => {
+          self.notify_error(from, target, "before_each")
+          return None
+        }
+        Redirect(next) => {
+          target = next
+          redirected = true
+          break
+        }
+      }
+    }
+    if redirected {
+      hops = hops + 1
+      continue
+    }
+    for item in self.enter_guards.copy() {
+      if (item.1)(target) {
+        match (item.2)(from, target) {
+          Allow => ()
+          Deny => {
+            self.notify_error(from, target, "before_enter")
+            return None
+          }
+          Redirect(next) => {
+            target = next
+            redirected = true
+            break
+          }
+        }
+      }
+    }
     if !redirected {
-      return Some(target)
+      return Some((target, hops))
     }
     hops = hops + 1
   }
+  self.notify_error(from, target, "redirect_limit")
+  None
+}
+
+///|
+fn[R] Router::run_before_resolve(
+  self : Router[R],
+  from : R,
+  target : R,
+) -> GuardDecision[R] {
+  for item in self.resolve_guards_list.copy() {
+    match (item.1)(from, target) {
+      Allow => ()
+      Deny => return Deny
+      Redirect(next) => return Redirect(next)
+    }
+  }
+  Allow
+}
+
+///|
+fn[R] Router::resolve_guards(self : Router[R], from : R, to : R) -> R? {
+  if !self.check_leave_guards(from, to) {
+    self.notify_error(from, to, "before_leave")
+    return None
+  }
+  let mut target = to
+  let mut hops = 0
+  while hops < 8 {
+    match self.resolve_pre_async_guards(from, target, hops) {
+      None => return None
+      Some((pre_target, pre_hops)) => {
+        target = pre_target
+        hops = pre_hops
+      }
+    }
+    match self.run_before_resolve(from, target) {
+      Allow => return Some(target)
+      Deny => {
+        self.notify_error(from, target, "before_resolve")
+        return None
+      }
+      Redirect(next) => {
+        target = next
+        hops = hops + 1
+      }
+    }
+  }
+  self.notify_error(from, target, "redirect_limit")
   None
 }
 
@@ -304,9 +567,9 @@ pub fn[R : Eq] Router::push(self : Router[R], route : R) -> Bool {
 }
 
 ///|
-/// Push `route` asynchronously, running `before_leave`, synchronous `before_each`, and all
-/// registered `before_each_async` guards while bracketing flight time with
-/// `@ui_protocol.begin_async_task` / `end_async_task`.
+/// Push `route` asynchronously, running `before_leave`, synchronous `before_each`,
+/// `before_enter`, all registered `before_each_async`, and `before_resolve` guards while
+/// bracketing flight time with `@ui_protocol.begin_async_task` / `end_async_task`.
 pub fn[R : Eq] Router::push_async(
   self : Router[R],
   route : R,
@@ -321,15 +584,25 @@ pub fn[R : Eq] Router::push_async(
   }
   let st = self.history.peek()
   let from = st.entries[st.index]
-  match self.resolve_guards(from, route) {
-    None => finish(false)
-    Some(sync_target) => {
-      let guards_snapshot = self.async_guards.copy()
-      if guards_snapshot.is_empty() {
-        self.commit_push(from, sync_target)
+  if !self.check_leave_guards(from, route) {
+    self.notify_error(from, route, "before_leave")
+    finish(false)
+    return
+  }
+  let guards_snapshot = self.async_guards.copy()
+  if guards_snapshot.is_empty() {
+    match self.resolve_guards(from, route) {
+      None => finish(false)
+      Some(resolved) => {
+        self.commit_push(from, resolved)
         finish(true)
-        return
       }
+    }
+    return
+  }
+  match self.resolve_pre_async_guards(from, route, 0) {
+    None => finish(false)
+    Some((sync_target, start_hops)) => {
       fn run_step(
         router : Router[R],
         from_r : R,
@@ -340,12 +613,30 @@ pub fn[R : Eq] Router::push_async(
         done : (Bool) -> Unit,
       ) -> Unit {
         if hops >= 8 {
+          router.notify_error(from_r, target, "redirect_limit")
           done(false)
           return
         }
         if guard_idx >= guards.length() {
-          router.commit_push(from_r, target)
-          done(true)
+          match router.run_before_resolve(from_r, target) {
+            Allow => {
+              router.commit_push(from_r, target)
+              done(true)
+            }
+            Deny => {
+              router.notify_error(from_r, target, "before_resolve")
+              done(false)
+            }
+            Redirect(next_target) =>
+              match
+                router.resolve_pre_async_guards(from_r, next_target, hops + 1) {
+                None => done(false)
+                Some((re_resolved, next_hops)) =>
+                  run_step(
+                    router, from_r, re_resolved, 0, next_hops, guards, done,
+                  )
+              }
+          }
           return
         }
         let settled = Ref(false)
@@ -365,26 +656,24 @@ pub fn[R : Eq] Router::push_async(
                 guards,
                 done,
               )
-            Deny => done(false)
+            Deny => {
+              router.notify_error(from_r, target, "before_each_async")
+              done(false)
+            }
             Redirect(next_target) =>
-              match router.resolve_guards(from_r, next_target) {
+              match
+                router.resolve_pre_async_guards(from_r, next_target, hops + 1) {
                 None => done(false)
-                Some(re_resolved) =>
+                Some((re_resolved, next_hops)) =>
                   run_step(
-                    router,
-                    from_r,
-                    re_resolved,
-                    0,
-                    hops + 1,
-                    guards,
-                    done,
+                    router, from_r, re_resolved, 0, next_hops, guards, done,
                   )
               }
           }
         })
       }
 
-      run_step(self, from, sync_target, 0, 0, guards_snapshot, finish)
+      run_step(self, from, sync_target, 0, start_hops, guards_snapshot, finish)
     }
   }
 }
@@ -643,6 +932,11 @@ pub fn[R : Eq] router_link(
     @ui_protocol.EventKind::Click,
     click_hid,
   )
+  @ui_reactive.on_cleanup(fn() {
+    @ui_protocol.unregister_handler(down_hid)
+    @ui_protocol.unregister_handler(up_hid)
+    @ui_protocol.unregister_handler(click_hid)
+  })
   link_node
 }
 
@@ -736,7 +1030,8 @@ pub fn[R : Eq] stack_outlet(
 /// Master-detail nested outlet: keeps the enclosing layout mounted while swapping only the
 /// matched child branch `B` whenever `match_branch(router.current())` changes.
 /// Supports optional enter/exit transitions (detaching the exiting subtree to absolute positioning
-/// and deferring scope disposal through `@ui_dsl.schedule_exit_transition`).
+/// and deferring scope disposal through `@ui_dsl.schedule_exit_transition`) and optional
+/// directional left/right slide transitions via `order` + `slide_distance`.
 pub fn[R, B : Eq] nested_outlet(
   router : Router[R],
   match_branch~ : (R) -> B?,
@@ -748,6 +1043,8 @@ pub fn[R, B : Eq] nested_outlet(
   exit_transition? : @ui_protocol.Transition,
   exit_tx~ : Float = 0.0,
   exit_ty~ : Float = 0.0,
+  order? : (B) -> Int32,
+  slide_distance~ : Float = 48.0,
 ) -> @ui_dsl.Node {
   let host_id = @ui_protocol.alloc_node_id()
   let has_transitions = enter_transition is Some(_) ||
@@ -778,8 +1075,30 @@ pub fn[R, B : Eq] nested_outlet(
     if active_branch.val == Some(matched) {
       return
     }
-    let is_first_mount = active_branch.val is None
+    let prev_branch_opt = active_branch.val
+    let is_first_mount = prev_branch_opt is None
     active_branch.val = Some(matched)
+    let (eff_enter_tx, eff_enter_ty, eff_exit_tx, eff_exit_ty) : (
+      Float,
+      Float,
+      Float,
+      Float,
+    ) = match (order, prev_branch_opt, matched) {
+      (Some(rank_fn), Some(Some(prev_b)), Some(next_b)) => {
+        let prev_rank = rank_fn(prev_b)
+        let next_rank = rank_fn(next_b)
+        if next_rank > prev_rank {
+          // Moving forward left-to-right: outgoing exits LEFT, incoming enters from RIGHT.
+          (slide_distance, 0.0, -slide_distance, 0.0)
+        } else if next_rank < prev_rank {
+          // Moving backward right-to-left: outgoing exits RIGHT, incoming enters from LEFT.
+          (-slide_distance, 0.0, slide_distance, 0.0)
+        } else {
+          (enter_tx, enter_ty, exit_tx, exit_ty)
+        }
+      }
+      _ => (enter_tx, enter_ty, exit_tx, exit_ty)
+    }
     let prev_node_opt = current_node.val
     let prev_scope_opt = current_scope.val
     let (next_node, next_scope) = @ui_reactive.with_scope(fn() {
@@ -797,6 +1116,8 @@ pub fn[R, B : Eq] nested_outlet(
           position: Some(@ui_protocol.PositionMode::Absolute),
           top: Some(0.0),
           left: Some(0.0),
+          right: Some(0.0),
+          bottom: Some(0.0),
           width: Some(@ui_protocol.Size::Fill),
           height: Some(@ui_protocol.Size::Fill),
         })
@@ -806,8 +1127,8 @@ pub fn[R, B : Eq] nested_outlet(
           old_scope,
           tr,
           to_opacity=0.0,
-          to_tx=exit_tx,
-          to_ty=exit_ty,
+          to_tx=eff_exit_tx,
+          to_ty=eff_exit_ty,
         )
       }
       (Some(old_node), Some(old_scope), None) => {
@@ -820,8 +1141,8 @@ pub fn[R, B : Eq] nested_outlet(
       @ui_dsl.animate_enter(
         next_node,
         from_opacity=0.0,
-        from_tx=enter_tx,
-        from_ty=enter_ty,
+        from_tx=eff_enter_tx,
+        from_ty=eff_enter_ty,
         transition=etr,
       )
     }
@@ -842,6 +1163,8 @@ pub fn[R, B : Eq] nested_outlet(
 /// `ReactiveScope` and ONLY unmounts/remounts and plays enter/exit transitions when
 /// `key(router.current())` actually changes. Ideal for top-level section shells whose
 /// persistent chrome (e.g. sidebars) must stay mounted while inner sub-routes change.
+/// Pass `order` (mapping each key to its left-to-right visual rank) + optional `slide_distance`
+/// to enable directional left/right cross-slide transitions.
 pub fn[R, K : Eq] keyed_outlet(
   router : Router[R],
   key~ : (R) -> K,
@@ -851,6 +1174,8 @@ pub fn[R, K : Eq] keyed_outlet(
   exit_transition? : @ui_protocol.Transition,
   exit_tx~ : Float = 0.0,
   exit_ty~ : Float = 0.0,
+  order? : (K) -> Int32,
+  slide_distance~ : Float = 48.0,
   render~ : (K) -> @ui_dsl.Node,
 ) -> @ui_dsl.Node {
   let host_id = @ui_protocol.alloc_node_id()
@@ -876,8 +1201,30 @@ pub fn[R, K : Eq] keyed_outlet(
     if current_key.val == Some(next_key) {
       return
     }
-    let is_first_mount = current_key.val is None
+    let prev_key_opt = current_key.val
+    let is_first_mount = prev_key_opt is None
     current_key.val = Some(next_key)
+    let (eff_enter_tx, eff_enter_ty, eff_exit_tx, eff_exit_ty) : (
+      Float,
+      Float,
+      Float,
+      Float,
+    ) = match (order, prev_key_opt) {
+      (Some(rank_fn), Some(prev_k)) => {
+        let prev_rank = rank_fn(prev_k)
+        let next_rank = rank_fn(next_key)
+        if next_rank > prev_rank {
+          // Moving forward left-to-right: outgoing exits LEFT, incoming enters from RIGHT.
+          (slide_distance, 0.0, -slide_distance, 0.0)
+        } else if next_rank < prev_rank {
+          // Moving backward right-to-left: outgoing exits RIGHT, incoming enters from LEFT.
+          (-slide_distance, 0.0, slide_distance, 0.0)
+        } else {
+          (enter_tx, enter_ty, exit_tx, exit_ty)
+        }
+      }
+      _ => (enter_tx, enter_ty, exit_tx, exit_ty)
+    }
     let prev_node_opt = current_node.val
     let prev_scope_opt = current_scope.val
     let (next_node, next_scope) = @ui_reactive.with_scope(fn() {
@@ -890,6 +1237,8 @@ pub fn[R, K : Eq] keyed_outlet(
           position: Some(@ui_protocol.PositionMode::Absolute),
           top: Some(0.0),
           left: Some(0.0),
+          right: Some(0.0),
+          bottom: Some(0.0),
           width: Some(@ui_protocol.Size::Fill),
           height: Some(@ui_protocol.Size::Fill),
         })
@@ -899,8 +1248,8 @@ pub fn[R, K : Eq] keyed_outlet(
           old_scope,
           tr,
           to_opacity=0.0,
-          to_tx=exit_tx,
-          to_ty=exit_ty,
+          to_tx=eff_exit_tx,
+          to_ty=eff_exit_ty,
         )
       }
       (Some(old_node), Some(old_scope), None) => {
@@ -913,8 +1262,8 @@ pub fn[R, K : Eq] keyed_outlet(
       @ui_dsl.animate_enter(
         next_node,
         from_opacity=0.0,
-        from_tx=enter_tx,
-        from_ty=enter_ty,
+        from_tx=eff_enter_tx,
+        from_ty=eff_enter_ty,
         transition=etr,
       )
     }

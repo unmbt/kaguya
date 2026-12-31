@@ -30,6 +30,68 @@ fn ci_pick(zh : Bool, cn : String, en : String) -> String {
 }
 
 ///|
+fn ci_hex_nibble(n : Int32) -> Char {
+  let d = n & 0xF
+  match d {
+    0 => '0'
+    1 => '1'
+    2 => '2'
+    3 => '3'
+    4 => '4'
+    5 => '5'
+    6 => '6'
+    7 => '7'
+    8 => '8'
+    9 => '9'
+    10 => 'A'
+    11 => 'B'
+    12 => 'C'
+    13 => 'D'
+    14 => 'E'
+    _ => 'F'
+  }
+}
+
+///|
+fn ci_color_hex(c : @ui_protocol.Color) -> String {
+  let buf = StringBuilder()
+  buf.write_char('#')
+  let r = c.r.to_int()
+  let g = c.g.to_int()
+  let b = c.b.to_int()
+  buf.write_char(ci_hex_nibble(r >> 4))
+  buf.write_char(ci_hex_nibble(r))
+  buf.write_char(ci_hex_nibble(g >> 4))
+  buf.write_char(ci_hex_nibble(g))
+  buf.write_char(ci_hex_nibble(b >> 4))
+  buf.write_char(ci_hex_nibble(b))
+  buf.to_string()
+}
+
+///|
+fn ci_count_lines(s : String) -> Int32 {
+  let mut lines = 1
+  for ch in s {
+    if ch == '\n' {
+      lines = lines + 1
+    }
+  }
+  lines
+}
+
+///|
+fn ci_join_strings(arr : Array[String], sep : String) -> String {
+  let buf = StringBuilder()
+  for i in 0..<arr.length() {
+    if i > 0 {
+      buf.write_string(sep)
+    }
+    buf.write_string(arr[i])
+  }
+  buf.to_string()
+}
+
+///|
 fn ci_text(
   content : String,
   size~ : Float = 13.0,
@@ -652,1018 +714,6 @@ fn render_button_page(
 }
 
 ///|
-/// Showcase page for `@ui_widgets.badge` and `@ui_widgets.avatar`.
-fn render_badge_avatar_page(
-  ctx : @core.StudioContext,
-) -> (@ui_dsl.Node, Array[(String, String)]) {
-  let zh = ctx.is_zh_peek()
-  let round_mode = @ui_reactive.use_signal(true)
-  let selected_member = @ui_reactive.use_signal("Kaguya Core (Online)")
-
-  let badge_code =
-    #|@ui_dsl.row(gap=8.0, children=[
-    #|  @ui_widgets.badge("Neutral", variant=@ui_widgets.BadgeVariant::Neutral),
-    #|  @ui_widgets.badge("Accent", variant=@ui_widgets.BadgeVariant::Accent),
-    #|  @ui_widgets.badge("Success", variant=@ui_widgets.BadgeVariant::Success),
-    #|  @ui_widgets.badge("Warning", variant=@ui_widgets.BadgeVariant::Warning),
-    #|  @ui_widgets.badge("Danger", variant=@ui_widgets.BadgeVariant::Danger),
-    #|])
-  let badge_card = @chrome.demo_card(
-    ctx,
-    title=ci_pick(zh, "语义徽标变体", "Badge Variants"),
-    description=ci_pick(
-      zh, "五种内置语义色板（Neutral / Accent / Success / Warning / Danger），自动保证明暗主题对比度。",
-      "Five semantic palettes (Neutral, Accent, Success, Warning, Danger) synced to active theme tokens.",
-    ),
-    code=badge_code,
-    test_id="demo-badge-variants",
-    fn() {
-      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=12.0, children=[
-        ci_wrap_row([
-          @ui_widgets.badge(
-            "Neutral",
-            variant=@ui_widgets.BadgeVariant::Neutral,
-            test_id="badge-demo-neutral",
-          ),
-          @ui_widgets.badge(
-            "Accent",
-            variant=@ui_widgets.BadgeVariant::Accent,
-            test_id="badge-demo-accent",
-          ),
-          @ui_widgets.badge(
-            "Success",
-            variant=@ui_widgets.BadgeVariant::Success,
-            test_id="badge-demo-success",
-          ),
-          @ui_widgets.badge(
-            "Warning",
-            variant=@ui_widgets.BadgeVariant::Warning,
-            test_id="badge-demo-warning",
-          ),
-          @ui_widgets.badge(
-            "Danger",
-            variant=@ui_widgets.BadgeVariant::Danger,
-            test_id="badge-demo-danger",
-          ),
-        ]),
-        ci_wrap_row([
-          @ui_widgets.badge(
-            "v0.1.0-aot",
-            variant=@ui_widgets.BadgeVariant::Neutral,
-          ),
-          @ui_widgets.badge("120Hz", variant=@ui_widgets.BadgeVariant::Accent),
-          @ui_widgets.badge(
-            "WCAG AA",
-            variant=@ui_widgets.BadgeVariant::Success,
-          ),
-          @ui_widgets.badge(
-            "HMR Ready",
-            variant=@ui_widgets.BadgeVariant::Warning,
-          ),
-        ]),
-      ])
-    },
-  )
-
-  let avatar_shape_code =
-    #|@ui_widgets.avatar("Alice Lin", size=28.0, round=true, test_id="avatar-sm")
-    #|@ui_widgets.avatar("Bob Chen", size=36.0, round=true, test_id="avatar-md")
-    #|@ui_widgets.avatar("MoonBit", size=48.0, round=false, test_id="avatar-lg-sq")
-  let avatar_shape_card = @chrome.demo_card(
-    ctx,
-    title=ci_pick(
-      zh, "头像首字母、尺寸与形状", "Avatar Fallback, Sizes & Shapes",
-    ),
-    description=ci_pick(
-      zh, "未提供 RGBA 图像时自动提取姓名首字母，支持自定义像素尺寸及圆形/圆角矩形切换。",
-      "Automatic initials fallback when no RGBA image is provided, supporting custom sizes and round/square shapes.",
-    ),
-    code=avatar_shape_code,
-    test_id="demo-avatar-shapes",
-    fn() {
-      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=12.0, children=[
-        @ui_widgets.switch_toggle(
-          round_mode,
-          label=ci_pick(
-            zh, "圆形头像 (round=true)", "Circular shape (round=true)",
-          ),
-          test_id="avatar-demo-round-toggle",
-        ),
-        @ui_dsl.show(
-          fn() { round_mode.get() },
-          fallback=fn() {
-            ci_wrap_row(
-              [
-                @ui_widgets.avatar(
-                  "Alice Lin",
-                  size=28.0,
-                  round=false,
-                  test_id="avatar-demo-sq-sm",
-                ),
-                @ui_widgets.avatar(
-                  "Bob Chen",
-                  size=36.0,
-                  round=false,
-                  test_id="avatar-demo-sq-md",
-                ),
-                @ui_widgets.avatar(
-                  "Kaguya Studio",
-                  size=48.0,
-                  round=false,
-                  test_id="avatar-demo-sq-lg",
-                ),
-              ],
-              gap=14.0,
-            )
-          },
-          fn() {
-            ci_wrap_row(
-              [
-                @ui_widgets.avatar(
-                  "Alice Lin",
-                  size=28.0,
-                  round=true,
-                  test_id="avatar-demo-rd-sm",
-                ),
-                @ui_widgets.avatar(
-                  "Bob Chen",
-                  size=36.0,
-                  round=true,
-                  test_id="avatar-demo-rd-md",
-                ),
-                @ui_widgets.avatar(
-                  "Kaguya Studio",
-                  size=48.0,
-                  round=true,
-                  test_id="avatar-demo-rd-lg",
-                ),
-              ],
-              gap=14.0,
-            )
-          },
-        ),
-      ])
-    },
-  )
-
-  let avatar_status_code =
-    #|@ui_widgets.avatar("Kaguya", size=40.0, status=@ui_widgets.AvatarStatus::Online)
-    #|@ui_widgets.avatar("Elena", size=40.0, status=@ui_widgets.AvatarStatus::Away)
-    #|@ui_widgets.avatar("Marcus", size=40.0, status=@ui_widgets.AvatarStatus::Busy)
-    #|@ui_widgets.avatar("Guest", size=40.0, status=@ui_widgets.AvatarStatus::Offline)
-  let avatar_status_card = @chrome.demo_card(
-    ctx,
-    title=ci_pick(zh, "头像在线状态指示", "Avatar Presence Status"),
-    description=ci_pick(
-      zh, "内置 Online / Away / Busy / Offline 四态右下角状态点，适合团队成员与协作面板。",
-      "Built-in Online, Away, Busy, and Offline presence dots for team rosters and collaboration headers.",
-    ),
-    code=avatar_status_code,
-    test_id="demo-avatar-status",
-    fn() {
-      let member_tile = fn(
-        name : String,
-        status_label : String,
-        status : @ui_widgets.AvatarStatus,
-        tid : String,
-      ) -> @ui_dsl.Node {
-        @ui_dsl.column(gap=6.0, align=@ui_protocol.Align::Center, children=[
-          @ui_widgets.avatar(name, size=40.0, round=true, status~, test_id=tid),
-          @ui_widgets.button(
-            status_label,
-            variant=@ui_widgets.ButtonVariant::Ghost,
-            test_id="\{tid}-select",
-            on_click=fn() { selected_member.set("\{name} (\{status_label})") },
-          ),
-        ])
-      }
-      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=12.0, children=[
-        ci_wrap_row(
-          [
-            member_tile(
-              "Kaguya Core",
-              "Online",
-              @ui_widgets.AvatarStatus::Online,
-              "avatar-status-online",
-            ),
-            member_tile(
-              "Elena Wu",
-              "Away",
-              @ui_widgets.AvatarStatus::Away,
-              "avatar-status-away",
-            ),
-            member_tile(
-              "Marcus Li",
-              "Busy",
-              @ui_widgets.AvatarStatus::Busy,
-              "avatar-status-busy",
-            ),
-            member_tile(
-              "Guest Dev",
-              "Offline",
-              @ui_widgets.AvatarStatus::Offline,
-              "avatar-status-offline",
-            ),
-          ],
-          gap=14.0,
-        ),
-        ci_readout_chip(
-          fn() {
-            let prefix = if ctx.is_zh() {
-              "当前查看："
-            } else {
-              "Inspecting: "
-            }
-            "\{prefix}\{selected_member.get()}"
-          },
-          test_id="avatar-status-readout",
-        ),
-      ])
-    },
-  )
-
-  let api_badge = @chrome.api_table(ctx, title="badge API", [
-    (
-      "label",
-      "String",
-      "-",
-      ci_pick(zh, "徽标文本内容", "Badge label text"),
-    ),
-    (
-      "variant",
-      "BadgeVariant",
-      "Neutral",
-      ci_pick(
-        zh, "语义色：Neutral | Accent | Success | Warning | Danger", "Semantic tone: Neutral | Accent | Success | Warning | Danger",
-      ),
-    ),
-    (
-      "test_id",
-      "String?",
-      "None",
-      ci_pick(
-        zh, "自动化测试定位 ID", "Stable selector ID for automation",
-      ),
-    ),
-  ])
-
-  let api_avatar = @chrome.api_table(ctx, title="avatar API", [
-    (
-      "name",
-      "String",
-      "-",
-      ci_pick(
-        zh, "姓名（用于生成首字母与无障碍标签）", "Display name for initials fallback and a11y label",
-      ),
-    ),
-    (
-      "image_rgba",
-      "Bytes?",
-      "None",
-      ci_pick(
-        zh, "可选 RGBA 原始像素缓冲区", "Optional raw RGBA pixel buffer",
-      ),
-    ),
-    (
-      "img_width / img_height",
-      "Int32",
-      "0",
-      ci_pick(zh, "RGBA 图像像素宽高", "RGBA image dimensions in pixels"),
-    ),
-    (
-      "size",
-      "Float",
-      "36.0",
-      ci_pick(
-        zh, "头像外框宽高（px）", "Avatar width and height in pixels",
-      ),
-    ),
-    (
-      "round",
-      "Bool",
-      "true",
-      ci_pick(
-        zh, "true 为圆形，false 为 8px 圆角方形", "true for circle, false for 8px rounded square",
-      ),
-    ),
-    (
-      "status",
-      "AvatarStatus?",
-      "None",
-      ci_pick(
-        zh, "可选在线状态点：Online | Away | Busy | Offline", "Optional presence indicator: Online | Away | Busy | Offline",
-      ),
-    ),
-    (
-      "bg_color",
-      "Color?",
-      "None",
-      ci_pick(
-        zh, "覆盖默认首字母背景色", "Override default fallback background color",
-      ),
-    ),
-    (
-      "test_id",
-      "String?",
-      "None",
-      ci_pick(
-        zh, "自动化测试定位 ID", "Stable selector ID for automation",
-      ),
-    ),
-  ])
-
-  let page = @chrome.page_animated_shell(
-    [
-      @chrome.page_header(
-        title=ci_pick(zh, "徽标与头像 Badge & Avatar", "Badge & Avatar"),
-        subtitle=ci_pick(
-          zh, "轻量状态标签与用户身份头像，支持首字母回退、圆角形态与在线状态指示点。",
-          "Compact status pills and user avatars with initials fallback, shape toggles, and presence dots.",
-        ),
-        badge="ui_widgets",
-        test_id="page-header-badge-avatar",
-      ),
-      @chrome.demo_grid([badge_card, avatar_shape_card, avatar_status_card]),
-      api_badge,
-      api_avatar,
-    ],
-    test_id="page-comp-badge-avatar",
-  )
-
-  let toc : Array[(String, String)] = [
-    ("badge-variants", ci_pick(zh, "语义徽标", "Badge Variants")),
-    (
-      "avatar-shapes",
-      ci_pick(zh, "头像尺寸与形状", "Avatar Sizes & Shapes"),
-    ),
-    ("avatar-status", ci_pick(zh, "在线状态", "Presence Status")),
-    ("api-badge", "badge API"),
-    ("api-avatar", "avatar API"),
-  ]
-  (page, toc)
-}
-
-///|
-/// Showcase page for `@ui_widgets.card` and `@ui_widgets.accordion`.
-fn render_card_accordion_page(
-  ctx : @core.StudioContext,
-) -> (@ui_dsl.Node, Array[(String, String)]) {
-  let zh = ctx.is_zh_peek()
-  let faq1 = @ui_reactive.use_signal(true)
-  let faq2 = @ui_reactive.use_signal(false)
-  let faq3 = @ui_reactive.use_signal(false)
-  let card_clicks : @ui_reactive.Signal[Int32] = @ui_reactive.use_signal(0)
-
-  let card_code =
-    #|@ui_widgets.card(
-    #|  elevated=false,
-    #|  width=@ui_protocol.Size::Fill,
-    #|  test_id="card-standard",
-    #|  children=[
-    #|    @ui_dsl.text("Standard Card", size=15.0, weight=@ui_protocol.FontWeight::SemiBold),
-    #|    @ui_dsl.text("Flat bordered surface synced with ThemeTokens.", size=13.0),
-    #|  ],
-    #|)
-    #|@ui_widgets.card(elevated=true, width=@ui_protocol.Size::Fill, test_id="card-elevated", children=[...])
-  let card_demo = @chrome.demo_card(
-    ctx,
-    title=ci_pick(zh, "标准与悬浮卡片", "Standard & Elevated Cards"),
-    description=ci_pick(
-      zh, "elevated=false 呈现扁平描边表面，elevated=true 叠加柔和层级阴影与抬升背景色。",
-      "elevated=false renders a flat bordered surface; elevated=true adds layered elevation shadow and elevated surface token.",
-    ),
-    code=card_code,
-    test_id="demo-card-variants",
-    fn() {
-      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=14.0, children=[
-        @ui_widgets.card(
-          elevated=false,
-          width=@ui_protocol.Size::Fill,
-          gap=8.0,
-          test_id="card-demo-standard",
-          children=[
-            @ui_dsl.row(style=@ui_dsl.Style::row_between(), children=[
-              ci_text(
-                ci_pick(
-                  zh, "标准卡片 (elevated=false)", "Standard Card (elevated=false)",
-                ),
-                size=14.0,
-                weight=@ui_protocol.FontWeight::SemiBold,
-              ),
-              @ui_widgets.badge(
-                "Surface",
-                variant=@ui_widgets.BadgeVariant::Neutral,
-              ),
-            ]),
-            ci_text(
-              ci_pick(
-                zh, "使用 bg_surface 与 border 语义令牌，适合仪表盘模块与表单分组。",
-                "Uses bg_surface and border tokens for dashboard blocks and form sections.",
-              ),
-              size=12.5,
-              tone=CiTone::Secondary,
-            ),
-          ],
-        ),
-        @ui_widgets.card(
-          elevated=true,
-          width=@ui_protocol.Size::Fill,
-          gap=10.0,
-          test_id="card-demo-elevated",
-          children=[
-            @ui_dsl.row(style=@ui_dsl.Style::row_between(), children=[
-              ci_text(
-                ci_pick(
-                  zh, "悬浮卡片 (elevated=true)", "Elevated Card (elevated=true)",
-                ),
-                size=14.0,
-                weight=@ui_protocol.FontWeight::SemiBold,
-              ),
-              @ui_widgets.badge(
-                "Elevated",
-                variant=@ui_widgets.BadgeVariant::Accent,
-              ),
-            ]),
-            ci_text(
-              ci_pick(
-                zh, "使用 bg_surface_elevated 与 BoxShadow 突出视觉焦点，适合弹窗预览与核心指标。",
-                "Uses bg_surface_elevated and BoxShadow to emphasize featured panels and previews.",
-              ),
-              size=12.5,
-              tone=CiTone::Secondary,
-            ),
-            @ui_dsl.row(gap=10.0, align=@ui_protocol.Align::Center, children=[
-              @ui_widgets.button(
-                ci_pick(zh, "卡片内操作", "Card Action"),
-                variant=@ui_widgets.ButtonVariant::Secondary,
-                test_id="card-demo-action",
-                on_click=fn() { card_clicks.update(fn(n) { n + 1 }) },
-              ),
-              ci_text_dyn(
-                fn() {
-                  let n = card_clicks.get()
-                  if ctx.is_zh() {
-                    "已触发 \{n} 次"
-                  } else {
-                    "Triggered \{n}x"
-                  }
-                },
-                size=12.0,
-                tone=CiTone::Muted,
-              ),
-            ]),
-          ],
-        ),
-      ])
-    },
-  )
-
-  let accordion_code =
-    #|let open_1 = @ui_reactive.use_signal(true)
-    #|let open_2 = @ui_reactive.use_signal(false)
-    #|@ui_widgets.accordion(open_1, title="How does Kaguya HMR work?", test_id="faq-1", children=fn() {
-    #|  [@ui_dsl.text("Dev runs in V8 with state slots; Release compiles to pure Native AOT.")]
-    #|})
-    #|@ui_widgets.accordion(open_2, title="Are animations on the render thread?", test_id="faq-2", children=fn() {
-    #|  [@ui_dsl.text("Yes, Transition::smooth() and spring tracks run at 120Hz.")]
-    #|})
-  let accordion_demo = @chrome.demo_card(
-    ctx,
-    title=ci_pick(
-      zh, "交互式多段手风琴", "Interactive Multi-Section Accordion",
-    ),
-    description=ci_pick(
-      zh, "3 个独立受控的 FAQ 折叠面板，支持展开/收起全部与实时展开计数。",
-      "Three reactively controlled FAQ panels with Expand All / Collapse All controls and live open counter.",
-    ),
-    code=accordion_code,
-    test_id="demo-accordion-faq",
-    fn() {
-      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=10.0, children=[
-        @ui_dsl.row(
-          style=@ui_dsl.Style::of([
-            @ui_dsl.w_fill(),
-            @ui_dsl.gap(8.0),
-            @ui_dsl.align(@ui_protocol.Align::Center),
-            @ui_dsl.justify(@ui_protocol.Justify::SpaceBetween),
-            @ui_dsl.flex_wrap(@ui_protocol.FlexWrap::Wrap),
-          ]),
-          children=[
-            ci_readout_chip(
-              fn() {
-                let mut open_cnt = 0
-                if faq1.get() {
-                  open_cnt = open_cnt + 1
-                }
-                if faq2.get() {
-                  open_cnt = open_cnt + 1
-                }
-                if faq3.get() {
-                  open_cnt = open_cnt + 1
-                }
-                if ctx.is_zh() {
-                  "当前展开：\{open_cnt} / 3"
-                } else {
-                  "Expanded: \{open_cnt} / 3"
-                }
-              },
-              test_id="accordion-demo-open-count",
-            ),
-            @ui_dsl.row(gap=6.0, children=[
-              @ui_widgets.button(
-                ci_pick(zh, "全部展开", "Expand All"),
-                variant=@ui_widgets.ButtonVariant::Secondary,
-                test_id="accordion-demo-expand-all",
-                on_click=fn() {
-                  faq1.set(true)
-                  faq2.set(true)
-                  faq3.set(true)
-                },
-              ),
-              @ui_widgets.button(
-                ci_pick(zh, "全部收起", "Collapse All"),
-                variant=@ui_widgets.ButtonVariant::Ghost,
-                test_id="accordion-demo-collapse-all",
-                on_click=fn() {
-                  faq1.set(false)
-                  faq2.set(false)
-                  faq3.set(false)
-                },
-              ),
-            ]),
-          ],
-        ),
-        @ui_widgets.accordion(
-          faq1,
-          title=ci_pick(
-            zh, "1. Dev 热重载与 Release AOT 如何兼得？", "1. How do Dev HMR and Release AOT coexist?",
-          ),
-          test_id="accordion-demo-faq-1",
-          children=fn() {
-            [
-              @ui_dsl.row(
-                style=@ui_dsl.Style::of([
-                  @ui_dsl.w_fill(),
-                  @ui_dsl.min_width(@ui_protocol.Size::Px(0.0)),
-                ]),
-                children=[
-                  @ui_widgets.selectable_text(
-                    ci_pick(
-                      zh, "开发期通过 mbt-v8 运行组件级热更新并保留 Signal 状态槽位；发布期完全静态链接为原生 AOT 二进制，零 V8 体积膨胀。",
-                      "Development runs component-level HMR in mbt-v8 with preserved state slots; Release statically links pure Native AOT with 0B V8 overhead.",
-                    ),
-                    size=13.0,
-                    color_fn=fn(t) { t.text_secondary },
-                  ),
-                ],
-              ),
-            ]
-          },
-        ),
-        @ui_widgets.accordion(
-          faq2,
-          title=ci_pick(
-            zh, "2. 为什么组件函数只执行一次（Run-once）？", "2. Why do component functions run only once?",
-          ),
-          test_id="accordion-demo-faq-2",
-          children=fn() {
-            [
-              @ui_dsl.row(
-                style=@ui_dsl.Style::of([
-                  @ui_dsl.w_fill(),
-                  @ui_dsl.min_width(@ui_protocol.Size::Px(0.0)),
-                ]),
-                children=[
-                  @ui_widgets.selectable_text(
-                    ci_pick(
-                      zh, "无需虚拟 DOM Diff，数据变化仅触发订阅该 Signal 的 text_dyn / bg_dyn / show 局部更新，保持稳定低延迟。",
-                      "No Virtual DOM diffing: mutations update only the exact text_dyn, bg_dyn, or show bindings subscribed to that Signal.",
-                    ),
-                    size=13.0,
-                    color_fn=fn(t) { t.text_secondary },
-                  ),
-                ],
-              ),
-            ]
-          },
-        ),
-        @ui_widgets.accordion(
-          faq3,
-          title=ci_pick(
-            zh, "3. 如何在无窗口环境下自动化测试 UI？", "3. How can UI be verified deterministically without a window?",
-          ),
-          test_id="accordion-demo-faq-3",
-          children=fn() {
-            [
-              @ui_dsl.row(
-                style=@ui_dsl.Style::of([
-                  @ui_dsl.w_fill(),
-                  @ui_dsl.min_width(@ui_protocol.Size::Px(0.0)),
-                ]),
-                children=[
-                  @ui_widgets.selectable_text(
-                    ci_pick(
-                      zh, "通过 HeadlessApp 与 AutomationDispatcher 按 test_id 驱动点击、输入、布局检查与语义快照，在 CI 中毫秒级回归验证。",
-                      "Drive clicks, text input, layout audits, and semantic snapshots via HeadlessApp + AutomationDispatcher using stable test_id attributes.",
-                    ),
-                    size=13.0,
-                    color_fn=fn(t) { t.text_secondary },
-                  ),
-                ],
-              ),
-            ]
-          },
-        ),
-      ])
-    },
-  )
-
-  let api_card = @chrome.api_table(ctx, title="card API", [
-    (
-      "padding",
-      "Edge",
-      "Edge::all(16.0)",
-      ci_pick(zh, "卡片内边距", "Inner padding around card content"),
-    ),
-    (
-      "gap",
-      "Float",
-      "12.0",
-      ci_pick(zh, "子项垂直间距（px）", "Vertical gap between children"),
-    ),
-    (
-      "width",
-      "Size",
-      "Size::Auto",
-      ci_pick(zh, "卡片宽度（Auto / Fill / Px）", "Card width constraint"),
-    ),
-    (
-      "height",
-      "Size",
-      "Size::Auto",
-      ci_pick(
-        zh, "卡片高度（Auto / Fill / Px）", "Card height constraint",
-      ),
-    ),
-    (
-      "elevated",
-      "Bool",
-      "false",
-      ci_pick(
-        zh, "是否启用悬浮阴影与抬升表面令牌", "Enable elevation shadow and bg_surface_elevated token",
-      ),
-    ),
-    (
-      "test_id",
-      "String?",
-      "None",
-      ci_pick(zh, "自动化定位 ID", "Stable selector ID"),
-    ),
-    (
-      "children",
-      "Array[Node]",
-      "[]",
-      ci_pick(
-        zh, "卡片子节点列表", "Child nodes rendered inside the card",
-      ),
-    ),
-  ])
-
-  let api_accordion = @chrome.api_table(ctx, title="accordion API", [
-    (
-      "expanded",
-      "Signal[Bool]",
-      "-",
-      ci_pick(
-        zh, "受控展开状态信号", "Controlled expansion state signal",
-      ),
-    ),
-    (
-      "title",
-      "String",
-      "\"Details\"",
-      ci_pick(zh, "折叠栏标题文案", "Header bar title text"),
-    ),
-    (
-      "test_id",
-      "String?",
-      "None",
-      ci_pick(zh, "自动化定位 ID", "Stable selector ID"),
-    ),
-    (
-      "children",
-      "() -> Array[Node]",
-      "fn() { [] }",
-      ci_pick(
-        zh, "展开时惰性构建的内容闭包", "Lazy builder closure invoked when expanded",
-      ),
-    ),
-  ])
-
-  let page = @chrome.page_animated_shell(
-    [
-      @chrome.page_header(
-        title=ci_pick(
-          zh, "卡片与手风琴 Card & Accordion", "Card & Accordion",
-        ),
-        subtitle=ci_pick(
-          zh, "结构化表面容器与平滑折叠披露面板，清晰组织层级信息与可展开详情。",
-          "Structured surface containers and smooth collapsible disclosure panels for layered content.",
-        ),
-        badge="ui_widgets",
-        test_id="page-header-card-accordion",
-      ),
-      @chrome.demo_grid([card_demo, accordion_demo]),
-      api_card,
-      api_accordion,
-    ],
-    test_id="page-comp-card-accordion",
-  )
-
-  let toc : Array[(String, String)] = [
-    ("cards", ci_pick(zh, "标准与悬浮卡片", "Standard & Elevated Cards")),
-    ("accordion", ci_pick(zh, "交互式手风琴", "Interactive Accordion")),
-    ("api-card", "card API"),
-    ("api-accordion", "accordion API"),
-  ]
-  (page, toc)
-}
-
-///|
-/// Showcase page for `@ui_widgets.kbd` and `@ui_widgets.divider`.
-fn render_kbd_divider_page(
-  ctx : @core.StudioContext,
-) -> (@ui_dsl.Node, Array[(String, String)]) {
-  let zh = ctx.is_zh_peek()
-  let last_shortcut = @ui_reactive.use_signal(
-    ci_pick(
-      zh, "点击右侧触发快捷键示例", "Click a shortcut action to preview",
-    ),
-  )
-
-  let kbd_code =
-    #|@ui_widgets.kbd(["Ctrl", "K"], test_id="kbd-search")
-    #|@ui_widgets.kbd(["Cmd", "Shift", "P"], test_id="kbd-cmd")
-    #|@ui_widgets.kbd(["G", "H"], separator="then", test_id="kbd-seq")
-  let kbd_card = @chrome.demo_card(
-    ctx,
-    title=ci_pick(zh, "键盘快捷键徽章", "Keyboard Shortcut Badges"),
-    description=ci_pick(
-      zh, "使用 kbd 渲染组合键键帽，支持默认 '+' 连接符与自定义序列分隔符。",
-      "Render keycap combinations with default '+' joiners or custom sequence separators.",
-    ),
-    code=kbd_code,
-    test_id="demo-kbd-shortcuts",
-    fn() {
-      let shortcut_row = fn(
-        label : String,
-        keys : Array[String],
-        sep : String,
-        tid : String,
-      ) -> @ui_dsl.Node {
-        @ui_dsl.row(
-          style=@ui_dsl.Style::of([
-            @ui_dsl.w_fill(),
-            @ui_dsl.pad_xy(10.0, 7.0),
-            @ui_dsl.gap(10.0),
-            @ui_dsl.align(@ui_protocol.Align::Center),
-            @ui_dsl.justify(@ui_protocol.Justify::SpaceBetween),
-            @ui_dsl.radius_dyn(fn() { @ui_dsl.use_theme().radius_sm }),
-            @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface_secondary }),
-            @ui_dsl.animate(@ui_dsl.theme_transition()),
-          ]),
-          children=[
-            ci_text(label, size=13.0, tone=CiTone::Primary),
-            @ui_dsl.row(gap=10.0, align=@ui_protocol.Align::Center, children=[
-              @ui_widgets.kbd(keys, separator=sep, test_id=tid),
-              @ui_widgets.button(
-                ci_pick(zh, "模拟", "Try"),
-                variant=@ui_widgets.ButtonVariant::Ghost,
-                test_id="\{tid}-try",
-                on_click=fn() {
-                  last_shortcut.set(label)
-                  ctx.notify(
-                    "Shortcut: \{label}",
-                    variant=@ui_widgets.ToastVariant::Info,
-                  )
-                },
-              ),
-            ]),
-          ],
-        )
-      }
-      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=8.0, children=[
-        shortcut_row(
-          ci_pick(zh, "打开全局搜索", "Global Search"),
-          ["Ctrl", "K"],
-          "+",
-          "kbd-demo-ctrl-k",
-        ),
-        shortcut_row(
-          ci_pick(zh, "命令面板", "Command Palette"),
-          ["Cmd", "Shift", "P"],
-          "+",
-          "kbd-demo-cmd-shift-p",
-        ),
-        shortcut_row(
-          ci_pick(zh, "跳转到首页", "Go to Home"),
-          ["G", "H"],
-          "then",
-          "kbd-demo-seq-gh",
-        ),
-        shortcut_row(
-          ci_pick(zh, "保存 / 格式化", "Save / Format"),
-          ["Ctrl", "S"],
-          " / ",
-          "kbd-demo-custom-sep",
-        ),
-        ci_readout_chip(
-          fn() { last_shortcut.get() },
-          test_id="kbd-demo-last-shortcut",
-        ),
-      ])
-    },
-  )
-
-  let divider_code =
-    #|@ui_widgets.divider(thickness=1.0)
-    #|@ui_widgets.divider(thickness=2.0)
-    #|@ui_dsl.row(height=@ui_protocol.Size::Px(24.0), gap=12.0, align=@ui_protocol.Align::Center, children=[
-    #|  @ui_dsl.text("Docs"),
-    #|  @ui_widgets.divider(vertical=true, thickness=1.0),
-    #|  @ui_dsl.text("Components"),
-    #|  @ui_widgets.divider(vertical=true, thickness=2.0),
-    #|  @ui_dsl.text("Labs"),
-    #|])
-  let divider_card = @chrome.demo_card(
-    ctx,
-    title=ci_pick(
-      zh, "水平与垂直分割线", "Horizontal & Vertical Dividers",
-    ),
-    description=ci_pick(
-      zh, "同步主题 border 令牌的水平/垂直分割线，支持自定义线条粗细（thickness >= 1.0）。",
-      "Theme-synced horizontal and vertical separators with configurable line thickness (thickness >= 1.0).",
-    ),
-    code=divider_code,
-    test_id="demo-divider-orientations",
-    fn() {
-      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=12.0, children=[
-        ci_text(
-          ci_pick(
-            zh, "水平分割线（1px / 2px / 4px）", "Horizontal Dividers (1px / 2px / 4px)",
-          ),
-          size=12.5,
-          weight=@ui_protocol.FontWeight::SemiBold,
-          tone=CiTone::Secondary,
-        ),
-        @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=10.0, children=[
-          ci_text("Hairline (thickness=1.0)", size=12.5),
-          @ui_widgets.divider(
-            vertical=false,
-            thickness=1.0,
-            test_id="divider-demo-h1",
-          ),
-          ci_text("Medium (thickness=2.0)", size=12.5),
-          @ui_widgets.divider(
-            vertical=false,
-            thickness=2.0,
-            test_id="divider-demo-h2",
-          ),
-          ci_text("Bold (thickness=4.0)", size=12.5),
-          @ui_widgets.divider(
-            vertical=false,
-            thickness=4.0,
-            test_id="divider-demo-h4",
-          ),
-        ]),
-        ci_text(
-          ci_pick(
-            zh, "垂直分割线（vertical=true）", "Vertical Dividers (vertical=true)",
-          ),
-          size=12.5,
-          weight=@ui_protocol.FontWeight::SemiBold,
-          tone=CiTone::Secondary,
-        ),
-        @ui_dsl.row(
-          style=@ui_dsl.Style::of([
-            @ui_dsl.w_fill(),
-            @ui_dsl.h(34.0),
-            @ui_dsl.pad_xy(12.0, 6.0),
-            @ui_dsl.gap(12.0),
-            @ui_dsl.align(@ui_protocol.Align::Stretch),
-            @ui_dsl.radius_dyn(fn() { @ui_dsl.use_theme().radius_sm }),
-            @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface_secondary }),
-            @ui_dsl.animate(@ui_dsl.theme_transition()),
-          ]),
-          children=[
-            @ui_dsl.row(align=@ui_protocol.Align::Center, children=[
-              ci_text("Docs", size=13.0),
-            ]),
-            @ui_widgets.divider(
-              vertical=true,
-              thickness=1.0,
-              test_id="divider-demo-v1",
-            ),
-            @ui_dsl.row(align=@ui_protocol.Align::Center, children=[
-              ci_text("Components", size=13.0),
-            ]),
-            @ui_widgets.divider(
-              vertical=true,
-              thickness=2.0,
-              test_id="divider-demo-v2",
-            ),
-            @ui_dsl.row(align=@ui_protocol.Align::Center, children=[
-              ci_text("Labs", size=13.0),
-            ]),
-          ],
-        ),
-      ])
-    },
-  )
-
-  let api_kbd = @chrome.api_table(ctx, title="kbd API", [
-    (
-      "keys",
-      "Array[String]",
-      "-",
-      ci_pick(
-        zh, "按顺序渲染的键帽文本数组", "Ordered list of keycap labels",
-      ),
-    ),
-    (
-      "separator",
-      "String",
-      "\"+\"",
-      ci_pick(
-        zh, "相邻键帽间的分隔符号，空串时不显示", "Separator rendered between keycaps; hidden if empty",
-      ),
-    ),
-    (
-      "test_id",
-      "String?",
-      "None",
-      ci_pick(zh, "自动化定位 ID", "Stable selector ID"),
-    ),
-  ])
-
-  let api_divider = @chrome.api_table(ctx, title="divider API", [
-    (
-      "vertical",
-      "Bool",
-      "false",
-      ci_pick(
-        zh, "false 为水平铺满宽度，true 为垂直铺满高度", "false fills width horizontally; true fills height vertically",
-      ),
-    ),
-    (
-      "thickness",
-      "Float",
-      "1.0",
-      ci_pick(
-        zh, "分割线厚度（最小钳位为 1.0px）", "Line thickness in pixels (clamped to >= 1.0)",
-      ),
-    ),
-    (
-      "test_id",
-      "String?",
-      "None",
-      ci_pick(zh, "自动化定位 ID", "Stable selector ID"),
-    ),
-  ])
-
-  let page = @chrome.page_animated_shell(
-    [
-      @chrome.page_header(
-        title=ci_pick(
-          zh, "快捷键与分割线 Kbd & Divider", "Kbd & Divider",
-        ),
-        subtitle=ci_pick(
-          zh, "清晰的快捷键组合键帽提示与主题自适应水平/垂直分割线。",
-          "Crisp keyboard shortcut keycaps and theme-adaptive horizontal or vertical dividers.",
-        ),
-        badge="ui_widgets",
-        test_id="page-header-kbd-divider",
-      ),
-      @chrome.demo_grid([kbd_card, divider_card]),
-      api_kbd,
-      api_divider,
-    ],
-    test_id="page-comp-kbd-divider",
-  )
-
-  let toc : Array[(String, String)] = [
-    ("kbd", ci_pick(zh, "快捷键徽章", "Keyboard Shortcuts")),
-    (
-      "divider",
-      ci_pick(zh, "水平与垂直分割线", "Horizontal & Vertical Dividers"),
-    ),
-    ("api-kbd", "kbd API"),
-    ("api-divider", "divider API"),
-  ]
-  (page, toc)
-}
-
-///|
 fn kaguya_embedded_gem_svg() -> String {
   "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><g fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"1.8\"><polygon points=\"6 3 18 3 22 9 12 21 2 9 6 3\"/><line x1=\"2\" y1=\"9\" x2=\"22\" y2=\"9\"/><polyline points=\"6 3 9 9 12 21 15 9 18 3\"/></g></svg>"
 }
@@ -2106,6 +1156,1253 @@ fn render_icon_page(
     ("iconify", ci_pick(zh, "Iconify 在线图标", "Iconify Icons")),
     ("explorer", ci_pick(zh, "交互式预览", "Interactive Explorer")),
     ("static-inline", ci_pick(zh, "静态与内联 SVG", "Static & Inline SVG")),
+    ("api", "API"),
+  ]
+  (page, toc)
+}
+
+///|
+/// Dedicated showcase page for `@ui_widgets.badge`.
+fn render_badge_page(
+  ctx : @core.StudioContext,
+) -> (@ui_dsl.Node, Array[(String, String)]) {
+  let zh = ctx.is_zh_peek()
+  let unread : @ui_reactive.Signal[Int32] = @ui_reactive.use_signal(7)
+  let show_dot = @ui_reactive.use_signal(true)
+
+  let variants_code =
+    #|@ui_dsl.row(gap=8.0, flex_wrap=@ui_protocol.FlexWrap::Wrap, children=[
+    #|  @ui_widgets.badge("Neutral", variant=@ui_widgets.BadgeVariant::Neutral),
+    #|  @ui_widgets.badge("Accent", variant=@ui_widgets.BadgeVariant::Accent),
+    #|  @ui_widgets.badge("Success", variant=@ui_widgets.BadgeVariant::Success),
+    #|  @ui_widgets.badge("Warning", variant=@ui_widgets.BadgeVariant::Warning),
+    #|  @ui_widgets.badge("Danger", variant=@ui_widgets.BadgeVariant::Danger),
+    #|])
+  let variants_card = @chrome.demo_card(
+    ctx,
+    title=ci_pick(zh, "语义徽标变体", "Semantic Variants"),
+    description=ci_pick(
+      zh, "五种内置语义色板（Neutral / Accent / Success / Warning / Danger），自动随明暗主题保持高对比度。",
+      "Five semantic palettes (Neutral, Accent, Success, Warning, Danger) synced to active theme tokens.",
+    ),
+    code=variants_code,
+    test_id="demo-badge-variants",
+    fn() {
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=12.0, children=[
+        ci_wrap_row([
+          @ui_widgets.badge(
+            "Neutral",
+            variant=@ui_widgets.BadgeVariant::Neutral,
+            test_id="badge-demo-neutral",
+          ),
+          @ui_widgets.badge(
+            "Accent",
+            variant=@ui_widgets.BadgeVariant::Accent,
+            test_id="badge-demo-accent",
+          ),
+          @ui_widgets.badge(
+            "Success",
+            variant=@ui_widgets.BadgeVariant::Success,
+            test_id="badge-demo-success",
+          ),
+          @ui_widgets.badge(
+            "Warning",
+            variant=@ui_widgets.BadgeVariant::Warning,
+            test_id="badge-demo-warning",
+          ),
+          @ui_widgets.badge(
+            "Danger",
+            variant=@ui_widgets.BadgeVariant::Danger,
+            test_id="badge-demo-danger",
+          ),
+        ]),
+        ci_wrap_row([
+          @ui_widgets.badge(
+            "v0.1.0-aot",
+            variant=@ui_widgets.BadgeVariant::Neutral,
+          ),
+          @ui_widgets.badge("120Hz", variant=@ui_widgets.BadgeVariant::Accent),
+          @ui_widgets.badge(
+            "WCAG AA",
+            variant=@ui_widgets.BadgeVariant::Success,
+          ),
+          @ui_widgets.badge(
+            "HMR Ready",
+            variant=@ui_widgets.BadgeVariant::Warning,
+          ),
+        ]),
+      ])
+    },
+  )
+
+  let count_code =
+    #|let unread = @ui_reactive.use_signal(7)
+    #|@ui_dsl.for_each(
+    #|  fn() { [unread.get()] },
+    #|  key=fn(n) { "\{n}" },
+    #|  fn(n) {
+    #|    let label = if n > 99 { "99+" } else { "\{n}" }
+    #|    @ui_widgets.badge(label, variant=@ui_widgets.BadgeVariant::Danger)
+    #|  },
+    #|)
+  let count_card = @chrome.demo_card(
+    ctx,
+    title=ci_pick(
+      zh, "动态计数与圆点状态", "Dynamic Count & Status Dot",
+    ),
+    description=ci_pick(
+      zh, "结合 Signal 动态驱动未读计数（含 99+ 封顶）与小圆点状态指示，零整树重建。",
+      "Combine reactive Signals with Badges for unread counters (with 99+ cap) and live status dots.",
+    ),
+    code=count_code,
+    test_id="demo-badge-count",
+    fn() {
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=12.0, children=[
+        @ui_dsl.row(
+          style=@ui_dsl.Style::of([
+            @ui_dsl.w_fill(),
+            @ui_dsl.pad_xy(12.0, 10.0),
+            @ui_dsl.gap(12.0),
+            @ui_dsl.align(@ui_protocol.Align::Center),
+            @ui_dsl.flex_wrap(@ui_protocol.FlexWrap::Wrap),
+            @ui_dsl.radius_dyn(fn() { @ui_dsl.use_theme().radius_sm }),
+            @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface_secondary }),
+            @ui_dsl.border_dyn(fn() { (1.0, @ui_dsl.use_theme().border_subtle) }),
+            @ui_dsl.animate(@ui_dsl.theme_transition()),
+          ]),
+          children=[
+            @ui_dsl.row(gap=8.0, align=@ui_protocol.Align::Center, children=[
+              ci_text(
+                ci_pick(zh, "消息收件箱", "Inbox Messages"),
+                size=13.0,
+                weight=@ui_protocol.FontWeight::Medium,
+              ),
+              @ui_dsl.for_each(
+                fn() { [unread.get()] },
+                key=fn(n) { "unread-\{n}" },
+                fn(n) {
+                  if n <= 0 {
+                    @ui_widgets.badge(
+                      ci_pick(zh, "已读", "Clean"),
+                      variant=@ui_widgets.BadgeVariant::Success,
+                      test_id="badge-demo-count-pill",
+                    )
+                  } else {
+                    let lbl = if n > 99 { "99+" } else { "\{n}" }
+                    @ui_widgets.badge(
+                      lbl,
+                      variant=@ui_widgets.BadgeVariant::Danger,
+                      test_id="badge-demo-count-pill",
+                    )
+                  }
+                },
+              ),
+            ]),
+            @ui_dsl.row(gap=6.0, align=@ui_protocol.Align::Center, children=[
+              @ui_dsl.show(fn() { show_dot.get() }, fn() {
+                @ui_dsl.row(
+                  style=@ui_dsl.Style::of([
+                    @ui_dsl.w(8.0),
+                    @ui_dsl.h(8.0),
+                    @ui_dsl.radius(999.0),
+                    @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().success }),
+                  ]),
+                )
+              }),
+              ci_text(
+                ci_pick(zh, "实时同步在线", "Live Sync"),
+                size=12.5,
+                tone=CiTone::Secondary,
+              ),
+            ]),
+          ],
+        ),
+        ci_wrap_row(
+          [
+            @ui_widgets.button(
+              "+1",
+              variant=@ui_widgets.ButtonVariant::Primary,
+              test_id="badge-demo-inc",
+              on_click=fn() { unread.update(fn(n) { n + 1 }) },
+            ),
+            @ui_widgets.button(
+              "+50",
+              variant=@ui_widgets.ButtonVariant::Secondary,
+              test_id="badge-demo-inc50",
+              on_click=fn() { unread.update(fn(n) { n + 50 }) },
+            ),
+            @ui_widgets.button(
+              ci_pick(zh, "清零", "Clear"),
+              variant=@ui_widgets.ButtonVariant::Ghost,
+              test_id="badge-demo-clear",
+              on_click=fn() { unread.set(0) },
+            ),
+            @ui_widgets.switch_toggle(
+              show_dot,
+              label=ci_pick(zh, "状态圆点", "Status Dot"),
+              test_id="badge-demo-dot-switch",
+            ),
+          ],
+          gap=8.0,
+        ),
+      ])
+    },
+  )
+
+  let api = @chrome.api_table(ctx, title="badge API", [
+    (
+      "label",
+      "String",
+      "-",
+      ci_pick(zh, "徽标文本内容", "Badge label text"),
+    ),
+    (
+      "variant",
+      "BadgeVariant",
+      "Neutral",
+      ci_pick(
+        zh, "语义色：Neutral | Accent | Success | Warning | Danger", "Semantic tone: Neutral | Accent | Success | Warning | Danger",
+      ),
+    ),
+    (
+      "test_id",
+      "String?",
+      "None",
+      ci_pick(
+        zh, "自动化测试定位 ID", "Stable selector ID for automation",
+      ),
+    ),
+  ])
+
+  let page = @chrome.page_animated_shell(
+    [
+      @chrome.page_header(
+        title=ci_pick(zh, "徽标 Badge", "Badge"),
+        subtitle=ci_pick(
+          zh, "轻量语义状态胶囊与计数标记，适合版本号、运行指标、消息角标与权限标签。",
+          "Compact semantic status pills and counters for version tags, metrics, unread indicators, and role labels.",
+        ),
+        badge="ui_widgets",
+        test_id="page-header-badge",
+      ),
+      @chrome.demo_grid([variants_card, count_card]),
+      api,
+    ],
+    test_id="page-comp-badge",
+  )
+
+  let toc : Array[(String, String)] = [
+    ("variants", ci_pick(zh, "语义徽标变体", "Semantic Variants")),
+    ("count", ci_pick(zh, "动态计数与圆点", "Dynamic Count & Dot")),
+    ("api", "API"),
+  ]
+  (page, toc)
+}
+
+///|
+/// Dedicated showcase page for `@ui_widgets.avatar`.
+fn render_avatar_page(
+  ctx : @core.StudioContext,
+) -> (@ui_dsl.Node, Array[(String, String)]) {
+  let zh = ctx.is_zh_peek()
+  let round_mode = @ui_reactive.use_signal(true)
+  let selected_member = @ui_reactive.use_signal("Kaguya Core (Online)")
+
+  let shape_code =
+    #|@ui_widgets.avatar("Alice Lin", size=28.0, round=true, test_id="avatar-sm")
+    #|@ui_widgets.avatar("Bob Chen", size=36.0, round=true, test_id="avatar-md")
+    #|@ui_widgets.avatar("Kaguya Studio", size=48.0, round=false, test_id="avatar-lg-sq")
+  let shape_card = @chrome.demo_card(
+    ctx,
+    title=ci_pick(
+      zh, "首字母回退、尺寸与形状", "Initials, Sizes & Shapes",
+    ),
+    description=ci_pick(
+      zh, "未提供 RGBA 图像时自动提取姓名首字母，支持任意像素尺寸与圆形 / 圆角方形切换。",
+      "Automatic initials fallback when no RGBA buffer is provided, supporting custom pixel sizes and circular or rounded-square shapes.",
+    ),
+    code=shape_code,
+    test_id="demo-avatar-shapes",
+    fn() {
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=12.0, children=[
+        @ui_widgets.switch_toggle(
+          round_mode,
+          label=ci_pick(
+            zh, "圆形头像 (round=true)", "Circular shape (round=true)",
+          ),
+          test_id="avatar-demo-round-toggle",
+        ),
+        @ui_dsl.show(
+          fn() { round_mode.get() },
+          fallback=fn() {
+            ci_wrap_row(
+              [
+                @ui_widgets.avatar(
+                  "Alice Lin",
+                  size=28.0,
+                  round=false,
+                  test_id="avatar-demo-sq-sm",
+                ),
+                @ui_widgets.avatar(
+                  "Bob Chen",
+                  size=36.0,
+                  round=false,
+                  test_id="avatar-demo-sq-md",
+                ),
+                @ui_widgets.avatar(
+                  "Kaguya Studio",
+                  size=48.0,
+                  round=false,
+                  test_id="avatar-demo-sq-lg",
+                ),
+              ],
+              gap=14.0,
+            )
+          },
+          fn() {
+            ci_wrap_row(
+              [
+                @ui_widgets.avatar(
+                  "Alice Lin",
+                  size=28.0,
+                  round=true,
+                  test_id="avatar-demo-rd-sm",
+                ),
+                @ui_widgets.avatar(
+                  "Bob Chen",
+                  size=36.0,
+                  round=true,
+                  test_id="avatar-demo-rd-md",
+                ),
+                @ui_widgets.avatar(
+                  "Kaguya Studio",
+                  size=48.0,
+                  round=true,
+                  test_id="avatar-demo-rd-lg",
+                ),
+              ],
+              gap=14.0,
+            )
+          },
+        ),
+      ])
+    },
+  )
+
+  let status_code =
+    #|@ui_widgets.avatar("Kaguya", size=40.0, status=@ui_widgets.AvatarStatus::Online)
+    #|@ui_widgets.avatar("Elena", size=40.0, status=@ui_widgets.AvatarStatus::Away)
+    #|@ui_widgets.avatar("Marcus", size=40.0, status=@ui_widgets.AvatarStatus::Busy)
+    #|@ui_widgets.avatar("Guest", size=40.0, status=@ui_widgets.AvatarStatus::Offline)
+  let status_card = @chrome.demo_card(
+    ctx,
+    title=ci_pick(zh, "在线状态指示点", "Presence Status Indicators"),
+    description=ci_pick(
+      zh, "内置 Online / Away / Busy / Offline 四态右下角状态点，适合团队成员列表与协作顶栏。",
+      "Built-in Online, Away, Busy, and Offline presence dots for team rosters and collaboration headers.",
+    ),
+    code=status_code,
+    test_id="demo-avatar-status",
+    fn() {
+      let member_tile = fn(
+        name : String,
+        status_label : String,
+        status : @ui_widgets.AvatarStatus,
+        tid : String,
+      ) -> @ui_dsl.Node {
+        @ui_dsl.column(gap=6.0, align=@ui_protocol.Align::Center, children=[
+          @ui_widgets.avatar(name, size=40.0, round=true, status~, test_id=tid),
+          @ui_widgets.button(
+            status_label,
+            variant=@ui_widgets.ButtonVariant::Ghost,
+            test_id="\{tid}-select",
+            on_click=fn() { selected_member.set("\{name} (\{status_label})") },
+          ),
+        ])
+      }
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=12.0, children=[
+        ci_wrap_row(
+          [
+            member_tile(
+              "Kaguya Core",
+              "Online",
+              @ui_widgets.AvatarStatus::Online,
+              "avatar-status-online",
+            ),
+            member_tile(
+              "Elena Wu",
+              "Away",
+              @ui_widgets.AvatarStatus::Away,
+              "avatar-status-away",
+            ),
+            member_tile(
+              "Marcus Li",
+              "Busy",
+              @ui_widgets.AvatarStatus::Busy,
+              "avatar-status-busy",
+            ),
+            member_tile(
+              "Guest Dev",
+              "Offline",
+              @ui_widgets.AvatarStatus::Offline,
+              "avatar-status-offline",
+            ),
+          ],
+          gap=14.0,
+        ),
+        ci_readout_chip(
+          fn() {
+            let prefix = if ctx.is_zh() {
+              "当前查看："
+            } else {
+              "Inspecting: "
+            }
+            "\{prefix}\{selected_member.get()}"
+          },
+          test_id="avatar-status-readout",
+        ),
+      ])
+    },
+  )
+
+  let color_code =
+    #|@ui_widgets.avatar("Emerald", size=38.0, bg_color=@ui_protocol.Color::hex(0x18A058))
+    #|@ui_widgets.avatar("Ocean", size=38.0, bg_color=@ui_protocol.Color::hex(0x2080F0))
+    #|@ui_widgets.avatar("Violet", size=38.0, bg_color=@ui_protocol.Color::hex(0x8A2BE2))
+    #|@ui_widgets.avatar("Amber", size=38.0, bg_color=@ui_protocol.Color::hex(0xF0A020))
+  let color_card = @chrome.demo_card(
+    ctx,
+    title=ci_pick(zh, "自定义背景色板", "Custom Background Palettes"),
+    description=ci_pick(
+      zh, "通过 bg_color 为不同业务角色或组织分配专属品牌识别色。",
+      "Pass bg_color to assign distinct brand or team identity hues.",
+    ),
+    code=color_code,
+    test_id="demo-avatar-colors",
+    fn() {
+      ci_wrap_row(
+        [
+          @ui_widgets.avatar(
+            "Emerald",
+            size=38.0,
+            bg_color=@ui_protocol.Color::hex(0x18A058U),
+            test_id="avatar-color-emerald",
+          ),
+          @ui_widgets.avatar(
+            "Ocean",
+            size=38.0,
+            bg_color=@ui_protocol.Color::hex(0x2080F0U),
+            test_id="avatar-color-ocean",
+          ),
+          @ui_widgets.avatar(
+            "Violet",
+            size=38.0,
+            bg_color=@ui_protocol.Color::hex(0x8A2BE2U),
+            test_id="avatar-color-violet",
+          ),
+          @ui_widgets.avatar(
+            "Amber",
+            size=38.0,
+            bg_color=@ui_protocol.Color::hex(0xF0A020U),
+            test_id="avatar-color-amber",
+          ),
+        ],
+        gap=12.0,
+      )
+    },
+  )
+
+  let api = @chrome.api_table(ctx, title="avatar API", [
+    (
+      "name",
+      "String",
+      "-",
+      ci_pick(
+        zh, "姓名（用于生成首字母与无障碍标签）", "Display name for initials fallback and a11y label",
+      ),
+    ),
+    (
+      "image_rgba",
+      "Bytes?",
+      "None",
+      ci_pick(
+        zh, "可选 RGBA 原始像素缓冲区", "Optional raw RGBA pixel buffer",
+      ),
+    ),
+    (
+      "img_width / img_height",
+      "Int32",
+      "0",
+      ci_pick(zh, "RGBA 图像像素宽高", "RGBA image dimensions in pixels"),
+    ),
+    (
+      "size",
+      "Float",
+      "36.0",
+      ci_pick(
+        zh, "头像外框宽高（px）", "Avatar width and height in pixels",
+      ),
+    ),
+    (
+      "round",
+      "Bool",
+      "true",
+      ci_pick(
+        zh, "true 为圆形，false 为圆角方形", "true for circle, false for rounded square",
+      ),
+    ),
+    (
+      "status",
+      "AvatarStatus?",
+      "None",
+      ci_pick(
+        zh, "可选在线状态点：Online | Away | Busy | Offline", "Optional presence indicator: Online | Away | Busy | Offline",
+      ),
+    ),
+    (
+      "bg_color",
+      "Color?",
+      "None",
+      ci_pick(
+        zh, "覆盖默认首字母背景色", "Override default fallback background color",
+      ),
+    ),
+    (
+      "test_id",
+      "String?",
+      "None",
+      ci_pick(
+        zh, "自动化测试定位 ID", "Stable selector ID for automation",
+      ),
+    ),
+  ])
+
+  let page = @chrome.page_animated_shell(
+    [
+      @chrome.page_header(
+        title=ci_pick(zh, "头像 Avatar", "Avatar"),
+        subtitle=ci_pick(
+          zh, "用于展示用户或实体的身份图标，支持 RGBA 图像、首字母回退、圆角形态及在线状态指示。",
+          "Display user or entity identities with RGBA image support, automatic initials fallback, shape toggles, and presence dots.",
+        ),
+        badge="ui_widgets",
+        test_id="page-header-avatar",
+      ),
+      @chrome.demo_grid([shape_card, status_card, color_card]),
+      api,
+    ],
+    test_id="page-comp-avatar",
+  )
+
+  let toc : Array[(String, String)] = [
+    ("shapes", ci_pick(zh, "尺寸与形状", "Sizes & Shapes")),
+    ("status", ci_pick(zh, "在线状态", "Presence Status")),
+    ("colors", ci_pick(zh, "自定义背景色", "Custom Palettes")),
+    ("api", "API"),
+  ]
+  (page, toc)
+}
+
+///|
+/// Dedicated showcase page for `@ui_widgets.card`.
+fn render_card_page(
+  ctx : @core.StudioContext,
+) -> (@ui_dsl.Node, Array[(String, String)]) {
+  let zh = ctx.is_zh_peek()
+  let card_clicks : @ui_reactive.Signal[Int32] = @ui_reactive.use_signal(0)
+  let bookmarked = @ui_reactive.use_signal(false)
+
+  let surface_code =
+    #|@ui_widgets.card(
+    #|  elevated=false,
+    #|  width=@ui_protocol.Size::Fill,
+    #|  test_id="card-standard",
+    #|  children=[
+    #|    @ui_dsl.text("Standard Card", size=15.0, weight=@ui_protocol.FontWeight::SemiBold),
+    #|    @ui_dsl.text("Flat bordered surface synced with ThemeTokens.", size=13.0),
+    #|  ],
+    #|)
+    #|@ui_widgets.card(elevated=true, width=@ui_protocol.Size::Fill, test_id="card-elevated", children=[...])
+  let surface_card = @chrome.demo_card(
+    ctx,
+    title=ci_pick(zh, "标准与悬浮卡片", "Standard & Elevated Cards"),
+    description=ci_pick(
+      zh, "elevated=false 呈现扁平描边表面，elevated=true 叠加柔和层级阴影与抬升背景色。",
+      "elevated=false renders a flat bordered surface; elevated=true adds layered elevation shadow and elevated surface token.",
+    ),
+    code=surface_code,
+    test_id="demo-card-variants",
+    fn() {
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=14.0, children=[
+        @ui_widgets.card(
+          elevated=false,
+          width=@ui_protocol.Size::Fill,
+          gap=8.0,
+          test_id="card-demo-standard",
+          children=[
+            @ui_dsl.row(style=@ui_dsl.Style::row_between(), children=[
+              ci_text(
+                ci_pick(
+                  zh, "标准卡片 (elevated=false)", "Standard Card (elevated=false)",
+                ),
+                size=14.0,
+                weight=@ui_protocol.FontWeight::SemiBold,
+              ),
+              @ui_widgets.badge(
+                "Surface",
+                variant=@ui_widgets.BadgeVariant::Neutral,
+              ),
+            ]),
+            ci_text(
+              ci_pick(
+                zh, "使用 bg_surface 与 border 语义令牌，适合仪表盘模块与表单分组。",
+                "Uses bg_surface and border tokens for dashboard blocks and form sections.",
+              ),
+              size=12.5,
+              tone=CiTone::Secondary,
+            ),
+          ],
+        ),
+        @ui_widgets.card(
+          elevated=true,
+          width=@ui_protocol.Size::Fill,
+          gap=10.0,
+          test_id="card-demo-elevated",
+          children=[
+            @ui_dsl.row(style=@ui_dsl.Style::row_between(), children=[
+              ci_text(
+                ci_pick(
+                  zh, "悬浮卡片 (elevated=true)", "Elevated Card (elevated=true)",
+                ),
+                size=14.0,
+                weight=@ui_protocol.FontWeight::SemiBold,
+              ),
+              @ui_widgets.badge(
+                "Elevated",
+                variant=@ui_widgets.BadgeVariant::Accent,
+              ),
+            ]),
+            ci_text(
+              ci_pick(
+                zh, "使用 bg_surface_elevated 与 BoxShadow 突出视觉焦点，适合预览卡片与核心指标。",
+                "Uses bg_surface_elevated and BoxShadow to emphasize featured panels and previews.",
+              ),
+              size=12.5,
+              tone=CiTone::Secondary,
+            ),
+            @ui_dsl.row(
+              gap=10.0,
+              align=@ui_protocol.Align::Center,
+              flex_wrap=@ui_protocol.FlexWrap::Wrap,
+              children=[
+                @ui_widgets.button(
+                  ci_pick(zh, "卡片内操作", "Card Action"),
+                  variant=@ui_widgets.ButtonVariant::Secondary,
+                  test_id="card-demo-action",
+                  on_click=fn() { card_clicks.update(fn(n) { n + 1 }) },
+                ),
+                ci_text_dyn(
+                  fn() {
+                    let n = card_clicks.get()
+                    if ctx.is_zh() {
+                      "已触发 \{n} 次"
+                    } else {
+                      "Triggered \{n}x"
+                    }
+                  },
+                  size=12.0,
+                  tone=CiTone::Muted,
+                ),
+              ],
+            ),
+          ],
+        ),
+      ])
+    },
+  )
+
+  let slots_code =
+    #|@ui_widgets.card(
+    #|  width=@ui_protocol.Size::Fill,
+    #|  padding=@ui_protocol.Edge::all(16.0),
+    #|  gap=12.0,
+    #|  children=[
+    #|    // Header row
+    #|    @ui_dsl.row(style=@ui_dsl.Style::row_between(), children=[...]),
+    #|    @ui_widgets.divider(),
+    #|    // Body
+    #|    @ui_dsl.text("Card body content..."),
+    #|    @ui_widgets.divider(),
+    #|    // Footer action bar
+    #|    @ui_dsl.row(style=@ui_dsl.Style::row_between(), children=[...]),
+    #|  ],
+    #|)
+  let slots_card = @chrome.demo_card(
+    ctx,
+    title=ci_pick(
+      zh, "标题栏、正文与操作底栏", "Header, Body & Footer Slots",
+    ),
+    description=ci_pick(
+      zh, "搭配 divider 与弹性布局轻松组合标题扩展、核心正文与底部操作按钮区。",
+      "Compose structured header actions, body descriptions, and footer controls cleanly using divider and flex rows.",
+    ),
+    code=slots_code,
+    test_id="demo-card-slots",
+    fn() {
+      @ui_widgets.card(
+        elevated=false,
+        width=@ui_protocol.Size::Fill,
+        gap=12.0,
+        test_id="card-demo-structured",
+        children=[
+          @ui_dsl.row(
+            style=@ui_dsl.Style::of([
+              @ui_dsl.w_fill(),
+              @ui_dsl.justify(@ui_protocol.Justify::SpaceBetween),
+              @ui_dsl.align(@ui_protocol.Align::Center),
+              @ui_dsl.gap(8.0),
+              @ui_dsl.flex_wrap(@ui_protocol.FlexWrap::Wrap),
+            ]),
+            children=[
+              @ui_dsl.row(gap=8.0, align=@ui_protocol.Align::Center, children=[
+                @ui_widgets.avatar("Kaguya", size=30.0, round=true),
+                @ui_dsl.column(gap=2.0, children=[
+                  ci_text(
+                    "Kaguya Engine v0.1",
+                    size=13.5,
+                    weight=@ui_protocol.FontWeight::SemiBold,
+                  ),
+                  ci_text("unmbt/kaguya", size=11.5, tone=CiTone::Muted),
+                ]),
+              ]),
+              @ui_widgets.badge(
+                "AOT",
+                variant=@ui_widgets.BadgeVariant::Success,
+              ),
+            ],
+          ),
+          @ui_widgets.divider(),
+          @ui_dsl.row(
+            style=@ui_dsl.Style::of([@ui_dsl.w_fill(), @ui_dsl.shrinkable()]),
+            children=[
+              @ui_widgets.selectable_text(
+                ci_pick(
+                  zh, "纯 MoonBit 声明式跨平台 GUI 框架：开发期支持组件级 V8 热重载，发布期静态链接为原生可执行文件。",
+                  "Pure MoonBit declarative cross-platform GUI: component-level V8 HMR in Dev and statically linked native AOT binaries in Release.",
+                ),
+                size=13.0,
+                color_fn=fn(t) { t.text_secondary },
+              ),
+            ],
+          ),
+          @ui_widgets.divider(),
+          @ui_dsl.row(
+            style=@ui_dsl.Style::of([
+              @ui_dsl.w_fill(),
+              @ui_dsl.justify(@ui_protocol.Justify::SpaceBetween),
+              @ui_dsl.align(@ui_protocol.Align::Center),
+              @ui_dsl.gap(8.0),
+              @ui_dsl.flex_wrap(@ui_protocol.FlexWrap::Wrap),
+            ]),
+            children=[
+              ci_text_dyn(
+                fn() {
+                  if bookmarked.get() {
+                    if ctx.is_zh() {
+                      "已加入收藏"
+                    } else {
+                      "Bookmarked"
+                    }
+                  } else if ctx.is_zh() {
+                    "未收藏"
+                  } else {
+                    "Not bookmarked"
+                  }
+                },
+                size=12.0,
+                tone=CiTone::Accent,
+                test_id="card-demo-bookmark-state",
+              ),
+              @ui_dsl.row(gap=8.0, children=[
+                @ui_widgets.button(
+                  ci_pick(zh, "切换收藏", "Toggle Star"),
+                  variant=@ui_widgets.ButtonVariant::Secondary,
+                  test_id="card-demo-bookmark-btn",
+                  on_click=fn() { bookmarked.update(fn(b) { !b }) },
+                ),
+                @ui_widgets.button(
+                  ci_pick(zh, "打开详情", "Inspect"),
+                  variant=@ui_widgets.ButtonVariant::Primary,
+                  test_id="card-demo-inspect-btn",
+                  on_click=fn() {
+                    ctx.message(
+                      ci_pick(
+                        ctx.is_zh_peek(),
+                        "打开卡片详情预览",
+                        "Opened card detail preview",
+                      ),
+                      variant=@ui_widgets.ToastVariant::Info,
+                    )
+                  },
+                ),
+              ]),
+            ],
+          ),
+        ],
+      )
+    },
+  )
+
+  let api = @chrome.api_table(ctx, title="card API", [
+    (
+      "padding",
+      "Edge",
+      "Edge::all(16.0)",
+      ci_pick(zh, "卡片内边距", "Inner padding around card content"),
+    ),
+    (
+      "gap",
+      "Float",
+      "12.0",
+      ci_pick(zh, "子项垂直间距（px）", "Vertical gap between children"),
+    ),
+    (
+      "width",
+      "Size",
+      "Size::Auto",
+      ci_pick(zh, "卡片宽度（Auto / Fill / Px）", "Card width constraint"),
+    ),
+    (
+      "height",
+      "Size",
+      "Size::Auto",
+      ci_pick(
+        zh, "卡片高度（Auto / Fill / Px）", "Card height constraint",
+      ),
+    ),
+    (
+      "elevated",
+      "Bool",
+      "false",
+      ci_pick(
+        zh, "是否启用悬浮阴影与抬升表面令牌", "Enable elevation shadow and bg_surface_elevated token",
+      ),
+    ),
+    (
+      "test_id",
+      "String?",
+      "None",
+      ci_pick(zh, "自动化定位 ID", "Stable selector ID"),
+    ),
+    (
+      "children",
+      "Array[Node]",
+      "[]",
+      ci_pick(
+        zh, "卡片子节点列表", "Child nodes rendered inside the card",
+      ),
+    ),
+  ])
+
+  let page = @chrome.page_animated_shell(
+    [
+      @chrome.page_header(
+        title=ci_pick(zh, "卡片 Card", "Card"),
+        subtitle=ci_pick(
+          zh, "通用表面容器，支持标准描边与悬浮阴影两种层级，清晰组织模块、指标与操作栏。",
+          "Structured surface container supporting flat bordered and elevated shadow layers for grouping content and actions.",
+        ),
+        badge="ui_widgets",
+        test_id="page-header-card",
+      ),
+      @chrome.demo_grid([surface_card, slots_card]),
+      api,
+    ],
+    test_id="page-comp-card",
+  )
+
+  let toc : Array[(String, String)] = [
+    ("variants", ci_pick(zh, "标准与悬浮卡片", "Standard & Elevated")),
+    ("slots", ci_pick(zh, "标题、正文与底栏", "Header, Body & Footer")),
+    ("api", "API"),
+  ]
+  (page, toc)
+}
+
+///|
+/// Dedicated showcase page for `@ui_widgets.kbd`.
+fn render_kbd_page(
+  ctx : @core.StudioContext,
+) -> (@ui_dsl.Node, Array[(String, String)]) {
+  let zh = ctx.is_zh_peek()
+  let last_shortcut = @ui_reactive.use_signal(
+    ci_pick(
+      zh, "点击右侧模拟触发快捷键", "Click a shortcut action to preview",
+    ),
+  )
+
+  let combos_code =
+    #|@ui_widgets.kbd(["Ctrl", "K"], test_id="kbd-search")
+    #|@ui_widgets.kbd(["Cmd", "Shift", "P"], test_id="kbd-cmd")
+    #|@ui_widgets.kbd(["Alt", "Enter"], test_id="kbd-alt-enter")
+  let combos_card = @chrome.demo_card(
+    ctx,
+    title=ci_pick(zh, "常用组合键徽章", "Shortcut Key Combinations"),
+    description=ci_pick(
+      zh, "默认以 '+' 连接多个修饰键与主键，自动同步主题边框与表面圆角。",
+      "Joins modifier and action keys with '+' by default, synced with active theme surface and border tokens.",
+    ),
+    code=combos_code,
+    test_id="demo-kbd-shortcuts",
+    fn() {
+      let shortcut_row = fn(
+        label : String,
+        keys : Array[String],
+        tid : String,
+      ) -> @ui_dsl.Node {
+        @ui_dsl.row(
+          style=@ui_dsl.Style::of([
+            @ui_dsl.w_fill(),
+            @ui_dsl.pad_xy(10.0, 7.0),
+            @ui_dsl.gap(10.0),
+            @ui_dsl.align(@ui_protocol.Align::Center),
+            @ui_dsl.justify(@ui_protocol.Justify::SpaceBetween),
+            @ui_dsl.flex_wrap(@ui_protocol.FlexWrap::Wrap),
+            @ui_dsl.radius_dyn(fn() { @ui_dsl.use_theme().radius_sm }),
+            @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface_secondary }),
+            @ui_dsl.animate(@ui_dsl.theme_transition()),
+          ]),
+          children=[
+            ci_text(label, size=13.0, tone=CiTone::Primary),
+            @ui_dsl.row(gap=10.0, align=@ui_protocol.Align::Center, children=[
+              @ui_widgets.kbd(keys, test_id=tid),
+              @ui_widgets.button(
+                ci_pick(zh, "模拟", "Try"),
+                variant=@ui_widgets.ButtonVariant::Ghost,
+                test_id="\{tid}-try",
+                on_click=fn() {
+                  last_shortcut.set(label)
+                  ctx.message(
+                    "Shortcut: \{label}",
+                    variant=@ui_widgets.ToastVariant::Info,
+                  )
+                },
+              ),
+            ]),
+          ],
+        )
+      }
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=8.0, children=[
+        shortcut_row(
+          ci_pick(zh, "打开全局搜索", "Global Search"),
+          ["Ctrl", "K"],
+          "kbd-demo-ctrl-k",
+        ),
+        shortcut_row(
+          ci_pick(zh, "命令面板", "Command Palette"),
+          ["Cmd", "Shift", "P"],
+          "kbd-demo-cmd-shift-p",
+        ),
+        shortcut_row(
+          ci_pick(zh, "切换侧边栏", "Toggle Sidebar"),
+          ["Ctrl", "B"],
+          "kbd-demo-ctrl-b",
+        ),
+        ci_readout_chip(
+          fn() { last_shortcut.get() },
+          test_id="kbd-demo-last-shortcut",
+        ),
+      ])
+    },
+  )
+
+  let sep_code =
+    #|@ui_widgets.kbd(["G", "H"], separator="then", test_id="kbd-seq")
+    #|@ui_widgets.kbd(["Ctrl", "S"], separator=" / ", test_id="kbd-slash")
+    #|@ui_widgets.kbd(["Esc"], separator="", test_id="kbd-single")
+  let sep_card = @chrome.demo_card(
+    ctx,
+    title=ci_pick(
+      zh, "自定义分隔符与序列键", "Custom Separators & Key Sequences",
+    ),
+    description=ci_pick(
+      zh, "通过 separator 自定义按键连接词（如 'then'、'/' 或空串），适用于 Vim/IDE 多步快捷键说明。",
+      "Customize keycap joiners via separator ('then', '/', or empty) for multi-step chords and Vim-style sequences.",
+    ),
+    code=sep_code,
+    test_id="demo-kbd-separators",
+    fn() {
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=10.0, children=[
+        ci_wrap_row(
+          [
+            @ui_widgets.kbd(
+              ["G", "H"],
+              separator="then",
+              test_id="kbd-demo-seq-gh",
+            ),
+            ci_text(
+              ci_pick(zh, "跳转到首页", "Go to Home"),
+              size=12.5,
+              tone=CiTone::Secondary,
+            ),
+          ],
+          gap=10.0,
+        ),
+        ci_wrap_row(
+          [
+            @ui_widgets.kbd(
+              ["Ctrl", "S"],
+              separator=" / ",
+              test_id="kbd-demo-custom-sep",
+            ),
+            ci_text(
+              ci_pick(zh, "保存或格式化", "Save / Format"),
+              size=12.5,
+              tone=CiTone::Secondary,
+            ),
+          ],
+          gap=10.0,
+        ),
+        ci_wrap_row(
+          [
+            @ui_widgets.kbd(["Tab"], test_id="kbd-demo-tab"),
+            @ui_widgets.kbd(["Esc"], test_id="kbd-demo-esc"),
+            @ui_widgets.kbd(["Enter"], test_id="kbd-demo-enter"),
+          ],
+          gap=8.0,
+        ),
+      ])
+    },
+  )
+
+  let api = @chrome.api_table(ctx, title="kbd API", [
+    (
+      "keys",
+      "Array[String]",
+      "-",
+      ci_pick(
+        zh, "按顺序渲染的键帽文本数组", "Ordered list of keycap labels",
+      ),
+    ),
+    (
+      "separator",
+      "String",
+      "\"+\"",
+      ci_pick(
+        zh, "相邻键帽间的分隔符号，空串时不显示", "Separator rendered between keycaps; hidden if empty",
+      ),
+    ),
+    (
+      "test_id",
+      "String?",
+      "None",
+      ci_pick(zh, "自动化定位 ID", "Stable selector ID"),
+    ),
+  ])
+
+  let page = @chrome.page_animated_shell(
+    [
+      @chrome.page_header(
+        title=ci_pick(zh, "快捷键 Kbd", "Kbd"),
+        subtitle=ci_pick(
+          zh, "清晰直观的键盘快捷键键帽与按键序列提示组件，常用于命令面板、菜单与文档说明。",
+          "Crisp keyboard keycaps and chord sequences for command palettes, menus, and shortcut guides.",
+        ),
+        badge="ui_widgets",
+        test_id="page-header-kbd",
+      ),
+      @chrome.demo_grid([combos_card, sep_card]),
+      api,
+    ],
+    test_id="page-comp-kbd",
+  )
+
+  let toc : Array[(String, String)] = [
+    ("combos", ci_pick(zh, "常用组合键", "Key Combinations")),
+    ("separators", ci_pick(zh, "自定义分隔符", "Custom Separators")),
+    ("api", "API"),
+  ]
+  (page, toc)
+}
+
+///|
+/// Dedicated showcase page for `@ui_widgets.divider`.
+fn render_divider_page(
+  ctx : @core.StudioContext,
+) -> (@ui_dsl.Node, Array[(String, String)]) {
+  let zh = ctx.is_zh_peek()
+
+  let horiz_code =
+    #|@ui_widgets.divider(thickness=1.0)
+    #|@ui_widgets.divider(thickness=2.0)
+    #|@ui_widgets.divider(thickness=4.0)
+  let horiz_card = @chrome.demo_card(
+    ctx,
+    title=ci_pick(
+      zh, "水平分割线与粗细", "Horizontal Thickness Variants",
+    ),
+    description=ci_pick(
+      zh, "默认铺满容器宽度的水平分割线，支持自定义线条粗细（thickness >= 1.0）并跟随主题边框令牌。",
+      "Full-width horizontal separator with configurable thickness (>= 1.0) synced to theme border tokens.",
+    ),
+    code=horiz_code,
+    test_id="demo-divider-horizontal",
+    fn() {
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=10.0, children=[
+        ci_text("Hairline (thickness=1.0)", size=12.5),
+        @ui_widgets.divider(
+          vertical=false,
+          thickness=1.0,
+          test_id="divider-demo-h1",
+        ),
+        ci_text("Medium (thickness=2.0)", size=12.5),
+        @ui_widgets.divider(
+          vertical=false,
+          thickness=2.0,
+          test_id="divider-demo-h2",
+        ),
+        ci_text("Bold (thickness=4.0)", size=12.5),
+        @ui_widgets.divider(
+          vertical=false,
+          thickness=4.0,
+          test_id="divider-demo-h4",
+        ),
+      ])
+    },
+  )
+
+  let vert_code =
+    #|@ui_dsl.row(height=@ui_protocol.Size::Px(32.0), gap=12.0, align=@ui_protocol.Align::Stretch, children=[
+    #|  @ui_dsl.text("Docs"),
+    #|  @ui_widgets.divider(vertical=true, thickness=1.0),
+    #|  @ui_dsl.text("Components"),
+    #|  @ui_widgets.divider(vertical=true, thickness=2.0),
+    #|  @ui_dsl.text("Labs"),
+    #|])
+  let vert_card = @chrome.demo_card(
+    ctx,
+    title=ci_pick(
+      zh, "垂直分割线与带标题分隔", "Vertical & Labeled Dividers",
+    ),
+    description=ci_pick(
+      zh, "设置 vertical=true 用于工具栏与面包屑项分隔，亦可将两段水平 divider 置于文案两侧实现居中标题分割线。",
+      "Set vertical=true for inline toolbar dividers, or flank a label with flex-growing dividers for centered section headings.",
+    ),
+    code=vert_code,
+    test_id="demo-divider-vertical",
+    fn() {
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=14.0, children=[
+        @ui_dsl.row(
+          style=@ui_dsl.Style::of([
+            @ui_dsl.w_fill(),
+            @ui_dsl.h(34.0),
+            @ui_dsl.pad_xy(12.0, 6.0),
+            @ui_dsl.gap(12.0),
+            @ui_dsl.align(@ui_protocol.Align::Stretch),
+            @ui_dsl.radius_dyn(fn() { @ui_dsl.use_theme().radius_sm }),
+            @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface_secondary }),
+            @ui_dsl.animate(@ui_dsl.theme_transition()),
+          ]),
+          children=[
+            @ui_dsl.row(align=@ui_protocol.Align::Center, children=[
+              ci_text("Docs", size=13.0),
+            ]),
+            @ui_widgets.divider(
+              vertical=true,
+              thickness=1.0,
+              test_id="divider-demo-v1",
+            ),
+            @ui_dsl.row(align=@ui_protocol.Align::Center, children=[
+              ci_text("Components", size=13.0),
+            ]),
+            @ui_widgets.divider(
+              vertical=true,
+              thickness=2.0,
+              test_id="divider-demo-v2",
+            ),
+            @ui_dsl.row(align=@ui_protocol.Align::Center, children=[
+              ci_text("Labs", size=13.0),
+            ]),
+          ],
+        ),
+        @ui_dsl.row(
+          style=@ui_dsl.Style::of([
+            @ui_dsl.w_fill(),
+            @ui_dsl.gap(10.0),
+            @ui_dsl.align(@ui_protocol.Align::Center),
+          ]),
+          children=[
+            @ui_dsl.row(
+              style=@ui_dsl.Style::of([
+                @ui_dsl.flex_grow(1.0),
+                @ui_dsl.shrinkable(),
+              ]),
+              children=[@ui_widgets.divider(thickness=1.0)],
+            ),
+            ci_text(
+              ci_pick(zh, "分组标题", "Section Label"),
+              size=12.0,
+              weight=@ui_protocol.FontWeight::Medium,
+              tone=CiTone::Muted,
+            ),
+            @ui_dsl.row(
+              style=@ui_dsl.Style::of([
+                @ui_dsl.flex_grow(1.0),
+                @ui_dsl.shrinkable(),
+              ]),
+              children=[@ui_widgets.divider(thickness=1.0)],
+            ),
+          ],
+        ),
+      ])
+    },
+  )
+
+  let api = @chrome.api_table(ctx, title="divider API", [
+    (
+      "vertical",
+      "Bool",
+      "false",
+      ci_pick(
+        zh, "false 为水平铺满宽度，true 为垂直铺满高度", "false fills width horizontally; true fills height vertically",
+      ),
+    ),
+    (
+      "thickness",
+      "Float",
+      "1.0",
+      ci_pick(
+        zh, "分割线厚度（最小钳位为 1.0px）", "Line thickness in pixels (clamped to >= 1.0)",
+      ),
+    ),
+    (
+      "test_id",
+      "String?",
+      "None",
+      ci_pick(zh, "自动化定位 ID", "Stable selector ID"),
+    ),
+  ])
+
+  let page = @chrome.page_animated_shell(
+    [
+      @chrome.page_header(
+        title=ci_pick(zh, "分割线 Divider", "Divider"),
+        subtitle=ci_pick(
+          zh, "用于区隔内容段落与工具栏分组的主题自适应水平/垂直分割线。",
+          "Theme-adaptive horizontal and vertical separators for content sections and inline toolbars.",
+        ),
+        badge="ui_widgets",
+        test_id="page-header-divider",
+      ),
+      @chrome.demo_grid([horiz_card, vert_card]),
+      api,
+    ],
+    test_id="page-comp-divider",
+  )
+
+  let toc : Array[(String, String)] = [
+    ("horizontal", ci_pick(zh, "水平分割线", "Horizontal Dividers")),
+    ("vertical", ci_pick(zh, "垂直与带标题分隔", "Vertical & Labeled")),
     ("api", "API"),
   ]
   (page, toc)

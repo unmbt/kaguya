@@ -218,6 +218,7 @@ pub fn window_control_button(
   if on_click is Some(cb) {
     let hid = @ui_protocol.register_handler(fn(_) { cb() })
     @ui_protocol.emit_bind_event(node.id, @ui_protocol.EventKind::Click, hid)
+    @ui_reactive.on_cleanup(fn() { @ui_protocol.unregister_handler(hid) })
   }
   node
 }

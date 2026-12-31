@@ -346,3 +346,225 @@ test "virtual_table interactive column resize handles, selectable indeterminate 
   @ui_protocol.clear_direct_sink()
   @ui_reactive.set_diagnostics_enabled(false)
 }
+
+///|
+test "virtual_table refreshes cell text reactively on sort/filter, guards negative row indices, and clips overflow" {
+  @ui_protocol.reset_bridge()
+  @ui_dsl.reset_dsl_mounts()
+  @ui_reactive.set_diagnostics_enabled(true)
+  let _ = @ui_reactive.take_diagnostics()
+
+  let id_by_tid : Map[String, @ui_protocol.NodeId] = Map([])
+  let texts : Map[UInt32, String] = Map([])
+  let clips : Map[UInt32, Bool] = Map([])
+  @ui_protocol.set_direct_sink(fn(cmd) {
+    match cmd {
+      @ui_protocol.Command::SetTestId(id~, test_id~) => id_by_tid[test_id] = id
+      @ui_protocol.Command::SetText(id~, content~) => texts[id.value] = content
+      @ui_protocol.Command::SetVisualStyle(id~, style~) =>
+        if style.clip_overflow is Some(c) {
+          clips[id.value] = c
+        }
+      _ => ()
+    }
+  })
+
+  let state = @ui_table.TableState::new([
+    @ui_table.TableColumn::new(
+      id="name",
+      title="Name",
+      width=120.0,
+      frozen=true,
+    ),
+  ])
+  // Negative row index must be safely ignored
+  state.toggle_row_selection(-1)
+  state.toggle_row_expand(-1)
+  assert_eq(state.selected_rows.peek().length(), 0)
+  assert_eq(state.expanded_rows.peek().length(), 0)
+
+  let data = ["Charlie", "Alice", "Bob"]
+  let (_, scope) = @ui_reactive.with_scope(fn() {
+    let _ = @ui_table.virtual_table(
+      fn() { data.length() },
+      state~,
+      cell_text=fn(r, _) { data[r] },
+      viewport_height=200.0,
+      test_id="sort-tbl",
+    )
+  })
+
+  // Outer table container clips overflow
+  guard id_by_tid.get("sort-tbl") is Some(tbl_id) else {
+    fail("expected sort-tbl")
+  }
+  assert_eq(clips.get(tbl_id.value), Some(true))
+
+  // Capture text node IDs showing Charlie/Alice/Bob initially
+  let mut first_cell_id : UInt32 = 0U
+  texts.each(fn(nid, content) {
+    if content == "Charlie" {
+      first_cell_id = nid
+    }
+  })
+  assert_true(first_cell_id != 0U)
+
+  // Toggle ascending sort -> same row count (3), first visible cell MUST update to "Alice"!
+  let _ = state.toggle_sort("name")
+  assert_eq(texts.get(first_cell_id), Some("Alice"))
+
+  // Toggle descending sort -> first visible cell MUST update to "Charlie"!
+  let _ = state.toggle_sort("name")
+  assert_eq(texts.get(first_cell_id), Some("Charlie"))
+
+  assert_eq(@ui_reactive.take_diagnostics().length(), 0)
+  scope.dispose()
+  @ui_protocol.clear_direct_sink()
+  @ui_reactive.set_diagnostics_enabled(false)
+}
+
+///|
+test "virtual_table renders uniform 40px clipped ellipsis headers, hairline dividers without double borders, and uniform 4-corner rounding" {
+  @ui_protocol.reset_bridge()
+  @ui_dsl.reset_dsl_mounts()
+  @ui_reactive.set_diagnostics_enabled(true)
+  let _ = @ui_reactive.take_diagnostics()
+
+  let id_by_tid : Map[String, @ui_protocol.NodeId] = Map([])
+  let visuals : Map[UInt32, @ui_protocol.VisualStyle] = Map([])
+  let heights : Map[UInt32, @ui_protocol.Size] = Map([])
+  let shrinks : Map[UInt32, Float] = Map([])
+  let parent_children : Map[UInt32, Array[UInt32]] = Map([])
+  let node_kinds : Map[UInt32, @ui_protocol.NodeKind] = Map([])
+  @ui_protocol.set_direct_sink(fn(cmd) {
+    match cmd {
+      @ui_protocol.Command::CreateNode(id~, kind~, ..) =>
+        node_kinds[id.value] = kind
+      @ui_protocol.Command::SetTestId(id~, test_id~) => id_by_tid[test_id] = id
+      @ui_protocol.Command::SetVisualStyle(id~, style~) =>
+        match visuals.get(id.value) {
+          Some(prev) =>
+            visuals[id.value] = {
+              ..prev,
+              bg_color: match style.bg_color {
+                Some(_) => style.bg_color
+                None => prev.bg_color
+              },
+              radius: match style.radius {
+                Some(_) => style.radius
+                None => prev.radius
+              },
+              opacity: match style.opacity {
+                Some(_) => style.opacity
+                None => prev.opacity
+              },
+              border_width: match style.border_width {
+                Some(_) => style.border_width
+                None => prev.border_width
+              },
+              border_color: match style.border_color {
+                Some(_) => style.border_color
+                None => prev.border_color
+              },
+              shadow: match style.shadow {
+                Some(_) => style.shadow
+                None => prev.shadow
+              },
+              clip_overflow: match style.clip_overflow {
+                Some(_) => style.clip_overflow
+                None => prev.clip_overflow
+              },
+              cursor: match style.cursor {
+                Some(_) => style.cursor
+                None => prev.cursor
+              },
+              text_overflow: match style.text_overflow {
+                Some(_) => style.text_overflow
+                None => prev.text_overflow
+              },
+            }
+          None => visuals[id.value] = style
+        }
+      @ui_protocol.Command::SetLayoutStyle(id~, style~) => {
+        if style.height is Some(h) {
+          heights[id.value] = h
+        }
+        if style.flex_shrink is Some(s) {
+          shrinks[id.value] = s
+        }
+      }
+      @ui_protocol.Command::InsertChild(parent~, child~, ..) => {
+        let arr = match parent_children.get(parent.value) {
+          Some(existing) => existing
+          None => []
+        }
+        arr.push(child.value)
+        parent_children[parent.value] = arr
+      }
+      _ => ()
+    }
+  })
+
+  let state = @ui_table.TableState::new([
+    @ui_table.TableColumn::new(id="metric", title="Metric Name", width=160.0),
+    @ui_table.TableColumn::new(id="value", title="Current Value", width=120.0),
+  ])
+  let (_, scope) = @ui_reactive.with_scope(fn() {
+    let _ = @ui_table.virtual_table(
+      fn() { 4 },
+      state~,
+      cell_text=fn(r, c) { "\{c}-\{r}" },
+      viewport_height=180.0,
+      selectable=true,
+      render_expanded=fn(r) { @ui_dsl.text("Detail \{r}") },
+      test_id="metrics-tbl",
+    )
+  })
+
+  let t = @ui_dsl.use_theme_peek()
+  let tbl_id = id_by_tid.get("metrics-tbl").unwrap().value
+  let tbl_vis = visuals.get(tbl_id).unwrap()
+  // Outer table has uniform 4-corner rounding, surface bg, single subtle border, and clip_overflow.
+  assert_eq(tbl_vis.clip_overflow, Some(true))
+  assert_eq(tbl_vis.radius, Some(t.radius_md))
+  assert_eq(tbl_vis.bg_color, Some(t.bg_surface))
+  assert_eq(tbl_vis.border_width, Some((1.0 : Float)))
+  assert_eq(tbl_vis.border_color, Some(t.border_subtle))
+
+  // Header row has uniform 40px height, followed by a 1px bottom divider and virtualized body.
+  let tbl_children = parent_children.get(tbl_id).unwrap()
+  assert_eq(tbl_children.length(), 3)
+  let hdr_row_id = tbl_children[0]
+  let hdr_div_id = tbl_children[1]
+  assert_eq(heights.get(hdr_row_id), Some(@ui_protocol.Size::Px(40.0)))
+  assert_eq(heights.get(hdr_div_id), Some(@ui_protocol.Size::Px(1.0)))
+
+  // Every header cell (expand, checkbox, data columns) has exact 40px height, flex_shrink=0,
+  // and NO 4-sided borders (no ugly double borders).
+  let hdr_cells = parent_children.get(hdr_row_id).unwrap()
+  assert_eq(hdr_cells.length(), 4)
+  for cid in hdr_cells {
+    assert_eq(heights.get(cid), Some(@ui_protocol.Size::Px(40.0)))
+    assert_eq(shrinks.get(cid), Some((0.0 : Float)))
+    assert_eq(visuals.get(cid).unwrap().border_width, None)
+  }
+
+  // Column header cells clip overflow and apply TextOverflow::Ellipsis to header text.
+  let col_metric_id = id_by_tid.get("metrics-tbl-col-metric").unwrap().value
+  assert_eq(visuals.get(col_metric_id).unwrap().clip_overflow, Some(true))
+  let col_children = parent_children.get(col_metric_id).unwrap()
+  let mut saw_ellipsis_txt = false
+  for ch in col_children {
+    if node_kinds.get(ch) == Some(@ui_protocol.NodeKind::Text) &&
+      visuals.get(ch).unwrap().text_overflow ==
+      Some(@ui_protocol.TextOverflow::Ellipsis) {
+      saw_ellipsis_txt = true
+    }
+  }
+  assert_true(saw_ellipsis_txt)
+
+  assert_eq(@ui_reactive.take_diagnostics().length(), 0)
+  scope.dispose()
+  @ui_protocol.clear_direct_sink()
+  @ui_reactive.set_diagnostics_enabled(false)
+}

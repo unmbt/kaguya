@@ -7,6 +7,8 @@
 
 #if defined(_WIN32)
 #include <imm.h>
+#include <shellapi.h>
+#include <ole2.h>
 #ifndef TME_NONCLIENT
 #define TME_NONCLIENT 0x00000010
 #endif
@@ -519,6 +521,391 @@ static void kgy_push_wide_text(KgyNativeWindow *win, int32_t kind, const wchar_t
   free(buf);
 }
 
+/* ========================================================================= */
+/* Win32 Native File Drag-and-Drop (OLE IDropTarget + WM_DROPFILES fallback) */
+/* Dynamic ole32.dll / shell32.dll loading: zero extra linker flags required */
+/* ========================================================================= */
+
+typedef HRESULT(WINAPI *KgyOleInitializeFn)(LPVOID);
+typedef void(WINAPI *KgyOleUninitializeFn)(void);
+typedef HRESULT(WINAPI *KgyRegisterDragDropFn)(HWND, LPDROPTARGET);
+typedef HRESULT(WINAPI *KgyRevokeDragDropFn)(HWND);
+typedef void(WINAPI *KgyReleaseStgMediumFn)(LPSTGMEDIUM);
+typedef void(WINAPI *KgyDragAcceptFilesFn)(HWND, BOOL);
+typedef UINT(WINAPI *KgyDragQueryFileWFn)(HDROP, UINT, LPWSTR, UINT);
+typedef BOOL(WINAPI *KgyDragQueryPointFn)(HDROP, LPPOINT);
+typedef void(WINAPI *KgyDragFinishFn)(HDROP);
+typedef BOOL(WINAPI *KgyChangeWindowMessageFilterExFn)(HWND, UINT, DWORD, PVOID);
+
+typedef struct {
+  int loaded;
+  HMODULE ole32;
+  HMODULE shell32;
+  KgyOleInitializeFn OleInitialize;
+  KgyOleUninitializeFn OleUninitialize;
+  KgyRegisterDragDropFn RegisterDragDrop;
+  KgyRevokeDragDropFn RevokeDragDrop;
+  KgyReleaseStgMediumFn ReleaseStgMedium;
+  KgyDragAcceptFilesFn DragAcceptFiles;
+  KgyDragQueryFileWFn DragQueryFileW;
+  KgyDragQueryPointFn DragQueryPoint;
+  KgyDragFinishFn DragFinish;
+} KgyWin32DndApi;
+
+static KgyWin32DndApi g_kgy_dnd = { 0 };
+
+static void kgy_win32_load_dnd_api(void) {
+  if (g_kgy_dnd.loaded) return;
+  g_kgy_dnd.loaded = 1;
+  g_kgy_dnd.ole32 = LoadLibraryW(L"ole32.dll");
+  if (g_kgy_dnd.ole32) {
+    g_kgy_dnd.OleInitialize =
+      (KgyOleInitializeFn)(void *)GetProcAddress(g_kgy_dnd.ole32, "OleInitialize");
+    g_kgy_dnd.OleUninitialize =
+      (KgyOleUninitializeFn)(void *)GetProcAddress(g_kgy_dnd.ole32, "OleUninitialize");
+    g_kgy_dnd.RegisterDragDrop =
+      (KgyRegisterDragDropFn)(void *)GetProcAddress(g_kgy_dnd.ole32, "RegisterDragDrop");
+    g_kgy_dnd.RevokeDragDrop =
+      (KgyRevokeDragDropFn)(void *)GetProcAddress(g_kgy_dnd.ole32, "RevokeDragDrop");
+    g_kgy_dnd.ReleaseStgMedium =
+      (KgyReleaseStgMediumFn)(void *)GetProcAddress(g_kgy_dnd.ole32, "ReleaseStgMedium");
+  }
+  g_kgy_dnd.shell32 = LoadLibraryW(L"shell32.dll");
+  if (g_kgy_dnd.shell32) {
+    g_kgy_dnd.DragAcceptFiles =
+      (KgyDragAcceptFilesFn)(void *)GetProcAddress(g_kgy_dnd.shell32, "DragAcceptFiles");
+    g_kgy_dnd.DragQueryFileW =
+      (KgyDragQueryFileWFn)(void *)GetProcAddress(g_kgy_dnd.shell32, "DragQueryFileW");
+    g_kgy_dnd.DragQueryPoint =
+      (KgyDragQueryPointFn)(void *)GetProcAddress(g_kgy_dnd.shell32, "DragQueryPoint");
+    g_kgy_dnd.DragFinish =
+      (KgyDragFinishFn)(void *)GetProcAddress(g_kgy_dnd.shell32, "DragFinish");
+  }
+}
+
+static char *kgy_win32_extract_hdrop_paths(
+  HDROP hdrop,
+  int32_t *out_len,
+  uint32_t *out_count
+) {
+  if (out_len) *out_len = 0;
+  if (out_count) *out_count = 0;
+  kgy_win32_load_dnd_api();
+  if (!hdrop || !g_kgy_dnd.DragQueryFileW) return NULL;
+  UINT count = g_kgy_dnd.DragQueryFileW(hdrop, 0xFFFFFFFFU, NULL, 0);
+  if (count == 0) return NULL;
+
+  size_t cap = 256;
+  size_t len = 0;
+  char *joined = (char *)malloc(cap);
+  if (!joined) return NULL;
+  uint32_t added = 0;
+
+  for (UINT i = 0; i < count; i++) {
+    UINT wlen = g_kgy_dnd.DragQueryFileW(hdrop, i, NULL, 0);
+    if (wlen == 0) continue;
+    wchar_t *wbuf = (wchar_t *)malloc(((size_t)wlen + 1) * sizeof(wchar_t));
+    if (!wbuf) continue;
+    UINT got = g_kgy_dnd.DragQueryFileW(hdrop, i, wbuf, wlen + 1);
+    if (got > 0) {
+      int u8len = WideCharToMultiByte(CP_UTF8, 0, wbuf, (int)got, NULL, 0, NULL, NULL);
+      if (u8len > 0) {
+        size_t need = len + (added > 0 ? 1 : 0) + (size_t)u8len + 1;
+        if (need > cap) {
+          size_t next_cap = cap * 2;
+          while (next_cap < need) next_cap *= 2;
+          char *grown = (char *)realloc(joined, next_cap);
+          if (!grown) {
+            free(wbuf);
+            free(joined);
+            return NULL;
+          }
+          joined = grown;
+          cap = next_cap;
+        }
+        if (added > 0) {
+          joined[len++] = '\n';
+        }
+        WideCharToMultiByte(CP_UTF8, 0, wbuf, (int)got, joined + len, u8len, NULL, NULL);
+        len += (size_t)u8len;
+        joined[len] = '\0';
+        added++;
+      }
+    }
+    free(wbuf);
+  }
+  if (added == 0) {
+    free(joined);
+    return NULL;
+  }
+  if (out_len) *out_len = (int32_t)len;
+  if (out_count) *out_count = added;
+  return joined;
+}
+
+static const GUID KGY_IID_IUnknown_VAL = {
+  0x00000000U, 0x0000U, 0x0000U,
+  { 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46 }
+};
+
+static const GUID KGY_IID_IDropTarget_VAL = {
+  0x00000122U, 0x0000U, 0x0000U,
+  { 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46 }
+};
+
+typedef struct {
+  IDropTarget iface;
+  LONG ref_count;
+  KgyNativeWindow *win;
+  int accept_files;
+} KgyWin32DropTarget;
+
+static int kgy_win32_dataobj_has_hdrop(IDataObject *pDataObj) {
+  if (!pDataObj || !pDataObj->lpVtbl || !pDataObj->lpVtbl->QueryGetData) {
+    return 0;
+  }
+  FORMATETC fmt;
+  memset(&fmt, 0, sizeof(fmt));
+  fmt.cfFormat = CF_HDROP;
+  fmt.ptd = NULL;
+  fmt.dwAspect = DVASPECT_CONTENT;
+  fmt.lindex = -1;
+  fmt.tymed = TYMED_HGLOBAL;
+  return pDataObj->lpVtbl->QueryGetData(pDataObj, &fmt) == S_OK ? 1 : 0;
+}
+
+static void kgy_win32_pointl_to_logical(
+  KgyNativeWindow *win,
+  POINTL pt,
+  float *out_x,
+  float *out_y
+) {
+  POINT cpt;
+  cpt.x = pt.x;
+  cpt.y = pt.y;
+  if (win && win->hwnd) {
+    ScreenToClient(win->hwnd, &cpt);
+  }
+  float sc = (win && win->scale_factor > 0.0f) ? win->scale_factor : 1.0f;
+  *out_x = (float)cpt.x / sc;
+  *out_y = (float)cpt.y / sc;
+}
+
+static HRESULT STDMETHODCALLTYPE kgy_dt_query_interface(
+  IDropTarget *This,
+  REFIID riid,
+  void **ppvObject
+) {
+  if (!ppvObject) return E_POINTER;
+  *ppvObject = NULL;
+  if (!riid) return E_INVALIDARG;
+  if (memcmp(riid, &KGY_IID_IUnknown_VAL, sizeof(GUID)) == 0 ||
+      memcmp(riid, &KGY_IID_IDropTarget_VAL, sizeof(GUID)) == 0) {
+    *ppvObject = This;
+    This->lpVtbl->AddRef(This);
+    return S_OK;
+  }
+  return E_NOINTERFACE;
+}
+
+static ULONG STDMETHODCALLTYPE kgy_dt_add_ref(IDropTarget *This) {
+  KgyWin32DropTarget *dt = (KgyWin32DropTarget *)This;
+  return (ULONG)InterlockedIncrement(&dt->ref_count);
+}
+
+static ULONG STDMETHODCALLTYPE kgy_dt_release(IDropTarget *This) {
+  KgyWin32DropTarget *dt = (KgyWin32DropTarget *)This;
+  LONG r = InterlockedDecrement(&dt->ref_count);
+  if (r <= 0) {
+    free(dt);
+    return 0;
+  }
+  return (ULONG)r;
+}
+
+static HRESULT STDMETHODCALLTYPE kgy_dt_drag_enter(
+  IDropTarget *This,
+  IDataObject *pDataObj,
+  DWORD grfKeyState,
+  POINTL pt,
+  DWORD *pdwEffect
+) {
+  (void)grfKeyState;
+  KgyWin32DropTarget *dt = (KgyWin32DropTarget *)This;
+  dt->accept_files = kgy_win32_dataobj_has_hdrop(pDataObj);
+  if (pdwEffect) {
+    *pdwEffect = dt->accept_files ? DROPEFFECT_COPY : DROPEFFECT_NONE;
+  }
+  if (dt->accept_files && dt->win && dt->win->hwnd) {
+    float lx = 0.0f, ly = 0.0f;
+    kgy_win32_pointl_to_logical(dt->win, pt, &lx, &ly);
+    kgy_queue_push(dt->win, KGY_EVT_FILE_DRAG_OVER, lx, ly, 0, kgy_win32_modifiers(), NULL, 0);
+    kgy_win_wake_internal(dt->win);
+  }
+  return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE kgy_dt_drag_over(
+  IDropTarget *This,
+  DWORD grfKeyState,
+  POINTL pt,
+  DWORD *pdwEffect
+) {
+  (void)grfKeyState;
+  KgyWin32DropTarget *dt = (KgyWin32DropTarget *)This;
+  if (pdwEffect) {
+    *pdwEffect = dt->accept_files ? DROPEFFECT_COPY : DROPEFFECT_NONE;
+  }
+  if (dt->accept_files && dt->win && dt->win->hwnd) {
+    float lx = 0.0f, ly = 0.0f;
+    kgy_win32_pointl_to_logical(dt->win, pt, &lx, &ly);
+    kgy_queue_push(dt->win, KGY_EVT_FILE_DRAG_OVER, lx, ly, 0, kgy_win32_modifiers(), NULL, 0);
+    kgy_win_wake_internal(dt->win);
+  }
+  return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE kgy_dt_drag_leave(IDropTarget *This) {
+  KgyWin32DropTarget *dt = (KgyWin32DropTarget *)This;
+  dt->accept_files = 0;
+  if (dt->win) {
+    kgy_queue_push(dt->win, KGY_EVT_FILE_DRAG_LEAVE, 0.0f, 0.0f, 0, 0, NULL, 0);
+    kgy_win_wake_internal(dt->win);
+  }
+  return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE kgy_dt_drop(
+  IDropTarget *This,
+  IDataObject *pDataObj,
+  DWORD grfKeyState,
+  POINTL pt,
+  DWORD *pdwEffect
+) {
+  (void)grfKeyState;
+  KgyWin32DropTarget *dt = (KgyWin32DropTarget *)This;
+  dt->accept_files = 0;
+  if (!dt->win || !dt->win->hwnd || !pDataObj || !pDataObj->lpVtbl || !pDataObj->lpVtbl->GetData) {
+    if (pdwEffect) *pdwEffect = DROPEFFECT_NONE;
+    return S_OK;
+  }
+  FORMATETC fmt;
+  memset(&fmt, 0, sizeof(fmt));
+  fmt.cfFormat = CF_HDROP;
+  fmt.ptd = NULL;
+  fmt.dwAspect = DVASPECT_CONTENT;
+  fmt.lindex = -1;
+  fmt.tymed = TYMED_HGLOBAL;
+  STGMEDIUM stg;
+  memset(&stg, 0, sizeof(stg));
+  HRESULT hr = pDataObj->lpVtbl->GetData(pDataObj, &fmt, &stg);
+  if (SUCCEEDED(hr) && stg.tymed == TYMED_HGLOBAL && stg.hGlobal) {
+    int32_t u8_len = 0;
+    uint32_t count = 0;
+    char *paths = kgy_win32_extract_hdrop_paths((HDROP)stg.hGlobal, &u8_len, &count);
+    if (paths && u8_len > 0) {
+      float lx = 0.0f, ly = 0.0f;
+      kgy_win32_pointl_to_logical(dt->win, pt, &lx, &ly);
+      kgy_queue_push(
+        dt->win,
+        KGY_EVT_FILE_DROP,
+        lx,
+        ly,
+        count,
+        kgy_win32_modifiers(),
+        paths,
+        u8_len
+      );
+      kgy_win_wake_internal(dt->win);
+      free(paths);
+      if (pdwEffect) *pdwEffect = DROPEFFECT_COPY;
+    } else {
+      if (paths) free(paths);
+      if (pdwEffect) *pdwEffect = DROPEFFECT_NONE;
+    }
+    if (g_kgy_dnd.ReleaseStgMedium) {
+      g_kgy_dnd.ReleaseStgMedium(&stg);
+    } else if (stg.pUnkForRelease == NULL && stg.hGlobal) {
+      GlobalFree(stg.hGlobal);
+    }
+  } else {
+    if (pdwEffect) *pdwEffect = DROPEFFECT_NONE;
+  }
+  return S_OK;
+}
+
+static IDropTargetVtbl g_kgy_drop_target_vtbl = {
+  kgy_dt_query_interface,
+  kgy_dt_add_ref,
+  kgy_dt_release,
+  kgy_dt_drag_enter,
+  kgy_dt_drag_over,
+  kgy_dt_drag_leave,
+  kgy_dt_drop
+};
+
+static void kgy_win32_register_drop(KgyNativeWindow *win) {
+  if (!win || !win->hwnd) return;
+  kgy_win32_load_dnd_api();
+  /* Allow WM_DROPFILES / WM_COPYDATA across UIPI when elevated. */
+  HMODULE user32 = GetModuleHandleW(L"user32.dll");
+  if (user32) {
+    KgyChangeWindowMessageFilterExFn p_filter =
+      (KgyChangeWindowMessageFilterExFn)(void *)GetProcAddress(
+        user32,
+        "ChangeWindowMessageFilterEx"
+      );
+    if (p_filter) {
+      (void)p_filter(win->hwnd, WM_DROPFILES, 1 /* MSGFLT_ALLOW */, NULL);
+      (void)p_filter(win->hwnd, WM_COPYDATA, 1 /* MSGFLT_ALLOW */, NULL);
+      (void)p_filter(win->hwnd, 0x0049 /* WM_COPYGLOBALDATA */, 1 /* MSGFLT_ALLOW */, NULL);
+    }
+  }
+  int ole_registered = 0;
+  if (g_kgy_dnd.OleInitialize && g_kgy_dnd.RegisterDragDrop) {
+    HRESULT hr_ole = g_kgy_dnd.OleInitialize(NULL);
+    if (SUCCEEDED(hr_ole)) {
+      win->win32_ole_inited = 1;
+      KgyWin32DropTarget *dt = (KgyWin32DropTarget *)calloc(1, sizeof(KgyWin32DropTarget));
+      if (dt) {
+        dt->iface.lpVtbl = &g_kgy_drop_target_vtbl;
+        dt->ref_count = 1;
+        dt->win = win;
+        dt->accept_files = 0;
+        HRESULT hr_reg = g_kgy_dnd.RegisterDragDrop(win->hwnd, &dt->iface);
+        if (SUCCEEDED(hr_reg)) {
+          win->win32_drop_target = dt;
+          ole_registered = 1;
+        } else {
+          dt->iface.lpVtbl->Release(&dt->iface);
+        }
+      }
+    }
+  }
+  if (!ole_registered && g_kgy_dnd.DragAcceptFiles) {
+    g_kgy_dnd.DragAcceptFiles(win->hwnd, TRUE);
+  }
+}
+
+static void kgy_win32_unregister_drop(KgyNativeWindow *win) {
+  if (!win) return;
+  if (win->win32_drop_target) {
+    KgyWin32DropTarget *dt = (KgyWin32DropTarget *)win->win32_drop_target;
+    dt->win = NULL;
+    if (win->hwnd && g_kgy_dnd.RevokeDragDrop) {
+      (void)g_kgy_dnd.RevokeDragDrop(win->hwnd);
+    }
+    dt->iface.lpVtbl->Release(&dt->iface);
+    win->win32_drop_target = NULL;
+  }
+  if (win->win32_ole_inited) {
+    if (g_kgy_dnd.OleUninitialize) {
+      g_kgy_dnd.OleUninitialize();
+    }
+    win->win32_ole_inited = 0;
+  }
+}
+
 static HCURSOR kgy_win32_cursor_for(KgyNativeWindow *win, int32_t icon) {
   if (!win) return NULL;
   int32_t idx = (icon < 0 || icon > 11) ? 0 : icon;
@@ -947,6 +1334,38 @@ static LRESULT CALLBACK kgy_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
     case WM_IME_ENDCOMPOSITION:
       if (win) {
         kgy_queue_push(win, KGY_EVT_IME_END, 0.0f, 0.0f, 0, 0, NULL, 0);
+      }
+      break;
+    case WM_DROPFILES:
+      if (win) {
+        kgy_win32_load_dnd_api();
+        HDROP hdrop = (HDROP)wp;
+        POINT pt = { 0, 0 };
+        if (g_kgy_dnd.DragQueryPoint) {
+          (void)g_kgy_dnd.DragQueryPoint(hdrop, &pt);
+        }
+        float sc = win->scale_factor > 0.0f ? win->scale_factor : 1.0f;
+        int32_t u8_len = 0;
+        uint32_t count = 0;
+        char *paths = kgy_win32_extract_hdrop_paths(hdrop, &u8_len, &count);
+        if (paths && u8_len > 0) {
+          kgy_queue_push(
+            win,
+            KGY_EVT_FILE_DROP,
+            (float)pt.x / sc,
+            (float)pt.y / sc,
+            count,
+            kgy_win32_modifiers(),
+            paths,
+            u8_len
+          );
+          kgy_win_wake_internal(win);
+        }
+        if (paths) free(paths);
+        if (g_kgy_dnd.DragFinish) {
+          g_kgy_dnd.DragFinish(hdrop);
+        }
+        return 0;
       }
       break;
     case WM_GETOBJECT:
@@ -1752,10 +2171,145 @@ static void kgy_x11_pump_events(KgyNativeWindow *win) {
       case KGY_X_SELECTION_REQUEST:
         kgy_x11_handle_selection_request(win->x_display, &ev.xselectionrequest);
         break;
+      case KGY_X_SELECTION_NOTIFY:
+        if (win->x_xdnd_selection != 0UL &&
+            ev.xselection.selection == win->x_xdnd_selection &&
+            ev.xselection.property != KGY_X_NONE &&
+            g_kgy_x11.XGetWindowProperty && g_kgy_x11.XFree) {
+          KgyAtom actual_type = 0;
+          int actual_fmt = 0;
+          unsigned long nitems = 0, bytes_after = 0;
+          unsigned char *data = NULL;
+          if (g_kgy_x11.XGetWindowProperty(
+                win->x_display, win->x_window, ev.xselection.property,
+                0L, 262144L, 1, KGY_X_ANY_PROPERTY_TYPE,
+                &actual_type, &actual_fmt, &nitems, &bytes_after, &data
+              ) == 0 && data && nitems > 0) {
+            size_t raw_len = (size_t)nitems;
+            char *out = (char *)malloc(raw_len + 1);
+            if (out) {
+              size_t oi = 0;
+              uint32_t count = 0;
+              size_t i = 0;
+              while (i < raw_len) {
+                while (i < raw_len && (data[i] == '\r' || data[i] == '\n')) i++;
+                size_t line_start = i;
+                while (i < raw_len && data[i] != '\r' && data[i] != '\n') i++;
+                size_t line_len = i - line_start;
+                if (line_len == 0 || data[line_start] == '#') continue;
+                const char *s = (const char *)(data + line_start);
+                if (line_len >= 7 && memcmp(s, "file://", 7) == 0) {
+                  s += 7;
+                  line_len -= 7;
+                  /* Strip optional hostname before leading '/' (e.g. file://localhost/...) */
+                  if (line_len > 0 && s[0] != '/') {
+                    while (line_len > 0 && s[0] != '/') { s++; line_len--; }
+                  }
+                }
+                if (line_len == 0) continue;
+                if (count > 0) out[oi++] = '\n';
+                for (size_t k = 0; k < line_len; k++) {
+                  if (s[k] == '%' && k + 2 < line_len) {
+                    char h1 = s[k + 1], h2 = s[k + 2];
+                    int v1 = (h1 >= '0' && h1 <= '9') ? (h1 - '0') :
+                             (h1 >= 'a' && h1 <= 'f') ? (h1 - 'a' + 10) :
+                             (h1 >= 'A' && h1 <= 'F') ? (h1 - 'A' + 10) : -1;
+                    int v2 = (h2 >= '0' && h2 <= '9') ? (h2 - '0') :
+                             (h2 >= 'a' && h2 <= 'f') ? (h2 - 'a' + 10) :
+                             (h2 >= 'A' && h2 <= 'F') ? (h2 - 'A' + 10) : -1;
+                    if (v1 >= 0 && v2 >= 0) {
+                      out[oi++] = (char)((v1 << 4) | v2);
+                      k += 2;
+                      continue;
+                    }
+                  }
+                  out[oi++] = s[k];
+                }
+                count++;
+              }
+              out[oi] = '\0';
+              if (count > 0 && oi > 0) {
+                kgy_queue_push(
+                  win,
+                  KGY_EVT_FILE_DROP,
+                  win->x_xdnd_x,
+                  win->x_xdnd_y,
+                  count,
+                  0,
+                  out,
+                  (int32_t)oi
+                );
+              }
+              free(out);
+            }
+            g_kgy_x11.XFree(data);
+          }
+          if (win->x_xdnd_source != 0UL && win->x_xdnd_finished != 0UL && g_kgy_x11.XSendEvent) {
+            KgyXEvent fin;
+            memset(&fin, 0, sizeof(fin));
+            fin.xclient.type = KGY_X_CLIENT_MESSAGE;
+            fin.xclient.display = win->x_display;
+            fin.xclient.window = win->x_xdnd_source;
+            fin.xclient.message_type = win->x_xdnd_finished;
+            fin.xclient.format = 32;
+            fin.xclient.data.l[0] = (long)win->x_window;
+            fin.xclient.data.l[1] = 1L;
+            fin.xclient.data.l[2] = (long)win->x_xdnd_action_copy;
+            g_kgy_x11.XSendEvent(win->x_display, win->x_xdnd_source, 0, 0L, &fin);
+            g_kgy_x11.XFlush(win->x_display);
+          }
+          win->x_xdnd_source = 0UL;
+        }
+        break;
       case KGY_X_CLIENT_MESSAGE:
         if ((KgyAtom)ev.xclient.data.l[0] == win->x_wm_delete) {
           win->open = 0;
           kgy_queue_push(win, KGY_EVT_CLOSE, 0.0f, 0.0f, 0, 0, NULL, 0);
+        } else if (win->x_xdnd_enter != 0UL && ev.xclient.message_type == win->x_xdnd_enter) {
+          win->x_xdnd_source = (unsigned long)ev.xclient.data.l[0];
+          win->x_xdnd_version = (int32_t)((ev.xclient.data.l[1] >> 24) & 0xFFL);
+        } else if (win->x_xdnd_position != 0UL && ev.xclient.message_type == win->x_xdnd_position) {
+          win->x_xdnd_source = (unsigned long)ev.xclient.data.l[0];
+          int wx = 0, wy = 0, rx = 0, ry = 0;
+          unsigned int mask = 0;
+          KgyXID r_ret = 0, c_ret = 0;
+          if (g_kgy_x11.XQueryPointer &&
+              g_kgy_x11.XQueryPointer(win->x_display, win->x_window, &r_ret, &c_ret, &rx, &ry, &wx, &wy, &mask)) {
+            win->x_xdnd_x = (float)wx / sc;
+            win->x_xdnd_y = (float)wy / sc;
+          }
+          kgy_queue_push(win, KGY_EVT_FILE_DRAG_OVER, win->x_xdnd_x, win->x_xdnd_y, 0, 0, NULL, 0);
+          if (win->x_xdnd_source != 0UL && win->x_xdnd_status != 0UL && g_kgy_x11.XSendEvent) {
+            KgyXEvent st;
+            memset(&st, 0, sizeof(st));
+            st.xclient.type = KGY_X_CLIENT_MESSAGE;
+            st.xclient.display = win->x_display;
+            st.xclient.window = win->x_xdnd_source;
+            st.xclient.message_type = win->x_xdnd_status;
+            st.xclient.format = 32;
+            st.xclient.data.l[0] = (long)win->x_window;
+            st.xclient.data.l[1] = 1L; /* accept drop */
+            st.xclient.data.l[4] = (long)win->x_xdnd_action_copy;
+            g_kgy_x11.XSendEvent(win->x_display, win->x_xdnd_source, 0, 0L, &st);
+            g_kgy_x11.XFlush(win->x_display);
+          }
+        } else if (win->x_xdnd_leave != 0UL && ev.xclient.message_type == win->x_xdnd_leave) {
+          win->x_xdnd_source = 0UL;
+          kgy_queue_push(win, KGY_EVT_FILE_DRAG_LEAVE, 0.0f, 0.0f, 0, 0, NULL, 0);
+        } else if (win->x_xdnd_drop != 0UL && ev.xclient.message_type == win->x_xdnd_drop) {
+          win->x_xdnd_source = (unsigned long)ev.xclient.data.l[0];
+          KgyTime ts = (win->x_xdnd_version >= 1) ? (KgyTime)ev.xclient.data.l[2] : KGY_X_CURRENT_TIME;
+          if (g_kgy_x11.XConvertSelection && win->x_xdnd_selection && win->x_uri_list && win->x_xdnd_prop) {
+            g_kgy_x11.XConvertSelection(
+              win->x_display,
+              win->x_xdnd_selection,
+              win->x_uri_list,
+              win->x_xdnd_prop,
+              win->x_window,
+              ts
+            );
+            g_kgy_x11.XFlush(win->x_display);
+          }
         }
         break;
       case KGY_X_BUTTON_PRESS:
@@ -1912,6 +2466,7 @@ static void kgy_win_cleanup(KgyNativeWindow *win) {
     win->hit_region_cap = 0;
   }
 #if defined(_WIN32)
+  kgy_win32_unregister_drop(win);
   if (win->hwnd) {
     SetWindowLongPtrW(win->hwnd, GWLP_USERDATA, 0);
     DestroyWindow(win->hwnd);
@@ -2135,6 +2690,7 @@ KgyNativeWindow *kaguya_win_create_ex(
       UpdateWindow(hwnd);
       win->is_focused = (GetForegroundWindow() == hwnd) ? 1 : 0;
       kgy_win32_apply_dwm_frame_style(win);
+      kgy_win32_register_drop(win);
     }
   }
 #elif defined(__linux__)
@@ -2224,6 +2780,25 @@ KgyNativeWindow *kaguya_win_create_ex(
         if (wm_delete) {
           g_kgy_x11.XSetWMProtocols(dpy, xwin, &wm_delete, 1);
         }
+        KgyAtom xdnd_aware = g_kgy_x11.XInternAtom(dpy, "XdndAware", 0);
+        if (xdnd_aware) {
+          KgyAtom xdnd_ver = 5UL;
+          g_kgy_x11.XChangeProperty(
+            dpy, xwin, xdnd_aware, KGY_XA_ATOM, 32, KGY_X_PROP_MODE_REPLACE,
+            (const unsigned char *)&xdnd_ver, 1
+          );
+        }
+        win->x_xdnd_aware = xdnd_aware;
+        win->x_xdnd_enter = g_kgy_x11.XInternAtom(dpy, "XdndEnter", 0);
+        win->x_xdnd_position = g_kgy_x11.XInternAtom(dpy, "XdndPosition", 0);
+        win->x_xdnd_status = g_kgy_x11.XInternAtom(dpy, "XdndStatus", 0);
+        win->x_xdnd_leave = g_kgy_x11.XInternAtom(dpy, "XdndLeave", 0);
+        win->x_xdnd_drop = g_kgy_x11.XInternAtom(dpy, "XdndDrop", 0);
+        win->x_xdnd_finished = g_kgy_x11.XInternAtom(dpy, "XdndFinished", 0);
+        win->x_xdnd_selection = g_kgy_x11.XInternAtom(dpy, "XdndSelection", 0);
+        win->x_xdnd_action_copy = g_kgy_x11.XInternAtom(dpy, "XdndActionCopy", 0);
+        win->x_uri_list = g_kgy_x11.XInternAtom(dpy, "text/uri-list", 0);
+        win->x_xdnd_prop = g_kgy_x11.XInternAtom(dpy, "KAGUYA_XDND_DATA", 0);
         if (win->title_bar_style != 0) {
           KgyAtom motif = g_kgy_x11.XInternAtom(dpy, "_MOTIF_WM_HINTS", 0);
           if (motif) {

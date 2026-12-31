@@ -966,3 +966,141 @@ pub fn progress_bar(
   })
   node
 }
+
+///|
+fn render_spinner_arc_rgba(
+  px : Int32,
+  stroke_px : Double,
+  color : @ui_protocol.Color,
+) -> Bytes {
+  let size = if px < 8 { 8 } else { px }
+  let buf = FixedArray::make(size * size * 4, b'\x00')
+  let cx = size.to_double() * 0.5
+  let cy = size.to_double() * 0.5
+  let half_stroke = stroke_px * 0.5
+  let ring_r = cx - half_stroke - 1.25
+  let clamp01 = fn(v : Double) -> Double {
+    if v < 0.0 {
+      0.0
+    } else if v > 1.0 {
+      1.0
+    } else {
+      v
+    }
+  }
+  let cr = color.r
+  let cg = color.g
+  let cb = color.b
+  for y in 0..<size {
+    let dy = y.to_double() + 0.5 - cy
+    for x in 0..<size {
+      let dx = x.to_double() + 0.5 - cx
+      let r = (dx * dx + dy * dy).sqrt()
+      let d_track = (r - ring_r).abs() - half_stroke
+      let track_cov = clamp01(0.5 - d_track)
+      // 270-degree open arc (top-right, bottom-right, bottom-left) with circular end-caps
+      // at (0, -ring_r) and (-ring_r, 0), matching Iconify `line-md:loading-twotone-loop`.
+      let d_arc = if dx < 0.0 && dy < 0.0 {
+        let d_top = (dx * dx + (dy + ring_r) * (dy + ring_r)).sqrt() -
+          half_stroke
+        let d_left = ((dx + ring_r) * (dx + ring_r) + dy * dy).sqrt() -
+          half_stroke
+        if d_top < d_left {
+          d_top
+        } else {
+          d_left
+        }
+      } else {
+        d_track
+      }
+      let arc_cov = clamp01(0.5 - d_arc)
+      let track_a = track_cov * 0.20
+      let combined_a = arc_cov + (1.0 - arc_cov) * track_a
+      if combined_a > 0.002 {
+        let a_i = (combined_a * 255.0 + 0.5).to_int()
+        let a_b = if a_i > 255 {
+          b'\xFF'
+        } else if a_i < 0 {
+          b'\x00'
+        } else {
+          a_i.to_byte()
+        }
+        let off = (y * size + x) * 4
+        buf[off] = cr
+        buf[off + 1] = cg
+        buf[off + 2] = cb
+        buf[off + 3] = a_b
+      }
+    }
+  }
+  Bytes::from_array(buf)
+}
+
+///|
+/// Continuously rotating 120Hz `line-md:loading-twotone-loop` arc indicator
+/// rendered via analytic anti-aliased RGBA with zero reactive Signal timers.
+fn loading_arc_spinner(
+  logical_px : Float,
+  stroke_px : Double,
+  test_id? : String,
+) -> @ui_dsl.Node {
+  let bmp_px = (logical_px * (2.0 : Float) + (0.5 : Float)).to_int()
+  let bmp_stroke = stroke_px * 2.0
+  let t0 = @ui_dsl.use_theme_peek()
+  let init_rgba = render_spinner_arc_rgba(bmp_px, bmp_stroke, t0.accent_primary)
+  let init_img_id = @ui_protocol.hash_rgba_image(bmp_px, bmp_px, init_rgba)
+  let arc_node = @ui_dsl.image_rgba(
+    init_rgba,
+    img_width=bmp_px,
+    img_height=bmp_px,
+    image_id=init_img_id,
+    width=@ui_protocol.Size::Px(logical_px),
+    height=@ui_protocol.Size::Px(logical_px),
+    test_id?,
+  )
+  @ui_protocol.emit_set_visual(arc_node.id(), {
+    ..@ui_protocol.VisualStyle::empty(),
+    pointer_events_none: Some(true),
+  })
+  if @ui_dsl.use_theme_signal() is Some(_) {
+    let prev_color : Ref[@ui_protocol.Color] = Ref(t0.accent_primary)
+    let _ = @ui_reactive.use_effect(fn() {
+      let c = @ui_dsl.use_theme().accent_primary
+      if c != prev_color.val {
+        prev_color.val = c
+        let next_rgba = render_spinner_arc_rgba(bmp_px, bmp_stroke, c)
+        let next_id = @ui_protocol.hash_rgba_image(bmp_px, bmp_px, next_rgba)
+        @ui_protocol.emit_set_image(
+          arc_node.id(),
+          next_id,
+          bmp_px,
+          bmp_px,
+          next_rgba,
+        )
+      }
+    })
+  }
+  let two_pi : Double = 6.283185307179586
+  let period_ms : Double = 850.0
+  let angle : Ref[Double] = Ref(0.0)
+  @ui_protocol.begin_frame_timer()
+  @ui_reactive.on_cleanup(fn() { @ui_protocol.end_frame_timer() })
+  @ui_dsl.on_frame_step(fn(dt_ms) {
+    if dt_ms <= 0.0 {
+      return
+    }
+    let mut next = angle.val + dt_ms * (two_pi / period_ms)
+    while next >= two_pi {
+      next = next - two_pi
+    }
+    angle.val = next
+    @ui_protocol.emit_set_transform(arc_node.id(), {
+      tx: (0.0 : Float),
+      ty: (0.0 : Float),
+      sx: (1.0 : Float),
+      sy: (1.0 : Float),
+      rotation: Float::from_double(next),
+    })
+  })
+  arc_node
+}

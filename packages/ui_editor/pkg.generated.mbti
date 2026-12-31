@@ -22,9 +22,16 @@ pub fn CodeEditorState::clear_selection(Self) -> Unit
 pub fn CodeEditorState::commit_preedit(Self, String) -> Unit
 pub fn CodeEditorState::copy_selection_or_all(Self) -> String
 pub fn CodeEditorState::cursors(Self) -> Array[EditorCursor]
+pub fn CodeEditorState::delete_forward_at_cursors(Self) -> Unit
 pub fn CodeEditorState::has_selection(Self) -> Bool
 pub fn CodeEditorState::highlighted_lines(Self) -> Array[Array[SyntaxSpan]]
 pub fn CodeEditorState::insert_at_cursors(Self, String) -> Unit
+pub fn CodeEditorState::move_down(Self, extend_selection? : Bool) -> Unit
+pub fn CodeEditorState::move_left(Self, extend_selection? : Bool) -> Unit
+pub fn CodeEditorState::move_line_end(Self, extend_selection? : Bool) -> Unit
+pub fn CodeEditorState::move_line_start(Self, extend_selection? : Bool) -> Unit
+pub fn CodeEditorState::move_right(Self, extend_selection? : Bool) -> Unit
+pub fn CodeEditorState::move_up(Self, extend_selection? : Bool) -> Unit
 pub fn CodeEditorState::new(initial? : String, language? : SyntaxLanguage) -> Self
 pub fn CodeEditorState::primary_cursor(Self) -> EditorCursor
 pub fn CodeEditorState::redo(Self) -> Bool

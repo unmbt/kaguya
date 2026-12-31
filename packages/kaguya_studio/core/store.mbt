@@ -14,6 +14,7 @@ pub struct StudioContext {
   splash_done : @ui_reactive.Signal[Bool]
   toast : @ui_widgets.ToastStore
   messages : @ui_widgets.ToastStore
+  loading_bar : @ui_widgets.LoadingBarController
   mcp : StudioMcpState
   theme_sig : @ui_reactive.Signal[@ui_dsl.ThemeTokens]
   nav_transition_seq : @ui_reactive.Signal[Int32]
@@ -53,6 +54,7 @@ pub fn StudioContext::new(
   let splash_done = @ui_reactive.use_signal(skip_splash)
   let toast = @ui_widgets.ToastStore::new()
   let messages = @ui_widgets.ToastStore::new()
+  let loading_bar = @ui_widgets.LoadingBarController::new()
   let mcp = StudioMcpState::new(router)
   let initial_tokens = resolve_studio_theme(
     initial_pref,
@@ -76,9 +78,19 @@ pub fn StudioContext::new(
   )
   let demo_counter_value = demo_counter_def.use_store()
 
-  router.after_each(fn(_from, _to) {
-    nav_transition_seq.update(fn(n) { n + 1 })
-  })
+  ignore(
+    router.on_before_each(fn(_from, _to) {
+      loading_bar.start()
+      @ui_router.GuardDecision::Allow
+    }),
+  )
+  ignore(
+    router.on_after_each(fn(_from, _to) {
+      nav_transition_seq.update(fn(n) { n + 1 })
+      loading_bar.finish()
+    }),
+  )
+  ignore(router.on_error(fn(_from, _to, _reason) { loading_bar.error() }))
 
   {
     router,
@@ -94,6 +106,7 @@ pub fn StudioContext::new(
     splash_done,
     toast,
     messages,
+    loading_bar,
     mcp,
     theme_sig,
     nav_transition_seq,
@@ -284,14 +297,17 @@ let studio_ctx : @ui_reactive.Context[StudioContext?] = @ui_reactive.create_cont
 )
 
 ///|
-/// Provide `ctx` (along with its reactive `ThemeTokens` and `ui_mcp.Server`) to descendants.
+/// Provide `ctx` (along with its reactive `ThemeTokens`, global `LoadingBarController`,
+/// and `ui_mcp.Server`) to descendants.
 pub fn provide_studio(
   ctx : StudioContext,
   render : () -> @ui_dsl.Node,
 ) -> @ui_dsl.Node {
   @ui_reactive.provide(studio_ctx, Some(ctx), fn() {
     @ui_dsl.provide_theme(ctx.theme_sig, fn() {
-      @ui_mcp.provide_mcp_server(ctx.mcp.server, render)
+      @ui_widgets.provide_loading_bar(ctx.loading_bar, fn() {
+        @ui_mcp.provide_mcp_server(ctx.mcp.server, render)
+      })
     })
   })
 }

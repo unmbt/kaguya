@@ -268,3 +268,87 @@ test "open_external_url enforces allowed schemes, rejects unsafe inputs, and rec
   assert_eq(mock.opened_urls.length(), 3)
   @platform_shell.clear_shell_backend()
 }
+
+///|
+test "FileIoBackend and MockShellBackend handle in-memory read, write, file_size, empty files, and multi-select dialogs" {
+  // Without any FileIoBackend installed, operations safely return None / false.
+  @platform_shell.clear_shell_backend()
+  @platform_shell.clear_file_io_backend()
+  assert_eq(@platform_shell.read_file_bytes("/missing.txt"), None)
+  assert_eq(@platform_shell.read_file_text("/missing.txt"), None)
+  assert_eq(@platform_shell.file_size("/missing.txt"), None)
+  assert_eq(@platform_shell.write_file_bytes("/out.txt", b"abc"), false)
+  assert_eq(@platform_shell.write_file_text("/out.txt", "abc"), false)
+
+  let mock = @platform_shell.MockShellBackend::new()
+  mock.add_file("/assets/logo.bin", b"\x89PNG\x00\x01")
+  mock.add_file("/assets/empty.txt", Bytes::make(0, b'\x00'))
+  mock.install()
+
+  // Multi-file selection mock
+  mock.queue_dialog_result(
+    @platform_shell.FileDialogResult::Selected([
+      "/assets/logo.bin", "/assets/empty.txt",
+    ]),
+  )
+  assert_eq(
+    @platform_shell.open_files_dialog(
+      options=@platform_shell.FileDialogOptions::default(title="Upload Files"),
+    ),
+    @platform_shell.FileDialogResult::Selected([
+      "/assets/logo.bin", "/assets/empty.txt",
+    ]),
+  )
+
+  // Read & size for pre-populated files (including 0-byte file vs missing file)
+  assert_eq(
+    @platform_shell.read_file_bytes("/assets/logo.bin"),
+    Some(b"\x89PNG\x00\x01"),
+  )
+  assert_eq(@platform_shell.file_size("/assets/logo.bin"), Some(6L))
+  assert_eq(
+    @platform_shell.read_file_bytes("/assets/empty.txt"),
+    Some(Bytes::make(0, b'\x00')),
+  )
+  assert_eq(@platform_shell.file_size("/assets/empty.txt"), Some(0L))
+  assert_eq(@platform_shell.read_file_bytes("/assets/does-not-exist"), None)
+  assert_eq(@platform_shell.file_size("/assets/does-not-exist"), None)
+  assert_eq(@platform_shell.read_file_bytes(""), None)
+  assert_eq(@platform_shell.write_file_bytes("", b"x"), false)
+  assert_eq(@platform_shell.file_size(""), None)
+
+  // Write bytes & text, read back, and inspect saved_files()
+  assert_true(
+    @platform_shell.write_file_bytes("/exports/data.bin", b"\x00\xFE\xFF"),
+  )
+  assert_true(
+    @platform_shell.write_file_text("/exports/notes.md", "# Kaguya Studio"),
+  )
+  assert_eq(
+    @platform_shell.read_file_bytes("/exports/data.bin"),
+    Some(b"\x00\xFE\xFF"),
+  )
+  assert_eq(@platform_shell.file_size("/exports/data.bin"), Some(3L))
+  assert_eq(
+    @platform_shell.read_file_text("/exports/notes.md"),
+    Some("# Kaguya Studio"),
+  )
+  let saved = mock.saved_files()
+  assert_eq(saved.get("/exports/data.bin"), Some(b"\x00\xFE\xFF"))
+  assert_eq(saved.get("/exports/notes.md"), Some(b"# Kaguya Studio"))
+  assert_eq(saved.contains("/assets/logo.bin"), false)
+
+  // Standalone custom FileIoBackend override + clear_file_io_backend
+  @platform_shell.set_file_io_backend({
+    read_bytes: fn(p) { if p == "/custom" { Some(b"ok") } else { None } },
+    write_bytes: fn(_p, _d) { false },
+    file_size: fn(p) { if p == "/custom" { Some(2L) } else { None } },
+  })
+  assert_eq(@platform_shell.read_file_bytes("/custom"), Some(b"ok"))
+  assert_eq(@platform_shell.file_size("/custom"), Some(2L))
+  assert_eq(@platform_shell.write_file_bytes("/custom", b"no"), false)
+
+  @platform_shell.clear_file_io_backend()
+  assert_eq(@platform_shell.read_file_bytes("/custom"), None)
+  @platform_shell.clear_shell_backend()
+}

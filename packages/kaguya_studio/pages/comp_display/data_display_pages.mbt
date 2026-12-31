@@ -1,84 +1,50 @@
 ///|
-fn dd_join_strings(arr : Array[String], sep : String) -> String {
-  let sb = StringBuilder()
-  for i in 0..<arr.length() {
-    if i > 0 {
-      sb.write_string(sep)
-    }
-    sb.write_string(arr[i])
-  }
-  sb.to_string()
-}
-
-///|
-/// Page 1: StatCard, Descriptions, Collapse, ImagePreview & Watermark (`stat-descriptions`)
-fn page_stat_descriptions(
+/// Data Display 1/14: Statistic / StatCard (`stat-card`)
+fn page_stat_card(
   ctx : @core.StudioContext,
 ) -> (@ui_dsl.Node, Array[(String, String)]) {
   let active_nodes : @ui_reactive.Signal[Int32] = @ui_reactive.use_signal(1420)
   let frame_hz : @ui_reactive.Signal[Int32] = @ui_reactive.use_signal(120)
   let heap_kb : @ui_reactive.Signal[Int32] = @ui_reactive.use_signal(648)
-  let compact_desc = @ui_reactive.use_signal(false)
-  let collapse_mode = @ui_reactive.use_signal("multi")
-  let collapse_multi_exp : @ui_reactive.Signal[Array[String]] = @ui_reactive.use_signal([
-      "motion", "protocol",
-    ],
-  )
-  let collapse_acc_exp : @ui_reactive.Signal[Array[String]] = @ui_reactive.use_signal([
-      "motion",
-    ],
-  )
-  let preview_open = @ui_reactive.use_signal(false)
-  let preview_clicks : @ui_reactive.Signal[Int32] = @ui_reactive.use_signal(0)
-  let wm_clicks : @ui_reactive.Signal[Int32] = @ui_reactive.use_signal(0)
-  let wm_dense = @ui_reactive.use_signal(false)
+  let batch_ops : @ui_reactive.Signal[Int32] = @ui_reactive.use_signal(32)
+  let error_rate : @ui_reactive.Signal[Int32] = @ui_reactive.use_signal(0)
 
-  let stat_code =
+  let basic_code =
     #|let active_nodes = @ui_reactive.use_signal(1420)
-    #|@ui_dsl.row(gap=12.0, flex_wrap=@ui_protocol.FlexWrap::Wrap, children=[
+    #|@ui_dsl.grid(auto_fit_min=200.0, gap=12.0, width=@ui_protocol.Size::Fill, children=[
     #|  @ui_widgets.stat_card(
     #|    "Active Nodes",
     #|    fn() { "\{active_nodes.get()}" },
     #|    trend="+18.4%",
     #|    trend_positive=true,
-    #|    subtitle="Render-thread arena",
+    #|    subtitle="Live NodeArena slots",
     #|  ),
-    #|  @ui_widgets.button("+100 Nodes", on_click=fn() {
-    #|    active_nodes.update(fn(v) { v + 100 })
-    #|  }),
     #|])
 
-  let desc_code =
-    #|@ui_widgets.descriptions(
-    #|  [
-    #|    @ui_widgets.DescriptionItem::new(label="Framework", value="Kaguya 0.1.0"),
-    #|    @ui_widgets.DescriptionItem::new(label="Release Target", value="Native AOT"),
-    #|    @ui_widgets.DescriptionItem::new(label="Protocol", value="Single-source binary"),
-    #|    @ui_widgets.DescriptionItem::new(label="Frame Budget", value="8.33 ms (120Hz)"),
-    #|    @ui_widgets.DescriptionItem::new(
-    #|      label="Notes",
-    #|      value="Zero C FFI in dual-target packages; O(delta) theme switching.",
-    #|      span=2,
-    #|    ),
-    #|  ],
-    #|  title="Runtime Telemetry Summary",
-    #|  columns=2,
-    #|  bordered=true,
+  let telemetry_code =
+    #|@ui_widgets.stat_card(
+    #|  "Batch Ops / Frame",
+    #|  fn() { "\{batch_ops.get()} ops" },
+    #|  trend="Single Flush",
+    #|  trend_positive=true,
+    #|  subtitle="ui_protocol wire budget",
     #|)
 
-  let stat_demo = @chrome.demo_card(
+  let kpi_demo = @chrome.demo_card(
     ctx,
-    title=zh_en(ctx, "指标卡片 StatCard", "KPI Stat Cards"),
-    description=zh_en(
-      ctx, "响应式指标数值闭包与正/负趋势标签，点击按钮实时增量更新。",
-      "Reactive KPI cards with trend badges and interactive live increment controls.",
+    title=zh_en(
+      ctx, "响应式指标卡片 Live KPI Cards", "Live Reactive KPI Cards",
     ),
-    code=stat_code,
+    description=zh_en(
+      ctx, "通过闭包按需订阅 Signal 变化，配合正/负趋势标签与副标题说明，点击按钮实时更新仪表盘数值。",
+      "Subscribes reactively via a value getter closure with positive/negative trend pills and subtitles.",
+    ),
+    code=basic_code,
     test_id="demo-stat-card",
     fn() {
       @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=12.0, children=[
         @ui_dsl.grid(
-          auto_fit_min=200.0,
+          auto_fit_min=260.0,
           gap=12.0,
           row_gap=12.0,
           width=@ui_protocol.Size::Fill,
@@ -95,7 +61,7 @@ fn page_stat_descriptions(
             @ui_widgets.stat_card(
               "Render Cadence",
               fn() { "\{frame_hz.get()} Hz" },
-              trend="100% on-time",
+              trend="100%",
               trend_positive=true,
               subtitle="Render-thread spring tracks",
               test_id="stat-card-hz",
@@ -150,6 +116,190 @@ fn page_stat_descriptions(
     },
   )
 
+  let trend_demo = @chrome.demo_card(
+    ctx,
+    title=zh_en(
+      ctx, "趋势语义与零冗余遥测 Telemetry Strip", "Trend Semantics & Telemetry Strip",
+    ),
+    description=zh_en(
+      ctx, "展示无趋势徽标、正向趋势与负向告警三种组合，自适应多端视口网格折行。",
+      "Demonstrates plain, positive-trend, and negative-trend stat cards in a responsive auto-fit grid.",
+    ),
+    code=telemetry_code,
+    test_id="demo-stat-trends",
+    fn() {
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=12.0, children=[
+        @ui_dsl.grid(
+          auto_fit_min=260.0,
+          gap=12.0,
+          row_gap=12.0,
+          width=@ui_protocol.Size::Fill,
+          align=@ui_protocol.Align::Stretch,
+          children=[
+            @ui_widgets.stat_card(
+              "Batch Ops",
+              fn() { "\{batch_ops.get()} ops" },
+              trend="1 Flush",
+              trend_positive=true,
+              subtitle="Single-source binary protocol",
+              test_id="stat-card-ops",
+            ),
+            @ui_widgets.stat_card(
+              "Untracked",
+              fn() { "\{error_rate.get()}" },
+              trend="Strict",
+              trend_positive=false,
+              subtitle="Run-once reactive invariant",
+              test_id="stat-card-errors",
+            ),
+            @ui_widgets.stat_card(
+              "Release Delta",
+              fn() { "0 B" },
+              subtitle="Unused optional packages",
+              test_id="stat-card-delta",
+            ),
+          ],
+        ),
+        @ui_dsl.row(
+          width=@ui_protocol.Size::Fill,
+          gap=8.0,
+          cross_gap=8.0,
+          align=@ui_protocol.Align::Center,
+          flex_wrap=@ui_protocol.FlexWrap::Wrap,
+          children=[
+            @ui_widgets.button(
+              zh_en(ctx, "模拟帧批次 +8", "Simulate +8 Ops"),
+              variant=@ui_widgets.ButtonVariant::Secondary,
+              test_id="stat-ops-btn",
+              on_click=fn() { batch_ops.update(fn(v) { v + 8 }) },
+            ),
+            @ui_widgets.button(
+              zh_en(ctx, "重置计数", "Reset"),
+              variant=@ui_widgets.ButtonVariant::Ghost,
+              on_click=fn() {
+                batch_ops.set(32)
+                error_rate.set(0)
+              },
+            ),
+          ],
+        ),
+      ])
+    },
+  )
+
+  let api = @chrome.api_table(ctx, title="StatCard API", [
+    (
+      "label",
+      "String",
+      "—",
+      zh_en(
+        ctx, "指标卡片顶部标题文本", "Top metric label displayed above the value",
+      ),
+    ),
+    (
+      "value",
+      "() -> String",
+      "—",
+      zh_en(
+        ctx, "响应式数值闭包，仅更新文本节点不重建卡片", "Reactive value getter closure updating only the numeric display",
+      ),
+    ),
+    (
+      "trend",
+      "String",
+      "\"\"",
+      zh_en(
+        ctx, "可选右侧趋势变化徽标文本（如 +18.4%）", "Optional trend pill text (e.g. +18.4%)",
+      ),
+    ),
+    (
+      "trend_positive",
+      "Bool",
+      "true",
+      zh_en(
+        ctx, "控制趋势徽标使用正向成功色或负向告警色", "Selects positive success or negative danger styling for the trend pill",
+      ),
+    ),
+    (
+      "subtitle",
+      "String",
+      "\"\"",
+      zh_en(
+        ctx, "底部补充说明文字", "Optional explanatory caption beneath the metric",
+      ),
+    ),
+  ])
+
+  let node = @chrome.page_animated_shell(
+    [
+      @chrome.page_header(
+        title=zh_en(ctx, "指标卡 Statistic", "Statistic (StatCard)"),
+        subtitle=zh_en(
+          ctx, "面向仪表盘与遥测面板的响应式 KPI 数值展示卡，支持正负趋势徽标与零重建实时刷新。",
+          "Reactive KPI metric cards for dashboards and telemetry strips with semantic trend pills and zero-rebuild updates.",
+        ),
+        badge="Data",
+        test_id="page-header-stat-card",
+      ),
+      @chrome.demo_grid([kpi_demo, trend_demo], single_col=true),
+      api,
+    ],
+    test_id="page-stat-card",
+  )
+
+  let toc = [
+    (
+      "kpi-cards",
+      zh_en(ctx, "响应式指标卡片", "Live Reactive KPI Cards"),
+    ),
+    ("trend-strip", zh_en(ctx, "趋势语义与遥测", "Trend Semantics")),
+    ("api", "API"),
+  ]
+  (node, toc)
+}
+
+///|
+/// Data Display 2/14: Descriptions (`descriptions`)
+fn page_descriptions(
+  ctx : @core.StudioContext,
+) -> (@ui_dsl.Node, Array[(String, String)]) {
+  let compact_desc = @ui_reactive.use_signal(false)
+  let col_mode = @ui_reactive.use_signal("2col")
+
+  let desc_code =
+    #|@ui_widgets.descriptions(
+    #|  [
+    #|    @ui_widgets.DescriptionItem::new(label="Framework", value="Kaguya 0.1.0"),
+    #|    @ui_widgets.DescriptionItem::new(label="Release Target", value="Native AOT"),
+    #|    @ui_widgets.DescriptionItem::new(label="Protocol", value="Single-source binary"),
+    #|    @ui_widgets.DescriptionItem::new(label="Frame Budget", value="8.33 ms (120Hz)"),
+    #|    @ui_widgets.DescriptionItem::new(
+    #|      label="Notes",
+    #|      value="Zero C FFI in dual-target packages; O(delta) theme switching.",
+    #|      span=2,
+    #|    ),
+    #|  ],
+    #|  title="Runtime Telemetry Summary",
+    #|  columns=2,
+    #|  bordered=true,
+    #|)
+
+  let span_code =
+    #|@ui_widgets.descriptions(
+    #|  [
+    #|    @ui_widgets.DescriptionItem::new(label="Build Mode", value="Release Static Link"),
+    #|    @ui_widgets.DescriptionItem::new(label="Dev Engine", value="mbt-v8 Component HMR"),
+    #|    @ui_widgets.DescriptionItem::new(
+    #|      label="Verification Gate",
+    #|      value="HeadlessApp + AutomationDispatcher deterministic audit",
+    #|      span=2,
+    #|    ),
+    #|  ],
+    #|  title="Pipeline Spec",
+    #|  columns=2,
+    #|  bordered=true,
+    #|)
+
   let desc_items = [
     @ui_widgets.DescriptionItem::new(label="Framework", value="Kaguya 0.1.0"),
     @ui_widgets.DescriptionItem::new(
@@ -179,12 +329,14 @@ fn page_stat_descriptions(
     ),
   ]
 
-  let desc_demo = @chrome.demo_card(
+  let bordered_demo = @chrome.demo_card(
     ctx,
-    title=zh_en(ctx, "描述列表 Descriptions", "Bordered Descriptions"),
+    title=zh_en(
+      ctx, "多列与边框切换 Bordered Descriptions", "Bordered & Multi-Column Descriptions",
+    ),
     description=zh_en(
-      ctx, "支持多列网格、跨列 `span` 以及带边框 / 紧凑样式切换。",
-      "Multi-column metadata grid supporting column spans and bordered / compact layouts.",
+      ctx, "支持多列网格、跨列 `span` 以及带边框 / 紧凑无边框样式动态切换。",
+      "Multi-column metadata grid supporting column spans and bordered / borderless layouts.",
     ),
     code=desc_code,
     test_id="demo-descriptions",
@@ -241,136 +393,60 @@ fn page_stat_descriptions(
     },
   )
 
-  let collapse_items : Array[@ui_widgets.CollapseItem] = [
-    @ui_widgets.CollapseItem::new(
-      id="motion",
-      title=zh_en(
-        ctx, "120Hz 渲染线程弹簧动画", "120Hz Render-Thread Spring Motion",
-      ),
-      fn() {
-        themed_text(
-          zh_en(
-            ctx, "所有动画轨道均在渲染线程独立插值，无需在定时器中修改 Signal，稳定维持 8.33ms 帧预算。",
-            "All spring and tween tracks interpolate directly on the render thread without mutating Signals on timers, locking in an 8.33ms frame budget.",
-          ),
-          size=13.0,
-          muted=true,
-        )
-      },
+  let spec_items = [
+    @ui_widgets.DescriptionItem::new(label="Package", value="unmbt/kaguya"),
+    @ui_widgets.DescriptionItem::new(label="License", value="Apache-2.0"),
+    @ui_widgets.DescriptionItem::new(
+      label="Pure Packages",
+      value="ui_reactive, ui_protocol, ui_dsl, ui_widgets, engine_core",
+      span=2,
     ),
-    @ui_widgets.CollapseItem::new(
-      id="protocol",
-      title=zh_en(
-        ctx, "单一二进制协议 ui_protocol", "Single-Source Binary Protocol",
-      ),
-      fn() {
-        themed_text(
-          zh_en(
-            ctx, "Host 与 Guest 共享同一套二进制帧批处理协议，每帧单次 Flush 提交，避免逐属性 FFI 调用开销。",
-            "Host and Guest share one binary batch protocol with a single flush per frame, avoiding per-property FFI overhead.",
-          ),
-          size=13.0,
-          muted=true,
-        )
-      },
-    ),
-    @ui_widgets.CollapseItem::new(
-      id="release",
-      title=zh_en(
-        ctx, "Release 零膨胀静态链接", "Zero Release Bloat Static Linking",
-      ),
-      fn() {
-        themed_text(
-          zh_en(
-            ctx, "开发期使用 mbt-v8 组件级热重载；发布期纯 Native AOT 静态编译，未使用可选包产生 0B 体积增量。",
-            "Dev builds use component-level mbt-v8 HMR while Release compiles pure Native AOT with 0B delta for unused optional packages.",
-          ),
-          size=13.0,
-          muted=true,
-        )
-      },
+    @ui_widgets.DescriptionItem::new(
+      label="Dev Host",
+      value="mbt-v8 isolated V8 guest with component-level HMR",
+      span=2,
     ),
   ]
 
-  let collapse_code =
-    #|let expanded = @ui_reactive.use_signal(["motion"])
-    #|@ui_widgets.collapse(
-    #|  [
-    #|    @ui_widgets.CollapseItem::new(id="motion", title="120Hz Motion", fn() { @ui_dsl.text("...") }),
-    #|    @ui_widgets.CollapseItem::new(id="protocol", title="Binary Protocol", fn() { @ui_dsl.text("...") }),
-    #|  ],
-    #|  expanded~,
-    #|  accordion=true, // false = multi-open, true = single exclusive panel
-    #|)
-
-  let collapse_demo = @chrome.demo_card(
+  let columns_demo = @chrome.demo_card(
     ctx,
     title=zh_en(
-      ctx, "折叠面板 Collapse (手风琴 & 多展开)", "Collapse (Accordion & Multi-Open)",
+      ctx, "单列检查器与跨列布局 Column Density", "Single-Column Inspector & Spans",
     ),
     description=zh_en(
-      ctx, "支持多面板同时展开（accordion=false）与手风琴互斥展开（accordion=true），附带旋转指示箭头、A11Y_STATE_EXPANDED 与 120Hz 进出场过渡。",
-      "Multi-panel disclosure supporting both multi-open (accordion=false) and exclusive accordion (accordion=true) modes with animated chevrons and A11y expanded states.",
+      ctx, "在 1 列详情检查器与 2 列紧凑表单网格之间切换，长文本描述项通过 `span=2` 自动横跨整行。",
+      "Switch between a 1-column detail inspector and a 2-column grid where long notes span full width.",
     ),
-    code=collapse_code,
-    test_id="demo-collapse",
+    code=span_code,
+    test_id="demo-descriptions-columns",
     fn() {
       @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=12.0, children=[
-        @ui_dsl.row(
-          width=@ui_protocol.Size::Fill,
-          gap=10.0,
-          cross_gap=6.0,
-          align=@ui_protocol.Align::Center,
-          flex_wrap=@ui_protocol.FlexWrap::Wrap,
-          children=[
-            @ui_widgets.segmented_control(
-              collapse_mode,
-              [
-                ("multi", zh_en(ctx, "多展开 Multi-Open", "Multi-Open")),
-                ("accordion", zh_en(ctx, "手风琴 Accordion", "Accordion")),
-              ],
-              test_id="collapse-mode-switch",
-            ),
-            themed_text_dyn(
-              fn() {
-                let ids = if collapse_mode.get() == "accordion" {
-                  collapse_acc_exp.get()
-                } else {
-                  collapse_multi_exp.get()
-                }
-                let joined = if ids.is_empty() {
-                  "none"
-                } else {
-                  dd_join_strings(ids, ", ")
-                }
-                if ctx.is_zh() {
-                  "当前展开：[\{joined}]"
-                } else {
-                  "Expanded: [\{joined}]"
-                }
-              },
-              size=12.5,
-              muted=true,
-              test_id="collapse-status-readout",
-            ),
+        @ui_widgets.segmented_control(
+          col_mode,
+          [
+            ("1col", zh_en(ctx, "单列 (1 Col)", "1 Column")),
+            ("2col", zh_en(ctx, "双列 (2 Col)", "2 Columns")),
           ],
+          test_id="desc-col-mode-switch",
         ),
         @ui_dsl.show(
-          fn() { collapse_mode.get() == "accordion" },
+          fn() { col_mode.get() == "1col" },
           fallback=fn() {
-            @ui_widgets.collapse(
-              collapse_items,
-              expanded=collapse_multi_exp,
-              accordion=false,
-              test_id="demo-collapse-multi",
+            @ui_widgets.descriptions(
+              spec_items,
+              title="Workspace Manifest (2 Columns)",
+              columns=2,
+              bordered=true,
+              test_id="desc-spec-2col",
             )
           },
           fn() {
-            @ui_widgets.collapse(
-              collapse_items,
-              expanded=collapse_acc_exp,
-              accordion=true,
-              test_id="demo-collapse-accordion",
+            @ui_widgets.descriptions(
+              spec_items,
+              title="Workspace Manifest (1 Column)",
+              columns=1,
+              bordered=true,
+              test_id="desc-spec-1col",
             )
           },
         ),
@@ -378,152 +454,588 @@ fn page_stat_descriptions(
     },
   )
 
-  let render_preview_artwork = fn(large : Bool) -> @ui_dsl.Node {
-    let art_h : Float = if large { 280.0 } else { 148.0 }
-    let badge_sz : Float = if large { 14.0 } else { 11.5 }
-    let title_sz : Float = if large { 22.0 } else { 15.0 }
-    @ui_dsl.column(
-      style=@ui_dsl.Style::of([
-        @ui_dsl.w_fill(),
-        @ui_dsl.h(art_h),
-        @ui_dsl.pad(18.0),
-        @ui_dsl.gap(10.0),
-        @ui_dsl.justify(@ui_protocol.Justify::SpaceBetween),
-        @ui_dsl.radius(10.0),
-        @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface_elevated }),
-        @ui_dsl.border_dyn(fn() {
-          ((1.5 : Float), @ui_dsl.use_theme().accent_primary)
-        }),
-        @ui_dsl.animate(@ui_dsl.theme_transition()),
-      ]),
-      children=[
-        @ui_dsl.row(
-          width=@ui_protocol.Size::Fill,
-          justify=@ui_protocol.Justify::SpaceBetween,
-          align=@ui_protocol.Align::Center,
-          children=[
-            @ui_widgets.badge(
-              "KAGUYA RENDER TARGET",
-              variant=@ui_widgets.BadgeVariant::Accent,
-            ),
-            themed_text("120Hz · GPU Transform", size=badge_sz, muted=true),
-          ],
+  let api = @chrome.api_table(ctx, title="Descriptions API", [
+    (
+      "items",
+      "Array[DescriptionItem]",
+      "—",
+      zh_en(
+        ctx, "键值对描述项列表", "Ordered array of label-value description entries",
+      ),
+    ),
+    (
+      "title",
+      "String",
+      "\"\"",
+      zh_en(
+        ctx, "可选顶部标题栏文本", "Optional section heading rendered above the grid",
+      ),
+    ),
+    (
+      "columns",
+      "Int32",
+      "2",
+      zh_en(ctx, "每行展示的列数", "Number of columns per row"),
+    ),
+    (
+      "bordered",
+      "Bool",
+      "true",
+      zh_en(
+        ctx, "是否显示单元格网格边框与浅色标签底纹", "Renders bordered cells with tinted label columns",
+      ),
+    ),
+    (
+      "DescriptionItem::new(label~, value~, span?)",
+      "(String, String, UInt16)",
+      "span=1",
+      zh_en(
+        ctx, "构造描述项并可选指定跨列数 span", "Creates a key-value entry with optional column span",
+      ),
+    ),
+  ])
+
+  let node = @chrome.page_animated_shell(
+    [
+      @chrome.page_header(
+        title=zh_en(ctx, "描述列表 Descriptions", "Descriptions"),
+        subtitle=zh_en(
+          ctx, "以成对的标签与值成组展示只读结构化元数据，支持多列网格、跨列与边框样式。",
+          "Structured read-only key-value grids for detail views, telemetry summaries, and metadata inspectors.",
         ),
+        badge="Data",
+        test_id="page-header-descriptions",
+      ),
+      @chrome.demo_grid([bordered_demo, columns_demo], single_col=true),
+      api,
+    ],
+    test_id="page-descriptions",
+  )
+
+  let toc = [
+    (
+      "bordered-descriptions",
+      zh_en(ctx, "多列与边框切换", "Bordered Descriptions"),
+    ),
+    ("column-density", zh_en(ctx, "单列检查器与跨列", "Column Density")),
+    ("api", "API"),
+  ]
+  (node, toc)
+}
+
+///|
+fn fit_stage_height(
+  w : Int32,
+  h : Int32,
+  stage_w : Float,
+  default_h : Float,
+) -> Float {
+  if w <= 0 || h <= 0 {
+    return default_h
+  }
+  let aspect = Float::from_int(w) / Float::from_int(h)
+  if aspect <= (0.1 : Float) {
+    return default_h
+  }
+  let computed = stage_w / aspect
+  if computed > (360.0 : Float) {
+    (360.0 : Float)
+  } else if computed < (180.0 : Float) {
+    (180.0 : Float)
+  } else {
+    computed
+  }
+}
+
+///|
+/// Load a README cover JPEG asset via `@ui_image` into an `ImagePreviewItem` with
+/// crisp decoded RGBA pixels, falling back cleanly to procedural RGBA artwork in
+/// headless environments or when CWD lacks `docs/assets/`.
+fn load_cover_preview_item(
+  asset_path : String,
+  title : String,
+  src_label : String,
+  fallback_preset : Int32,
+  stage_w~ : Float = 560.0,
+  stage_h~ : Float = 315.0,
+) -> @ui_widgets.ImagePreviewItem {
+  let status = @ui_image.use_image(
+    @ui_image.ImageSource::Asset(asset_path),
+    max_decode_width=960,
+    max_decode_height=600,
+  )
+  match status.peek() {
+    @ui_image.ImageStatus::Ready(decoded) =>
+      @ui_widgets.ImagePreviewItem::new(
+        title~,
+        src_label="\{decoded.width} × \{decoded.height} · \{src_label}",
+        width=stage_w,
+        height=fit_stage_height(decoded.width, decoded.height, stage_w, stage_h),
+        rgba=decoded.rgba,
+        img_w=decoded.width,
+        img_h=decoded.height,
+      )
+    _ =>
+      match @platform_shell.read_file_bytes(asset_path) {
+        Some(raw) =>
+          match
+            @ui_image.decode_image_bytes(raw, max_width=960, max_height=600) {
+            Ok(decoded) =>
+              @ui_widgets.ImagePreviewItem::new(
+                title~,
+                src_label="\{decoded.width} × \{decoded.height} · \{src_label}",
+                width=stage_w,
+                height=fit_stage_height(
+                  decoded.width,
+                  decoded.height,
+                  stage_w,
+                  stage_h,
+                ),
+                rgba=decoded.rgba,
+                img_w=decoded.width,
+                img_h=decoded.height,
+              )
+            Err(_) => {
+              let fb = @ui_widgets.demo_image_rgba(
+                fallback_preset,
+                width=360,
+                height=220,
+              )
+              @ui_widgets.ImagePreviewItem::new(
+                title~,
+                src_label~,
+                width=stage_w,
+                height=stage_h,
+                rgba=fb,
+                img_w=360,
+                img_h=220,
+              )
+            }
+          }
+        None => {
+          let fb = @ui_widgets.demo_image_rgba(
+            fallback_preset,
+            width=360,
+            height=220,
+          )
+          @ui_widgets.ImagePreviewItem::new(
+            title~,
+            src_label~,
+            width=stage_w,
+            height=stage_h,
+            rgba=fb,
+            img_w=360,
+            img_h=220,
+          )
+        }
+      }
+  }
+}
+
+///|
+/// Render a real README cover image via `@ui_image.image` with `fallback` to
+/// procedural RGBA artwork so thumbnails never appear blank in headless mode.
+fn render_readme_cover_node(
+  asset_path : String,
+  fallback_preset : Int32,
+  width : @ui_protocol.Size,
+  height : @ui_protocol.Size,
+  fit : @ui_image.ImageFit,
+  radius~ : Float = 8.0,
+) -> @ui_dsl.Node {
+  let fallback_rgba = @ui_widgets.demo_image_rgba(
+    fallback_preset,
+    width=320,
+    height=200,
+  )
+  @ui_image.image(
+    @ui_image.ImageSource::Asset(asset_path),
+    width~,
+    height~,
+    max_decode_width=960,
+    max_decode_height=600,
+    fit~,
+    radius~,
+    fallback=fn(_) {
+      @ui_dsl.image_rgba(
+        fallback_rgba,
+        img_width=320,
+        img_height=200,
+        width~,
+        height~,
+        radius~,
+      )
+    },
+  )
+}
+
+///|
+fn download_preview_item_file(
+  ctx : @core.StudioContext,
+  asset_path : String?,
+  default_name : String,
+  item : @ui_widgets.ImagePreviewItem,
+  last_download : @ui_reactive.Signal[String],
+) -> Unit {
+  let payload_opt : Bytes? = match asset_path {
+    Some(path) =>
+      match @platform_shell.read_file_bytes(path) {
+        Some(raw) => Some(raw)
+        None =>
+          match @ui_image.get_embedded_asset(path) {
+            Some(emb) => Some(emb)
+            None =>
+              match item.rgba {
+                Some(rgba) if item.img_w > 0 && item.img_h > 0 =>
+                  Some(
+                    @ui_image.encode_krga(
+                      rgba,
+                      width=item.img_w,
+                      height=item.img_h,
+                    ),
+                  )
+                _ => None
+              }
+          }
+      }
+    None =>
+      match item.rgba {
+        Some(rgba) if item.img_w > 0 && item.img_h > 0 =>
+          Some(@ui_image.encode_krga(rgba, width=item.img_w, height=item.img_h))
+        _ => None
+      }
+  }
+  match payload_opt {
+    Some(payload) => {
+      let opts = @platform_shell.FileDialogOptions::default(
+        title=zh_en(ctx, "保存预览图片", "Save Preview Image"),
+        default_name~,
+        filters=[
+          @platform_shell.FileFilter::new("Images", [
+            "jpeg", "jpg", "png", "krga",
+          ]),
+        ],
+      )
+      match @platform_shell.save_file_dialog(options=opts) {
+        @platform_shell.FileDialogResult::Selected(paths) if paths.length() > 0 => {
+          let dest = paths[0]
+          if @platform_shell.write_file_bytes(dest, payload) {
+            last_download.set(
+              zh_en(
+                ctx,
+                "已保存 \{item.title} -> \{dest} (\{payload.length()} B)",
+                "Saved \{item.title} -> \{dest} (\{payload.length()} B)",
+              ),
+            )
+            ctx.message(
+              zh_en(ctx, "图片已保存到 \{dest}", "Saved image to \{dest}"),
+              variant=@ui_widgets.ToastVariant::Success,
+            )
+          } else {
+            last_download.set(
+              zh_en(
+                ctx,
+                "保存失败：无法写入 \{dest}",
+                "Save failed: \{dest}",
+              ),
+            )
+            ctx.message(
+              zh_en(
+                ctx,
+                "写入文件失败：\{dest}",
+                "Failed to write file: \{dest}",
+              ),
+              variant=@ui_widgets.ToastVariant::Danger,
+            )
+          }
+        }
+        _ => {
+          last_download.set(
+            zh_en(
+              ctx,
+              "已取消保存 \{item.title} (\{default_name})",
+              "Save cancelled: \{item.title} (\{default_name})",
+            ),
+          )
+          ctx.message(
+            zh_en(
+              ctx,
+              "已取消下载 \{default_name}",
+              "Cancelled saving \{default_name}",
+            ),
+            variant=@ui_widgets.ToastVariant::Info,
+          )
+        }
+      }
+    }
+    None => {
+      last_download.set(
+        zh_en(
+          ctx,
+          "已触发下载：\{item.title}（无可用字节源）",
+          "Download triggered: \{item.title}",
+        ),
+      )
+      ctx.message(
+        zh_en(
+          ctx,
+          "已触发下载：\{item.title}",
+          "Download triggered: \{item.title}",
+        ),
+        variant=@ui_widgets.ToastVariant::Info,
+      )
+    }
+  }
+}
+
+///|
+/// Data Display 3/14: Image & ImagePreview (`image-preview`)
+fn page_image_preview(
+  ctx : @core.StudioContext,
+) -> (@ui_dsl.Node, Array[(String, String)]) {
+  let dark_cover_path = "docs/assets/kaguya-dark-bg.jpeg"
+  let light_cover_path = "docs/assets/kaguya-light-bg.jpeg"
+
+  let dark_cover_item = load_cover_preview_item(
+    dark_cover_path, "Kaguya Dark Cover", "docs/assets/kaguya-dark-bg.jpeg", 0,
+  )
+  let light_cover_item = load_cover_preview_item(
+    light_cover_path, "Kaguya Light Cover", "docs/assets/kaguya-light-bg.jpeg", 2,
+  )
+  let emerald_rgba = @ui_widgets.demo_image_rgba(0, width=360, height=220)
+  let cyber_rgba = @ui_widgets.demo_image_rgba(1, width=360, height=220)
+  let emerald_item = @ui_widgets.ImagePreviewItem::new(
+    title="Emerald Mountain Sunset",
+    src_label="360 × 220 · Procedural RGBA",
+    width=540.0,
+    height=330.0,
+    rgba=emerald_rgba,
+    img_w=360,
+    img_h=220,
+  )
+  let cyber_item = @ui_widgets.ImagePreviewItem::new(
+    title="Cyberpunk Neon Grid",
+    src_label="360 × 220 · Procedural RGBA",
+    width=540.0,
+    height=330.0,
+    rgba=cyber_rgba,
+    img_w=360,
+    img_h=220,
+  )
+  let gallery_items = [
+    dark_cover_item, light_cover_item, emerald_item, cyber_item,
+  ]
+
+  let last_download = @ui_reactive.use_signal(
+    zh_en(
+      ctx, "点击缩略图打开灯箱；底部工具栏支持 ↺ / ↻ / 1:1 / − / + / ↓ 下载 / × 关闭",
+      "Click any thumbnail to open the Lightbox with bottom pill toolbar (↺ / ↻ / 1:1 / − / + / ↓ / ×)",
+    ),
+  )
+  let controlled_open = @ui_reactive.use_signal(false)
+  let controlled_idx : @ui_reactive.Signal[Int32] = @ui_reactive.use_signal(0)
+
+  let handle_gallery_download = fn(
+    idx : Int32,
+    item : @ui_widgets.ImagePreviewItem,
+  ) -> Unit {
+    match idx {
+      0 =>
+        download_preview_item_file(
+          ctx,
+          Some(dark_cover_path),
+          "kaguya-dark-bg.jpeg",
+          item,
+          last_download,
+        )
+      1 =>
+        download_preview_item_file(
+          ctx,
+          Some(light_cover_path),
+          "kaguya-light-bg.jpeg",
+          item,
+          last_download,
+        )
+      2 =>
+        download_preview_item_file(
+          ctx,
+          None,
+          "emerald-mountain-sunset.krga",
+          item,
+          last_download,
+        )
+      _ =>
+        download_preview_item_file(
+          ctx,
+          None,
+          "cyberpunk-neon-grid.krga",
+          item,
+          last_download,
+        )
+    }
+  }
+
+  let single_code =
+    #|let cover = @ui_widgets.ImagePreviewItem::new(
+    #|  title="Kaguya Dark Cover",
+    #|  src_label="docs/assets/kaguya-dark-bg.jpeg",
+    #|  width=560.0,
+    #|  height=315.0,
+    #|  rgba=decoded.rgba,
+    #|  img_w=decoded.width,
+    #|  img_h=decoded.height,
+    #|)
+    #|@ui_widgets.previewable_image(
+    #|  cover,
+    #|  thumb_width=240.0,
+    #|  thumb_height=140.0,
+    #|  radius=8.0,
+    #|  on_download=fn(item) {
+    #|    // Save docs/assets/kaguya-dark-bg.jpeg via @platform_shell.save_file_dialog
+    #|  },
+    #|)
+
+  let group_code =
+    #|@ui_widgets.image_group(
+    #|  [dark_cover, light_cover, emerald_sunset, cyberpunk_grid],
+    #|  thumb_width=148.0,
+    #|  thumb_height=96.0,
+    #|  gap=12.0,
+    #|  radius=8.0,
+    #|  on_download=fn(idx, item) { ... },
+    #|)
+
+  let controlled_code =
+    #|// Non-previewable thumbnail + programmatic gallery launch at any index
+    #|@ui_widgets.previewable_image(light_cover, preview_disabled=true)
+    #|let open = @ui_reactive.use_signal(false)
+    #|let active_idx = @ui_reactive.use_signal(0)
+    #|@ui_widgets.button("Open #2 Light Cover", on_click=fn() {
+    #|  active_idx.set(1)
+    #|  open.set(true)
+    #|})
+    #|@ui_widgets.image_preview_gallery(
+    #|  open,
+    #|  items,
+    #|  current_index=active_idx,
+    #|  on_download=fn(idx, item) { ... },
+    #|  on_close=fn() { open.set(false) },
+    #|)
+
+  let single_demo = @chrome.demo_card(
+    ctx,
+    title=zh_en(
+      ctx, "基础单图预览 previewable_image（README 深色封面图）", "Single Image Preview (`previewable_image` · README Dark Cover)",
+    ),
+    description=zh_en(
+      ctx, "直接加载并展示 README 封面图 `docs/assets/kaguya-dark-bg.jpeg`（无原生解码器时自动回退至真实 RGBA 示例图）。点击缩略图呼出 Naive UI 风格居中底部药丸工具栏（`↺` 左旋 / `↻` 右旋 / `1:1` 原始大小 / `−` 缩小 / `+` 放大 / `↓` 真实另存为下载 / `×` 关闭），支持滚轮缩放与拖拽平移。",
+      "Loads the real README cover `docs/assets/kaguya-dark-bg.jpeg` (with automatic RGBA fallback in headless mode). Click the rounded thumbnail to open the Naive UI Lightbox with centered bottom pill toolbar (`↺` / `↻` / `1:1` / `−` / `+` / `↓` Save-As / `×`), wheel zoom, and drag-to-pan.",
+    ),
+    code=single_code,
+    test_id="demo-image-preview",
+    fn() {
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=12.0, children=[
         @ui_dsl.row(
           width=@ui_protocol.Size::Fill,
-          gap=10.0,
+          gap=16.0,
+          cross_gap=12.0,
           align=@ui_protocol.Align::Center,
+          flex_wrap=@ui_protocol.FlexWrap::Wrap,
           children=[
+            @ui_widgets.previewable_image(
+              dark_cover_item,
+              thumb_width=240.0,
+              thumb_height=140.0,
+              radius=8.0,
+              on_download=fn(item) {
+                download_preview_item_file(
+                  ctx,
+                  Some(dark_cover_path),
+                  "kaguya-dark-bg.jpeg",
+                  item,
+                  last_download,
+                )
+              },
+              test_id="image-preview-thumb",
+            ),
             @ui_dsl.column(
               style=@ui_dsl.Style::of([
-                @ui_dsl.w(if large { (56.0 : Float) } else { (38.0 : Float) }),
-                @ui_dsl.h(if large { (56.0 : Float) } else { (38.0 : Float) }),
-                @ui_dsl.radius(12.0),
-                @ui_dsl.align(@ui_protocol.Align::Center),
-                @ui_dsl.justify(@ui_protocol.Justify::Center),
-                @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().accent_primary }),
+                @ui_dsl.flex_grow(1.0),
+                @ui_dsl.shrinkable(),
+                @ui_dsl.gap(6.0),
               ]),
               children=[
-                @ui_dsl.text(
-                  "✦",
-                  size=if large { (26.0 : Float) } else { (18.0 : Float) },
-                  weight=@ui_protocol.FontWeight::Bold,
-                  color=@ui_dsl.use_theme_peek().text_on_accent,
+                themed_text(
+                  "Kaguya Dark Cover · docs/assets/kaguya-dark-bg.jpeg",
+                  size=13.5,
+                  weight=@ui_protocol.FontWeight::SemiBold,
+                ),
+                themed_text(
+                  zh_en(
+                    ctx, "悬停放大并显示“预览”蒙层，点击即可进入全视口灯箱；支持左/右旋转 90°、1:1 复原、滚轮/按钮缩放、按住拖拽平移以及点击 ↓ 保存到本地磁盘。",
+                    "Hover for zoom + scrim, click to launch the full-viewport Lightbox with 90° L/R rotation, 1:1 reset, wheel/button zoom, drag-to-pan, and real ↓ disk download.",
+                  ),
+                  size=12.5,
+                  muted=true,
+                ),
+                @ui_dsl.row(
+                  width=@ui_protocol.Size::Fill,
+                  gap=6.0,
+                  cross_gap=6.0,
+                  flex_wrap=@ui_protocol.FlexWrap::Wrap,
+                  children=[
+                    @ui_widgets.badge(
+                      "↺ / ↻ 90°",
+                      variant=@ui_widgets.BadgeVariant::Neutral,
+                    ),
+                    @ui_widgets.badge(
+                      "1:1 Reset",
+                      variant=@ui_widgets.BadgeVariant::Neutral,
+                    ),
+                    @ui_widgets.badge(
+                      "Wheel Zoom & Pan",
+                      variant=@ui_widgets.BadgeVariant::Accent,
+                    ),
+                    @ui_widgets.badge(
+                      "↓ Save As",
+                      variant=@ui_widgets.BadgeVariant::Success,
+                    ),
+                  ],
                 ),
               ],
             ),
-            @ui_dsl.column(gap=4.0, children=[
-              themed_text(
-                "Kaguya Studio Visual Spec",
-                size=title_sz,
-                weight=@ui_protocol.FontWeight::Bold,
-              ),
-              themed_text(
-                if large {
-                  "Use -, +, ↻ 90°, Reset or press Esc to dismiss"
-                } else {
-                  "Click thumbnail to open Lightbox preview"
-                },
-                size=badge_sz,
-                muted=true,
-              ),
-            ]),
           ],
         ),
-        @ui_dsl.row(width=@ui_protocol.Size::Fill, gap=8.0, children=[
-          @ui_dsl.row(
-            style=@ui_dsl.Style::of([
-              @ui_dsl.flex_grow(1.0),
-              @ui_dsl.h(8.0),
-              @ui_dsl.radius(4.0),
-              @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().accent_primary }),
-            ]),
-          ),
-          @ui_dsl.row(
-            style=@ui_dsl.Style::of([
-              @ui_dsl.flex_grow(1.0),
-              @ui_dsl.h(8.0),
-              @ui_dsl.radius(4.0),
-              @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().success }),
-            ]),
-          ),
-          @ui_dsl.row(
-            style=@ui_dsl.Style::of([
-              @ui_dsl.flex_grow(1.0),
-              @ui_dsl.h(8.0),
-              @ui_dsl.radius(4.0),
-              @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().warning }),
-            ]),
-          ),
-        ]),
-      ],
-    )
-  }
+        readout_pill(
+          fn() { last_download.get() },
+          test_id="image-preview-readout",
+        ),
+      ])
+    },
+  )
 
-  let image_preview_code =
-    #|let open = @ui_reactive.use_signal(false)
-    #|@ui_widgets.button("Open Lightbox", on_click=fn() { open.set(true) })
-    #|@ui_widgets.image_preview(
-    #|  open,
-    #|  title="Kaguya Studio Visual Spec",
-    #|  src_label="1920 × 1080 · GPU Transform",
-    #|  width=480.0,
-    #|  height=320.0,
-    #|  zoom_step=0.25,
-    #|  on_close=fn() { open.set(false) },
-    #|  content=fn() { render_artwork() },
-    #|)
-
-  let image_preview_demo = @chrome.demo_card(
+  let gallery_demo = @chrome.demo_card(
     ctx,
     title=zh_en(
-      ctx, "图片灯箱预览 ImagePreview (缩放 / 旋转 / Esc)", "Image Preview Lightbox (Zoom / Rotate / Esc)",
+      ctx, "多图相册预览 image_group（左右切换 + 页码计数）", "Multi-Image Gallery (`image_group` + `image_preview_gallery`)",
     ),
     description=zh_en(
-      ctx, "点击下方缩略图卡片即可唤起全屏暗色灯箱（z_index=750），通过 GPU SetTransform 平滑缩放（- / 100% / +）、90° 旋转、重置，并支持按 Esc 或点击遮罩关闭。",
-      "Click the thumbnail card below to launch the full-viewport Lightbox (z_index=750) with GPU-accelerated zoom, 90° rotation, Reset, and Esc / backdrop dismissal.",
+      ctx, "展示 4 张可点击缩略图（README 深/浅双主题封面 + 2 张程序化 RGBA 作品）。点击任意缩略图即定位至对应索引，底部药丸工具栏自动显示 `←` / `→` 切换按钮与 `1 / 4` 实时计数，同样支持键盘 `←` / `→` / `↑` / `↓` / `Esc`。",
+      "Four wrapped clickable thumbnails (Dark & Light README covers + 2 procedural RGBA artworks). Clicking any tile opens the shared gallery at that index with `←` / `→` navigation, `1 / 4` counter, rotation, 1:1 reset, zoom, drag-pan, download, and close.",
     ),
-    code=image_preview_code,
-    test_id="demo-image-preview",
+    code=group_code,
+    test_id="demo-image-preview-group",
     fn() {
-      let thumb_card = @ui_dsl.column(
-        style=@ui_dsl.Style::of([
-          @ui_dsl.w_fill(),
-          @ui_dsl.cursor(@ui_protocol.CursorIcon::Pointer),
-        ]),
-        test_id="image-preview-thumb",
-        children=[render_preview_artwork(false)],
-      )
-      let _ = @ui_base.headless_button(
-        thumb_card,
-        "Open image preview lightbox",
-        on_press=fn() {
-          preview_clicks.update(fn(c) { c + 1 })
-          preview_open.set(true)
-        },
-      )
       @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=12.0, children=[
-        thumb_card,
+        @ui_widgets.image_group(
+          gallery_items,
+          thumb_width=148.0,
+          thumb_height=96.0,
+          gap=12.0,
+          radius=8.0,
+          on_download=handle_gallery_download,
+          test_id="demo-image-group",
+        ),
         @ui_dsl.row(
           width=@ui_protocol.Size::Fill,
           gap=8.0,
@@ -531,46 +1043,228 @@ fn page_stat_descriptions(
           align=@ui_protocol.Align::Center,
           flex_wrap=@ui_protocol.FlexWrap::Wrap,
           children=[
-            @ui_widgets.button(
-              zh_en(ctx, "打开灯箱预览", "Open Lightbox"),
-              variant=@ui_widgets.ButtonVariant::Primary,
-              test_id="image-preview-open-btn",
-              on_click=fn() {
-                preview_clicks.update(fn(c) { c + 1 })
-                preview_open.set(true)
-              },
-            ),
-            themed_text_dyn(
-              fn() {
-                let opened = preview_clicks.get()
-                if ctx.is_zh() {
-                  "已打开灯箱 \{opened} 次 · 灯箱中支持 - / + / ↻ 90° / Esc"
-                } else {
-                  "Opened \{opened} time(s) · Supports - / + / ↻ 90° / Esc"
-                }
-              },
-              size=12.5,
+            @ui_widgets.kbd(["←", "→"]),
+            @ui_widgets.kbd(["↑", "↓"]),
+            @ui_widgets.kbd(["Esc"]),
+            themed_text(
+              zh_en(
+                ctx, "1. Kaguya Dark Cover · 2. Kaguya Light Cover · 3. Emerald Sunset · 4. Cyberpunk Grid",
+                "1. Kaguya Dark Cover · 2. Kaguya Light Cover · 3. Emerald Sunset · 4. Cyberpunk Grid",
+              ),
+              size=12.0,
               muted=true,
-              test_id="image-preview-readout",
             ),
           ],
-        ),
-        @ui_widgets.image_preview(
-          preview_open,
-          title=zh_en(
-            ctx, "Kaguya Studio 视觉规范预览", "Kaguya Studio Visual Spec",
-          ),
-          src_label="1920 × 1080 · 120Hz GPU Transform",
-          width=480.0,
-          height=320.0,
-          zoom_step=0.25,
-          test_id="demo-image-preview-lightbox",
-          on_close=fn() { preview_open.set(false) },
-          content=fn() { render_preview_artwork(true) },
         ),
       ])
     },
   )
+
+  let controlled_demo = @chrome.demo_card(
+    ctx,
+    title=zh_en(
+      ctx, "禁用预览与编程式受控模式 Disabled & Controlled Gallery",
+      "Disabled Preview & Programmatic Controlled Mode",
+    ),
+    description=zh_en(
+      ctx, "左侧卡片演示 `preview_disabled=true`（仅作为静态图片展示，无预览蒙层且点击不弹窗），右侧按钮可直接以编程方式打开受控 `image_preview_gallery` 并定位到指定图片索引。",
+      "Demonstrates `preview_disabled=true` alongside buttons that programmatically open a controlled `image_preview_gallery` at any specific index.",
+    ),
+    code=controlled_code,
+    test_id="demo-image-preview-diagram",
+    fn() {
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=12.0, children=[
+        @ui_dsl.row(
+          width=@ui_protocol.Size::Fill,
+          gap=16.0,
+          cross_gap=12.0,
+          align=@ui_protocol.Align::Center,
+          flex_wrap=@ui_protocol.FlexWrap::Wrap,
+          children=[
+            @ui_dsl.column(gap=6.0, children=[
+              @ui_widgets.previewable_image(
+                light_cover_item,
+                thumb_width=180.0,
+                thumb_height=108.0,
+                radius=8.0,
+                preview_disabled=true,
+                test_id="image-preview-disabled-thumb",
+              ),
+              themed_text(
+                zh_en(
+                  ctx, "preview_disabled=true（禁用点击预览）", "preview_disabled=true (static thumbnail)",
+                ),
+                size=11.5,
+                muted=true,
+              ),
+            ]),
+            @ui_dsl.column(gap=6.0, children=[
+              render_readme_cover_node(
+                dark_cover_path,
+                0,
+                @ui_protocol.Size::Px(180.0),
+                @ui_protocol.Size::Px(108.0),
+                @ui_image.ImageFit::Cover,
+                radius=8.0,
+              ),
+              themed_text(
+                zh_en(
+                  ctx, "@ui_image.image 直接展示 README 封面", "Direct @ui_image.image Cover Render",
+                ),
+                size=11.5,
+                muted=true,
+              ),
+            ]),
+          ],
+        ),
+        @ui_dsl.row(
+          width=@ui_protocol.Size::Fill,
+          gap=8.0,
+          cross_gap=8.0,
+          align=@ui_protocol.Align::Center,
+          flex_wrap=@ui_protocol.FlexWrap::Wrap,
+          children=[
+            @ui_widgets.button(
+              zh_en(ctx, "打开 #1 深色封面", "Open #1 Dark Cover"),
+              variant=@ui_widgets.ButtonVariant::Primary,
+              test_id="image-preview-open-btn",
+              on_click=fn() {
+                controlled_idx.set(0)
+                controlled_open.set(true)
+              },
+            ),
+            @ui_widgets.button(
+              zh_en(ctx, "打开 #2 浅色封面", "Open #2 Light Cover"),
+              variant=@ui_widgets.ButtonVariant::Secondary,
+              test_id="image-preview-open-light-btn",
+              on_click=fn() {
+                controlled_idx.set(1)
+                controlled_open.set(true)
+              },
+            ),
+            @ui_widgets.button(
+              zh_en(ctx, "打开 #3 翡翠山峦", "Open #3 Emerald"),
+              variant=@ui_widgets.ButtonVariant::Secondary,
+              test_id="image-preview-diagram-btn",
+              on_click=fn() {
+                controlled_idx.set(2)
+                controlled_open.set(true)
+              },
+            ),
+            @ui_widgets.button(
+              zh_en(ctx, "打开 #4 赛博霓虹", "Open #4 Cyberpunk"),
+              variant=@ui_widgets.ButtonVariant::Ghost,
+              test_id="image-preview-open-cyber-btn",
+              on_click=fn() {
+                controlled_idx.set(3)
+                controlled_open.set(true)
+              },
+            ),
+          ],
+        ),
+        @ui_widgets.image_preview_gallery(
+          controlled_open,
+          gallery_items,
+          current_index=controlled_idx,
+          zoom_step=0.25,
+          test_id="demo-image-preview-lightbox",
+          on_download=handle_gallery_download,
+          on_close=fn() { controlled_open.set(false) },
+        ),
+      ])
+    },
+  )
+
+  let api = @chrome.api_table(ctx, title="Image & ImagePreview API", [
+    (
+      "previewable_image(item, thumb_width?, thumb_height?, radius?, preview_disabled?, on_download?)",
+      "(ImagePreviewItem, Float, Float, Float, Bool, (ImagePreviewItem) -> Unit)",
+      "140×100 / false",
+      zh_en(
+        ctx, "Naive UI n-image 风格缩略图组件，内置悬停放大、蒙层提示与点击单图灯箱预览",
+        "Naive UI n-image thumbnail tile with hover zoom, scrim, and single-image lightbox preview",
+      ),
+    ),
+    (
+      "image_group(items, thumb_width?, thumb_height?, gap?, radius?, on_download?)",
+      "(Array[ImagePreviewItem], Float, Float, Float, Float, (Int32, ImagePreviewItem) -> Unit)",
+      "gap=12.0",
+      zh_en(
+        ctx, "Naive UI n-image-group 多图相册组件，点击任意缩略图进入共享多图灯箱（支持 ←/→ 切换与计数）",
+        "Naive UI n-image-group multi-image gallery opening a shared lightbox with ←/→ switching and counter",
+      ),
+    ),
+    (
+      "image_preview_gallery(open, items, current_index?, zoom_step?, on_download?, on_close?)",
+      "(Signal[Bool], Array[ImagePreviewItem], Signal[Int32]?, Float, ...)",
+      "zoom_step=0.25",
+      zh_en(
+        ctx, "受控多图灯箱：居中底部药丸工具栏（←/→、↺/↻、1:1、−/+、↓、×）、滚轮缩放与拖拽平移",
+        "Controlled multi-image lightbox with centered bottom pill toolbar, wheel zoom, and drag-to-pan",
+      ),
+    ),
+    (
+      "ImagePreviewItem::new(title?, src_label?, width?, height?, rgba?, img_w?, img_h?, content?)",
+      "ImagePreviewItem",
+      "—",
+      zh_en(
+        ctx, "描述预览图片项：支持解码 RGBA 像素缓冲（自动适配缩略图与灯箱尺寸）或自定义渲染闭包",
+        "Image descriptor supporting decoded RGBA buffers (scaled for both thumb & stage) or custom node builders",
+      ),
+    ),
+    (
+      "image_preview(open, title?, src_label?, width?, height?, zoom_step?, counter_label?, on_prev?, on_next?, on_download?, on_close?, content?)",
+      "(Signal[Bool], ...)",
+      "520×360 / 0.25",
+      zh_en(
+        ctx, "低层单图/自定义舞台灯箱组件，支持完整底部药丸操作栏与快捷键（←/→/↑/↓/Esc）",
+        "Low-level customizable lightbox stage with full bottom pill toolbar and keyboard shortcuts",
+      ),
+    ),
+  ])
+
+  let node = @chrome.page_animated_shell(
+    [
+      @chrome.page_header(
+        title=zh_en(
+          ctx, "图片与预览 Image / ImagePreview", "Image & ImagePreview",
+        ),
+        subtitle=zh_en(
+          ctx, "Naive UI 风格图片展示与全视口灯箱预览（z_index=750）：内置 README 封面图、多图相册左右切换、居中底部药丸工具栏（左/右旋转、1:1、放大/缩小、真实下载、关闭）以及滚轮缩放与拖拽平移。",
+          "Naive UI-style image tiles and full-viewport Lightbox (z_index=750) showcasing README covers, multi-image ←/→ gallery switching, bottom pill toolbar (rotate L/R, 1:1, zoom, real file download, close), wheel zoom, and drag-to-pan.",
+        ),
+        badge="Media",
+        test_id="page-header-image-preview",
+      ),
+      @chrome.demo_grid(
+        [single_demo, gallery_demo, controlled_demo],
+        single_col=true,
+      ),
+      api,
+    ],
+    test_id="page-image-preview",
+  )
+
+  let toc = [
+    ("single-preview", zh_en(ctx, "基础单图预览", "Single Image Preview")),
+    ("image-group", zh_en(ctx, "多图相册预览", "Multi-Image Gallery")),
+    (
+      "controlled-mode",
+      zh_en(ctx, "禁用预览与受控模式", "Disabled & Controlled"),
+    ),
+    ("api", "API"),
+  ]
+  (node, toc)
+}
+
+///|
+/// Data Display 4/14: Watermark (`watermark`)
+fn page_watermark(
+  ctx : @core.StudioContext,
+) -> (@ui_dsl.Node, Array[(String, String)]) {
+  let wm_clicks : @ui_reactive.Signal[Int32] = @ui_reactive.use_signal(0)
+  let wm_dense = @ui_reactive.use_signal(false)
+  let wm_preset = @ui_reactive.use_signal("studio")
 
   let watermark_code =
     #|@ui_widgets.watermark(
@@ -587,13 +1281,25 @@ fn page_stat_descriptions(
     #|  columns=2,
     #|)
 
-  let watermark_demo = @chrome.demo_card(
+  let custom_code =
+    #|@ui_widgets.watermark(
+    #|  "CONFIDENTIAL · 2026",
+    #|  [surface_node],
+    #|  font_size=14.0,
+    #|  opacity=0.18,
+    #|  rows=4,
+    #|  columns=3,
+    #|  gap_x=28.0,
+    #|  gap_y=20.0,
+    #|)
+
+  let passthrough_demo = @chrome.demo_card(
     ctx,
     title=zh_en(
-      ctx, "防泄密水印 Watermark (穿透点击)", "Tiled Watermark (Pointer-Events Pass-Through)",
+      ctx, "防泄密水印与穿透点击 Pointer Pass-Through", "Tiled Watermark (Pointer Pass-Through)",
     ),
     description=zh_en(
-      ctx, "在任意内容表面平铺半透明错行水印层，且设置 pointer_events_none=true 确保底层按钮与交互完全不受遮挡。",
+      ctx, "在任意内容表面平铺半透明错行水印层，且设置 `pointer_events_none=true` 确保底层按钮与表单交互完全不受遮挡。",
       "Renders a staggered translucent watermark overlay with pointer_events_none so underlying buttons and inputs remain fully interactive.",
     ),
     code=watermark_code,
@@ -621,7 +1327,9 @@ fn page_stat_descriptions(
               muted=true,
             ),
             @ui_dsl.row(
+              width=@ui_protocol.Size::Fill,
               gap=8.0,
+              cross_gap=6.0,
               align=@ui_protocol.Align::Center,
               flex_wrap=@ui_protocol.FlexWrap::Wrap,
               children=[
@@ -689,131 +1397,171 @@ fn page_stat_descriptions(
     },
   )
 
-  let api = @chrome.api_table(
+  let preset_demo = @chrome.demo_card(
     ctx,
-    title="StatCard, Descriptions, Collapse, ImagePreview & Watermark API",
-    [
-      (
-        "stat_card(label, value)",
-        "(String, () -> String)",
-        "—",
-        zh_en(
-          ctx, "指标标题与响应式数值读取闭包", "KPI title and reactive value getter closure",
+    title=zh_en(
+      ctx, "多套水印文案与密度预设 Presets", "Text & Grid Density Presets",
+    ),
+    description=zh_en(
+      ctx, "灵活配置水印文案、字号、透明度以及行列间距（`rows` / `columns` / `gap_x` / `gap_y`）。",
+      "Customize watermark copy, font size, opacity, and staggered grid spacing via rows, columns, gap_x, and gap_y.",
+    ),
+    code=custom_code,
+    test_id="demo-watermark-presets",
+    fn() {
+      let render_surface = fn(subtitle : String) -> @ui_dsl.Node {
+        @ui_widgets.card(
+          padding=@ui_protocol.Edge::all(16.0),
+          gap=8.0,
+          width=@ui_protocol.Size::Fill,
+          children=[
+            themed_text(
+              zh_en(ctx, "发布审核报告快照", "Release Sign-Off Report"),
+              size=14.0,
+              weight=@ui_protocol.FontWeight::SemiBold,
+            ),
+            themed_text(subtitle, size=12.5, muted=true),
+          ],
+        )
+      }
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=12.0, children=[
+        @ui_widgets.segmented_control(
+          wm_preset,
+          [
+            ("studio", "Studio"),
+            ("confidential", "Confidential"),
+            ("draft", "Draft"),
+          ],
+          test_id="watermark-preset-switch",
         ),
-      ),
-      (
-        "descriptions(items, columns?, bordered?)",
-        "(Array[DescriptionItem], Int32, Bool)",
-        "2 / true",
-        zh_en(
-          ctx, "键值描述项多列网格，支持 span 跨列与边框开关",
-          "Key-value metadata grid supporting column spans and bordered cells",
-        ),
-      ),
-      (
-        "collapse(items, expanded?, accordion?)",
-        "(Array[CollapseItem], Signal[Array[String]]?, Bool)",
-        "accordion=false",
-        zh_en(
-          ctx, "折叠面板组，支持多展开或手风琴互斥模式与 A11y 状态同步",
-          "Multi-panel disclosure supporting multi-open or exclusive accordion mode",
-        ),
-      ),
-      (
-        "image_preview(open, title?, zoom_step?, content?)",
-        "(Signal[Bool], String, Float, () -> Node)",
-        "zoom_step=0.25",
-        zh_en(
-          ctx, "全视口图片灯箱预览（z_index=750），支持 GPU 缩放、90° 旋转、重置与 Esc 关闭",
-          "Full-viewport lightbox (z_index=750) with GPU zoom, 90° rotate, Reset, and Esc close",
-        ),
-      ),
-      (
-        "watermark(content, children, opacity?, rows?, columns?)",
-        "(String, Array[Node], Float, Int32, Int32)",
-        "0.10 / 4 / 3",
-        zh_en(
-          ctx, "错行平铺防泄密水印层，pointer_events_none 保证底层完全可点击",
-          "Staggered tiled watermark overlay with pointer_events_none pass-through",
-        ),
-      ),
-    ],
+        @ui_dsl.show(fn() { wm_preset.get() == "studio" }, fn() {
+          @ui_widgets.watermark(
+            "Kaguya Studio",
+            [render_surface("Subtle 3×2 grid · opacity=0.10 · gap=(40, 30)")],
+            font_size=12.5,
+            opacity=0.10,
+            rows=3,
+            columns=2,
+            gap_x=40.0,
+            gap_y=30.0,
+            test_id="demo-watermark-preset-studio",
+          )
+        }),
+        @ui_dsl.show(fn() { wm_preset.get() == "confidential" }, fn() {
+          @ui_widgets.watermark(
+            "CONFIDENTIAL",
+            [render_surface("Dense 4×3 grid · opacity=0.20 · gap=(24, 18)")],
+            font_size=13.0,
+            opacity=0.20,
+            rows=4,
+            columns=3,
+            gap_x=24.0,
+            gap_y=18.0,
+            test_id="demo-watermark-preset-confidential",
+          )
+        }),
+        @ui_dsl.show(fn() { wm_preset.get() == "draft" }, fn() {
+          @ui_widgets.watermark(
+            "PREVIEW DRAFT",
+            [
+              render_surface(
+                "Large 2×2 grid · font_size=16.0 · opacity=0.15",
+              ),
+            ],
+            font_size=16.0,
+            opacity=0.15,
+            rows=2,
+            columns=2,
+            gap_x=48.0,
+            gap_y=32.0,
+            test_id="demo-watermark-preset-draft",
+          )
+        }),
+      ])
+    },
   )
+
+  let api = @chrome.api_table(ctx, title="Watermark API", [
+    (
+      "content",
+      "String",
+      "—",
+      zh_en(
+        ctx, "平铺渲染的水印文本内容", "Text label repeated across the staggered watermark grid",
+      ),
+    ),
+    (
+      "children",
+      "Array[@ui_dsl.Node]",
+      "—",
+      zh_en(
+        ctx, "被水印层覆盖保护的底层内容节点", "Underlying content nodes protected by the watermark overlay",
+      ),
+    ),
+    (
+      "font_size / opacity",
+      "Float / Float",
+      "13.0 / 0.10",
+      zh_en(
+        ctx, "水印文字大小与整体不透明度（0.0..1.0）", "Watermark typography size and overall overlay opacity",
+      ),
+    ),
+    (
+      "rows / columns",
+      "Int32 / Int32",
+      "4 / 3",
+      zh_en(
+        ctx, "错行平铺网格的行数与列数", "Row and column counts for the staggered grid",
+      ),
+    ),
+    (
+      "gap_x / gap_y",
+      "Float / Float",
+      "—",
+      zh_en(
+        ctx, "水印单元格之间的水平与垂直间距", "Horizontal and vertical spacing between repeated watermark cells",
+      ),
+    ),
+  ])
 
   let node = @chrome.page_animated_shell(
     [
       @chrome.page_header(
-        title=zh_en(
-          ctx, "指标、描述、折叠与媒体展示 Data Display", "Stat, Descriptions, Collapse & Media",
-        ),
+        title=zh_en(ctx, "水印 Watermark", "Watermark"),
         subtitle=zh_en(
-          ctx, "仪表盘 KPI 指标卡、多列描述列表、手风琴折叠面板、灯箱图片预览与穿透式平铺水印。",
-          "KPI stat cards, bordered descriptions, accordion Collapse, Lightbox ImagePreview, and pointer-transparent Watermark.",
+          ctx, "在页面或容器区域叠加防泄密错行平铺水印，原生支持 pointer_events_none 交互零拦截穿透。",
+          "Container-clipped staggered watermark overlays with pointer_events_none click pass-through.",
         ),
-        badge="Data",
-        test_id="page-header-stat-descriptions",
+        badge="Security",
+        test_id="page-header-watermark",
       ),
-      @chrome.demo_grid(
-        [
-          stat_demo, desc_demo, collapse_demo, image_preview_demo, watermark_demo,
-        ],
-        single_col=true,
-      ),
+      @chrome.demo_grid([passthrough_demo, preset_demo], single_col=true),
       api,
     ],
-    test_id="page-stat-descriptions",
+    test_id="page-watermark",
   )
 
   let toc = [
-    ("stat-card", zh_en(ctx, "指标卡片 StatCard", "StatCard")),
-    ("descriptions", zh_en(ctx, "描述列表 Descriptions", "Descriptions")),
-    ("collapse", zh_en(ctx, "折叠面板 Collapse", "Collapse")),
-    ("image-preview", zh_en(ctx, "图片灯箱 ImagePreview", "ImagePreview")),
-    ("watermark", zh_en(ctx, "水印 Watermark", "Watermark")),
+    (
+      "passthrough",
+      zh_en(ctx, "防泄密水印与穿透点击", "Pointer Pass-Through"),
+    ),
+    (
+      "presets",
+      zh_en(ctx, "文案与密度预设", "Text & Grid Density Presets"),
+    ),
     ("api", "API"),
   ]
   (node, toc)
 }
 
 ///|
-fn tree_path_for_id(id : String) -> String {
-  match id {
-    "kaguya" => "kaguya/"
-    "packages" => "kaguya/packages/"
-    "ui_dsl" => "kaguya/packages/ui_dsl/node.mbt"
-    "ui_reactive" => "kaguya/packages/ui_reactive/signal.mbt"
-    "ui_widgets" => "kaguya/packages/ui_widgets/desktop_widgets.mbt"
-    "ui_table" => "kaguya/packages/ui_table/table.mbt"
-    "engine_core" => "kaguya/packages/engine_core/headless_app.mbt"
-    "cmd" => "kaguya/cmd/"
-    "main_mbt" => "kaguya/cmd/main/main.mbt"
-    _ => "kaguya/\{id}"
-  }
-}
-
-///|
-/// Page 2: Timeline & TreeView (`timeline-tree`)
-fn page_timeline_tree(
+/// Data Display 5/14: Timeline (`timeline`)
+fn page_timeline(
   ctx : @core.StudioContext,
 ) -> (@ui_dsl.Node, Array[(String, String)]) {
   let replay_rev : @ui_reactive.Signal[Int32] = @ui_reactive.use_signal(0)
-  let selected_node = @ui_reactive.use_signal("ui_widgets")
-  let expanded_nodes : @ui_reactive.Signal[Array[String]] = @ui_reactive.use_signal([
-      "kaguya", "packages",
-    ],
-  )
-  let checkable_mode = @ui_reactive.use_signal(true)
-  let checked_nodes : @ui_reactive.Signal[Array[String]] = @ui_reactive.use_signal([
-      "ui_dsl", "ui_widgets",
-    ],
-  )
-  let tree_filter = @ui_reactive.use_signal("")
-  let last_toggle = @ui_reactive.use_signal(
-    zh_en(
-      ctx, "已默认勾选 2 个子包（父级分支自动呈现半选态 −）",
-      "2 leaf packages pre-checked (parent branches display indeterminate − state)",
-    ),
-  )
+  let log_count : @ui_reactive.Signal[Int32] = @ui_reactive.use_signal(2)
 
   let milestones = [
     @ui_widgets.TimelineItem::new(
@@ -848,18 +1596,6 @@ fn page_timeline_tree(
     ),
   ]
 
-  let tree_items : Array[@ui_base.HeadlessTreeItem] = [
-    { id: "kaguya", label: "kaguya", depth: 0, has_children: true, },
-    { id: "packages", label: "packages", depth: 1, has_children: true, },
-    { id: "ui_dsl", label: "ui_dsl", depth: 2, has_children: false, },
-    { id: "ui_reactive", label: "ui_reactive", depth: 2, has_children: false, },
-    { id: "ui_widgets", label: "ui_widgets", depth: 2, has_children: false, },
-    { id: "ui_table", label: "ui_table", depth: 2, has_children: false, },
-    { id: "engine_core", label: "engine_core", depth: 2, has_children: false, },
-    { id: "cmd", label: "cmd", depth: 1, has_children: true, },
-    { id: "main_mbt", label: "main.mbt", depth: 2, has_children: false, },
-  ]
-
   let timeline_code =
     #|@ui_widgets.timeline(
     #|  [
@@ -877,6 +1613,295 @@ fn page_timeline_tree(
     #|  ],
     #|  stagger_ms=45.0,
     #|)
+
+  let compact_code =
+    #|@ui_widgets.timeline(
+    #|  [
+    #|    @ui_widgets.TimelineItem::new(title="Build Started", timestamp="15:01", tone=@ui_widgets.TimelineTone::Info),
+    #|    @ui_widgets.TimelineItem::new(title="Static Binary Ready", timestamp="15:03", tone=@ui_widgets.TimelineTone::Success),
+    #|  ],
+    #|  stagger_ms=25.0,
+    #|)
+
+  let milestones_demo = @chrome.demo_card(
+    ctx,
+    title=zh_en(
+      ctx, "五种语义色调与错峰动画 Timeline", "Release Milestones (5 Semantic Tones)",
+    ),
+    description=zh_en(
+      ctx, "涵盖 `Default / Info / Success / Warning / Danger` 五种 `TimelineTone` 语义色调与 120Hz 错峰入场动画。",
+      "Showcases all 5 TimelineTone semantic colors with 120Hz staggered entrance animation and replay control.",
+    ),
+    code=timeline_code,
+    test_id="demo-timeline",
+    fn() {
+      let render_tl = fn() -> @ui_dsl.Node {
+        @ui_widgets.timeline(
+          milestones,
+          stagger_ms=45.0,
+          test_id="demo-timeline-list",
+        )
+      }
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=12.0, children=[
+        @ui_dsl.row(
+          width=@ui_protocol.Size::Fill,
+          gap=8.0,
+          cross_gap=6.0,
+          align=@ui_protocol.Align::Center,
+          flex_wrap=@ui_protocol.FlexWrap::Wrap,
+          children=[
+            @ui_widgets.button(
+              "Replay Stagger",
+              variant=@ui_widgets.ButtonVariant::Secondary,
+              test_id="timeline-replay-btn",
+              on_click=fn() { replay_rev.update(fn(r) { r + 1 }) },
+            ),
+            themed_text_dyn(
+              fn() { "Stagger: 45ms · Runs: \{replay_rev.get() + 1}" },
+              size=12.5,
+              muted=true,
+            ),
+          ],
+        ),
+        @ui_dsl.show(
+          fn() { replay_rev.get() % 2 == 0 },
+          fallback=render_tl,
+          render_tl,
+        ),
+      ])
+    },
+  )
+
+  let build_steps = [
+    @ui_widgets.TimelineItem::new(
+      title="moon check --deny-warn --target all",
+      description="Verified pure MoonBit dual-target packages.",
+      timestamp="T+0.4s",
+      tone=@ui_widgets.TimelineTone::Info,
+    ),
+    @ui_widgets.TimelineItem::new(
+      title="moon test --target all",
+      description="All headless layout & signal suites green.",
+      timestamp="T+1.8s",
+      tone=@ui_widgets.TimelineTone::Success,
+    ),
+    @ui_widgets.TimelineItem::new(
+      title="Visual Diff Audit (1280×820 & 640×760)",
+      description="Zero container overflow or clipping detected.",
+      timestamp="T+3.1s",
+      tone=@ui_widgets.TimelineTone::Success,
+    ),
+    @ui_widgets.TimelineItem::new(
+      title="Native AOT Static Artifact Packaged",
+      description="0B dev bloat confirmed in release binary.",
+      timestamp="T+4.6s",
+      tone=@ui_widgets.TimelineTone::Default,
+    ),
+  ]
+
+  let live_demo = @chrome.demo_card(
+    ctx,
+    title=zh_en(
+      ctx, "渐进式构建日志时间线 Incremental Pipeline Log", "Incremental Pipeline Log",
+    ),
+    description=zh_en(
+      ctx, "点击按钮逐步推进流水线阶段，动态展示从 1 到 4 个时间线节点。",
+      "Step through build stages interactively to observe incremental timeline updates.",
+    ),
+    code=compact_code,
+    test_id="demo-timeline-live",
+    fn() {
+      let render_slice = fn(n : Int32) -> @ui_dsl.Node {
+        let items : Array[@ui_widgets.TimelineItem] = []
+        for i in 0..<n {
+          if i < build_steps.length() {
+            items.push(build_steps[i])
+          }
+        }
+        @ui_widgets.timeline(
+          items,
+          stagger_ms=25.0,
+          test_id="demo-timeline-steps",
+        )
+      }
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=12.0, children=[
+        @ui_dsl.row(
+          width=@ui_protocol.Size::Fill,
+          gap=8.0,
+          cross_gap=6.0,
+          align=@ui_protocol.Align::Center,
+          flex_wrap=@ui_protocol.FlexWrap::Wrap,
+          children=[
+            @ui_widgets.button(
+              zh_en(ctx, "追加阶段", "Advance Stage"),
+              variant=@ui_widgets.ButtonVariant::Primary,
+              test_id="timeline-advance-btn",
+              on_click=fn() {
+                log_count.update(fn(c) { if c < 4 { c + 1 } else { 1 } })
+              },
+            ),
+            themed_text_dyn(
+              fn() { "Visible stages: \{log_count.get()} / 4" },
+              size=12.5,
+              muted=true,
+            ),
+          ],
+        ),
+        @ui_dsl.show(fn() { log_count.get() == 1 }, fn() { render_slice(1) }),
+        @ui_dsl.show(fn() { log_count.get() == 2 }, fn() { render_slice(2) }),
+        @ui_dsl.show(fn() { log_count.get() == 3 }, fn() { render_slice(3) }),
+        @ui_dsl.show(fn() { log_count.get() == 4 }, fn() { render_slice(4) }),
+      ])
+    },
+  )
+
+  let api = @chrome.api_table(ctx, title="Timeline API", [
+    (
+      "items",
+      "Array[TimelineItem]",
+      "—",
+      zh_en(
+        ctx, "按时间顺序排列的事件节点数组", "Chronological array of timeline event items",
+      ),
+    ),
+    (
+      "stagger_ms",
+      "Float",
+      "40.0",
+      zh_en(
+        ctx, "每个时间线节点依次入场的错峰延迟毫秒数", "Per-item entrance stagger delay in milliseconds",
+      ),
+    ),
+    (
+      "TimelineItem::new(title~, description?, timestamp?, tone?)",
+      "(String, String, String, TimelineTone)",
+      "Default",
+      zh_en(
+        ctx, "声明单条时间线节点，支持语义色调与时间戳", "Constructs a timeline node with optional description, timestamp, and tone",
+      ),
+    ),
+    (
+      "TimelineTone",
+      "Default | Info | Success | Warning | Danger",
+      "Default",
+      zh_en(
+        ctx, "节点圆点与连线的语义色枚举", "Semantic tone enum controlling marker accent color",
+      ),
+    ),
+  ])
+
+  let node = @chrome.page_animated_shell(
+    [
+      @chrome.page_header(
+        title=zh_en(ctx, "时间线 Timeline", "Timeline"),
+        subtitle=zh_en(
+          ctx, "垂直展示按时间顺序发生的里程碑、构建日志与审计事件，内置 120Hz 错峰入场过渡。",
+          "Vertical chronological event lists for release milestones, pipeline logs, and audit trails with 120Hz staggered motion.",
+        ),
+        badge="Data",
+        test_id="page-header-timeline",
+      ),
+      @chrome.demo_grid([milestones_demo, live_demo]),
+      api,
+    ],
+    test_id="page-timeline",
+  )
+
+  let toc = [
+    (
+      "milestones",
+      zh_en(ctx, "五种语义色调与错峰动画", "Release Milestones"),
+    ),
+    (
+      "pipeline-log",
+      zh_en(ctx, "渐进式构建日志时间线", "Incremental Pipeline Log"),
+    ),
+    ("api", "API"),
+  ]
+  (node, toc)
+}
+
+///|
+fn tree_path_for_id(id : String) -> String {
+  match id {
+    "kaguya" => "kaguya/"
+    "packages" => "kaguya/packages/"
+    "ui_dsl" => "kaguya/packages/ui_dsl/node.mbt"
+    "ui_reactive" => "kaguya/packages/ui_reactive/signal.mbt"
+    "ui_widgets" => "kaguya/packages/ui_widgets/desktop_widgets.mbt"
+    "ui_table" => "kaguya/packages/ui_table/table.mbt"
+    "engine_core" => "kaguya/packages/engine_core/headless_app.mbt"
+    "cmd" => "kaguya/cmd/"
+    "main_mbt" => "kaguya/cmd/main/main.mbt"
+    _ => "kaguya/\{id}"
+  }
+}
+
+///|
+/// Data Display 6/14: Tree (`tree`)
+fn page_tree(
+  ctx : @core.StudioContext,
+) -> (@ui_dsl.Node, Array[(String, String)]) {
+  let selected_node = @ui_reactive.use_signal("ui_widgets")
+  let expanded_nodes : @ui_reactive.Signal[Array[String]] = @ui_reactive.use_signal([
+      "kaguya", "packages",
+    ],
+  )
+  let checkable_mode = @ui_reactive.use_signal(true)
+  let checked_nodes : @ui_reactive.Signal[Array[String]] = @ui_reactive.use_signal([
+      "ui_dsl", "ui_widgets",
+    ],
+  )
+  let tree_filter = @ui_reactive.use_signal("")
+  let last_toggle = @ui_reactive.use_signal(
+    zh_en(
+      ctx, "已默认勾选 2 个子包（父级分支自动呈现半选态 −）",
+      "2 leaf packages pre-checked (parent branches display indeterminate − state)",
+    ),
+  )
+
+  let nav_selected = @ui_reactive.use_signal("docs-getting-started")
+  let nav_expanded : @ui_reactive.Signal[Array[String]] = @ui_reactive.use_signal([
+      "docs",
+    ],
+  )
+
+  let tree_items : Array[@ui_base.HeadlessTreeItem] = [
+    { id: "kaguya", label: "kaguya", depth: 0, has_children: true, },
+    { id: "packages", label: "packages", depth: 1, has_children: true, },
+    { id: "ui_dsl", label: "ui_dsl", depth: 2, has_children: false, },
+    { id: "ui_reactive", label: "ui_reactive", depth: 2, has_children: false, },
+    { id: "ui_widgets", label: "ui_widgets", depth: 2, has_children: false, },
+    { id: "ui_table", label: "ui_table", depth: 2, has_children: false, },
+    { id: "engine_core", label: "engine_core", depth: 2, has_children: false, },
+    { id: "cmd", label: "cmd", depth: 1, has_children: true, },
+    { id: "main_mbt", label: "main.mbt", depth: 2, has_children: false, },
+  ]
+
+  let nav_tree_items : Array[@ui_base.HeadlessTreeItem] = [
+    { id: "docs", label: "Documentation", depth: 0, has_children: true, },
+    {
+      id: "docs-getting-started",
+      label: "Getting Started",
+      depth: 1,
+      has_children: false,
+    },
+    {
+      id: "docs-reactive",
+      label: "Reactive Signals",
+      depth: 1,
+      has_children: false,
+    },
+    { id: "docs-motion", label: "120Hz Motion", depth: 1, has_children: false, },
+    { id: "examples", label: "Examples", depth: 0, has_children: true, },
+    { id: "ex-studio", label: "Kaguya Studio", depth: 1, has_children: false, },
+    {
+      id: "ex-headless",
+      label: "Headless Audit",
+      depth: 1,
+      has_children: false,
+    },
+  ]
 
   let tree_code =
     #|let selected = @ui_reactive.use_signal("ui_widgets")
@@ -897,53 +1922,26 @@ fn page_timeline_tree(
     #|  indent_px=18.0,
     #|)
 
-  let timeline_demo = @chrome.demo_card(
-    ctx,
-    title=zh_en(ctx, "时间轴 Timeline", "Release Milestones Timeline"),
-    description=zh_en(
-      ctx, "涵盖 5 种 `TimelineTone` 语义色调与错峰入场动画。", "All 5 TimelineTone variants with staggered 120Hz enter animations.",
-    ),
-    code=timeline_code,
-    test_id="demo-timeline",
-    fn() {
-      let render_tl = fn() -> @ui_dsl.Node {
-        @ui_widgets.timeline(
-          milestones,
-          stagger_ms=45.0,
-          test_id="demo-timeline-list",
-        )
-      }
-      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=12.0, children=[
-        @ui_dsl.row(gap=8.0, align=@ui_protocol.Align::Center, children=[
-          @ui_widgets.button(
-            "Replay Stagger",
-            variant=@ui_widgets.ButtonVariant::Secondary,
-            test_id="timeline-replay-btn",
-            on_click=fn() { replay_rev.update(fn(r) { r + 1 }) },
-          ),
-          themed_text_dyn(
-            fn() { "Stagger: 45ms · Runs: \{replay_rev.get() + 1}" },
-            size=12.5,
-            muted=true,
-          ),
-        ]),
-        @ui_dsl.show(
-          fn() { replay_rev.get() % 2 == 0 },
-          fallback=render_tl,
-          render_tl,
-        ),
-      ])
-    },
-  )
+  let nav_tree_code =
+    #|let selected = @ui_reactive.use_signal("docs-getting-started")
+    #|let expanded = @ui_reactive.use_signal(["docs"])
+    #|@ui_widgets.tree_view(
+    #|  items,
+    #|  selected~,
+    #|  expanded~,
+    #|  indent_px=14.0,
+    #|  on_select=fn(id) { selected.set(id) },
+    #|)
 
-  let tree_demo = @chrome.demo_card(
+  let full_tree_demo = @chrome.demo_card(
     ctx,
     title=zh_en(
-      ctx, "树形视图 TreeView (实时搜索 + 三态级联勾选)", "Kaguya Package TreeView (Live Filter & Tri-State Check)",
+      ctx, "实时搜索与三态级联勾选 Filterable & Tri-State Checkable Tree",
+      "Filterable & Tri-State Checkable Tree",
     ),
     description=zh_en(
-      ctx, "支持绑定 filter_query 实时搜索并自动展开匹配祖先；通过 @ui_widgets.tree_collect_all_ids 一键全部展开/收起；默认开启 checkable=true，勾选子项时父级分支实时呈现半选（−）与全选级联。",
-      "Supports live filter_query search with automatic ancestor expansion, one-click Expand/Collapse All via @ui_widgets.tree_collect_all_ids, and checkable=true tri-state cascade (− indeterminate / ✓ checked) checkboxes.",
+      ctx, "支持绑定 `filter_query` 实时搜索并自动展开匹配祖先；通过 `@ui_widgets.tree_collect_all_ids` 一键全部展开/收起；默认开启 `checkable=true`，勾选子项时父级分支实时呈现半选（−）与全选级联。",
+      "Supports live `filter_query` search with automatic ancestor expansion, one-click Expand/Collapse All via `@ui_widgets.tree_collect_all_ids`, and `checkable=true` tri-state cascade (− indeterminate / ✓ checked) checkboxes.",
     ),
     code=tree_code,
     test_id="demo-tree-view",
@@ -1067,21 +2065,51 @@ fn page_timeline_tree(
     },
   )
 
-  let api = @chrome.api_table(ctx, title="Timeline & TreeView API", [
-    (
-      "timeline(items, stagger_ms?)",
-      "(Array[TimelineItem], Float)",
-      "stagger_ms=40.0",
-      zh_en(
-        ctx, "错峰入场时间轴，支持 5 种 TimelineTone 语义色调", "Staggered event timeline supporting 5 TimelineTone semantic tones",
-      ),
+  let nav_tree_demo = @chrome.demo_card(
+    ctx,
+    title=zh_en(
+      ctx, "紧凑目录导航树 Compact Directory Tree", "Compact Directory Tree",
     ),
+    description=zh_en(
+      ctx, "关闭复选框并将缩进调整为 `indent_px=14.0`，适合文件浏览器与文档目录侧边树。",
+      "Disable checkboxes with `indent_px=14.0` for lightweight file explorers and documentation outlines.",
+    ),
+    code=nav_tree_code,
+    test_id="demo-tree-compact",
+    fn() {
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=10.0, children=[
+        @ui_widgets.tree_view(
+          nav_tree_items,
+          selected=nav_selected,
+          expanded=nav_expanded,
+          indent_px=14.0,
+          label="Compact Docs Tree",
+          on_select=fn(id) { nav_selected.set(id) },
+          test_id="demo-compact-tree",
+        ),
+        readout_pill(
+          fn() { "Active document id: \{nav_selected.get()}" },
+          test_id="tree-compact-readout",
+        ),
+      ])
+    },
+  )
+
+  let api = @chrome.api_table(ctx, title="Tree API", [
     (
       "tree_view(items)",
       "Array[@ui_base.HeadlessTreeItem]",
       "—",
       zh_en(
         ctx, "扁平深度描述的树节点数组", "Flat depth-annotated tree item descriptors",
+      ),
+    ),
+    (
+      "selected / expanded",
+      "Signal[String]? / Signal[Array[String]]?",
+      "None",
+      zh_en(
+        ctx, "受控选中节点 ID 与已展开分支 ID 数组", "Controlled selected item ID and expanded branch ID array",
       ),
     ),
     (
@@ -1094,14 +2122,6 @@ fn page_timeline_tree(
       ),
     ),
     (
-      "tree_collect_all_ids(items)",
-      "Array[HeadlessTreeItem] -> Array[String]",
-      "—",
-      zh_en(
-        ctx, "提取全部节点 ID，一行实现全部展开/全选", "Collect all node IDs for one-liner Expand All / Check All",
-      ),
-    ),
-    (
       "checkable / checked / on_check",
       "Bool / Signal[Array[String]]? / (Array[String]) -> Unit",
       "false",
@@ -1109,60 +2129,50 @@ fn page_timeline_tree(
         ctx, "启用父子级联与半选（−）三态复选框多选模式", "Enable tri-state cascade (− indeterminate / ✓ checked) checkbox mode",
       ),
     ),
+    (
+      "tree_collect_all_ids(items)",
+      "Array[HeadlessTreeItem] -> Array[String]",
+      "—",
+      zh_en(
+        ctx, "提取全部节点 ID，一行实现全部展开/全选", "Collect all node IDs for one-liner Expand All / Check All",
+      ),
+    ),
   ])
 
   let node = @chrome.page_animated_shell(
     [
       @chrome.page_header(
-        title=zh_en(
-          ctx, "时间轴与树形视图 Timeline & Tree", "Timeline & Tree",
-        ),
+        title=zh_en(ctx, "树形控件 Tree", "Tree (TreeView)"),
         subtitle=zh_en(
-          ctx, "错峰入场事件时间轴与键盘友好的层级文件树。",
-          "Staggered release timelines and keyboard-accessible hierarchical tree views.",
+          ctx, "支持实时关键词过滤、祖先自动展开、一键全展开与父子三态级联勾选的层级树形视图。",
+          "Hierarchical tree view supporting live keyword filtering, ancestor auto-expansion, Expand/Collapse All, and tri-state cascade checkboxes.",
         ),
         badge="Data",
-        test_id="page-header-timeline-tree",
+        test_id="page-header-tree",
       ),
-      @chrome.demo_grid([timeline_demo, tree_demo]),
+      @chrome.demo_grid([full_tree_demo, nav_tree_demo]),
       api,
     ],
-    test_id="page-timeline-tree",
+    test_id="page-tree",
   )
 
   let toc = [
-    ("timeline", zh_en(ctx, "时间轴 Timeline", "Timeline")),
-    ("tree-view", zh_en(ctx, "树形视图 TreeView", "TreeView")),
+    (
+      "filterable-tree",
+      zh_en(ctx, "实时搜索与三态勾选", "Filterable & Checkable Tree"),
+    ),
+    (
+      "compact-tree",
+      zh_en(ctx, "紧凑目录导航树", "Compact Directory Tree"),
+    ),
     ("api", "API"),
   ]
   (node, toc)
 }
 
 ///|
-fn table_cell_value(row_idx : Int32, col_id : String) -> String {
-  let pkgs = [
-    "ui_dsl", "ui_reactive", "ui_widgets", "ui_table", "ui_markdown", "ui_editor",
-    "ui_dynamic", "engine_core", "ui_protocol", "platform_shell",
-  ]
-  let tiers = ["Core", "Widget", "Engine", "AI-Native", "Shell"]
-  let statuses = ["Active", "Active", "Healthy", "Warning", "Active"]
-  let p = pkgs[row_idx % pkgs.length()]
-  let tier = tiers[row_idx % tiers.length()]
-  let status = statuses[row_idx % statuses.length()]
-  let frame_ms = 2 + row_idx % 9
-  match col_id {
-    "id" => "ROW-\{row_idx + 1}"
-    "pkg" => "\{p}#\{row_idx + 1}"
-    "tier" => tier
-    "status" => status
-    "latency" => "\{frame_ms}.\{row_idx % 10} ms"
-    _ => ""
-  }
-}
-
-///|
-/// Page 3: VirtualList & VirtualTable (`virtual-list-table`)
-fn page_virtual_list_table(
+/// Data Display 7/14: VirtualList (`virtual-list`)
+fn page_virtual_list(
   ctx : @core.StudioContext,
 ) -> (@ui_dsl.Node, Array[(String, String)]) {
   let clicked_vlist_row : @ui_reactive.Signal[Int32] = @ui_reactive.use_signal(
@@ -1171,53 +2181,19 @@ fn page_virtual_list_table(
   let vlist_sb_key = @ui_reactive.use_signal("overlay")
   let fixed_sb = @ui_reactive.use_signal(false)
 
-  let table_state = @ui_table.TableState::new(
-    [
-      @ui_table.TableColumn::new(
-        id="id",
-        title="ID",
-        width=76.0,
-        min_width=60.0,
-        frozen=true,
-      ),
-      @ui_table.TableColumn::new(
-        id="pkg",
-        title="Package",
-        width=142.0,
-        min_width=96.0,
-      ),
-      @ui_table.TableColumn::new(
-        id="tier",
-        title="Tier",
-        width=90.0,
-        min_width=72.0,
-      ),
-      @ui_table.TableColumn::new(
-        id="status",
-        title="Status",
-        width=92.0,
-        min_width=72.0,
-      ),
-      @ui_table.TableColumn::new(
-        id="latency",
-        title="Frame",
-        width=84.0,
-        min_width=68.0,
-      ),
-    ],
-    row_height=34.0,
-  )
-  let filter_text = @ui_reactive.use_signal("")
-  let selected_table_row : @ui_reactive.Signal[Int32] = @ui_reactive.use_signal(
-    -1,
-  )
-  let _ = @ui_reactive.use_effect(fn() {
-    table_state.set_filter(filter_text.get())
-  })
+  let dyn_total = 1000
+  let dyn_state = @ui_widgets.VirtualListState::new(default_height=48.0)
+  for i in 0..<dyn_total {
+    if i % 3 == 0 {
+      dyn_state.set_item_height(i, 72.0)
+    } else if i % 5 == 0 {
+      dyn_state.set_item_height(i, 92.0)
+    }
+  }
+  let dyn_jump_target : @ui_reactive.Signal[Int32] = @ui_reactive.use_signal(0)
 
   let vlist_code =
     #|let selected = @ui_reactive.use_signal(-1)
-    #|let fixed_sb = @ui_reactive.use_signal(false)
     #|@ui_widgets.virtual_list(
     #|  fn() { 10000 },
     #|  item_height=36.0,
@@ -1235,28 +2211,24 @@ fn page_virtual_list_table(
     #|  },
     #|)
 
-  let vtable_code =
-    #|let state = @ui_table.TableState::new([
-    #|  @ui_table.TableColumn::new(id="id", title="ID", width=76.0, frozen=true),
-    #|  @ui_table.TableColumn::new(id="pkg", title="Package", width=142.0),
-    #|  @ui_table.TableColumn::new(id="status", title="Status", width=92.0),
-    #|])
-    #|@ui_table.virtual_table(
-    #|  fn() { 500 },
+  let dyn_code =
+    #|let state = @ui_widgets.VirtualListState::new(default_height=48.0)
+    #|state.set_item_height(0, 72.0)
+    #|state.scroll_to_index(120)
+    #|@ui_widgets.virtual_list_dynamic(
+    #|  fn() { 400 },
     #|  state~,
-    #|  cell_text=fn(row, col) { ... },
-    #|  viewport_height=280.0,
+    #|  viewport_height=220.0,
     #|  width=@ui_protocol.Size::Fill,
-    #|  selectable=true, // Multi-row checkboxes + indeterminate header select-all
-    #|  render_expanded=fn(row) { @ui_dsl.text("Detail for row #\{row + 1}") },
-    #|  on_row_select=fn(row) { ... },
+    #|  overscan=3,
+    #|  fn(idx) { render_variable_card(idx) },
     #|)
 
-  let vlist_demo = @chrome.demo_card(
+  let fixed_height_demo = @chrome.demo_card(
     ctx,
     title=zh_en(
-      ctx, "10,000 行虚拟列表 VirtualList（双模式可拖拽滚动条）",
-      "10,000-Row VirtualList (Dual-Mode Draggable Scrollbar)",
+      ctx, "10,000 行定高虚拟列表 VirtualList（双模式可拖拽滚动条）",
+      "10,000-Row Fixed-Height VirtualList (Dual-Mode Scrollbar)",
     ),
     description=zh_en(
       ctx, "仅挂载可见窗口与 overscan 缓冲区；支持「浮动自动隐藏 (Overlay)」与「固定占位宽度 (Fixed · 12px)」两种滚动条模式，均可直接拖拽滑块或点击轨道跳转。",
@@ -1422,18 +2394,17 @@ fn page_virtual_list_table(
     },
   )
 
-  let vtable_demo = @chrome.demo_card(
+  let dynamic_height_demo = @chrome.demo_card(
     ctx,
     title=zh_en(
-      ctx, "500 行虚拟数据表 @ui_table.virtual_table (多选 / 列宽拖拽 / 行展开)",
-      "500-Row VirtualTable (Selectable, Column Resize & Expandable Rows)",
+      ctx, "不定高虚拟列表 VirtualListDynamic & 编程跳转", "Variable-Height VirtualListDynamic & Programmatic Jump",
     ),
     description=zh_en(
-      ctx, "支持表头三态全选/多行勾选（selectable=true）、列头右边缘拖拽实时调整列宽、点击行首 ▸ 展开详情面板（render_expanded）、冻结首列、排序与实时搜索过滤。",
-      "Multi-row selection with indeterminate select-all (selectable=true), draggable column-header resize handles, expandable row detail panels (render_expanded), frozen leading column, sorting, and live filtering.",
+      ctx, "使用 `VirtualListState` 管理不同行高（48px / 72px / 92px）并支持 `scroll_to_index` 精准定位跳转。",
+      "Uses `VirtualListState` to handle heterogeneous row heights (48px / 72px / 92px) with `scroll_to_index` jumping.",
     ),
-    code=vtable_code,
-    test_id="demo-virtual-table",
+    code=dyn_code,
+    test_id="demo-virtual-list-dynamic",
     fn() {
       @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=10.0, children=[
         @ui_dsl.row(
@@ -1443,133 +2414,141 @@ fn page_virtual_list_table(
           align=@ui_protocol.Align::Center,
           flex_wrap=@ui_protocol.FlexWrap::Wrap,
           children=[
-            @ui_widgets.text_input(
-              filter_text,
-              placeholder=zh_en(
-                ctx, "过滤行（如 Core、Warning）...", "Filter rows (Core, Warning)...",
-              ),
-              width=@ui_protocol.Size::Px(220.0),
-              test_id="vtable-filter-input",
-            ),
             @ui_widgets.button(
-              "Sort Package",
+              "Jump #1",
               variant=@ui_widgets.ButtonVariant::Secondary,
-              test_id="vtable-sort-pkg-btn",
-              on_click=fn() { let _ = table_state.toggle_sort("pkg") },
-            ),
-            @ui_widgets.button(
-              "Sort Status",
-              variant=@ui_widgets.ButtonVariant::Secondary,
-              test_id="vtable-sort-status-btn",
-              on_click=fn() { let _ = table_state.toggle_sort("status") },
-            ),
-            @ui_widgets.button(
-              zh_en(ctx, "重置列宽", "Reset Widths"),
-              variant=@ui_widgets.ButtonVariant::Ghost,
-              test_id="vtable-reset-widths-btn",
+              test_id="vlist-dyn-jump-0",
               on_click=fn() {
-                table_state.set_column_width("id", 76.0)
-                table_state.set_column_width("pkg", 142.0)
-                table_state.set_column_width("tier", 90.0)
-                table_state.set_column_width("status", 92.0)
-                table_state.set_column_width("latency", 84.0)
+                dyn_state.scroll_to_index(0)
+                dyn_jump_target.set(0)
               },
             ),
             @ui_widgets.button(
-              zh_en(ctx, "清空勾选", "Clear Selection"),
-              variant=@ui_widgets.ButtonVariant::Ghost,
-              test_id="vtable-clear-sel-btn",
-              on_click=fn() { table_state.clear_selection() },
+              "Jump #120",
+              variant=@ui_widgets.ButtonVariant::Secondary,
+              test_id="vlist-dyn-jump-120",
+              on_click=fn() {
+                dyn_state.scroll_to_index(120)
+                dyn_jump_target.set(120)
+              },
             ),
             @ui_widgets.button(
-              zh_en(ctx, "清空过滤", "Clear Filter"),
-              variant=@ui_widgets.ButtonVariant::Ghost,
-              test_id="vtable-filter-clear-btn",
-              on_click=fn() { filter_text.set("") },
+              "Jump #500",
+              variant=@ui_widgets.ButtonVariant::Secondary,
+              test_id="vlist-dyn-jump-350",
+              on_click=fn() {
+                dyn_state.scroll_to_index(499)
+                dyn_jump_target.set(499)
+              },
+            ),
+            @ui_widgets.button(
+              "Jump #1000",
+              variant=@ui_widgets.ButtonVariant::Secondary,
+              test_id="vlist-dyn-jump-999",
+              on_click=fn() {
+                dyn_state.scroll_to_index(999)
+                dyn_jump_target.set(999)
+              },
             ),
           ],
         ),
-        @ui_table.virtual_table(
-          fn() { 500 },
-          state=table_state,
-          cell_text=table_cell_value,
-          viewport_height=280.0,
+        @ui_widgets.virtual_list_dynamic(
+          fn() { dyn_total },
+          state=dyn_state,
+          viewport_height=220.0,
           width=@ui_protocol.Size::Fill,
-          label="500-Row Package Telemetry Table",
-          selectable=true,
-          render_expanded=fn(row_idx) {
-            let rid = table_cell_value(row_idx, "id")
-            let pkg = table_cell_value(row_idx, "pkg")
-            let tier = table_cell_value(row_idx, "tier")
-            let status = table_cell_value(row_idx, "status")
-            let lat = table_cell_value(row_idx, "latency")
-            @ui_dsl.row(
-              width=@ui_protocol.Size::Fill,
-              gap=12.0,
-              cross_gap=6.0,
-              align=@ui_protocol.Align::Center,
-              justify=@ui_protocol.Justify::SpaceBetween,
-              flex_wrap=@ui_protocol.FlexWrap::Wrap,
+          overscan=3,
+          label="1000 Variable-Height Cards",
+          test_id="demo-vlist-dynamic-400",
+          fn(idx) {
+            let h_px : Float = if idx % 3 == 0 {
+              66.0
+            } else if idx % 5 == 0 {
+              86.0
+            } else {
+              42.0
+            }
+            let tier = if idx % 3 == 0 {
+              "Medium · 72px"
+            } else if idx % 5 == 0 {
+              "Tall · 92px"
+            } else {
+              "Compact · 48px"
+            }
+            @ui_dsl.column(
+              style=@ui_dsl.Style::of([
+                @ui_dsl.w_fill(),
+                @ui_dsl.h(h_px),
+                @ui_dsl.shrinkable(),
+                @ui_dsl.clip_overflow(),
+                @ui_dsl.pad_xy(12.0, 8.0),
+                @ui_dsl.gap(4.0),
+                @ui_dsl.justify(@ui_protocol.Justify::Center),
+                @ui_dsl.radius(6.0),
+                @ui_dsl.bg_dyn(fn() {
+                  let t = @ui_dsl.use_theme()
+                  if idx % 2 == 0 {
+                    t.bg_surface
+                  } else {
+                    t.bg_surface_secondary
+                  }
+                }),
+                @ui_dsl.border_dyn(fn() {
+                  (1.0, @ui_dsl.use_theme().border_subtle)
+                }),
+              ]),
               children=[
-                @ui_dsl.column(gap=4.0, children=[
+                @ui_dsl.row(
+                  width=@ui_protocol.Size::Fill,
+                  justify=@ui_protocol.Justify::SpaceBetween,
+                  align=@ui_protocol.Align::Center,
+                  children=[
+                    themed_text(
+                      "Entry #\{idx + 1}",
+                      size=13.0,
+                      weight=@ui_protocol.FontWeight::SemiBold,
+                    ),
+                    @ui_widgets.badge(
+                      tier,
+                      variant=@ui_widgets.BadgeVariant::Neutral,
+                    ),
+                  ],
+                ),
+                if idx % 3 == 0 || idx % 5 == 0 {
                   themed_text(
-                    "\{rid} · \{pkg} (\{tier})",
-                    size=13.0,
-                    weight=@ui_protocol.FontWeight::SemiBold,
-                  ),
-                  themed_text(
-                    "Status: \{status} · Frame budget: \{lat} · Drag column header right edges to resize columns.",
+                    "Variable-height virtual slot with exact prefix-offset scroll anchor.",
                     size=12.0,
                     muted=true,
-                  ),
-                ]),
-                @ui_widgets.button(
-                  zh_en(ctx, "检查行遥测", "Inspect Telemetry"),
-                  variant=@ui_widgets.ButtonVariant::Secondary,
-                  on_click=fn() {
-                    ctx.message(
-                      "Inspected \{rid} (\{pkg})",
-                      variant=@ui_widgets.ToastVariant::Info,
-                    )
-                  },
-                ),
+                  )
+                } else {
+                  @ui_dsl.row()
+                },
               ],
             )
           },
-          test_id="demo-vtable-500",
-          on_row_select=fn(row_idx) { selected_table_row.set(row_idx) },
         ),
         readout_pill(
           fn() {
-            let sort_desc = match table_state.sort.get() {
-              Some(s) => {
-                let dir = match s.direction {
-                  @ui_table.SortDirection::Asc => "Asc"
-                  @ui_table.SortDirection::Desc => "Desc"
-                  @ui_table.SortDirection::None => "None"
-                }
-                "\{s.column_id} (\{dir})"
-              }
-              None => "None"
-            }
-            let r = selected_table_row.get()
-            let sel_cnt = table_state.selected_rows.get().length()
-            let exp_cnt = table_state.expanded_rows.get().length()
-            let pkg_w = table_state.column_width("pkg").to_int()
-            let row_info = if r < 0 {
-              "None"
+            let sy = dyn_state.scroll_y.get().to_int()
+            let (vis_start, vis_end, _, _) = dyn_state.visible_window(
+              dyn_total,
+              220.0,
+              overscan=0,
+            )
+            let range_end = if vis_end > vis_start {
+              vis_end
             } else {
-              "\{table_cell_value(r, "id")} (\{table_cell_value(r, "pkg")})"
+              vis_start + 1
             }
-            "Sort: \{sort_desc} · Checked: \{sel_cnt} · Expanded: \{exp_cnt} · pkg_w: \{pkg_w}px · Focus: \{row_info}"
+            "Visible: #\{vis_start + 1}–#\{range_end} · scroll_y: \{sy}px · Last jump: #\{dyn_jump_target.get() + 1} / \{dyn_total}"
           },
-          test_id="vtable-selected-readout",
+          test_id="vlist-dyn-readout",
         ),
       ])
     },
   )
 
-  let api = @chrome.api_table(ctx, title="VirtualList & VirtualTable API", [
+  let api = @chrome.api_table(ctx, title="VirtualList API", [
     (
       "virtual_list(count, item_height~, viewport_height~)",
       "(() -> Int32, Float, Float)",
@@ -1579,46 +2558,36 @@ fn page_virtual_list_table(
       ),
     ),
     (
+      "virtual_list_dynamic(count, state~, viewport_height~)",
+      "(() -> Int32, VirtualListState, Float)",
+      "—",
+      zh_en(
+        ctx, "支持逐行高度覆写与索引跳转的不定高虚拟列表", "Variable-height virtualized list backed by VirtualListState",
+      ),
+    ),
+    (
       "scrollbar_mode",
       "@ui_protocol.ScrollbarMode (Overlay | Fixed | Hidden)",
       "Overlay",
       zh_en(
-        ctx, "滚动条模式：Overlay（浮动自动隐藏、悬停常显可拖拽）、Fixed（固定占用 12px 右侧宽度）或 Hidden",
+        ctx, "滚动条模式：Overlay（浮动自动隐藏）、Fixed（固定 12px 占位）或 Hidden",
         "Scrollbar presentation: Overlay (floats over content), Fixed (12px reserved gutter), or Hidden",
       ),
     ),
     (
-      "@ui_table.TableState::new(cols)",
-      "Array[TableColumn]",
+      "overscan",
+      "Int32",
+      "3",
+      zh_en(
+        ctx, "视口上下预渲染缓冲行数，减少高速滚动闪烁", "Extra rows mounted above and below the viewport to keep fast scrolling smooth",
+      ),
+    ),
+    (
+      "VirtualListState::scroll_to_index(idx)",
+      "(Int32) -> Unit",
       "—",
       zh_en(
-        ctx, "管理列宽拖拽调整、冻结列、排序、过滤、多行勾选与行展开状态",
-        "Manages interactive column widths, frozen columns, sort, filter, multi-selection, and expanded rows",
-      ),
-    ),
-    (
-      "selectable",
-      "Bool",
-      "false",
-      zh_en(
-        ctx, "启用行复选框与表头三态全选/半选复选框", "Enable row checkboxes and indeterminate header select-all checkbox",
-      ),
-    ),
-    (
-      "render_expanded",
-      "((Int32) -> @ui_dsl.Node)?",
-      "None",
-      zh_en(
-        ctx, "自定义行展开详情渲染器，自动在行首渲染 ▸/▾ 展开按钮",
-        "Custom expandable row detail renderer with leading ▸/▾ disclosure toggle",
-      ),
-    ),
-    (
-      "on_row_select",
-      "((Int32) -> Unit)?",
-      "None",
-      zh_en(
-        ctx, "行点击选中回调，传入源数据行索引", "Row click callback receiving the underlying dataset row index",
+        ctx, "编程式精确滚动至指定数据行索引", "Programmatically jumps scroll offset to the target row index",
       ),
     ),
   ])
@@ -1626,1012 +2595,32 @@ fn page_virtual_list_table(
   let node = @chrome.page_animated_shell(
     [
       @chrome.page_header(
-        title=zh_en(
-          ctx, "虚拟列表与数据表 VirtualList & Table", "VirtualList & VirtualTable",
-        ),
+        title=zh_en(ctx, "虚拟列表 VirtualList", "VirtualList"),
         subtitle=zh_en(
-          ctx, "万级行虚拟窗口与可排序、可过滤的冻结列虚拟数据表。",
-          "10,000-row virtualized list and sortable, filterable 500-row virtual table.",
+          ctx, "面向万级长列表的窗口化虚拟滚动容器，提供定高与不定高双引擎及 Overlay / Fixed 双模式可拖拽滚动条。",
+          "Windowed virtualization for 10k+ row lists with fixed and dynamic-height engines plus Overlay/Fixed draggable scrollbars.",
         ),
         badge="10k+",
-        test_id="page-header-virtual-list-table",
+        test_id="page-header-virtual-list",
       ),
-      @chrome.demo_grid([vlist_demo, vtable_demo], single_col=true),
+      @chrome.demo_grid(
+        [fixed_height_demo, dynamic_height_demo],
+        single_col=true,
+      ),
       api,
     ],
-    test_id="page-virtual-list-table",
+    test_id="page-virtual-list",
   )
 
   let toc = [
     (
-      "virtual-list",
-      zh_en(ctx, "虚拟列表 VirtualList", "VirtualList (10k)"),
+      "fixed-height",
+      zh_en(ctx, "10,000 行定高虚拟列表", "10,000-Row Fixed-Height"),
     ),
     (
-      "virtual-table",
-      zh_en(ctx, "虚拟数据表 VirtualTable", "VirtualTable (500)"),
+      "dynamic-height",
+      zh_en(ctx, "不定高虚拟列表", "Variable-Height Dynamic"),
     ),
-    ("api", "API"),
-  ]
-  (node, toc)
-}
-
-///|
-/// Page 4: Markdown, CodeEditor & Dynamic UI (`markdown-editor`)
-fn page_markdown_editor(
-  ctx : @core.StudioContext,
-) -> (@ui_dsl.Node, Array[(String, String)]) {
-  let md_arch =
-    #|### Kaguya Dual-Track Architecture
-    #|
-    #|Kaguya combines **Dev V8 HMR** with pure **Native AOT** release builds.
-    #|
-    #|- Single-source binary protocol in `ui_protocol`
-    #|- 120Hz render-thread springs via `engine_core`
-    #|- Zero release bloat when optional packages are unused
-    #|
-    #|> Run-once components prevent accidental full-tree rerenders.
-  let md_table =
-    #|### Package Benchmarks
-    #|
-    #|| Package | Target | C FFI |
-    #|| --- | --- | --- |
-    #|| ui_dsl | all | None |
-    #|| ui_markdown | all | None |
-    #|| ui_dynamic | all | None |
-    #|
-    #|```mbt
-    #|let count = @ui_reactive.use_signal(0)
-    #|@ui_dsl.text_dyn(fn() { "Count: \{count.get()}" })
-    #|```
-
-  let md_source = @ui_reactive.use_signal(md_arch)
-
-  let stream_chunks = [
-    "### AI Architecture Assistant\n\n", "Analyzing **Kaguya** reactive graph... ",
-    "Found `0` untracked reads across all mounted components.\n\n", "- Render cadence locked at **120Hz**\n",
-    "- Binary batch flushed once per frame\n\n", "> Stream complete: ready for Native AOT verification.\n",
-  ]
-  let stream_state = @ui_markdown.StreamingMarkdownState::new(
-    initial="### Live AI Stream\n\nClick **Append AI Token** to stream Markdown blocks incrementally.\n\n",
-  )
-  let stream_step : @ui_reactive.Signal[Int32] = @ui_reactive.use_signal(0)
-
-  let mbt_sample =
-    #|///|
-    #|fn counter_card() -> @ui_dsl.Node {
-    #|  let count = @ui_reactive.use_state("count", 0)
-    #|  @ui_dsl.column(gap=8.0, children=[
-    #|    @ui_dsl.text_dyn(fn() { "Count: \{count.get()}" }),
-    #|    @ui_widgets.button("Increment", on_click=fn() {
-    #|      count.update(fn(v) { v + 1 })
-    #|    }),
-    #|  ])
-    #|}
-  let json_sample =
-    #|{
-    #|  "type": "card",
-    #|  "title": "Kaguya GenUI Payload",
-    #|  "children": [
-    #|    { "type": "badge", "label": "Verified", "tone": "success" },
-    #|    { "type": "progress", "value": 0.85 }
-    #|  ]
-    #|}
-
-  let editor_lang = @ui_reactive.use_signal("mbt")
-  let show_lines = @ui_reactive.use_signal(true)
-  let mbt_editor_state = @ui_editor.CodeEditorState::new(
-    initial=mbt_sample,
-    language=@ui_editor.SyntaxLanguage::MoonBit,
-  )
-  let json_editor_state = @ui_editor.CodeEditorState::new(
-    initial=json_sample,
-    language=@ui_editor.SyntaxLanguage::Json,
-  )
-  let editor_ops : @ui_reactive.Signal[Int32] = @ui_reactive.use_signal(0)
-
-  let genui_preset_release =
-    #|{
-    #|  "type": "card",
-    #|  "title": "Release Readiness Card",
-    #|  "subtitle": "Rendered natively from constrained GenUI JSON",
-    #|  "test_id": "genui-release-card",
-    #|  "children": [
-    #|    {
-    #|      "type": "row",
-    #|      "gap": 8,
-    #|      "children": [
-    #|        { "type": "badge", "label": "Native AOT", "tone": "accent" },
-    #|        { "type": "badge", "label": "0 Audit Issues", "tone": "success" }
-    #|      ]
-    #|    },
-    #|    { "type": "progress", "value": 0.82 },
-    #|    { "type": "button", "label": "Deploy v0.1.0", "action": "deploy_release", "payload": { "version": "0.1.0" }, "variant": "primary", "test_id": "genui-deploy-btn" }
-    #|  ]
-    #|}
-  let genui_preset_ops =
-    #|{
-    #|  "type": "card",
-    #|  "title": "Canary Health Panel",
-    #|  "subtitle": "Live allow-listed action dispatch without eval/WebView",
-    #|  "test_id": "genui-ops-card",
-    #|  "children": [
-    #|    { "type": "alert", "title": "Canary 120Hz Stable", "body": "99.98% frames within 8.33ms budget.", "tone": "success" },
-    #|    { "type": "switch", "label": "Enable Canary Rollout", "checked": true, "action": "toggle_canary" },
-    #|    { "type": "button", "label": "Run Layout Audit", "action": "run_audit", "variant": "secondary", "test_id": "genui-audit-btn" }
-    #|  ]
-    #|}
-  let genui_preset_unsafe =
-    #|{
-    #|  "type": "script",
-    #|  "text": "alert('blocked by whitelist')"
-    #|}
-
-  let dynamic_json = @ui_reactive.use_signal(genui_preset_release)
-  let dynamic_action_log = @ui_reactive.use_signal(
-    "Click any button inside the Dynamic UI surface to trigger an allow-listed host action.",
-  )
-  let registry = @ui_dynamic.DynamicActionRegistry::new()
-  registry.register("deploy_release", fn(payload) {
-    let ver = match payload.get("version") {
-      Some(Json::String(v)) => v
-      _ => "latest"
-    }
-    dynamic_action_log.set(
-      "Dispatched allow-listed action: deploy_release (version=\{ver})",
-    )
-    ctx.notify(
-      "GenUI action: deploy_release (\{ver})",
-      variant=@ui_widgets.ToastVariant::Success,
-    )
-  })
-  registry.register("toggle_canary", fn(_payload) {
-    dynamic_action_log.set("Dispatched allow-listed action: toggle_canary")
-    ctx.notify(
-      "GenUI action: toggle_canary",
-      variant=@ui_widgets.ToastVariant::Info,
-    )
-  })
-  registry.register("run_audit", fn(_payload) {
-    dynamic_action_log.set(
-      "Dispatched allow-listed action: run_audit -> 0 defects",
-    )
-    ctx.notify(
-      "GenUI action: run_audit passed",
-      variant=@ui_widgets.ToastVariant::Success,
-    )
-  })
-
-  let md_code =
-    #|let source = @ui_reactive.use_signal("### Hello **Kaguya**")
-    #|@ui_markdown.markdown_view(source)
-    #|
-    #|let stream = @ui_markdown.StreamingMarkdownState::new()
-    #|stream.append_chunk("Streaming **token** chunk...\n\n")
-    #|@ui_markdown.streaming_markdown_view(stream)
-
-  let editor_code =
-    #|let state = @ui_editor.CodeEditorState::new(
-    #|  initial="let x = 42",
-    #|  language=@ui_editor.SyntaxLanguage::MoonBit,
-    #|)
-    #|@ui_editor.code_editor(
-    #|  state,
-    #|  width=@ui_protocol.Size::Fill,
-    #|  height=@ui_protocol.Size::Px(220.0),
-    #|  show_line_numbers=true,
-    #|)
-
-  let dynamic_code =
-    #|let registry = @ui_dynamic.DynamicActionRegistry::new()
-    #|registry.register("deploy_release", fn(_payload) { ... })
-    #|let payload = @ui_reactive.use_signal("{\"type\":\"card\",\"title\":\"AI Card\",\"children\":[]}")
-    #|@ui_dynamic.dynamic_ui_surface(payload, registry)
-
-  let md_demo = @chrome.demo_card(
-    ctx,
-    title=zh_en(
-      ctx, "Markdown 与流式渲染", "Markdown & Streaming Markdown",
-    ),
-    description=zh_en(
-      ctx, "纯 MoonBit 块级解析与增量流式 AI Token 渲染（已稳定块零重建）。",
-      "Pure MoonBit Markdown renderer plus incremental streaming view for live AI tokens.",
-    ),
-    code=md_code,
-    test_id="demo-markdown",
-    fn() {
-      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=12.0, children=[
-        @ui_dsl.row(
-          gap=8.0,
-          align=@ui_protocol.Align::Center,
-          flex_wrap=@ui_protocol.FlexWrap::Wrap,
-          children=[
-            @ui_widgets.button(
-              "Doc: Architecture",
-              variant=@ui_widgets.ButtonVariant::Secondary,
-              test_id="md-preset-arch",
-              on_click=fn() { md_source.set(md_arch) },
-            ),
-            @ui_widgets.button(
-              "Doc: Table & Code",
-              variant=@ui_widgets.ButtonVariant::Secondary,
-              test_id="md-preset-table",
-              on_click=fn() { md_source.set(md_table) },
-            ),
-          ],
-        ),
-        @ui_dsl.column(
-          style=@ui_dsl.Style::of([
-            @ui_dsl.w_fill(),
-            @ui_dsl.pad(12.0),
-            @ui_dsl.radius_dyn(fn() { @ui_dsl.use_theme().radius_sm }),
-            @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface_secondary }),
-            @ui_dsl.animate(@ui_dsl.theme_transition()),
-          ]),
-          children=[
-            @ui_markdown.markdown_view(md_source, test_id="demo-md-view"),
-          ],
-        ),
-        @ui_widgets.divider(),
-        @ui_dsl.row(
-          gap=8.0,
-          align=@ui_protocol.Align::Center,
-          flex_wrap=@ui_protocol.FlexWrap::Wrap,
-          children=[
-            @ui_widgets.button(
-              "Append AI Token",
-              variant=@ui_widgets.ButtonVariant::Primary,
-              test_id="md-stream-append-btn",
-              on_click=fn() {
-                let idx = stream_step.peek()
-                if idx < stream_chunks.length() {
-                  stream_state.append_chunk(stream_chunks[idx])
-                  stream_step.set(idx + 1)
-                } else {
-                  stream_state.append_chunk(
-                    "- Additional streamed insight #\{idx + 1}\n",
-                  )
-                  stream_step.set(idx + 1)
-                }
-              },
-            ),
-            @ui_widgets.button(
-              "Finish Stream",
-              variant=@ui_widgets.ButtonVariant::Secondary,
-              test_id="md-stream-finish-btn",
-              on_click=fn() { stream_state.finish() },
-            ),
-            @ui_widgets.button(
-              "Reset Stream",
-              variant=@ui_widgets.ButtonVariant::Ghost,
-              test_id="md-stream-reset-btn",
-              on_click=fn() {
-                stream_state.reset()
-                stream_step.set(0)
-              },
-            ),
-            themed_text_dyn(
-              fn() {
-                let _ = stream_step.get()
-                "Settled blocks: \{stream_state.settled_blocks.get().length()}"
-              },
-              size=12.5,
-              muted=true,
-            ),
-          ],
-        ),
-        @ui_dsl.column(
-          style=@ui_dsl.Style::of([
-            @ui_dsl.w_fill(),
-            @ui_dsl.pad(12.0),
-            @ui_dsl.radius_dyn(fn() { @ui_dsl.use_theme().radius_sm }),
-            @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface_secondary }),
-            @ui_dsl.animate(@ui_dsl.theme_transition()),
-          ]),
-          children=[
-            @ui_markdown.streaming_markdown_view(
-              stream_state,
-              test_id="demo-md-stream-view",
-            ),
-          ],
-        ),
-      ])
-    },
-  )
-
-  let editor_demo = @chrome.demo_card(
-    ctx,
-    title=zh_en(
-      ctx, "代码编辑器 @ui_editor.code_editor", "Live Code Editor",
-    ),
-    description=zh_en(
-      ctx, "内置 PieceTable 编辑缓冲区、MoonBit / JSON 语法高亮、行号开关与撤销重做。",
-      "Editable PieceTable buffer with MoonBit / JSON highlighting, line numbers, and undo/redo.",
-    ),
-    code=editor_code,
-    test_id="demo-code-editor",
-    fn() {
-      let active_editor = fn() -> @ui_editor.CodeEditorState {
-        if editor_lang.peek() == "json" {
-          json_editor_state
-        } else {
-          mbt_editor_state
-        }
-      }
-      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=10.0, children=[
-        @ui_dsl.row(
-          gap=8.0,
-          align=@ui_protocol.Align::Center,
-          flex_wrap=@ui_protocol.FlexWrap::Wrap,
-          children=[
-            @ui_widgets.segmented_control(
-              editor_lang,
-              [("mbt", "MoonBit"), ("json", "JSON")],
-              test_id="editor-lang-switch",
-            ),
-            @ui_widgets.button(
-              "Insert Comment",
-              variant=@ui_widgets.ButtonVariant::Secondary,
-              test_id="editor-insert-btn",
-              on_click=fn() {
-                let st = active_editor()
-                if editor_lang.peek() == "json" {
-                  st.insert_at_cursors(" ")
-                } else {
-                  st.insert_at_cursors("// edited\n")
-                }
-                editor_ops.update(fn(n) { n + 1 })
-              },
-            ),
-            @ui_widgets.button(
-              "Undo",
-              variant=@ui_widgets.ButtonVariant::Ghost,
-              test_id="editor-undo-btn",
-              on_click=fn() {
-                let _ = active_editor().undo()
-                editor_ops.update(fn(n) { n + 1 })
-              },
-            ),
-            @ui_widgets.button(
-              "Redo",
-              variant=@ui_widgets.ButtonVariant::Ghost,
-              test_id="editor-redo-btn",
-              on_click=fn() {
-                let _ = active_editor().redo()
-                editor_ops.update(fn(n) { n + 1 })
-              },
-            ),
-            @ui_widgets.switch_toggle(
-              show_lines,
-              label="Line Numbers",
-              test_id="editor-line-numbers-toggle",
-            ),
-          ],
-        ),
-        @ui_dsl.show(fn() { editor_lang.get() == "mbt" && show_lines.get() }, fn() {
-          @ui_editor.code_editor(
-            mbt_editor_state,
-            width=@ui_protocol.Size::Fill,
-            height=@ui_protocol.Size::Px(220.0),
-            show_line_numbers=true,
-            label="MoonBit Code Editor",
-            test_id="demo-editor-mbt",
-          )
-        }),
-        @ui_dsl.show(fn() { editor_lang.get() == "mbt" && !show_lines.get() }, fn() {
-          @ui_editor.code_editor(
-            mbt_editor_state,
-            width=@ui_protocol.Size::Fill,
-            height=@ui_protocol.Size::Px(220.0),
-            show_line_numbers=false,
-            label="MoonBit Code Editor (No Line Numbers)",
-            test_id="demo-editor-mbt-plain",
-          )
-        }),
-        @ui_dsl.show(fn() { editor_lang.get() == "json" && show_lines.get() }, fn() {
-          @ui_editor.code_editor(
-            json_editor_state,
-            width=@ui_protocol.Size::Fill,
-            height=@ui_protocol.Size::Px(220.0),
-            show_line_numbers=true,
-            label="JSON Code Editor",
-            test_id="demo-editor-json",
-          )
-        }),
-        @ui_dsl.show(
-          fn() { editor_lang.get() == "json" && !show_lines.get() },
-          fn() {
-            @ui_editor.code_editor(
-              json_editor_state,
-              width=@ui_protocol.Size::Fill,
-              height=@ui_protocol.Size::Px(220.0),
-              show_line_numbers=false,
-              label="JSON Code Editor (No Line Numbers)",
-              test_id="demo-editor-json-plain",
-            )
-          },
-        ),
-        readout_pill(
-          fn() {
-            let lang_lbl = if editor_lang.get() == "json" {
-              "JSON"
-            } else {
-              "MoonBit"
-            }
-            "Language: \{lang_lbl} · Line numbers: \{show_lines.get()} · Edits: \{editor_ops.get()}"
-          },
-          test_id="editor-status-readout",
-        ),
-      ])
-    },
-  )
-
-  let dynamic_demo = @chrome.demo_card(
-    ctx,
-    title=zh_en(
-      ctx, "安全生成式 UI 沙箱 @ui_dynamic.dynamic_ui_surface", "Safe JSON Generative UI Sandbox",
-    ),
-    description=zh_en(
-      ctx, "点击预设实时切换 JSON 载荷并渲染原生组件；仅允许白名单节点与已注册动作。",
-      "Swap constrained JSON payloads to render native UI dynamically with strict action allow-listing.",
-    ),
-    code=dynamic_code,
-    test_id="demo-dynamic-ui",
-    fn() {
-      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=12.0, children=[
-        @ui_dsl.row(
-          gap=8.0,
-          align=@ui_protocol.Align::Center,
-          flex_wrap=@ui_protocol.FlexWrap::Wrap,
-          children=[
-            @ui_widgets.button(
-              "Preset: Release Card",
-              variant=@ui_widgets.ButtonVariant::Primary,
-              test_id="genui-preset-release",
-              on_click=fn() { dynamic_json.set(genui_preset_release) },
-            ),
-            @ui_widgets.button(
-              "Preset: Canary Ops",
-              variant=@ui_widgets.ButtonVariant::Secondary,
-              test_id="genui-preset-ops",
-              on_click=fn() { dynamic_json.set(genui_preset_ops) },
-            ),
-            @ui_widgets.button(
-              "Preset: Blocked <script>",
-              variant=@ui_widgets.ButtonVariant::Danger,
-              test_id="genui-preset-unsafe",
-              on_click=fn() { dynamic_json.set(genui_preset_unsafe) },
-            ),
-          ],
-        ),
-        @ui_dynamic.dynamic_ui_surface(
-          dynamic_json,
-          registry,
-          test_id="demo-genui-surface",
-        ),
-        readout_pill(
-          fn() { dynamic_action_log.get() },
-          test_id="genui-action-readout",
-        ),
-      ])
-    },
-  )
-
-  let api = @chrome.api_table(
-    ctx,
-    title="Markdown, CodeEditor & Dynamic UI API",
-    [
-      (
-        "@ui_markdown.markdown_view(sig)",
-        "@ui_reactive.Signal[String]",
-        "—",
-        zh_en(
-          ctx, "响应式 Markdown 全量渲染器", "Reactive Markdown document renderer",
-        ),
-      ),
-      (
-        "@ui_markdown.streaming_markdown_view(state)",
-        "StreamingMarkdownState",
-        "—",
-        zh_en(
-          ctx, "支持 append_chunk / finish / reset 的增量流式视图", "Incremental streaming view with append_chunk / finish / reset",
-        ),
-      ),
-      (
-        "@ui_editor.code_editor(state)",
-        "CodeEditorState",
-        "—",
-        zh_en(
-          ctx, "支持 MoonBit / Json / Plain 语法高亮与行号的代码编辑器",
-          "Syntax-highlighted editor supporting MoonBit / Json / Plain",
-        ),
-      ),
-      (
-        "@ui_dynamic.dynamic_ui_surface(json, registry)",
-        "(Signal[String], DynamicActionRegistry)",
-        "—",
-        zh_en(
-          ctx, "白名单校验的 JSON 生成式 UI 渲染沙箱", "Whitelist-validated JSON Generative UI rendering surface",
-        ),
-      ),
-    ],
-  )
-
-  let node = @chrome.page_animated_shell(
-    [
-      @chrome.page_header(
-        title=zh_en(
-          ctx, "Markdown / 代码编辑器 / 生成式 UI", "Markdown, CodeEditor & Dynamic UI",
-        ),
-        subtitle=zh_en(
-          ctx, "纯 MoonBit 富文档流式渲染、语法高亮代码编辑器与安全 JSON 生成式界面。",
-          "Streaming Markdown, PieceTable code editor, and whitelist-safe Generative UI.",
-        ),
-        badge="AI-Native",
-        test_id="page-header-markdown-editor",
-      ),
-      @chrome.demo_grid([md_demo, editor_demo, dynamic_demo], single_col=true),
-      api,
-    ],
-    test_id="page-markdown-editor",
-  )
-
-  let toc = [
-    ("markdown", zh_en(ctx, "Markdown 与流式渲染", "Markdown & Streaming")),
-    ("code-editor", zh_en(ctx, "代码编辑器", "CodeEditor")),
-    ("dynamic-ui", zh_en(ctx, "生成式 UI 沙箱", "Dynamic UI Surface")),
-    ("api", "API"),
-  ]
-  (node, toc)
-}
-
-///|
-/// Page 5: Progress, Spinner, Skeleton, EmptyState & ResultView (`feedback-states`)
-fn page_feedback_states(
-  ctx : @core.StudioContext,
-) -> (@ui_dsl.Node, Array[(String, String)]) {
-  let progress : @ui_reactive.Signal[Float] = @ui_reactive.use_signal(60.0)
-  let skeleton_loaded = @ui_reactive.use_signal(false)
-  let empty_action_count : @ui_reactive.Signal[Int32] = @ui_reactive.use_signal(
-    0,
-  )
-  let result_mode = @ui_reactive.use_signal("success")
-
-  let progress_code =
-    #|let progress = @ui_reactive.use_signal((60.0 : Float))
-    #|@ui_widgets.progress_bar(
-    #|  fn() { progress.get() },
-    #|  max=100.0,
-    #|  width=280.0,
-    #|  height=10.0,
-    #|  label="Build Progress",
-    #|)
-    #|@ui_widgets.spinner(size=@ui_widgets.SpinnerSize::Md, label="Syncing...")
-
-  let skeleton_code =
-    #|@ui_dsl.column(gap=10.0, children=[
-    #|  @ui_dsl.row(gap=10.0, align=@ui_protocol.Align::Center, children=[
-    #|    @ui_widgets.skeleton(width=@ui_protocol.Size::Px(40.0), height=@ui_protocol.Size::Px(40.0), radius=20.0),
-    #|    @ui_widgets.skeleton(width=@ui_protocol.Size::Px(160.0), height=@ui_protocol.Size::Px(16.0), radius=6.0),
-    #|  ]),
-    #|  @ui_widgets.skeleton(width=@ui_protocol.Size::Fill, height=@ui_protocol.Size::Px(14.0), radius=6.0),
-    #|])
-
-  let empty_code =
-    #|@ui_widgets.empty_state(
-    #|  "No Snapshots Yet",
-    #|  description="Capture a baseline snapshot to compare visual regressions.",
-    #|  icon_text="[ ]",
-    #|  action_label="Create Snapshot",
-    #|  on_action=fn() { ... },
-    #|)
-
-  let result_code =
-    #|@ui_widgets.result_view(
-    #|  @ui_widgets.ResultStatus::Success,
-    #|  "Release Verified",
-    #|  subtitle="All 120Hz layout and visual diff gates passed.",
-    #|  actions=[@ui_widgets.button("View Report")],
-    #|)
-
-  let progress_demo = @chrome.demo_card(
-    ctx,
-    title=zh_en(
-      ctx, "进度条与加载指示 Progress & Spinner", "ProgressBar & Spinner",
-    ),
-    description=zh_en(
-      ctx, "支持 +10/-10 交互控制的进度条与 Sm / Md / Lg 三档加载指示器。",
-      "Interactive progress bar with +10/-10 controls and Sm / Md / Lg spinners.",
-    ),
-    code=progress_code,
-    test_id="demo-progress-spinner",
-    fn() {
-      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=14.0, children=[
-        @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=8.0, children=[
-          @ui_widgets.progress_bar(
-            fn() { progress.get() },
-            max=100.0,
-            width=280.0,
-            height=10.0,
-            label="AOT Compilation",
-            test_id="demo-progress-bar",
-          ),
-          @ui_dsl.row(
-            gap=8.0,
-            align=@ui_protocol.Align::Center,
-            flex_wrap=@ui_protocol.FlexWrap::Wrap,
-            children=[
-              @ui_widgets.button(
-                "-10%",
-                variant=@ui_widgets.ButtonVariant::Secondary,
-                test_id="progress-dec-btn",
-                on_click=fn() {
-                  progress.update(fn(v) {
-                    let next = v - (10.0 : Float)
-                    if next < (0.0 : Float) {
-                      (0.0 : Float)
-                    } else {
-                      next
-                    }
-                  })
-                },
-              ),
-              @ui_widgets.button(
-                "+10%",
-                variant=@ui_widgets.ButtonVariant::Primary,
-                test_id="progress-inc-btn",
-                on_click=fn() {
-                  progress.update(fn(v) {
-                    let next = v + (10.0 : Float)
-                    if next > (100.0 : Float) {
-                      (100.0 : Float)
-                    } else {
-                      next
-                    }
-                  })
-                },
-              ),
-              themed_text_dyn(
-                fn() { "\{progress.get().to_int()}%" },
-                size=13.0,
-                weight=@ui_protocol.FontWeight::SemiBold,
-                accent=true,
-                test_id="progress-readout",
-              ),
-            ],
-          ),
-        ]),
-        @ui_widgets.divider(),
-        @ui_dsl.row(
-          gap=18.0,
-          align=@ui_protocol.Align::Center,
-          flex_wrap=@ui_protocol.FlexWrap::Wrap,
-          children=[
-            @ui_widgets.spinner(
-              size=@ui_widgets.SpinnerSize::Sm,
-              label="Sm",
-              test_id="demo-spinner-sm",
-            ),
-            @ui_widgets.spinner(
-              size=@ui_widgets.SpinnerSize::Md,
-              label="Md",
-              test_id="demo-spinner-md",
-            ),
-            @ui_widgets.spinner(
-              size=@ui_widgets.SpinnerSize::Lg,
-              label="Lg",
-              test_id="demo-spinner-lg",
-            ),
-          ],
-        ),
-      ])
-    },
-  )
-
-  let skeleton_demo = @chrome.demo_card(
-    ctx,
-    title=zh_en(ctx, "骨架屏 Skeleton", "Skeleton Placeholder Card"),
-    description=zh_en(
-      ctx, "在异步资源就绪前维持布局几何稳定，防止页面跳动。",
-      "Preserves layout geometry before async data settles; toggle to preview loaded state.",
-    ),
-    code=skeleton_code,
-    test_id="demo-skeleton",
-    fn() {
-      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=12.0, children=[
-        @ui_widgets.button(
-          "Toggle Loaded State",
-          variant=@ui_widgets.ButtonVariant::Secondary,
-          test_id="skeleton-toggle-btn",
-          on_click=fn() { skeleton_loaded.update(fn(v) { !v }) },
-        ),
-        @ui_dsl.show(
-          fn() { !skeleton_loaded.get() },
-          fallback=fn() {
-            @ui_widgets.card(
-              padding=@ui_protocol.Edge::all(14.0),
-              gap=10.0,
-              width=@ui_protocol.Size::Fill,
-              test_id="skeleton-loaded-card",
-              children=[
-                @ui_dsl.row(gap=10.0, align=@ui_protocol.Align::Center, children=[
-                  @ui_widgets.avatar(
-                    "Kaguya Engine",
-                    size=40.0,
-                    status=@ui_widgets.AvatarStatus::Online,
-                  ),
-                  @ui_dsl.column(gap=2.0, children=[
-                    themed_text(
-                      "Kaguya Engine Core",
-                      size=14.0,
-                      weight=@ui_protocol.FontWeight::SemiBold,
-                    ),
-                    themed_text(
-                      "Loaded in 4.2ms · 120Hz ready",
-                      size=12.0,
-                      muted=true,
-                    ),
-                  ]),
-                ]),
-                themed_text(
-                  "All layout tracks and typography metrics hydrated seamlessly.",
-                  size=13.0,
-                ),
-              ],
-            )
-          },
-          fn() {
-            @ui_widgets.card(
-              padding=@ui_protocol.Edge::all(14.0),
-              gap=10.0,
-              width=@ui_protocol.Size::Fill,
-              test_id="skeleton-placeholder-card",
-              children=[
-                @ui_dsl.row(gap=10.0, align=@ui_protocol.Align::Center, children=[
-                  @ui_widgets.skeleton(
-                    width=@ui_protocol.Size::Px(40.0),
-                    height=@ui_protocol.Size::Px(40.0),
-                    radius=20.0,
-                    test_id="skeleton-avatar",
-                  ),
-                  @ui_dsl.column(flex_grow=1.0, gap=6.0, children=[
-                    @ui_widgets.skeleton(
-                      width=@ui_protocol.Size::Px(150.0),
-                      height=@ui_protocol.Size::Px(14.0),
-                      radius=4.0,
-                    ),
-                    @ui_widgets.skeleton(
-                      width=@ui_protocol.Size::Px(100.0),
-                      height=@ui_protocol.Size::Px(10.0),
-                      radius=4.0,
-                    ),
-                  ]),
-                ]),
-                @ui_widgets.skeleton(
-                  width=@ui_protocol.Size::Fill,
-                  height=@ui_protocol.Size::Px(12.0),
-                  radius=4.0,
-                ),
-                @ui_widgets.skeleton(
-                  width=@ui_protocol.Size::Px(200.0),
-                  height=@ui_protocol.Size::Px(12.0),
-                  radius=4.0,
-                ),
-              ],
-            )
-          },
-        ),
-      ])
-    },
-  )
-
-  let empty_demo = @chrome.demo_card(
-    ctx,
-    title=zh_en(ctx, "空状态 EmptyState", "Empty State with Recovery CTA"),
-    description=zh_en(
-      ctx, "当列表或检索为空时提供清晰的引导与恢复动作按钮。",
-      "Clear empty-list placeholder with a primary recovery CTA.",
-    ),
-    code=empty_code,
-    test_id="demo-empty-state",
-    fn() {
-      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=10.0, children=[
-        @ui_widgets.empty_state(
-          "No Visual Snapshots Yet",
-          description="Run your first HeadlessApp capture to establish a baseline.",
-          icon_text="[ ]",
-          action_label="Create Snapshot",
-          on_action=fn() {
-            empty_action_count.update(fn(c) { c + 1 })
-            ctx.notify(
-              "Baseline snapshot queued",
-              variant=@ui_widgets.ToastVariant::Success,
-            )
-          },
-          test_id="demo-empty-widget",
-        ),
-        readout_pill(
-          fn() { "Recovery CTA triggered: \{empty_action_count.get()} times" },
-          test_id="empty-cta-readout",
-        ),
-      ])
-    },
-  )
-
-  let result_demo = @chrome.demo_card(
-    ctx,
-    title=zh_en(ctx, "结果页 ResultView", "Switchable ResultView"),
-    description=zh_en(
-      ctx, "一键切换 Success / Error / Warning / Info / NotFound 五种结果语义状态。",
-      "Switch live across Success, Error, Warning, Info, and NotFound result states.",
-    ),
-    code=result_code,
-    test_id="demo-result-view",
-    fn() {
-      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=12.0, children=[
-        @ui_widgets.segmented_control(
-          result_mode,
-          [
-            ("success", "Success"),
-            ("error", "Error"),
-            ("warning", "Warning"),
-            ("info", "Info"),
-            ("notfound", "NotFound"),
-          ],
-          test_id="result-status-switch",
-        ),
-        @ui_dsl.show(fn() { result_mode.get() == "success" }, fn() {
-          @ui_widgets.result_view(
-            @ui_widgets.ResultStatus::Success,
-            "Build & Audit Passed",
-            subtitle="0 warnings across Native AOT and JS dual targets.",
-            actions=[
-              @ui_widgets.button(
-                "Continue",
-                variant=@ui_widgets.ButtonVariant::Primary,
-                on_click=fn() {
-                  ctx.notify(
-                    "Continuing workflow",
-                    variant=@ui_widgets.ToastVariant::Success,
-                  )
-                },
-              ),
-            ],
-            test_id="result-view-success",
-          )
-        }),
-        @ui_dsl.show(fn() { result_mode.get() == "error" }, fn() {
-          @ui_widgets.result_view(
-            @ui_widgets.ResultStatus::Error,
-            "Shader Validation Failed",
-            subtitle="Uniform binding slot 2 expected Float4 but received Float2.",
-            actions=[
-              @ui_widgets.button(
-                "Retry Check",
-                variant=@ui_widgets.ButtonVariant::Danger,
-                on_click=fn() { result_mode.set("success") },
-              ),
-            ],
-            test_id="result-view-error",
-          )
-        }),
-        @ui_dsl.show(fn() { result_mode.get() == "warning" }, fn() {
-          @ui_widgets.result_view(
-            @ui_widgets.ResultStatus::Warning,
-            "Reduced Effect Quality",
-            subtitle="Backdrop blur radius clamped to maintain 120Hz frame budget.",
-            actions=[
-              @ui_widgets.button(
-                "Inspect Settings",
-                variant=@ui_widgets.ButtonVariant::Secondary,
-                on_click=fn() { result_mode.set("info") },
-              ),
-            ],
-            test_id="result-view-warning",
-          )
-        }),
-        @ui_dsl.show(fn() { result_mode.get() == "info" }, fn() {
-          @ui_widgets.result_view(
-            @ui_widgets.ResultStatus::Info,
-            "HMR Patch Applied",
-            subtitle="Swapped 2 component boundaries while preserving all Signal state.",
-            actions=[
-              @ui_widgets.button(
-                "Dismiss",
-                variant=@ui_widgets.ButtonVariant::Ghost,
-                on_click=fn() { result_mode.set("success") },
-              ),
-            ],
-            test_id="result-view-info",
-          )
-        }),
-        @ui_dsl.show(fn() { result_mode.get() == "notfound" }, fn() {
-          @ui_widgets.result_view(
-            @ui_widgets.ResultStatus::NotFound,
-            "404 · Route Not Found",
-            subtitle="No Studio showcase matches the requested slug.",
-            actions=[
-              @ui_widgets.button(
-                "Reset View",
-                variant=@ui_widgets.ButtonVariant::Primary,
-                on_click=fn() { result_mode.set("success") },
-              ),
-            ],
-            test_id="result-view-notfound",
-          )
-        }),
-      ])
-    },
-  )
-
-  let api = @chrome.api_table(ctx, title="Loading & State Views API", [
-    (
-      "progress_bar(value, max?)",
-      "(() -> Float, Float)",
-      "max=100.0",
-      zh_en(
-        ctx, "响应式进度条（0..max）", "Reactive progress bar (0..max)",
-      ),
-    ),
-    (
-      "spinner(size?, label?)",
-      "(SpinnerSize, String?)",
-      "Md / None",
-      zh_en(
-        ctx, "三档尺寸（Sm/Md/Lg）加载指示器", "Loading indicator in Sm / Md / Lg sizes",
-      ),
-    ),
-    (
-      "skeleton(width?, height?, radius?)",
-      "(Size, Size, Float)",
-      "—",
-      zh_en(
-        ctx, "自定义尺寸与圆角的骨架占位块", "Customizable placeholder block",
-      ),
-    ),
-    (
-      "empty_state(title, action_label?, on_action?)",
-      "(String, String?, () -> Unit)",
-      "—",
-      zh_en(
-        ctx, "带恢复 CTA 的空状态视图", "Empty placeholder with recovery CTA",
-      ),
-    ),
-    (
-      "result_view(status, title, subtitle?, actions?)",
-      "(ResultStatus, String, String?, Array[Node])",
-      "—",
-      zh_en(
-        ctx, "完整结果页（Success/Error/Warning/Info/Forbidden/NotFound）",
-        "Outcome page for Success/Error/Warning/Info/Forbidden/NotFound",
-      ),
-    ),
-  ])
-
-  let node = @chrome.page_animated_shell(
-    [
-      @chrome.page_header(
-        title=zh_en(
-          ctx, "加载与状态页 Loading & States", "Loading & States",
-        ),
-        subtitle=zh_en(
-          ctx, "进度条、加载指示器、骨架屏、空状态与结果页全套状态反馈组件。",
-          "ProgressBar, Spinner, Skeleton, EmptyState, and ResultView feedback primitives.",
-        ),
-        badge="States",
-        test_id="page-header-feedback-states",
-      ),
-      @chrome.demo_grid([progress_demo, skeleton_demo, empty_demo, result_demo]),
-      api,
-    ],
-    test_id="page-feedback-states",
-  )
-
-  let toc = [
-    ("progress-spinner", zh_en(ctx, "进度与加载", "Progress & Spinner")),
-    ("skeleton", zh_en(ctx, "骨架屏 Skeleton", "Skeleton")),
-    ("empty-state", zh_en(ctx, "空状态 EmptyState", "EmptyState")),
-    ("result-view", zh_en(ctx, "结果页 ResultView", "ResultView")),
     ("api", "API"),
   ]
   (node, toc)

@@ -57,6 +57,85 @@ extern "c" fn c_shell_poll_event() -> Bytes = "kaguya_shell_poll_event"
 extern "c" fn c_shell_open_url(url_utf8 : Bytes) -> Int32 = "kaguya_shell_open_url"
 
 ///|
+#borrow(path_utf8)
+extern "c" fn c_shell_read_file_bytes(path_utf8 : Bytes) -> Bytes = "kaguya_shell_read_file_bytes"
+
+///|
+#borrow(path_utf8, data)
+extern "c" fn c_shell_write_file_bytes(
+  path_utf8 : Bytes,
+  data : Bytes,
+) -> Int32 = "kaguya_shell_write_file_bytes"
+
+///|
+#borrow(path_utf8)
+extern "c" fn c_shell_file_size(path_utf8 : Bytes) -> Int64 = "kaguya_shell_file_size"
+
+///|
+extern "c" fn c_shell_temp_dir() -> Bytes = "kaguya_shell_temp_dir"
+
+///|
+#borrow(path_utf8)
+extern "c" fn c_shell_remove_file(path_utf8 : Bytes) -> Int32 = "kaguya_shell_remove_file"
+
+///|
+fn strip_trailing_cr(s : String) -> String {
+  let chars : Array[Char] = []
+  for ch in s {
+    chars.push(ch)
+  }
+  while chars.length() > 0 && chars[chars.length() - 1] == '\r' {
+    let _ = chars.pop()
+  }
+  let sb = StringBuilder(capacity=chars.length())
+  for ch in chars {
+    sb.write_char(ch)
+  }
+  sb.to_string()
+}
+
+///|
+/// Parse newline-delimited UTF-8 file paths returned by native OS file dialogs
+/// (stripping trailing `\r` and filtering out empty lines).
+pub fn parse_file_dialog_output(
+  raw : Bytes,
+) -> @platform_shell.FileDialogResult {
+  if raw.length() == 0 {
+    return @platform_shell.FileDialogResult::Cancelled
+  }
+  let text = @utf8.decode_lossy(raw[:])
+  let paths : Array[String] = []
+  let mut cur = StringBuilder()
+  let mut has_chars = false
+  for ch in text {
+    if ch == '\n' {
+      if has_chars {
+        let line = strip_trailing_cr(cur.to_string())
+        if line.length() > 0 {
+          paths.push(line)
+        }
+        cur = StringBuilder()
+        has_chars = false
+      }
+    } else {
+      cur.write_char(ch)
+      has_chars = true
+    }
+  }
+  if has_chars {
+    let line = strip_trailing_cr(cur.to_string())
+    if line.length() > 0 {
+      paths.push(line)
+    }
+  }
+  if paths.length() == 0 {
+    @platform_shell.FileDialogResult::Cancelled
+  } else {
+    @platform_shell.FileDialogResult::Selected(paths)
+  }
+}
+
+///|
 /// Query the host OS native desktop shell capabilities without linking heavy external SDKs.
 pub fn native_shell_capabilities() -> @platform_shell.ShellCapabilities {
   let mask = c_shell_capabilities_mask()
@@ -107,11 +186,7 @@ pub fn native_shell_backend() -> @platform_shell.ShellBackend {
         @utf8.encode(opts.default_dir),
         @utf8.encode(opts.default_name),
       )
-      if raw.length() == 0 {
-        @platform_shell.FileDialogResult::Cancelled
-      } else {
-        @platform_shell.FileDialogResult::Selected([@utf8.decode_lossy(raw[:])])
-      }
+      parse_file_dialog_output(raw)
     },
     send_notification: fn(n) {
       let ok = c_shell_notify(
@@ -161,13 +236,61 @@ pub fn native_shell_backend() -> @platform_shell.ShellBackend {
 }
 
 ///|
-/// Install the OS-native desktop shell backend into `@platform_shell`.
-pub fn install_native_shell() -> Unit {
-  @platform_shell.set_shell_backend(native_shell_backend())
+/// Construct the OS-native `@platform_shell.FileIoBackend` implementation.
+pub fn native_file_io_backend() -> @platform_shell.FileIoBackend {
+  {
+    read_bytes: fn(path) {
+      let raw = c_shell_read_file_bytes(@utf8.encode(path))
+      if raw.length() == 0 || raw[0] != b'\x01' {
+        None
+      } else {
+        let payload_len = raw.length() - 1
+        let out = FixedArray::make(payload_len, b'\x00')
+        for i in 0..<payload_len {
+          out[i] = raw[i + 1]
+        }
+        Some(Bytes::from_array(out))
+      }
+    },
+    write_bytes: fn(path, data) {
+      c_shell_write_file_bytes(@utf8.encode(path), data) != 0
+    },
+    file_size: fn(path) {
+      let sz = c_shell_file_size(@utf8.encode(path))
+      if sz < 0L {
+        None
+      } else {
+        Some(sz)
+      }
+    },
+  }
 }
 
 ///|
-/// Clear the installed desktop shell backend.
+/// Return the host OS temporary directory path.
+pub fn native_temp_dir() -> String {
+  @utf8.decode_lossy(c_shell_temp_dir()[:])
+}
+
+///|
+/// Remove a file at `path` on the host OS filesystem.
+pub fn native_remove_file(path : String) -> Bool {
+  if path.length() == 0 {
+    return false
+  }
+  c_shell_remove_file(@utf8.encode(path)) != 0
+}
+
+///|
+/// Install the OS-native desktop shell backend and filesystem I/O backend into `@platform_shell`.
+pub fn install_native_shell() -> Unit {
+  @platform_shell.set_shell_backend(native_shell_backend())
+  @platform_shell.set_file_io_backend(native_file_io_backend())
+}
+
+///|
+/// Clear the installed desktop shell backend and filesystem I/O backend.
 pub fn clear_native_shell() -> Unit {
   @platform_shell.clear_shell_backend()
+  @platform_shell.clear_file_io_backend()
 }

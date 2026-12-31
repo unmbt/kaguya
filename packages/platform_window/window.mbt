@@ -220,6 +220,9 @@ pub(all) enum WindowEvent {
   ImeEnd
   ThemeChanged(dark~ : Bool)
   FocusChanged(focused~ : Bool)
+  FileDrop(paths~ : Array[String], x~ : Float, y~ : Float)
+  FileDragOver(x~ : Float, y~ : Float)
+  FileDragLeave
 }
 
 ///|
@@ -948,6 +951,7 @@ pub struct NativeWindow {
   mut last_pointer_y : Float
   mut last_cursor : @ui_protocol.CursorIcon
   mut last_hit_region_epoch : Int32
+  mut vsync_enabled : Bool
 }
 
 ///|
@@ -981,6 +985,7 @@ pub fn NativeWindow::create(
     last_pointer_y: 0.0,
     last_cursor: @ui_protocol.CursorIcon::Default,
     last_hit_region_epoch: -1,
+    vsync_enabled: true,
   }
   win.set_window_frame(config.window_frame)
   win
@@ -1239,9 +1244,9 @@ pub fn NativeWindow::render_and_present(
     app.viewport_height() <= 0 {
     return true
   }
-  let cur_layout_epoch = app.arena().layout_epoch()
-  if cur_layout_epoch != self.last_hit_region_epoch {
-    self.last_hit_region_epoch = cur_layout_epoch
+  let cur_hit_epoch = app.arena().hit_region_epoch()
+  if cur_hit_epoch != self.last_hit_region_epoch {
+    self.last_hit_region_epoch = cur_hit_epoch
     self.sync_window_hit_regions(app)
   }
   c_win_set_effect_quality(self.raw, app.resolved_effect_quality_tier())
@@ -1949,7 +1954,49 @@ pub fn NativeWindow::inject_event(
         0,
         empty,
       )
+    FileDrop(paths~, x~, y~) => {
+      let sb = StringBuilder(capacity=64)
+      for i in 0..<paths.length() {
+        if i > 0 {
+          sb.write_char('\n')
+        }
+        sb.write_string(paths[i])
+      }
+      c_win_inject_event(
+        self.raw,
+        15,
+        x,
+        y,
+        paths.length().reinterpret_as_uint(),
+        0,
+        @utf8.encode(sb.to_string()),
+      )
+    }
+    FileDragOver(x~, y~) => c_win_inject_event(self.raw, 16, x, y, 0U, 0, empty)
+    FileDragLeave => c_win_inject_event(self.raw, 17, 0.0, 0.0, 0U, 0, empty)
   }
+}
+
+///|
+fn split_dropped_paths(raw : String) -> Array[String] {
+  let out : Array[String] = []
+  let sb = StringBuilder(capacity=64)
+  for ch in raw {
+    if ch == '\n' {
+      let s = sb.to_string()
+      sb.reset()
+      if s.length() > 0 {
+        out.push(s)
+      }
+    } else if ch != '\r' {
+      sb.write_char(ch)
+    }
+  }
+  let tail = sb.to_string()
+  if tail.length() > 0 {
+    out.push(tail)
+  }
+  out
 }
 
 ///|
@@ -2004,6 +2051,9 @@ pub fn NativeWindow::poll_event(self : NativeWindow) -> WindowEvent? {
     12 => Some(WindowEvent::ImeEnd)
     13 => Some(WindowEvent::ThemeChanged(dark=code != 0U))
     14 => Some(WindowEvent::FocusChanged(focused=code != 0U))
+    15 => Some(WindowEvent::FileDrop(paths=split_dropped_paths(text), x=a, y=b))
+    16 => Some(WindowEvent::FileDragOver(x=a, y=b))
+    17 => Some(WindowEvent::FileDragLeave)
     _ => None
   }
 }
@@ -2167,14 +2217,35 @@ pub fn NativeWindow::run_loop(
   @ui_reactive.set_ui_wake_hook(Some(fn() { self.wake() }))
   let mut pressed_window_control : @ui_protocol.WindowControl = @ui_protocol.WindowControl::None
   let mut last_tick_ms = c_monotonic_ms()
+  let mut last_blink_ms = last_tick_ms
+  let mut last_ambient_ms = last_tick_ms
   let mut was_animating = app.active_animation_count() > 0 ||
     @ui_protocol.has_active_frame_timers()
+  let mut prev_a11y_active = c_win_a11y_active_clients(self.raw)
+  if prev_a11y_active {
+    let _ = self.sync_a11y(app)
+  }
   while self.is_open() {
+    let hidden_or_empty = app.is_minimized() ||
+      app.viewport_width() <= 0 ||
+      app.viewport_height() <= 0
     let has_timers = @ui_protocol.has_active_frame_timers()
+    let has_ui_tasks = @ui_reactive.has_pending_ui_tasks()
+    let has_ambient = !hidden_or_empty && app.has_active_ambient_animations()
     let animating_now = app.active_animation_count() > 0 ||
-      @ui_reactive.has_pending_ui_tasks()
-    let wait_ms = if animating_now {
-      if self.is_gpu_accelerated() {
+      has_ui_tasks ||
+      has_ambient
+    let has_caret_blink = !hidden_or_empty && app.has_focused_editable_text()
+    let wait_ms = if hidden_or_empty {
+      if has_ui_tasks {
+        16
+      } else if has_timers {
+        50
+      } else {
+        idle_wait_ms
+      }
+    } else if animating_now {
+      if self.is_gpu_accelerated() && self.vsync_enabled {
         // DXGI/OpenGL swapchain Present(1, 0) already paces frames cleanly to hardware VSync.
         // Never pass timeout=1 to Win32 MsgWaitForMultipleObjects (default 15.625ms kernel tick
         // granularity would double frame time to ~32ms / 30fps!).
@@ -2184,6 +2255,8 @@ pub fn NativeWindow::run_loop(
       }
     } else if has_timers {
       16
+    } else if has_caret_blink {
+      120
     } else {
       idle_wait_ms
     }
@@ -2192,6 +2265,26 @@ pub fn NativeWindow::run_loop(
     }
     let mut keep_running = true
     let mut had_event = @ui_reactive.drain_ui_tasks() > 0
+    let blink_now_ms = c_monotonic_ms()
+    let blink_dt = blink_now_ms - last_blink_ms
+    last_blink_ms = blink_now_ms
+    if !hidden_or_empty && app.step_caret_blink(blink_dt) {
+      had_event = true
+    }
+    let ambient_dt = blink_now_ms - last_ambient_ms
+    last_ambient_ms = blink_now_ms
+    if !hidden_or_empty && app.has_active_ambient_animations() {
+      let clamped_amb_dt = if ambient_dt < 1.0 {
+        1.0
+      } else if ambient_dt > 50.0 {
+        50.0
+      } else {
+        ambient_dt
+      }
+      if app.step_ambient_animations(clamped_amb_dt) > 0 {
+        had_event = true
+      }
+    }
     if on_external_tasks() {
       had_event = true
     }
@@ -2278,7 +2371,7 @@ pub fn NativeWindow::run_loop(
           flush_pending_move()
           self.last_pointer_x = x
           self.last_pointer_y = y
-          if app.pointer_up(x, y, button~, modifiers~) {
+          if app.pointer_up(x, y, button~, modifiers~) || !app.is_idle() {
             had_event = true
           }
           if button == b'\x00' &&
@@ -2371,6 +2464,22 @@ pub fn NativeWindow::run_loop(
           on_theme_change(dark)
         }
         Some(WindowEvent::FocusChanged(..)) => had_event = true
+        Some(WindowEvent::FileDragOver(x~, y~)) =>
+          // Coalesce OS drag-over coordinates and drive hover feedback on dropzones.
+          pending_move = Some((x, y, b'\x00'))
+        Some(WindowEvent::FileDragLeave) => {
+          flush_pending_move()
+          if app.pointer_leave_window() {
+            had_event = true
+          }
+        }
+        Some(WindowEvent::FileDrop(paths~, x~, y~)) => {
+          flush_pending_move()
+          self.last_pointer_x = x
+          self.last_pointer_y = y
+          let _ = app.drop_files_at(x, y, paths)
+          had_event = true
+        }
         Some(WindowEvent::KeyUp(key_code~, modifiers~)) =>
           if on_key(key_code, modifiers, false) {
             had_event = true
@@ -2388,7 +2497,14 @@ pub fn NativeWindow::run_loop(
     }
     let now_ms = c_monotonic_ms()
     let has_timers_after = @ui_protocol.has_active_frame_timers()
-    if had_event || app.active_animation_count() > 0 || has_timers_after {
+    let hidden_after = app.is_minimized() ||
+      app.viewport_width() <= 0 ||
+      app.viewport_height() <= 0
+    let a11y_active = c_win_a11y_active_clients(self.raw)
+    let a11y_just_attached = a11y_active && !prev_a11y_active
+    prev_a11y_active = a11y_active
+    if had_event ||
+      (!hidden_after && (app.active_animation_count() > 0 || has_timers_after)) {
       let dt = if was_animating {
         let raw_dt = now_ms - last_tick_ms
         if raw_dt < 1.0 {
@@ -2403,19 +2519,42 @@ pub fn NativeWindow::run_loop(
       }
       last_tick_ms = now_ms
       app.advance(ms=dt)
-      was_animating = app.active_animation_count() > 0 ||
-        @ui_protocol.has_active_frame_timers()
+      was_animating = !hidden_after &&
+        (
+          app.active_animation_count() > 0 ||
+          @ui_protocol.has_active_frame_timers()
+        )
       if app.ime_composition() is Some(comp) {
         self.set_ime_candidate_rect(comp.candidate_rect)
       }
       // Only pay full A11y tree diff/JSON serialization cost when an OS assistive client is connected.
-      if c_win_a11y_active_clients(self.raw) {
+      if a11y_active {
         let _ = self.sync_a11y(app)
       }
-      let _ = self.render_and_present(app, bg=resolve_bg())
+      if !hidden_after {
+        let _ = self.render_and_present(app, bg=resolve_bg())
+      }
+    } else if hidden_after && has_timers_after {
+      let raw_dt = now_ms - last_tick_ms
+      let dt = if raw_dt < 1.0 {
+        1.0
+      } else if raw_dt > 50.0 {
+        50.0
+      } else {
+        raw_dt
+      }
+      last_tick_ms = now_ms
+      app.advance(ms=dt)
+      was_animating = false
+      if a11y_just_attached {
+        let _ = self.sync_a11y(app)
+      }
     } else {
       last_tick_ms = now_ms
       was_animating = false
+      if a11y_just_attached {
+        let _ = self.sync_a11y(app)
+      }
     }
   }
   @ui_reactive.set_ui_wake_hook(None)
@@ -2503,6 +2642,19 @@ pub fn NativeWindow::pump_frame(
       }
       Some(WindowEvent::ThemeChanged(..)) => ()
       Some(WindowEvent::FocusChanged(..)) => ()
+      Some(WindowEvent::FileDragOver(x~, y~)) => {
+        self.last_pointer_x = x
+        self.last_pointer_y = y
+        let _ = app.pointer_move(x, y)
+      }
+      Some(WindowEvent::FileDragLeave) => {
+        let _ = app.pointer_leave_window()
+      }
+      Some(WindowEvent::FileDrop(paths~, x~, y~)) => {
+        self.last_pointer_x = x
+        self.last_pointer_y = y
+        let _ = app.drop_files_at(x, y, paths)
+      }
     }
   }
   if !keep_running {
@@ -2730,6 +2882,7 @@ pub fn monotonic_ms() -> Double {
 /// Enable or disable vertical synchronization (VSync) on the window's GPU presentation backend
 /// (defaults to enabled; disable for uncapped throughput benchmarking).
 pub fn NativeWindow::set_vsync(self : NativeWindow, enabled : Bool) -> Unit {
+  self.vsync_enabled = enabled
   c_win_set_vsync(self.raw, if enabled { 1 } else { 0 })
 }
 

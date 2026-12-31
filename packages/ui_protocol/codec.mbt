@@ -447,6 +447,9 @@ pub fn CommandWriter::write_command(
       if style.pointer_events_none is Some(_) {
         mask = mask | VISUAL_MASK_POINTER_EVENTS
       }
+      if style.shimmer is Some(_) {
+        mask = mask | VISUAL_MASK_SHIMMER
+      }
       write_u32_le(self.buf, mask)
       if style.bg_color is Some(c) {
         write_u32_le(self.buf, c.to_rgba_u32())
@@ -571,6 +574,9 @@ pub fn CommandWriter::write_command(
       }
       if style.pointer_events_none is Some(pe) {
         self.buf.write_byte(if pe { b'\x01' } else { b'\x00' })
+      }
+      if style.shimmer is Some(sh) {
+        self.buf.write_byte(if sh { b'\x01' } else { b'\x00' })
       }
     }
     SetTransform(id~, transform~) => {
@@ -1326,6 +1332,11 @@ pub fn decode_batch(
         } else {
           None
         }
+        let shimmer = if (mask & VISUAL_MASK_SHIMMER) != 0U {
+          Some(reader.read_u8() != b'\x00')
+        } else {
+          None
+        }
         Command::SetVisualStyle(id=target_id, style={
           bg_color,
           radius,
@@ -1347,6 +1358,7 @@ pub fn decode_batch(
           cursor,
           text_overflow,
           pointer_events_none,
+          shimmer,
         })
       }
       SetTransform => {

@@ -181,10 +181,19 @@ pub fn format_number(
   thousands_sep~ : String = ",",
   decimal_sep~ : String = ".",
 ) -> String {
+  if value.is_nan() {
+    return "NaN"
+  }
+  if value.is_inf() {
+    return if value < 0.0 { "-Infinity" } else { "Infinity" }
+  }
   let dec = if decimals < 0 { 0 } else if decimals > 9 { 9 } else { decimals }
   let is_neg = value < 0.0
   let abs_val = if is_neg { -value } else { value }
   let scale_d = pow10_double(dec)
+  if abs_val * scale_d >= 9.0e18 {
+    return if is_neg { "-\{abs_val.to_string()}" } else { abs_val.to_string() }
+  }
   let factor = pow10_int64(dec)
   let scaled = (abs_val * scale_d + 0.5).floor().to_int64()
   let int_part = scaled / factor
@@ -237,6 +246,25 @@ pub fn I18nCatalog::format_currency(
   let is_de = loc.has_prefix("de")
   let thousands_sep = if is_de { "." } else { "," }
   let decimal_sep = if is_de { "," } else { "." }
+  if amount.is_nan() {
+    return if is_de {
+      "NaN \{symbol}"
+    } else if symbol == code {
+      "\{symbol} NaN"
+    } else {
+      "\{symbol}NaN"
+    }
+  }
+  if amount.is_inf() {
+    let sign = if amount < 0.0 { "-" } else { "" }
+    return if is_de {
+      "\{sign}Infinity \{symbol}"
+    } else if symbol == code {
+      "\{sign}\{symbol} Infinity"
+    } else {
+      "\{sign}\{symbol}Infinity"
+    }
+  }
   let is_neg = amount < 0.0
   let abs_amount = if is_neg { -amount } else { amount }
   let formatted = format_number(

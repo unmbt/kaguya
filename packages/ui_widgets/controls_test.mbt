@@ -80,3 +80,47 @@ test "dual-target Phase 5 controls emit semantics, handle events, and react to t
   scope.dispose()
   @ui_protocol.clear_direct_sink()
 }
+
+///|
+test "spinner renders anti-aliased line-md arc, rotates continuously 360deg via frame steps, and releases frame timer on dispose" {
+  @ui_protocol.reset_bridge()
+  let mut saw_image = false
+  let rotations : Array[Float] = []
+  @ui_protocol.set_direct_sink(fn(cmd) {
+    match cmd {
+      @ui_protocol.Command::SetImage(width~, height~, rgba~, ..) =>
+        if width >= 32 && height >= 32 && rgba.length() == width * height * 4 {
+          saw_image = true
+        }
+      @ui_protocol.Command::SetTransform(transform~, ..) =>
+        rotations.push(transform.rotation)
+      _ => ()
+    }
+  })
+
+  let (_, scope) = @ui_reactive.with_scope(fn() {
+    let _ = @ui_widgets.spinner(
+      size=@ui_widgets.SpinnerSize::Md,
+      label="Loading...",
+      test_id="loop-spinner",
+    )
+  })
+  assert_true(saw_image)
+  assert_eq(@ui_protocol.has_active_frame_timers(), true)
+
+  // Step across >1 full 850ms revolution: rotation advances smoothly and wraps cleanly within [0, 2pi).
+  let _ = @ui_dsl.dispatch_frame_step_listeners(200.0)
+  let _ = @ui_dsl.dispatch_frame_step_listeners(200.0)
+  let _ = @ui_dsl.dispatch_frame_step_listeners(600.0)
+  assert_eq(rotations.length(), 3)
+  assert_true(rotations[0] > (1.0 : Float) && rotations[0] < (2.0 : Float))
+  assert_true(rotations[1] > rotations[0])
+  assert_true(rotations[2] >= (0.0 : Float) && rotations[2] < (6.3 : Float))
+  // After 1000ms (> 850ms period), wrapped angle is ~150ms/850ms * 2pi (~1.11 rad), smaller than rotations[1]!
+  assert_true(rotations[2] < rotations[1])
+
+  // Disposing scope releases the frame timer cleanly.
+  scope.dispose()
+  assert_eq(@ui_protocol.has_active_frame_timers(), false)
+  @ui_protocol.clear_direct_sink()
+}

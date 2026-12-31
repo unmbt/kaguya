@@ -1007,11 +1007,11 @@ pub fn LaidOutText::hit_test_index(
   if self.lines.length() == 0 {
     return 0
   }
-  let line_idx = clamp_i32(
-    (ly / self.line_height).to_int(),
-    0,
-    self.lines.length() - 1,
-  )
+  let line_idx = if self.line_height <= (0.0 : Float) {
+    0
+  } else {
+    clamp_i32((ly / self.line_height).to_int(), 0, self.lines.length() - 1)
+  }
   let line = self.lines[line_idx]
   if line.clusters.length() == 0 {
     return line.logical_start
@@ -1156,6 +1156,7 @@ pub fn TextLayoutCache::get_or_layout(
       // line-breaking is identical to unconstrained `None` (eliminates ~85% of width-resize misses).
       let fits_unwrapped = match (max_width, style.align) {
         (Some(limit), @ui_protocol.TextAlign::Left) =>
+          !shaped.base_rtl &&
           limit > (0.0 : Float) &&
           shaped.natural_width <= limit - (0.05 : Float)
         _ => false

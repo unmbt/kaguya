@@ -530,6 +530,11 @@ pub fn doc_layout_shell(
       opacity: Some(op),
       pointer_events_none: Some(!open),
     })
+    @ui_protocol.emit_set_transition(
+      sidebar_pane.id(),
+      0xFFFFU,
+      @ui_dsl.theme_transition(),
+    )
   })
   // Simultaneous smooth sidebar width animation (`220px <-> 0px`):
   // backed by VSync-paced GPU loop, single-line TextLayoutCache fast path, zero-alloc CJK
@@ -587,14 +592,7 @@ pub fn doc_layout_shell(
         @ui_protocol.Transition::Instant,
       )
     } else {
-      @ui_protocol.emit_set_transition(
-        chevron_wrap.id(),
-        0xFFFFU,
-        @ui_protocol.Transition::Tween(
-          duration_ms=260.0,
-          easing=@ui_protocol.Easing::EaseInOut,
-        ),
-      )
+      @ui_protocol.emit_set_transition(chevron_wrap.id(), 0xFFFFU, sidebar_tr)
     }
     @ui_protocol.emit_set_transform(chevron_wrap.id(), {
       tx: 0.0,
@@ -609,15 +607,9 @@ pub fn doc_layout_shell(
       @ui_dsl.w(26.0),
       @ui_dsl.h(26.0),
       @ui_dsl.position(@ui_protocol.PositionMode::Absolute),
-      @ui_dsl.left(if init_sidebar_open { -13.0 } else { 4.0 }),
+      @ui_dsl.left(-13.0),
       @ui_dsl.top(240.0),
       @ui_dsl.z_index(40),
-      @ui_dsl.layout_dyn(fn() {
-        {
-          ..@ui_protocol.LayoutStyle::empty(),
-          left: Some(if is_sidebar_open() { -13.0 } else { 4.0 }),
-        }
-      }),
       @ui_dsl.align(@ui_protocol.Align::Center),
       @ui_dsl.justify(@ui_protocol.Justify::Center),
       @ui_dsl.radius(999.0),
@@ -639,6 +631,30 @@ pub fn doc_layout_shell(
     test_id="sidebar-toggle-btn",
     children=[chevron_wrap],
   )
+  let first_toggle_sync : Ref[Bool] = Ref(true)
+  let _ = @ui_reactive.use_effect(fn() {
+    let open = is_sidebar_open()
+    let tx : Float = if open { 0.0 } else { 17.0 }
+    if first_toggle_sync.val {
+      first_toggle_sync.val = false
+      @ui_protocol.emit_set_transition(
+        toggle_btn_box.id(),
+        0xFFFFU,
+        @ui_protocol.Transition::Instant,
+      )
+    } else {
+      @ui_protocol.emit_set_transition(toggle_btn_box.id(), 0xFFFFU, sidebar_tr)
+    }
+    @ui_protocol.emit_set_transform(
+      toggle_btn_box.id(),
+      @ui_protocol.Transform2D::translate(tx, 0.0),
+    )
+    @ui_protocol.emit_set_transition(
+      toggle_btn_box.id(),
+      0xFFFFU,
+      @ui_protocol.Transition::snappy(),
+    )
+  })
   let toggle_enter_hid = @ui_protocol.register_handler(fn(_) {
     toggle_hovered.set(true)
   })

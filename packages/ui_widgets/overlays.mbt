@@ -900,6 +900,27 @@ pub fn select(
         role: Some(@ui_protocol.A11yRole::Menu),
         label: Some(placeholder),
       })
+      let menu_hid = @ui_protocol.register_handler(fn(evt) {
+        match evt {
+          @ui_protocol.EventFrame::Key(
+            kind=@ui_protocol.EventKind::KeyDown,
+            key_code~,
+            ..
+          ) if key_code == @ui_protocol.KEY_ESCAPE => open.set(false)
+          _ => ()
+        }
+      })
+      @ui_protocol.emit_bind_event(
+        menu.id(),
+        @ui_protocol.EventKind::Click,
+        menu_hid,
+      )
+      @ui_protocol.emit_bind_event(
+        menu.id(),
+        @ui_protocol.EventKind::KeyDown,
+        menu_hid,
+      )
+      @ui_reactive.on_cleanup(fn() { @ui_protocol.unregister_handler(menu_hid) })
       @ui_dsl.animate_enter(
         menu,
         from_opacity=0.0,
@@ -1358,6 +1379,10 @@ pub fn modal(
         ..@ui_protocol.A11yProps::empty(),
         state_bits: Some(@ui_protocol.A11Y_STATE_NONE),
       })
+      @ui_protocol.emit_set_semantics(dialog_card.id(), {
+        ..@ui_protocol.A11yProps::empty(),
+        state_bits: Some(@ui_protocol.A11Y_STATE_FOCUSABLE),
+      })
       if !was_open.val {
         drag_x.val = 0.0
         drag_y.val = 0.0
@@ -1404,6 +1429,10 @@ pub fn modal(
       dragging.val = false
       is_dragging_sig.set(false)
       @ui_protocol.emit_set_semantics(backdrop.id(), {
+        ..@ui_protocol.A11yProps::empty(),
+        state_bits: Some(@ui_protocol.A11Y_STATE_HIDDEN),
+      })
+      @ui_protocol.emit_set_semantics(dialog_card.id(), {
         ..@ui_protocol.A11yProps::empty(),
         state_bits: Some(@ui_protocol.A11Y_STATE_HIDDEN),
       })

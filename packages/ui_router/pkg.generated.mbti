@@ -12,19 +12,21 @@ import {
 // Values
 pub fn[R] create_router_context() -> RouterContext[R]
 
-pub fn[R, K : Eq] keyed_outlet(Router[R], key~ : (R) -> K, enter_transition? : @ui_protocol.Transition, enter_tx? : Float, enter_ty? : Float, exit_transition? : @ui_protocol.Transition, exit_tx? : Float, exit_ty? : Float, render~ : (K) -> @ui_dsl.Node) -> @ui_dsl.Node
+pub fn[R, K : Eq] keyed_outlet(Router[R], key~ : (R) -> K, enter_transition? : @ui_protocol.Transition, enter_tx? : Float, enter_ty? : Float, exit_transition? : @ui_protocol.Transition, exit_tx? : Float, exit_ty? : Float, order? : (K) -> Int32, slide_distance? : Float, render~ : (K) -> @ui_dsl.Node) -> @ui_dsl.Node
 
 pub fn match_path(String, String) -> Map[String, String]?
 
 pub fn match_route_pattern(String, Array[String]) -> Map[String, String]?
 
-pub fn[R, B : Eq] nested_outlet(Router[R], match_branch~ : (R) -> B?, render~ : (B) -> @ui_dsl.Node, fallback? : () -> @ui_dsl.Node, enter_transition? : @ui_protocol.Transition, enter_tx? : Float, enter_ty? : Float, exit_transition? : @ui_protocol.Transition, exit_tx? : Float, exit_ty? : Float) -> @ui_dsl.Node
+pub fn[R, B : Eq] nested_outlet(Router[R], match_branch~ : (R) -> B?, render~ : (B) -> @ui_dsl.Node, fallback? : () -> @ui_dsl.Node, enter_transition? : @ui_protocol.Transition, enter_tx? : Float, enter_ty? : Float, exit_transition? : @ui_protocol.Transition, exit_tx? : Float, exit_ty? : Float, order? : (B) -> Int32, slide_distance? : Float) -> @ui_dsl.Node
 
 pub fn[R : Eq, T] provide_router(RouterContext[R], Router[R], () -> T) -> T
 
 pub fn[R : Eq] router_link(Router[R], to~ : R, label~ : String, active_style? : @ui_dsl.Style, style? : @ui_dsl.Style, is_active_fn? : (R, R) -> Bool, test_id? : String) -> @ui_dsl.Node
 
 pub fn[R : Eq] stack_outlet(Router[R], render~ : (R) -> @ui_dsl.Node, enter_transition? : @ui_protocol.Transition, enter_tx? : Float, enter_ty? : Float, exit_transition? : @ui_protocol.Transition) -> @ui_dsl.Node
+
+pub fn[R] use_before_leave(RouterContext[R], (R, R) -> Bool) -> Unit
 
 pub fn use_navigation() -> RouterNavigationHandle?
 
@@ -69,7 +71,9 @@ pub fn[R] Router::after_each(Self[R], (R, R) -> Unit) -> Unit
 pub fn[R : Eq] Router::back(Self[R]) -> Bool
 pub fn[R] Router::before_each(Self[R], (R, R) -> GuardDecision[R]) -> Unit
 pub fn[R] Router::before_each_async(Self[R], (R, R, (GuardDecision[R]) -> Unit) -> Unit) -> Unit
+pub fn[R] Router::before_enter(Self[R], (R) -> Bool, (R, R) -> GuardDecision[R]) -> () -> Unit
 pub fn[R] Router::before_leave(Self[R], (R, R) -> Bool) -> Unit
+pub fn[R] Router::before_resolve(Self[R], (R, R) -> GuardDecision[R]) -> () -> Unit
 pub fn[R] Router::can_go_back(Self[R]) -> Bool
 pub fn[R] Router::can_go_forward(Self[R]) -> Bool
 pub fn[R] Router::current(Self[R]) -> R
@@ -83,6 +87,9 @@ pub fn[R : Eq + @json.FromJson] Router::import_history_json(Self[R], String) -> 
 pub fn[R : Eq] Router::navigate_undoable(Self[R], R) -> (() -> Unit)?
 pub fn[R : Eq] Router::navigate_url(Self[R], String) -> Bool
 pub fn[R : @json.ToJson + @json.FromJson] Router::new(R, codec? : RouteCodec[R], store_key? : String, max_history? : Int32) -> Self[R]
+pub fn[R] Router::on_after_each(Self[R], (R, R) -> Unit) -> () -> Unit
+pub fn[R] Router::on_before_each(Self[R], (R, R) -> GuardDecision[R]) -> () -> Unit
+pub fn[R] Router::on_error(Self[R], (R, R, String) -> Unit) -> () -> Unit
 pub fn[R : Eq] Router::push(Self[R], R) -> Bool
 pub fn[R : Eq] Router::push_async(Self[R], R, on_complete? : (Bool) -> Unit) -> Unit
 pub fn[R : Eq] Router::replace(Self[R], R) -> Bool

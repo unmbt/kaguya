@@ -10,9 +10,17 @@ pub fn clear_native_shell() -> Unit
 
 pub fn install_native_shell() -> Unit
 
+pub fn native_file_io_backend() -> @platform_shell.FileIoBackend
+
+pub fn native_remove_file(String) -> Bool
+
 pub fn native_shell_backend() -> @platform_shell.ShellBackend
 
 pub fn native_shell_capabilities() -> @platform_shell.ShellCapabilities
+
+pub fn native_temp_dir() -> String
+
+pub fn parse_file_dialog_output(Bytes) -> @platform_shell.FileDialogResult
 
 // Errors
 

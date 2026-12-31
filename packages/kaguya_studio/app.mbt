@@ -216,16 +216,26 @@ pub fn studio_app(
     let outlet = @ui_router.keyed_outlet(
       ctx.router,
       key=fn(r) { r.section() },
+      order=fn(sec) {
+        match sec {
+          "home" => 0
+          "docs" => 1
+          "components" => 2
+          "labs" => 3
+          _ => 0
+        }
+      },
+      slide_distance=56.0,
       enter_transition=@ui_protocol.Transition::spring_duration(
         duration_s=0.28,
-        bounce=0.05,
+        bounce=0.04,
       ),
-      enter_ty=14.0,
+      enter_ty=0.0,
       exit_transition=@ui_protocol.Transition::Tween(
-        duration_ms=150.0,
-        easing=@ui_protocol.Easing::EaseIn,
+        duration_ms=200.0,
+        easing=@ui_protocol.Easing::EaseOut,
       ),
-      exit_ty=-6.0,
+      exit_ty=0.0,
       render=fn(section) {
         match section {
           "docs" => render_docs_section(ctx)
@@ -245,6 +255,14 @@ pub fn studio_app(
         ]),
         @chrome.search_modal(ctx),
         @chrome.theme_editor_overlay(ctx),
+        @ui_widgets.loading_bar_host(
+          ctx.loading_bar,
+          fixed=true,
+          top_offset=0.0,
+          height=2.5,
+          z_index=950,
+          test_id="studio-loading-bar",
+        ),
         @ui_widgets.message_host(
           ctx.messages,
           top_offset=72.0,

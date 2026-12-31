@@ -221,7 +221,7 @@ pub fn text_area(@ui_reactive.Signal[String], placeholder? : String, disabled? :
 
 pub fn text_dyn(() -> String, size? : Float, weight? : @ui_protocol.FontWeight, color? : @ui_protocol.Color, align? : @ui_protocol.TextAlign, overflow? : @ui_protocol.TextOverflow, cursor? : @ui_protocol.CursorIcon, monospace? : Bool, animate? : @ui_protocol.Transition, test_id? : String) -> @ui_dsl.Node
 
-pub fn text_input(@ui_reactive.Signal[String], placeholder? : String, disabled? : Bool, read_only? : Bool, secret? : Bool, width? : @ui_protocol.Size, test_id? : String, on_submit? : (String) -> Unit) -> @ui_dsl.Node
+pub fn text_input(@ui_reactive.Signal[String], placeholder? : String, disabled? : Bool, read_only? : Bool, secret? : Bool, size? : @ui_widgets.InputSize, status? : @ui_widgets.InputStatus, round? : Bool, clearable? : Bool, show_password_on? : @ui_widgets.PasswordToggleMode, prefix? : () -> @ui_dsl.Node, suffix? : () -> @ui_dsl.Node, loading? : Bool, max_length? : Int32, show_count? : Bool, allow_input? : (String) -> Bool, width? : @ui_protocol.Size, test_id? : String, on_input? : (String) -> Unit, on_focus? : () -> Unit, on_blur? : () -> Unit, on_clear? : () -> Unit, on_submit? : (String) -> Unit) -> @ui_dsl.Node
 
 pub fn theme_transition() -> @ui_protocol.Transition
 
@@ -259,7 +259,7 @@ pub fn use_theme_signal() -> @ui_reactive.Signal[@ui_dsl.ThemeTokens]?
 
 pub fn virtual_list(() -> Int32, item_height~ : Float, viewport_height~ : Float, width? : @ui_protocol.Size, overscan? : Int32, scrollbar_mode? : @ui_protocol.ScrollbarMode, label? : String, test_id? : String, on_agent_query? : (String) -> Array[Int32], (Int32) -> @ui_dsl.Node) -> @ui_dsl.Node
 
-pub fn virtual_list_dynamic(() -> Int32, state~ : @ui_widgets.VirtualListState, viewport_height~ : Float, width? : @ui_protocol.Size, overscan? : Int32, scrollbar_mode? : @ui_protocol.ScrollbarMode, label? : String, test_id? : String, on_agent_query? : (String) -> Array[Int32], (Int32) -> @ui_dsl.Node) -> @ui_dsl.Node
+pub fn virtual_list_dynamic(() -> Int32, state~ : @ui_widgets.VirtualListState, viewport_height~ : Float, width? : @ui_protocol.Size, overscan? : Int32, scrollbar_mode? : @ui_protocol.ScrollbarMode, auto_row_height? : Bool, label? : String, test_id? : String, on_agent_query? : (String) -> Array[Int32], (Int32) -> @ui_dsl.Node) -> @ui_dsl.Node
 
 pub fn visual_dyn(() -> @ui_protocol.VisualStyle) -> @ui_dsl.StyleProp
 

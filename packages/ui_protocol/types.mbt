@@ -163,6 +163,9 @@ pub const VISUAL_MASK_TEXT_OVERFLOW : UInt32 = 1U << 18
 pub const VISUAL_MASK_POINTER_EVENTS : UInt32 = 1U << 19
 
 ///|
+pub const VISUAL_MASK_SHIMMER : UInt32 = 1U << 20
+
+///|
 /// Maximum float32 uniform parameter slots per custom shader effect (`32 * 4B = 128B`).
 pub const EFFECT_PARAM_SLOTS : Int32 = 32
 
@@ -1442,6 +1445,7 @@ pub(all) struct VisualStyle {
   cursor : CursorIcon?
   text_overflow : TextOverflow?
   pointer_events_none : Bool?
+  shimmer : Bool?
 }
 
 ///|
@@ -1468,6 +1472,7 @@ pub fn VisualStyle::empty() -> VisualStyle {
     cursor: None,
     text_overflow: None,
     pointer_events_none: None,
+    shimmer: None,
   }
 }
 

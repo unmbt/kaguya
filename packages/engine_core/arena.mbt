@@ -101,6 +101,7 @@ pub struct NodeArena {
   custom_animator_active : Map[Int32, Bool]
   a11y_props : Map[Int32, @ui_protocol.A11yProps]
   animate_layout_slots : Map[Int32, Bool]
+  shimmer_slots : Map[Int32, Bool]
   shared_ids : Map[Int32, String]
   shared_element_registry : Map[String, SharedElementRecord]
   effect_params : Map[Int32, Array[Float]]
@@ -133,6 +134,7 @@ pub struct NodeArena {
   instance_path : Array[String]
   test_id : Array[String]
   event_handlers : Array[Map[Byte, UInt32]]
+  focus_listeners : Map[Int32, Array[UInt32]]
   layout_observer_slots : Map[Int32, UInt32]
   last_reported_layout : Map[Int32, Rect]
   scroll_x : Array[Double]
@@ -157,6 +159,8 @@ pub struct NodeArena {
   free_list : Array[Int32]
   mut root_slot : Int32
   mut focused_slot : Int32
+  mut caret_blink_elapsed_ms : Double
+  mut ambient_anim_elapsed_ms : Double
   mut keyboard_focus_visible : Bool
   mut hovered_slot : Int32
   mut hovered_scrollbar_slot : Int32
@@ -169,6 +173,7 @@ pub struct NodeArena {
   mut live_count : Int32
   mut last_layout_count : Int32
   mut layout_epoch : Int32
+  mut hit_region_epoch : Int32
   mut last_viewport_w : Float
   mut last_viewport_h : Float
 }
@@ -183,6 +188,7 @@ pub fn NodeArena::new() -> NodeArena {
     custom_animator_active: Map([]),
     a11y_props: Map([]),
     animate_layout_slots: Map([]),
+    shimmer_slots: Map([]),
     shared_ids: Map([]),
     shared_element_registry: Map([]),
     effect_params: Map([]),
@@ -215,6 +221,7 @@ pub fn NodeArena::new() -> NodeArena {
     instance_path: [],
     test_id: [],
     event_handlers: [],
+    focus_listeners: Map([]),
     layout_observer_slots: {},
     last_reported_layout: {},
     scroll_x: [],
@@ -237,6 +244,8 @@ pub fn NodeArena::new() -> NodeArena {
     free_list: [],
     root_slot: -1,
     focused_slot: -1,
+    caret_blink_elapsed_ms: 0.0,
+    ambient_anim_elapsed_ms: 0.0,
     keyboard_focus_visible: false,
     hovered_slot: -1,
     hovered_scrollbar_slot: -1,
@@ -249,6 +258,7 @@ pub fn NodeArena::new() -> NodeArena {
     live_count: 0,
     last_layout_count: 0,
     layout_epoch: 0,
+    hit_region_epoch: 0,
     last_viewport_w: 800.0,
     last_viewport_h: 600.0,
   }
@@ -269,6 +279,8 @@ pub fn NodeArena::clone_snapshot(self : NodeArena) -> NodeArena {
   self.a11y_props.each(fn(k, v) { a11y_props[k] = v })
   let animate_layout_slots : Map[Int32, Bool] = Map([])
   self.animate_layout_slots.each(fn(k, v) { animate_layout_slots[k] = v })
+  let shimmer_slots : Map[Int32, Bool] = Map([])
+  self.shimmer_slots.each(fn(k, v) { shimmer_slots[k] = v })
   let shared_ids : Map[Int32, String] = Map([])
   self.shared_ids.each(fn(k, v) { shared_ids[k] = v })
   let shared_element_registry : Map[String, SharedElementRecord] = Map([])
@@ -285,6 +297,8 @@ pub fn NodeArena::clone_snapshot(self : NodeArena) -> NodeArena {
     m.each(fn(k, v) { copied[k] = v })
     event_handlers.push(copied)
   }
+  let focus_listeners : Map[Int32, Array[UInt32]] = Map([])
+  self.focus_listeners.each(fn(k, v) { focus_listeners[k] = v.copy() })
   {
     id_to_slot,
     test_id_to_slot,
@@ -292,6 +306,7 @@ pub fn NodeArena::clone_snapshot(self : NodeArena) -> NodeArena {
     custom_animator_active,
     a11y_props,
     animate_layout_slots,
+    shimmer_slots,
     shared_ids,
     shared_element_registry,
     effect_params,
@@ -324,6 +339,7 @@ pub fn NodeArena::clone_snapshot(self : NodeArena) -> NodeArena {
     instance_path: self.instance_path.copy(),
     test_id: self.test_id.copy(),
     event_handlers,
+    focus_listeners,
     layout_observer_slots: self.layout_observer_slots.copy(),
     last_reported_layout: self.last_reported_layout.copy(),
     scroll_x: self.scroll_x.copy(),
@@ -346,6 +362,8 @@ pub fn NodeArena::clone_snapshot(self : NodeArena) -> NodeArena {
     free_list: self.free_list.copy(),
     root_slot: self.root_slot,
     focused_slot: self.focused_slot,
+    caret_blink_elapsed_ms: self.caret_blink_elapsed_ms,
+    ambient_anim_elapsed_ms: self.ambient_anim_elapsed_ms,
     keyboard_focus_visible: self.keyboard_focus_visible,
     hovered_slot: self.hovered_slot,
     hovered_scrollbar_slot: -1,
@@ -358,6 +376,7 @@ pub fn NodeArena::clone_snapshot(self : NodeArena) -> NodeArena {
     live_count: self.live_count,
     last_layout_count: self.last_layout_count,
     layout_epoch: self.layout_epoch,
+    hit_region_epoch: self.hit_region_epoch,
     last_viewport_w: self.last_viewport_w,
     last_viewport_h: self.last_viewport_h,
   }
@@ -380,6 +399,8 @@ pub fn NodeArena::restore_from(self : NodeArena, snap : NodeArena) -> Unit {
   snap.a11y_props.each(fn(k, v) { self.a11y_props[k] = v })
   self.animate_layout_slots.clear()
   snap.animate_layout_slots.each(fn(k, v) { self.animate_layout_slots[k] = v })
+  self.shimmer_slots.clear()
+  snap.shimmer_slots.each(fn(k, v) { self.shimmer_slots[k] = v })
   self.shared_ids.clear()
   snap.shared_ids.each(fn(k, v) { self.shared_ids[k] = v })
   self.shared_element_registry.clear()
@@ -502,6 +523,8 @@ pub fn NodeArena::restore_from(self : NodeArena, snap : NodeArena) -> Unit {
     m.each(fn(k, v) { copied[k] = v })
     self.event_handlers.push(copied)
   }
+  self.focus_listeners.clear()
+  snap.focus_listeners.each(fn(k, v) { self.focus_listeners[k] = v.copy() })
   self.scroll_x.clear()
   self.layout_observer_slots.clear()
   snap.layout_observer_slots.each(fn(k, v) { self.layout_observer_slots[k] = v })
@@ -547,6 +570,7 @@ pub fn NodeArena::restore_from(self : NodeArena, snap : NodeArena) -> Unit {
   }
   self.animations.restore_from(snap.animations)
   self.layout_epoch = snap.layout_epoch
+  self.hit_region_epoch = snap.hit_region_epoch
   self.ime_composition = snap.ime_composition
   self.tight_dirty.clear()
   for v in snap.tight_dirty {
@@ -562,6 +586,8 @@ pub fn NodeArena::restore_from(self : NodeArena, snap : NodeArena) -> Unit {
   }
   self.root_slot = snap.root_slot
   self.focused_slot = snap.focused_slot
+  self.caret_blink_elapsed_ms = snap.caret_blink_elapsed_ms
+  self.ambient_anim_elapsed_ms = snap.ambient_anim_elapsed_ms
   self.keyboard_focus_visible = snap.keyboard_focus_visible
   self.hovered_slot = snap.hovered_slot
   self.pressed_slot = snap.pressed_slot
@@ -765,13 +791,131 @@ pub fn NodeArena::clear_focus(self : NodeArena) -> Unit {
     self.set_inter_state_mask(self.focused_slot, INTER_FOCUSED, false)
   }
   self.focused_slot = -1
+  self.caret_blink_elapsed_ms = 0.0
   self.keyboard_focus_visible = false
+}
+
+///|
+fn NodeArena::is_caret_blink_visible(self : NodeArena) -> Bool {
+  let cycle = self.caret_blink_elapsed_ms -
+    (self.caret_blink_elapsed_ms / 1060.0).floor() * 1060.0
+  cycle < 530.0
+}
+
+///|
+fn NodeArena::find_focused_editable_text_slot(
+  self : NodeArena,
+  slot : Int32,
+  depth : Int32,
+) -> Int32 {
+  if slot < 0 || slot >= self.alive.length() || !self.alive[slot] || depth > 3 {
+    return -1
+  }
+  if self.node_kind[slot] == @ui_protocol.NodeKind::Text &&
+    (self.node_flags[slot] & NODE_FLAG_EDITABLE_TEXT) != 0U &&
+    (self.slot_a11y_state_bits(slot) & @ui_protocol.A11Y_STATE_READ_ONLY) == 0U {
+    return slot
+  }
+  let mut c = self.first_child[slot]
+  while c != -1 {
+    if self.alive[c] {
+      let found = self.find_focused_editable_text_slot(c, depth + 1)
+      if found >= 0 {
+        return found
+      }
+    }
+    c = self.next_sibling[c]
+  }
+  -1
+}
+
+///|
+/// Return true when keyboard focus is currently on (or within 3 hops above) an editable,
+/// non-read-only, visible text node that displays a blinking text caret.
+pub fn NodeArena::has_focused_editable_text(self : NodeArena) -> Bool {
+  let fslot = self.focused_slot
+  if fslot < 0 ||
+    fslot >= self.alive.length() ||
+    !self.alive[fslot] ||
+    self.is_slot_effectively_hidden(fslot) {
+    return false
+  }
+  if (self.slot_a11y_state_bits(fslot) & @ui_protocol.A11Y_STATE_READ_ONLY) !=
+    0U {
+    return false
+  }
+  self.find_focused_editable_text_slot(fslot, 0) >= 0
+}
+
+///|
+/// Return true when at least one visible alive node has an active ambient animation
+/// (such as a `VisualStyle.shimmer` skeleton wave or an ambient custom animator).
+/// Does NOT affect `active_animation_count()` or `HeadlessApp::is_idle()`.
+pub fn NodeArena::has_active_ambient_animations(self : NodeArena) -> Bool {
+  if self.has_active_ambient_custom_animators() {
+    return true
+  }
+  if self.shimmer_slots.length() == 0 {
+    return false
+  }
+  let mut found = false
+  self.shimmer_slots.each(fn(slot, enabled) {
+    if !found &&
+      enabled &&
+      slot >= 0 &&
+      slot < self.alive.length() &&
+      self.alive[slot] &&
+      !self.is_slot_effectively_hidden(slot) {
+      found = true
+    }
+  })
+  found
+}
+
+///|
+/// Advance ambient visual animations (shimmer waves and ambient custom animators) by `dt_ms`,
+/// marking visible participating nodes `DIRTY_PAINT` without setting `DIRTY_ANIMATION`.
+pub fn NodeArena::step_ambient_animations(
+  self : NodeArena,
+  dt_ms : Double,
+) -> Int32 {
+  if dt_ms <= 0.0 {
+    return 0
+  }
+  let mut stepped = 0
+  if self.shimmer_slots.length() > 0 {
+    self.ambient_anim_elapsed_ms = self.ambient_anim_elapsed_ms + dt_ms
+    self.shimmer_slots.each(fn(slot, enabled) {
+      if enabled &&
+        slot >= 0 &&
+        slot < self.alive.length() &&
+        self.alive[slot] &&
+        !self.is_slot_effectively_hidden(slot) {
+        self.mark_dirty(slot, DIRTY_PAINT)
+        stepped = stepped + 1
+      }
+    })
+  }
+  stepped + self.step_ambient_custom_animators(dt_ms)
 }
 
 ///|
 /// Return whether the keyboard `:focus-visible` ring is currently active.
 pub fn NodeArena::is_keyboard_focus_visible(self : NodeArena) -> Bool {
   self.keyboard_focus_visible
+}
+
+///|
+/// Return true when `slot` is dead, hidden (`DisplayMode::None` / `A11Y_STATE_HIDDEN`),
+/// has a hidden ancestor, or has effective active opacity <= 0.05.
+fn NodeArena::is_slot_effectively_hidden(
+  self : NodeArena,
+  slot : Int32,
+) -> Bool {
+  if slot < 0 || slot >= self.alive.length() || !self.alive[slot] {
+    return true
+  }
+  self.slot_active_opacity(slot) <= (0.05 : Float)
 }
 
 ///|
@@ -785,6 +929,30 @@ pub fn NodeArena::set_semantics(
     let cur = match self.a11y_props.get(slot) {
       Some(existing) => existing
       None => @ui_protocol.A11yProps::empty()
+    }
+    let sticky_mask = @ui_protocol.A11Y_STATE_SECRET |
+      @ui_protocol.A11Y_STATE_DISABLED |
+      @ui_protocol.A11Y_STATE_READ_ONLY |
+      @ui_protocol.A11Y_STATE_DESTRUCTIVE |
+      @ui_protocol.A11Y_STATE_CAN_SCROLL_Y
+    let merged_state_bits : UInt32? = match (props.state_bits, cur.state_bits) {
+      (Some(new_bits), Some(old_bits)) =>
+        if props.role is None {
+          if props.label is None &&
+            props.value is None &&
+            props.description is Some(_) {
+            // Partial validation/description patch (e.g. FormField::bind_node):
+            // preserve all existing widget state bits except INVALID toggled by new_bits.
+            Some((old_bits & @ui_protocol.A11Y_STATE_INVALID.lnot()) | new_bits)
+          } else {
+            // Partial state patch (e.g. HIDDEN toggle): preserve widget-inherent sticky flags.
+            Some((old_bits & sticky_mask) | new_bits)
+          }
+        } else {
+          Some(new_bits)
+        }
+      (Some(new_bits), None) => Some(new_bits)
+      (None, _) => cur.state_bits
     }
     let merged : @ui_protocol.A11yProps = {
       role: match props.role {
@@ -803,15 +971,17 @@ pub fn NodeArena::set_semantics(
         Some(_) => props.description
         None => cur.description
       },
-      state_bits: match props.state_bits {
-        Some(_) => props.state_bits
-        None => cur.state_bits
-      },
+      state_bits: merged_state_bits,
     }
     self.a11y_props[slot] = merged
     if merged.state_bits is Some(bits) {
       let disabled = (bits & @ui_protocol.A11Y_STATE_DISABLED) != 0U
       self.set_inter_state_mask(slot, INTER_DISABLED, disabled)
+      if (bits & @ui_protocol.A11Y_STATE_HIDDEN) != 0U &&
+        self.focused_slot >= 0 &&
+        self.slot_in_subtree(slot, self.focused_slot) {
+        self.clear_focus()
+      }
     }
   }
 }
@@ -832,6 +1002,7 @@ pub fn NodeArena::set_focus(self : NodeArena, id : @ui_protocol.NodeId) -> Unit 
   if self.focused_slot >= 0 && self.alive[self.focused_slot] {
     self.set_inter_state_mask(self.focused_slot, INTER_FOCUSED, false)
   }
+  self.caret_blink_elapsed_ms = 0.0
   match self.slot_of(id) {
     Some(slot) => {
       self.focused_slot = slot
@@ -901,6 +1072,7 @@ pub fn NodeArena::set_text_selection(
     self.caret_pos[slot] = caret
     self.selection_start[slot] = selection_start
     self.selection_end[slot] = selection_end
+    self.caret_blink_elapsed_ms = 0.0
     if caret >= 0 || selection_start != selection_end {
       self.node_flags[slot] = self.node_flags[slot] | NODE_FLAG_EDITABLE_TEXT
     } else {
@@ -1437,6 +1609,12 @@ pub fn NodeArena::layout_epoch(self : NodeArena) -> Int32 {
 }
 
 ///|
+/// Return a monotonically increasing epoch bumped on layout passes and window hit-region/control mutations.
+pub fn NodeArena::hit_region_epoch(self : NodeArena) -> Int32 {
+  self.layout_epoch + self.hit_region_epoch
+}
+
+///|
 /// Current generation counter for a dense arena slot.
 pub fn NodeArena::slot_generation(self : NodeArena, slot : Int32) -> UInt32 {
   self.generations[slot]
@@ -1519,6 +1697,7 @@ pub fn NodeArena::create_node(
       self.instance_path[reused] = ""
       self.test_id[reused] = ""
       self.event_handlers[reused].clear()
+      self.focus_listeners.remove(reused)
       self.image_data.remove(reused)
       self.a11y_props.remove(reused)
       self.scroll_x[reused] = 0.0
@@ -1533,6 +1712,7 @@ pub fn NodeArena::create_node(
       self.transition_cfg[reused] = @ui_protocol.Transition::Instant
       self.transition_delay_ms[reused] = 0.0
       self.animate_layout_slots.remove(reused)
+      self.shimmer_slots.remove(reused)
       self.shared_ids.remove(reused)
       self.effect_params.remove(reused)
       self.streaming_surfaces.remove(reused)
@@ -1821,6 +2001,7 @@ fn NodeArena::recycle_subtree(self : NodeArena, slot : Int32) -> Unit {
     self.shared_ids.remove(slot)
   }
   self.animate_layout_slots.remove(slot)
+  self.shimmer_slots.remove(slot)
   self.effect_params.remove(slot)
   self.streaming_surfaces.remove(slot)
   self.external_textures.remove(slot)
@@ -1859,6 +2040,7 @@ fn NodeArena::recycle_subtree(self : NodeArena, slot : Int32) -> Unit {
   self.selection_end[slot] = 0
   self.test_id[slot] = ""
   self.event_handlers[slot].clear()
+  self.focus_listeners.remove(slot)
   self.layout_observer_slots.remove(slot)
   self.last_reported_layout.remove(slot)
   self.image_data.remove(slot)
@@ -1957,6 +2139,7 @@ fn NodeArena::mark_subtree_retired(self : NodeArena, slot : Int32) -> Unit {
     self.shared_ids.remove(slot)
   }
   self.animate_layout_slots.remove(slot)
+  self.shimmer_slots.remove(slot)
   self.effect_params.remove(slot)
   self.streaming_surfaces.remove(slot)
   self.external_textures.remove(slot)
@@ -2028,8 +2211,10 @@ pub fn NodeArena::flush_retired(self : NodeArena) -> Int32 {
     self.selection_end[slot] = 0
     self.test_id[slot] = ""
     self.event_handlers[slot].clear()
+    self.focus_listeners.remove(slot)
     self.image_data.remove(slot)
     self.custom_animator_active.remove(slot)
+    self.shimmer_slots.remove(slot)
     unregister_custom_animator(@ui_protocol.NodeId::new(self.slot_to_id[slot]))
     self.a11y_props.remove(slot)
     self.scroll_x[slot] = 0.0
@@ -2414,6 +2599,10 @@ fn merge_visual(
       Some(_) => delta.pointer_events_none
       None => dst.pointer_events_none
     },
+    shimmer: match delta.shimmer {
+      Some(_) => delta.shimmer
+      None => dst.shimmer
+    },
   }
 }
 
@@ -2431,6 +2620,13 @@ fn NodeArena::sync_visual_metadata(
       self.node_flags[slot] = self.node_flags[slot] &
         NODE_FLAG_ANIMATE_LAYOUT.lnot()
       self.animate_layout_slots.remove(slot)
+    }
+  }
+  if style.shimmer is Some(enabled) {
+    if enabled {
+      self.shimmer_slots[slot] = true
+    } else {
+      self.shimmer_slots.remove(slot)
     }
   }
   if style.shared_id is Some(sid) {
@@ -2708,41 +2904,116 @@ pub fn NodeArena::apply_command(
         let cur = self.layout_style[slot]
         let cfg = self.transition_cfg[slot]
         let bits = self.transition_bits[slot]
+        let delay = self.transition_delay_ms[slot]
+        let gen = self.generations[slot]
         let mut merged = merge_layout(cur, style)
         let mut spawned = false
-        if cfg != @ui_protocol.Transition::Instant && bits != 0U {
-          let gen = self.generations[slot]
-          match (cur.width, style.width) {
-            (Some(@ui_protocol.Size::Px(ow)), Some(@ui_protocol.Size::Px(tw))) if (
-                bits & ANIM_BIT_WIDTH
-              ) !=
-              0U =>
-              if self.animations.upsert(slot, gen, ANIM_PROP_WIDTH, ow, tw, cfg) {
+        if cfg == @ui_protocol.Transition::Instant || bits == 0U {
+          if style.width is Some(_) {
+            self.animations.cancel_prop(slot, gen, ANIM_PROP_WIDTH)
+          }
+          if style.height is Some(_) {
+            self.animations.cancel_prop(slot, gen, ANIM_PROP_HEIGHT)
+          }
+          if style.max_height is Some(_) {
+            self.animations.cancel_prop(slot, gen, ANIM_PROP_MAX_HEIGHT)
+          }
+        } else {
+          match style.width {
+            Some(@ui_protocol.Size::Px(tw)) if (bits & ANIM_BIT_WIDTH) != 0U => {
+              let start_w : Float? = match cur.width {
+                Some(@ui_protocol.Size::Px(ow)) => Some(ow)
+                _ =>
+                  if self.layout_rect[slot].width > (0.0 : Float) {
+                    Some(self.layout_rect[slot].width)
+                  } else {
+                    None
+                  }
+              }
+              if start_w is Some(ow) &&
+                self.animations.upsert_with_velocity(
+                  slot,
+                  gen,
+                  ANIM_PROP_WIDTH,
+                  ow,
+                  tw,
+                  cfg,
+                  delay_ms=delay,
+                ) {
                 spawned = true
                 merged = { ..merged, width: Some(@ui_protocol.Size::Px(ow)), }
               }
-            _ => ()
+            }
+            Some(_) => self.animations.cancel_prop(slot, gen, ANIM_PROP_WIDTH)
+            None => ()
           }
-          match (cur.height, style.height) {
-            (Some(@ui_protocol.Size::Px(oh)), Some(@ui_protocol.Size::Px(th))) if (
-                bits & ANIM_BIT_HEIGHT
-              ) !=
-              0U =>
-              if self.animations.upsert(
+          match style.height {
+            Some(@ui_protocol.Size::Px(th)) if (bits & ANIM_BIT_HEIGHT) != 0U => {
+              let start_h : Float? = match cur.height {
+                Some(@ui_protocol.Size::Px(oh)) => Some(oh)
+                _ =>
+                  if self.layout_rect[slot].height > (0.0 : Float) {
+                    Some(self.layout_rect[slot].height)
+                  } else {
+                    None
+                  }
+              }
+              if start_h is Some(oh) &&
+                self.animations.upsert_with_velocity(
                   slot,
                   gen,
                   ANIM_PROP_HEIGHT,
                   oh,
                   th,
                   cfg,
+                  delay_ms=delay,
                 ) {
                 spawned = true
                 merged = { ..merged, height: Some(@ui_protocol.Size::Px(oh)), }
               }
-            _ => ()
+            }
+            Some(_) => self.animations.cancel_prop(slot, gen, ANIM_PROP_HEIGHT)
+            None => ()
+          }
+          match style.max_height {
+            Some(@ui_protocol.Size::Px(tmh)) if (bits & ANIM_BIT_HEIGHT) != 0U => {
+              let start_mh : Float? = match cur.max_height {
+                Some(@ui_protocol.Size::Px(omh)) => Some(omh)
+                _ =>
+                  if self.layout_rect[slot].height > (0.0 : Float) {
+                    Some(self.layout_rect[slot].height)
+                  } else {
+                    None
+                  }
+              }
+              if start_mh is Some(omh) &&
+                self.animations.upsert_with_velocity(
+                  slot,
+                  gen,
+                  ANIM_PROP_MAX_HEIGHT,
+                  omh,
+                  tmh,
+                  cfg,
+                  delay_ms=delay,
+                ) {
+                spawned = true
+                merged = {
+                  ..merged,
+                  max_height: Some(@ui_protocol.Size::Px(omh)),
+                }
+              }
+            }
+            Some(_) =>
+              self.animations.cancel_prop(slot, gen, ANIM_PROP_MAX_HEIGHT)
+            None => ()
           }
         }
         self.layout_style[slot] = merged
+        if style.display == Some(@ui_protocol.DisplayMode::None) &&
+          self.focused_slot >= 0 &&
+          self.slot_in_subtree(slot, self.focused_slot) {
+          self.clear_focus()
+        }
         // Conservatively clear NODE_FLAG_TIGHT whenever layout style changes so parent relayout runs.
         self.node_flags[slot] = self.node_flags[slot] & NODE_FLAG_TIGHT.lnot()
         let anim_flag = if spawned { DIRTY_ANIMATION } else { DIRTY_NONE }
@@ -2754,6 +3025,9 @@ pub fn NodeArena::apply_command(
     SetVisualStyle(id~, style~) =>
       if self.slot_of(id) is Some(slot) {
         self.sync_visual_metadata(slot, style)
+        if style.window_region is Some(_) || style.window_control is Some(_) {
+          self.hit_region_epoch = self.hit_region_epoch + 1
+        }
         let cfg = self.transition_cfg[slot]
         let bits = self.transition_bits[slot]
         let delay = self.transition_delay_ms[slot]
@@ -3103,6 +3377,10 @@ pub fn NodeArena::apply_command(
               Some(_) => style.pointer_events_none
               None => cur.pointer_events_none
             },
+            shimmer: match style.shimmer {
+              Some(_) => style.shimmer
+              None => cur.shimmer
+            },
           }
           let anim_flag = if spawned { DIRTY_ANIMATION } else { DIRTY_NONE }
           // Paint-only mutation never sets DIRTY_LAYOUT (unless text_overflow changed).
@@ -3331,6 +3609,9 @@ pub fn NodeArena::apply_command(
       if self.slot_of(id) is Some(slot) {
         if self.text_content[slot] != content {
           self.text_content[slot] = content
+          if self.is_slot_focus_active(slot) {
+            self.caret_blink_elapsed_ms = 0.0
+          }
           self.mark_dirty(slot, DIRTY_TEXT | DIRTY_LAYOUT | DIRTY_PAINT)
         }
       }
@@ -3483,12 +3764,32 @@ pub fn NodeArena::apply_command(
       if self.slot_of(id) is Some(slot) {
         if handler_id.value == 0U {
           self.event_handlers[slot].remove(kind.to_byte())
+          if kind == @ui_protocol.EventKind::FocusChange {
+            self.focus_listeners.remove(slot)
+          }
           if kind == @ui_protocol.EventKind::LayoutChanged {
             self.layout_observer_slots.remove(slot)
             self.last_reported_layout.remove(slot)
           }
         } else {
           self.event_handlers[slot][kind.to_byte()] = handler_id.value
+          if kind == @ui_protocol.EventKind::FocusChange {
+            match self.focus_listeners.get(slot) {
+              Some(list) => {
+                let mut exists = false
+                for h in list {
+                  if h == handler_id.value {
+                    exists = true
+                    break
+                  }
+                }
+                if !exists {
+                  list.push(handler_id.value)
+                }
+              }
+              None => self.focus_listeners[slot] = [handler_id.value]
+            }
+          }
           if kind == @ui_protocol.EventKind::LayoutChanged {
             self.layout_observer_slots[slot] = handler_id.value
             self.mark_dirty(slot, DIRTY_LAYOUT)

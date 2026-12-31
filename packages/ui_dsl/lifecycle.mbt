@@ -237,6 +237,10 @@ pub fn animate_exit(
   delay_ms~ : Float = (0.0 : Float),
   transition~ : @ui_protocol.Transition = @ui_protocol.Transition::snappy(),
 ) -> Unit {
+  @ui_protocol.emit_set_semantics(node.id, {
+    ..@ui_protocol.A11yProps::empty(),
+    state_bits: Some(@ui_protocol.A11Y_STATE_HIDDEN),
+  })
   @ui_protocol.emit_set_transition(node.id, 0xFFFFU, transition)
   @ui_protocol.emit_set_visual(node.id, {
     ..@ui_protocol.VisualStyle::empty(),

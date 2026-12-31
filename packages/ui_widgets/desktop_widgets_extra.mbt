@@ -1568,17 +1568,26 @@ fn tree_descendant_leaves_map(
   let n = items.length()
   let out : Map[String, Array[String]] = Map([])
   for i in 0..<n {
+    let base_id = items[i].id
+    if out.contains(base_id) {
+      continue
+    }
     let base_depth = items[i].depth
     let leaves : Array[String] = []
+    let seen : Map[String, Bool] = Map([])
     let mut j = i + 1
     while j < n && items[j].depth > base_depth {
       let has_child_below = j + 1 < n && items[j + 1].depth > items[j].depth
-      if !items[j].has_children && !has_child_below {
-        leaves.push(items[j].id)
+      if !has_child_below {
+        let cid = items[j].id
+        if !seen.contains(cid) {
+          seen[cid] = true
+          leaves.push(cid)
+        }
       }
       j += 1
     }
-    out[items[i].id] = leaves
+    out[base_id] = leaves
   }
   out
 }
@@ -1646,14 +1655,23 @@ pub fn tree_view(
   let leaves_by_id = tree_descendant_leaves_map(items)
   let descendants_by_id : Map[String, Array[String]] = Map([])
   for i in 0..<n {
+    let base_id = items[i].id
+    if descendants_by_id.contains(base_id) {
+      continue
+    }
     let base_depth = items[i].depth
     let all_desc : Array[String] = []
+    let seen_desc : Map[String, Bool] = Map([])
     let mut j = i + 1
     while j < n && items[j].depth > base_depth {
-      all_desc.push(items[j].id)
+      let did = items[j].id
+      if !seen_desc.contains(did) {
+        seen_desc[did] = true
+        all_desc.push(did)
+      }
       j += 1
     }
-    descendants_by_id[items[i].id] = all_desc
+    descendants_by_id[base_id] = all_desc
   }
   let check_state_of = fn(arr : Array[String], id : String) -> TreeCheckState {
     let leaves = match leaves_by_id.get(id) {
@@ -2006,6 +2024,9 @@ pub fn tree_view(
         }
         (direct, visible, forced_exp)
       }
+      let filter_memo = @ui_reactive.use_memo(fn() {
+        compute_filter(q_sig.get())
+      })
       let set_expanded = fn(id : String, expand : Bool) {
         let cur = exp_sig.peek()
         let already = tree_array_has(cur, id)
@@ -2033,18 +2054,12 @@ pub fn tree_view(
         let item = items[idx]
         let tid = item.id
         let is_exp_fn = fn() -> Bool {
-          let raw_q = q_sig.get()
-          let q = raw_q.trim().to_lower()
-          if q.length() > 0 {
-            let (_, _, forced_exp) = compute_filter(raw_q)
-            forced_exp[idx] || tree_array_has(exp_sig.get(), tid)
-          } else {
-            tree_array_has(exp_sig.get(), tid)
-          }
+          let (_, _, forced_exp) = filter_memo.get()
+          forced_exp[idx] || tree_array_has(exp_sig.get(), tid)
         }
         let is_match_fn = fn() -> Bool {
-          let q = q_sig.get().trim().to_lower()
-          q.length() > 0 && item.label.to_lower().contains(q)
+          let (direct, _, _) = filter_memo.get()
+          direct[idx]
         }
         let node = render_row(
           item,
@@ -2097,7 +2112,7 @@ pub fn tree_view(
                 let raw_q = q_sig.peek()
                 let q = raw_q.trim().to_lower()
                 let cur_exp = exp_sig.peek()
-                let (_, vis_flags, _) = compute_filter(raw_q)
+                let (_, vis_flags, _) = filter_memo.peek()
                 let visible_indices : Array[Int32] = []
                 let mut vis_pos = 0
                 for j in 0..<n {
@@ -2165,10 +2180,8 @@ pub fn tree_view(
         nodes.push(
           @ui_dsl.show(
             fn() {
-              let raw_q = q_sig.get()
-              let q = raw_q.trim().to_lower()
-              if q.length() > 0 {
-                let (_, vis_flags, _) = compute_filter(raw_q)
+              if q_sig.get().trim().length() > 0 {
+                let (_, vis_flags, _) = filter_memo.get()
                 vis_flags[idx]
               } else {
                 all_ancestors_expanded(anc, exp_sig.get())
@@ -2332,50 +2345,19 @@ pub(all) enum SpinnerSize {
 }
 
 ///|
-/// Loading indicator (`Sm` / `Md` / `Lg`) with borderless stepped-opacity 3-dot indicator
-/// and staggered 120Hz render-thread entrance (zero Signal timers).
+/// Loading indicator (`Sm` / `Md` / `Lg`) with a smooth continuously rotating
+/// `line-md:loading-twotone-loop` 270-degree arc over a subtle 20% track ring (zero Signal timers).
 pub fn spinner(
   size~ : SpinnerSize = SpinnerSize::Md,
   label~ : String = "",
   test_id? : String,
 ) -> @ui_dsl.Node {
-  let (dot_px, dot_gap, font_sz) : (Float, Float, Float) = match size {
-    Sm => (5.0, 4.0, 12.0)
-    Md => (7.0, 5.0, 13.0)
-    Lg => (9.0, 6.0, 14.5)
+  let (arc_px, stroke_px, font_sz) : (Float, Double, Float) = match size {
+    Sm => (16.0, 2.1, 12.0)
+    Md => (22.0, 2.5, 13.0)
+    Lg => (30.0, 3.0, 14.5)
   }
-  let alphas : Array[Byte] = [b'\xFF', b'\xA6', b'\x59']
-  let dots : Array[@ui_dsl.Node] = []
-  for i in 0..<3 {
-    let dot_alpha = alphas[i]
-    let dot = @ui_dsl.column(
-      style=@ui_dsl.Style::of([
-        @ui_dsl.w(dot_px),
-        @ui_dsl.h(dot_px),
-        @ui_dsl.radius(999.0),
-        @ui_dsl.animate(motion_spring_pop()),
-        @ui_dsl.bg_dyn(fn() {
-          color_with_alpha(@ui_dsl.use_theme().accent_primary, dot_alpha)
-        }),
-      ]),
-    )
-    @ui_dsl.animate_enter(
-      dot,
-      from_opacity=0.15,
-      from_ty=-dot_px * (0.6 : Float),
-      delay_ms=Float::from_int(i) * 90.0,
-      transition=motion_spring_pop(),
-    )
-    dots.push(dot)
-  }
-  let indicator = @ui_dsl.row(
-    style=@ui_dsl.Style::of([
-      @ui_dsl.gap(dot_gap),
-      @ui_dsl.align(@ui_protocol.Align::Center),
-      @ui_dsl.justify(@ui_protocol.Justify::Center),
-    ]),
-    children=dots,
-  )
+  let indicator = loading_arc_spinner(arc_px, stroke_px)
   let children : Array[@ui_dsl.Node] = [indicator]
   if !label.is_empty() {
     let lbl_node = @ui_dsl.text(
@@ -3075,6 +3057,36 @@ pub fn color_picker(
         test_id="color-picker-panel",
         children=panel_children,
       )
+      @ui_protocol.emit_set_semantics(panel.id(), {
+        role: Some(@ui_protocol.A11yRole::Group),
+        label: Some("Color picker"),
+        value: None,
+        description: None,
+        state_bits: Some(@ui_protocol.A11Y_STATE_NONE),
+      })
+      let panel_hid = @ui_protocol.register_handler(fn(evt) {
+        match evt {
+          @ui_protocol.EventFrame::Key(
+            kind=@ui_protocol.EventKind::KeyDown,
+            key_code~,
+            ..
+          ) if key_code == @ui_protocol.KEY_ESCAPE => open.set(false)
+          _ => ()
+        }
+      })
+      @ui_protocol.emit_bind_event(
+        panel.id(),
+        @ui_protocol.EventKind::Click,
+        panel_hid,
+      )
+      @ui_protocol.emit_bind_event(
+        panel.id(),
+        @ui_protocol.EventKind::KeyDown,
+        panel_hid,
+      )
+      @ui_reactive.on_cleanup(fn() {
+        @ui_protocol.unregister_handler(panel_hid)
+      })
       @ui_dsl.bind_layout_style(panel, fn() {
         let r = trig_rect.get()
         let (vp_w_raw, vp_h_raw) = @ui_protocol.viewport_size()
@@ -3590,30 +3602,46 @@ pub fn input_otp(
 }
 
 ///|
+/// Chevron arrow placement for `collapse` panel headers.
+#derive(Eq, Debug)
+pub(all) enum CollapseArrowPlacement {
+  Left
+  Right
+}
+
+///|
 /// Panel descriptor for `collapse`.
 pub(all) struct CollapseItem {
   id : String
   title : String
   content : () -> @ui_dsl.Node
+  extra : (() -> @ui_dsl.Node)?
+  disabled : Bool
 }
 
 ///|
-/// Construct a `CollapseItem`.
+/// Construct a `CollapseItem` with optional right-side `extra` slot and `disabled` flag.
 pub fn CollapseItem::new(
   id~ : String,
   title~ : String,
+  extra? : () -> @ui_dsl.Node,
+  disabled~ : Bool = false,
   content : () -> @ui_dsl.Node,
 ) -> CollapseItem {
-  { id, title, content, }
+  { id, title, content, extra, disabled, }
 }
 
 ///|
-/// Multi-panel collapsible group (`collapse`) supporting multi-open or exclusive `accordion=true` mode,
-/// rotating chevron, reactive `A11Y_STATE_EXPANDED`, and 120Hz enter/exit transitions.
+/// Naive UI-inspired multi-panel collapsible group (`collapse`) supporting multi-open or
+/// exclusive `accordion=true` mode, left/right `arrow_placement`, minimalist hairline default
+/// (`bordered=false`) or card container (`bordered=true`), smooth GPU-rotated chevron,
+/// optional `header-extra` slots, disabled items, reactive `A11Y_STATE_EXPANDED`, and 120Hz transitions.
 pub fn collapse(
   items : Array[CollapseItem],
   expanded? : @ui_reactive.Signal[Array[String]],
   accordion~ : Bool = false,
+  arrow_placement~ : CollapseArrowPlacement = CollapseArrowPlacement::Left,
+  bordered~ : Bool = false,
   on_change? : (Array[String]) -> Unit,
   test_id? : String,
 ) -> @ui_dsl.Node {
@@ -3645,54 +3673,216 @@ pub fn collapse(
     }
   }
   let panels : Array[@ui_dsl.Node] = []
+  let chev_tr = @ui_protocol.Transition::Tween(
+    duration_ms=200.0,
+    easing=@ui_protocol.Easing::EaseInOut,
+  )
   for i in 0..<items.length() {
     let item = items[i]
     let pid = item.id
+    let is_disabled = item.disabled
     let is_open = fn() { tree_array_has(exp_sig.get(), pid) }
-    let chev = @ui_dsl.text_dyn(
-      fn() { if is_open() { "▾" } else { "▸" } },
+    let hovered = @ui_reactive.use_signal(false)
+    let t0 = @ui_dsl.use_theme_peek()
+    if i > 0 {
+      panels.push(
+        @ui_dsl.row(
+          style=@ui_dsl.Style::of([
+            @ui_dsl.w_fill(),
+            @ui_dsl.h(1.0),
+            @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().border_subtle }),
+            @ui_dsl.animate(motion_color_transition()),
+          ]),
+        ),
+      )
+    }
+    let chev_glyph = @ui_dsl.text(
+      "▸",
       size=12.5,
       weight=@ui_protocol.FontWeight::SemiBold,
-      color=@ui_dsl.use_theme_peek().text_secondary,
+      color=t0.text_muted,
+      align=@ui_protocol.TextAlign::Center,
+    )
+    @ui_dsl.bind_text_style(chev_glyph, fn() {
+      let t = @ui_dsl.use_theme()
+      {
+        font_size: 12.5,
+        weight: @ui_protocol.FontWeight::SemiBold,
+        color: if is_disabled {
+          t.text_muted
+        } else if is_open() || hovered.get() {
+          t.text_primary
+        } else {
+          t.text_secondary
+        },
+        align: @ui_protocol.TextAlign::Center,
+        monospace: false,
+      }
+    })
+    let chev_box = @ui_dsl.row(
+      style=@ui_dsl.Style::of([
+        @ui_dsl.w(16.0),
+        @ui_dsl.h(16.0),
+        @ui_dsl.flex_shrink(0.0),
+        @ui_dsl.align(@ui_protocol.Align::Center),
+        @ui_dsl.justify(@ui_protocol.Justify::Center),
+        @ui_dsl.animate(chev_tr),
+        @ui_dsl.transform_dyn(fn() {
+          if is_open() {
+            {
+              tx: 0.0,
+              ty: 0.0,
+              sx: 1.0,
+              sy: 1.0,
+              rotation: (1.5707963 : Float),
+            }
+          } else {
+            @ui_protocol.Transform2D::identity()
+          }
+        }),
+      ]),
+      children=[chev_glyph],
     )
     let title_txt = @ui_dsl.text(
       item.title,
       size=14.0,
-      weight=@ui_protocol.FontWeight::SemiBold,
+      weight=@ui_protocol.FontWeight::Medium,
+      color=t0.text_primary,
     )
     @ui_dsl.bind_text_style(title_txt, fn() {
       let t = @ui_dsl.use_theme()
       {
         font_size: 14.0,
-        weight: @ui_protocol.FontWeight::SemiBold,
-        color: t.text_primary,
+        weight: @ui_protocol.FontWeight::Medium,
+        color: if is_disabled {
+          t.text_muted
+        } else {
+          t.text_primary
+        },
         align: @ui_protocol.TextAlign::Left,
         monospace: false,
       }
     })
+    let title_wrap = @ui_dsl.column(
+      flex_grow=1.0,
+      min_width=@ui_protocol.Size::Px(0.0),
+      children=[title_txt],
+    )
+    let left_group : Array[@ui_dsl.Node] = match arrow_placement {
+      Left => [chev_box, title_wrap]
+      Right => [title_wrap]
+    }
+    let right_group : Array[@ui_dsl.Node] = []
+    if item.extra is Some(render_extra) {
+      right_group.push(
+        @ui_dsl.row(align=@ui_protocol.Align::Center, flex_shrink=0.0, children=[
+          render_extra(),
+        ]),
+      )
+    }
+    if arrow_placement == CollapseArrowPlacement::Right {
+      right_group.push(chev_box)
+    }
+    let header_children : Array[@ui_dsl.Node] = [
+      @ui_dsl.row(
+        flex_grow=1.0,
+        min_width=@ui_protocol.Size::Px(0.0),
+        gap=8.0,
+        align=@ui_protocol.Align::Center,
+        children=left_group,
+      ),
+    ]
+    if !right_group.is_empty() {
+      header_children.push(
+        @ui_dsl.row(
+          gap=8.0,
+          align=@ui_protocol.Align::Center,
+          flex_shrink=0.0,
+          children=right_group,
+        ),
+      )
+    }
     let hdr_tid = match test_id {
       Some(prefix) => Some("\{prefix}-header-\{pid}")
       None => Some("collapse-header-\{pid}")
     }
+    let header_pad = if bordered {
+      @ui_protocol.Edge::symmetric(vertical=12.0, horizontal=14.0)
+    } else {
+      @ui_protocol.Edge::symmetric(vertical=12.0, horizontal=4.0)
+    }
     let header = @ui_dsl.row(
       style=@ui_dsl.Style::of([
         @ui_dsl.w_fill(),
-        @ui_dsl.pad_xy(14.0, 11.0),
+        @ui_dsl.pad_edge(header_pad),
         @ui_dsl.gap(10.0),
         @ui_dsl.align(@ui_protocol.Align::Center),
-        @ui_dsl.cursor(@ui_protocol.CursorIcon::Pointer),
-        @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface }),
+        @ui_dsl.justify(@ui_protocol.Justify::SpaceBetween),
+        @ui_dsl.radius(if bordered { (0.0 : Float) } else { (4.0 : Float) }),
+        @ui_dsl.cursor(
+          if is_disabled {
+            @ui_protocol.CursorIcon::NotAllowed
+          } else {
+            @ui_protocol.CursorIcon::Pointer
+          },
+        ),
+        @ui_dsl.opacity(if is_disabled { (0.5 : Float) } else { (1.0 : Float) }),
+        @ui_dsl.bg_dyn(fn() {
+          let t = @ui_dsl.use_theme()
+          if !is_disabled && hovered.get() {
+            if bordered {
+              t.bg_surface_secondary
+            } else {
+              color_with_alpha(t.text_primary, b'\x0A')
+            }
+          } else if bordered {
+            t.bg_surface
+          } else {
+            transparent_color()
+          }
+        }),
         @ui_dsl.animate(motion_color_transition()),
       ]),
       test_id?=hdr_tid,
-      children=[chev, title_txt],
+      children=header_children,
     )
-    let _ = @ui_base.headless_button(header, item.title, on_press=fn() {
-      toggle_panel(pid)
+    if !is_disabled {
+      let hov_hid = @ui_protocol.register_handler(fn(evt) {
+        match evt {
+          @ui_protocol.EventFrame::Pointer(
+            kind=@ui_protocol.EventKind::PointerEnter,
+            ..
+          ) => hovered.set(true)
+          @ui_protocol.EventFrame::Pointer(
+            kind=@ui_protocol.EventKind::PointerLeave,
+            ..
+          ) => hovered.set(false)
+          _ => ()
+        }
+      })
+      @ui_protocol.emit_bind_event(
+        header.id(),
+        @ui_protocol.EventKind::PointerEnter,
+        hov_hid,
+      )
+      @ui_protocol.emit_bind_event(
+        header.id(),
+        @ui_protocol.EventKind::PointerLeave,
+        hov_hid,
+      )
+      @ui_reactive.on_cleanup(fn() { @ui_protocol.unregister_handler(hov_hid) })
+    }
+    let _ = @ui_base.headless_button(header, item.title, disabled=is_disabled, on_press=fn() {
+      if !is_disabled {
+        toggle_panel(pid)
+      }
     })
     let _ = @ui_reactive.use_effect(fn() {
       let open_now = is_open()
       let mut bits = @ui_protocol.A11Y_STATE_FOCUSABLE
+      if is_disabled {
+        bits = bits | @ui_protocol.A11Y_STATE_DISABLED
+      }
       if open_now {
         bits = bits | @ui_protocol.A11Y_STATE_EXPANDED
       }
@@ -3708,59 +3898,122 @@ pub fn collapse(
       Some(prefix) => Some("\{prefix}-panel-\{pid}")
       None => Some("collapse-panel-\{pid}")
     }
-    let body = @ui_dsl.show(
-      is_open,
-      exit_transition=@ui_protocol.Transition::Tween(
-        duration_ms=160.0,
-        easing=@ui_protocol.Easing::EaseInOut,
-      ),
-      exit_opacity=0.0,
-      exit_ty=-4.0,
-      fn() {
-        let content_box = @ui_dsl.column(
-          style=@ui_dsl.Style::of([
-            @ui_dsl.w_fill(),
-            @ui_dsl.pad_xy(14.0, 12.0),
-            @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface_secondary }),
-            @ui_dsl.border_dyn(fn() {
-              ((1.0 : Float), @ui_dsl.use_theme().border_subtle)
-            }),
-          ]),
-          test_id?=body_tid,
-          children=[(item.content)()],
-        )
-        @ui_dsl.animate_enter(
-          content_box,
-          from_opacity=0.0,
-          from_ty=-5.0,
-          transition=motion_fade_down(),
-        )
-        content_box
-      },
+    let content_tid = match test_id {
+      Some(prefix) => Some("\{prefix}-content-\{pid}")
+      None => Some("collapse-content-\{pid}")
+    }
+    let content_pad = match (bordered, arrow_placement) {
+      (true, Left) =>
+        @ui_protocol.Edge::only(top=10.0, right=14.0, bottom=14.0, left=38.0)
+      (true, Right) =>
+        @ui_protocol.Edge::only(top=10.0, right=14.0, bottom=14.0, left=14.0)
+      (false, Left) =>
+        @ui_protocol.Edge::only(top=2.0, right=8.0, bottom=14.0, left=28.0)
+      (false, Right) =>
+        @ui_protocol.Edge::only(top=2.0, right=8.0, bottom=14.0, left=4.0)
+    }
+    let init_open = tree_array_has(exp_sig.peek(), pid)
+    let body_tr = @ui_protocol.Transition::Tween(
+      duration_ms=240.0,
+      easing=@ui_protocol.Easing::EaseInOut,
     )
+    let content_props : Array[@ui_dsl.StyleProp] = [
+      @ui_dsl.w_fill(),
+      @ui_dsl.flex_shrink(0.0),
+      @ui_dsl.pad_edge(content_pad),
+      @ui_dsl.animate(body_tr),
+      @ui_dsl.transform_dyn(fn() {
+        if is_open() {
+          @ui_protocol.Transform2D::identity()
+        } else {
+          @ui_protocol.Transform2D::translate(0.0, -4.0)
+        }
+      }),
+    ]
+    if bordered {
+      content_props.push(
+        @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface_secondary }),
+      )
+    }
+    let inner_body = @ui_dsl.column(
+      style=@ui_dsl.Style::of(content_props),
+      test_id?=content_tid,
+      children=[(item.content)()],
+    )
+    let measured_rect = @ui_dsl.use_node_rect(inner_body)
+    let body_clip = @ui_dsl.column(
+      width=@ui_protocol.Size::Fill,
+      height=if init_open {
+        @ui_protocol.Size::Auto
+      } else {
+        @ui_protocol.Size::Px(0.0)
+      },
+      opacity=if init_open { (1.0 : Float) } else { (0.0 : Float) },
+      style=@ui_dsl.Style::of([
+        @ui_dsl.clip_overflow(),
+        @ui_dsl.pointer_events_none(enabled=!init_open),
+        @ui_dsl.animate(body_tr),
+      ]),
+      test_id?=body_tid,
+      children=[inner_body],
+    )
+    @ui_dsl.bind_layout_style(body_clip, fn() {
+      let open_now = is_open()
+      let target_h = if open_now {
+        let mh = measured_rect.get().height
+        if mh > (0.5 : Float) {
+          @ui_protocol.Size::Px(mh)
+        } else {
+          @ui_protocol.Size::Auto
+        }
+      } else {
+        @ui_protocol.Size::Px(0.0)
+      }
+      {
+        ..@ui_protocol.LayoutStyle::empty(),
+        width: Some(@ui_protocol.Size::Fill),
+        height: Some(target_h),
+      }
+    })
+    @ui_dsl.bind_visual_style(body_clip, fn() {
+      let open_now = is_open()
+      {
+        ..@ui_protocol.VisualStyle::empty(),
+        clip_overflow: Some(true),
+        opacity: Some(if open_now { (1.0 : Float) } else { (0.0 : Float) }),
+        pointer_events_none: Some(!open_now),
+      }
+    })
+    let _ = @ui_reactive.use_effect(fn() {
+      let open_now = is_open()
+      @ui_protocol.emit_set_semantics(body_clip.id(), {
+        role: Some(@ui_protocol.A11yRole::Group),
+        label: Some(item.title),
+        value: None,
+        description: None,
+        state_bits: Some(
+          if open_now {
+            @ui_protocol.A11Y_STATE_NONE
+          } else {
+            @ui_protocol.A11Y_STATE_HIDDEN
+          },
+        ),
+      })
+    })
     panels.push(
-      @ui_dsl.column(
-        style=@ui_dsl.Style::of([
-          @ui_dsl.w_fill(),
-          @ui_dsl.border_dyn(fn() {
-            ((1.0 : Float), @ui_dsl.use_theme().border_subtle)
-          }),
-        ]),
-        children=[header, body],
-      ),
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, children=[header, body_clip]),
     )
   }
-  @ui_dsl.column(
-    style=@ui_dsl.Style::of([
-      @ui_dsl.w_fill(),
-      @ui_dsl.clip_overflow(),
-      @ui_dsl.radius_dyn(fn() { @ui_dsl.use_theme().radius_md }),
-      @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface }),
+  let root_props : Array[@ui_dsl.StyleProp] = [@ui_dsl.w_fill()]
+  if bordered {
+    root_props.push(@ui_dsl.clip_overflow())
+    root_props.push(@ui_dsl.radius_dyn(fn() { @ui_dsl.use_theme().radius_md }))
+    root_props.push(@ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface }))
+    root_props.push(
       @ui_dsl.border_dyn(fn() { ((1.0 : Float), @ui_dsl.use_theme().border) }),
-    ]),
-    test_id?,
-    children=panels,
-  )
+    )
+  }
+  @ui_dsl.column(style=@ui_dsl.Style::of(root_props), test_id?, children=panels)
 }
 
 ///|

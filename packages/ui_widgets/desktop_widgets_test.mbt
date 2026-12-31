@@ -1497,3 +1497,482 @@ test "ui_widgets: modal, drawer, and alert_dialog set A11yRole::Dialog and auto-
   @ui_protocol.clear_direct_sink()
   @ui_reactive.set_diagnostics_enabled(false)
 }
+
+///|
+test "ui_widgets: number_input Naive UI editable typing, ArrowUp/Down, precision, validator, parse/format, clearable, and placements" {
+  @ui_protocol.reset_bridge()
+  @ui_dsl.reset_dsl_mounts()
+  @ui_reactive.set_diagnostics_enabled(true)
+  let _ = @ui_reactive.take_diagnostics()
+
+  let id_by_tid : Map[String, @ui_protocol.NodeId] = Map([])
+  let handlers : Map[(UInt32, Byte), @ui_protocol.HandlerId] = Map([])
+  let layouts : Map[UInt32, @ui_protocol.LayoutStyle] = Map([])
+  let visuals : Map[UInt32, @ui_protocol.VisualStyle] = Map([])
+  let semantics : Map[UInt32, @ui_protocol.A11yProps] = Map([])
+  @ui_protocol.set_direct_sink(fn(cmd) {
+    match cmd {
+      @ui_protocol.Command::SetTestId(id~, test_id~) => id_by_tid[test_id] = id
+      @ui_protocol.Command::BindEvent(id~, kind~, handler_id~) =>
+        handlers[(id.value, kind.to_byte())] = handler_id
+      @ui_protocol.Command::SetLayoutStyle(id~, style~) =>
+        layouts[id.value] = style
+      @ui_protocol.Command::SetVisualStyle(id~, style~) =>
+        visuals[id.value] = style
+      @ui_protocol.Command::SetSemantics(id~, props~) =>
+        semantics[id.value] = props
+      _ => ()
+    }
+  })
+
+  let val1 = @ui_reactive.use_signal(12.5)
+  let changes1 : Array[Double] = []
+  let val_even = @ui_reactive.use_signal(4.0)
+  let val_fmt = @ui_reactive.use_signal(1000.0)
+  let val_nobtn = @ui_reactive.use_signal(5.0)
+  let val_ro = @ui_reactive.use_signal(8.0)
+
+  let (_, scope) = @ui_reactive.with_scope(fn() {
+    let _ = @ui_dsl.column(children=[
+      // 1. Default Right placement with precision=2, clearable, prefix/suffix, loading
+      @ui_widgets.number_input(
+        val1,
+        min=0.0,
+        max=100.0,
+        step=0.5,
+        size=@ui_widgets.NumberInputSize::Large,
+        precision=2,
+        clearable=true,
+        loading=true,
+        placeholder="Enter amount",
+        prefix=fn() { @ui_dsl.text("￥", test_id="ni-prefix") },
+        suffix=fn() { @ui_dsl.text("CNY", test_id="ni-suffix") },
+        test_id="ni-main",
+        on_change=fn(v) { changes1.push(v) },
+      ),
+      // 2. Both placement + validator (even numbers only) + Small size + Warning status
+      @ui_widgets.number_input(
+        val_even,
+        min=0.0,
+        max=20.0,
+        step=1.0,
+        size=@ui_widgets.NumberInputSize::Small,
+        status=@ui_widgets.NumberInputStatus::Warning,
+        button_placement=@ui_widgets.NumberInputButtonPlacement::Both,
+        validator=fn(v) { v.to_int() % 2 == 0 },
+        test_id="ni-even",
+      ),
+      // 3. Custom parse/format (currency prefix "$ ")
+      @ui_widgets.number_input(
+        val_fmt,
+        min=0.0,
+        max=100000.0,
+        step=50.0,
+        format=fn(v) { "$ \{v.to_int()}" },
+        parse=fn(raw) {
+          let sb = StringBuilder()
+          for ch in raw {
+            if (ch >= '0' && ch <= '9') || ch == '.' || ch == '-' {
+              sb.write_char(ch)
+            }
+          }
+          let s = sb.to_string()
+          if s.length() == 0 {
+            None
+          } else {
+            let mut acc = 0.0
+            for ch in s {
+              if ch >= '0' && ch <= '9' {
+                acc = acc * 10.0 + (ch.to_int() - '0'.to_int()).to_double()
+              }
+            }
+            Some(acc)
+          }
+        },
+        test_id="ni-fmt",
+      ),
+      // 4. show_button=false + Error status
+      @ui_widgets.number_input(
+        val_nobtn,
+        min=0.0,
+        max=10.0,
+        step=2.0,
+        show_button=false,
+        status=@ui_widgets.NumberInputStatus::Error,
+        test_id="ni-nobtn",
+      ),
+      // 5. read_only=true
+      @ui_widgets.number_input(
+        val_ro,
+        min=0.0,
+        max=10.0,
+        step=1.0,
+        read_only=true,
+        test_id="ni-ro",
+      ),
+    ])
+  })
+
+  // Size heights: Large=40px, Small=28px, Medium=34px
+  let main_id = id_by_tid.get("ni-main").unwrap()
+  let even_id = id_by_tid.get("ni-even").unwrap()
+  let fmt_id = id_by_tid.get("ni-fmt").unwrap()
+  let nobtn_id = id_by_tid.get("ni-nobtn").unwrap()
+  assert_eq(
+    layouts.get(main_id.value).unwrap().height,
+    Some(@ui_protocol.Size::Px(40.0)),
+  )
+  assert_eq(
+    layouts.get(even_id.value).unwrap().height,
+    Some(@ui_protocol.Size::Px(28.0)),
+  )
+  assert_eq(
+    layouts.get(nobtn_id.value).unwrap().height,
+    Some(@ui_protocol.Size::Px(34.0)),
+  )
+
+  // Precision formatting "12.50", prefix/suffix/loading mounted, show_button=false hides buttons
+  assert_eq(semantics.get(main_id.value).unwrap().value, Some("12.50"))
+  assert_true(id_by_tid.contains("ni-prefix"))
+  assert_true(id_by_tid.contains("ni-suffix"))
+  assert_true(id_by_tid.contains("ni-main-loading"))
+  assert_true(id_by_tid.contains("ni-main-inc"))
+  assert_true(id_by_tid.contains("ni-main-dec"))
+  assert_eq(id_by_tid.contains("ni-nobtn-inc"), false)
+  assert_eq(id_by_tid.contains("ni-nobtn-dec"), false)
+
+  // Error status sets A11Y_STATE_INVALID
+  let nobtn_bits = semantics.get(nobtn_id.value).unwrap().state_bits.unwrap_or(
+    0U,
+  )
+  assert_true((nobtn_bits & @ui_protocol.A11Y_STATE_INVALID) != 0U)
+
+  // Click inc / dec buttons on ni-main
+  let click_evt = @ui_protocol.EventFrame::Pointer(
+    kind=@ui_protocol.EventKind::Click,
+    x=10.0,
+    y=10.0,
+    local_x=5.0,
+    local_y=5.0,
+    button=b'\x00',
+    modifiers=b'\x00',
+  )
+  let inc_hid = handlers
+    .get(
+      (
+        id_by_tid.get("ni-main-inc").unwrap().value,
+        @ui_protocol.EventKind::Click.to_byte(),
+      ),
+    )
+    .unwrap()
+  assert_true(@ui_protocol.dispatch_event(inc_hid, click_evt))
+  assert_eq(val1.peek(), 13.0)
+  assert_eq(semantics.get(main_id.value).unwrap().value, Some("13.00"))
+
+  // Direct text typing + precision rounding + Enter commit
+  let main_key = handlers
+    .get((main_id.value, @ui_protocol.EventKind::KeyDown.to_byte()))
+    .unwrap()
+  let main_text = handlers
+    .get((main_id.value, @ui_protocol.EventKind::TextInput.to_byte()))
+    .unwrap()
+  // Ctrl+A -> type "18.456" -> Enter => rounded to 18.46, formatted "18.46"
+  assert_true(
+    @ui_protocol.dispatch_event(
+      main_key,
+      @ui_protocol.EventFrame::Key(
+        kind=@ui_protocol.EventKind::KeyDown,
+        key_code=@ui_protocol.KEY_A,
+        modifiers=@ui_protocol.KEY_MOD_CTRL,
+        repeat=false,
+      ),
+    ),
+  )
+  assert_true(
+    @ui_protocol.dispatch_event(
+      main_text,
+      @ui_protocol.EventFrame::Text(
+        kind=@ui_protocol.EventKind::TextInput,
+        content="18.456",
+      ),
+    ),
+  )
+  assert_true(
+    @ui_protocol.dispatch_event(
+      main_key,
+      @ui_protocol.EventFrame::Key(
+        kind=@ui_protocol.EventKind::KeyDown,
+        key_code=@ui_protocol.KEY_ENTER,
+        modifiers=b'\x00',
+        repeat=false,
+      ),
+    ),
+  )
+  assert_eq(val1.peek(), 18.46)
+  assert_eq(semantics.get(main_id.value).unwrap().value, Some("18.46"))
+
+  // ArrowUp / ArrowDown stepping works even when show_button=false
+  let nobtn_key = handlers
+    .get((nobtn_id.value, @ui_protocol.EventKind::KeyDown.to_byte()))
+    .unwrap()
+  assert_true(
+    @ui_protocol.dispatch_event(
+      nobtn_key,
+      @ui_protocol.EventFrame::Key(
+        kind=@ui_protocol.EventKind::KeyDown,
+        key_code=@ui_protocol.KEY_UP,
+        modifiers=b'\x00',
+        repeat=false,
+      ),
+    ),
+  )
+  assert_eq(val_nobtn.peek(), 7.0)
+  assert_true(
+    @ui_protocol.dispatch_event(
+      nobtn_key,
+      @ui_protocol.EventFrame::Key(
+        kind=@ui_protocol.EventKind::KeyDown,
+        key_code=@ui_protocol.KEY_DOWN,
+        modifiers=b'\x00',
+        repeat=false,
+      ),
+    ),
+  )
+  assert_eq(val_nobtn.peek(), 5.0)
+
+  // Clearable button appears on hover and resets value to 0.0
+  let main_enter = handlers
+    .get((main_id.value, @ui_protocol.EventKind::PointerEnter.to_byte()))
+    .unwrap()
+  assert_true(
+    @ui_protocol.dispatch_event(
+      main_enter,
+      @ui_protocol.EventFrame::Pointer(
+        kind=@ui_protocol.EventKind::PointerEnter,
+        x=10.0,
+        y=10.0,
+        local_x=5.0,
+        local_y=5.0,
+        button=b'\x00',
+        modifiers=b'\x00',
+      ),
+    ),
+  )
+  guard id_by_tid.get("ni-main-clear") is Some(clr_id) else {
+    fail("expected ni-main-clear on hover")
+  }
+  let clr_hid = handlers
+    .get((clr_id.value, @ui_protocol.EventKind::Click.to_byte()))
+    .unwrap()
+  assert_true(@ui_protocol.dispatch_event(clr_hid, click_evt))
+  assert_eq(val1.peek(), 0.0)
+  assert_true(changes1.length() >= 3)
+
+  // Validator rejects odd number "5" on blur and reverts cleanly to "4"
+  let even_key = handlers
+    .get((even_id.value, @ui_protocol.EventKind::KeyDown.to_byte()))
+    .unwrap()
+  let even_text = handlers
+    .get((even_id.value, @ui_protocol.EventKind::TextInput.to_byte()))
+    .unwrap()
+  let even_focus = handlers
+    .get((even_id.value, @ui_protocol.EventKind::FocusChange.to_byte()))
+    .unwrap()
+  assert_true(
+    @ui_protocol.dispatch_event(
+      even_key,
+      @ui_protocol.EventFrame::Key(
+        kind=@ui_protocol.EventKind::KeyDown,
+        key_code=@ui_protocol.KEY_A,
+        modifiers=@ui_protocol.KEY_MOD_CTRL,
+        repeat=false,
+      ),
+    ),
+  )
+  assert_true(
+    @ui_protocol.dispatch_event(
+      even_text,
+      @ui_protocol.EventFrame::Text(
+        kind=@ui_protocol.EventKind::TextInput,
+        content="5",
+      ),
+    ),
+  )
+  assert_true(
+    @ui_protocol.dispatch_event(
+      even_focus,
+      @ui_protocol.EventFrame::Focus(focused=false),
+    ),
+  )
+  assert_eq(val_even.peek(), 4.0)
+  assert_eq(semantics.get(even_id.value).unwrap().value, Some("4"))
+
+  // Custom parse/format ("$ 1000" -> type "$ 2500" -> Enter -> 2500.0 & "$ 2500")
+  assert_eq(semantics.get(fmt_id.value).unwrap().value, Some("$ 1000"))
+  let fmt_key = handlers
+    .get((fmt_id.value, @ui_protocol.EventKind::KeyDown.to_byte()))
+    .unwrap()
+  let fmt_text = handlers
+    .get((fmt_id.value, @ui_protocol.EventKind::TextInput.to_byte()))
+    .unwrap()
+  assert_true(
+    @ui_protocol.dispatch_event(
+      fmt_key,
+      @ui_protocol.EventFrame::Key(
+        kind=@ui_protocol.EventKind::KeyDown,
+        key_code=@ui_protocol.KEY_A,
+        modifiers=@ui_protocol.KEY_MOD_CTRL,
+        repeat=false,
+      ),
+    ),
+  )
+  assert_true(
+    @ui_protocol.dispatch_event(
+      fmt_text,
+      @ui_protocol.EventFrame::Text(
+        kind=@ui_protocol.EventKind::TextInput,
+        content="$ 2500",
+      ),
+    ),
+  )
+  assert_true(
+    @ui_protocol.dispatch_event(
+      fmt_key,
+      @ui_protocol.EventFrame::Key(
+        kind=@ui_protocol.EventKind::KeyDown,
+        key_code=@ui_protocol.KEY_ENTER,
+        modifiers=b'\x00',
+        repeat=false,
+      ),
+    ),
+  )
+  assert_eq(val_fmt.peek(), 2500.0)
+  assert_eq(semantics.get(fmt_id.value).unwrap().value, Some("$ 2500"))
+
+  // read_only ignores button clicks and typing
+  let ro_inc = handlers
+    .get(
+      (
+        id_by_tid.get("ni-ro-inc").unwrap().value,
+        @ui_protocol.EventKind::Click.to_byte(),
+      ),
+    )
+    .unwrap()
+  let _ = @ui_protocol.dispatch_event(ro_inc, click_evt)
+  assert_eq(val_ro.peek(), 8.0)
+
+  let _ = visuals
+  assert_eq(@ui_reactive.take_diagnostics().length(), 0)
+  scope.dispose()
+  @ui_protocol.clear_direct_sink()
+  @ui_reactive.set_diagnostics_enabled(false)
+}
+
+///|
+test "ui_widgets: skeleton supports Naive UI animated 120Hz pulse, circle, round, sharp, text, and repeat with clean timer release" {
+  @ui_protocol.reset_bridge()
+  @ui_dsl.reset_dsl_mounts()
+  @ui_reactive.set_diagnostics_enabled(true)
+  let _ = @ui_reactive.take_diagnostics()
+
+  let id_by_tid : Map[String, @ui_protocol.NodeId] = Map([])
+  let layouts : Map[UInt32, @ui_protocol.LayoutStyle] = Map([])
+  let radii : Map[UInt32, Float] = Map([])
+  let bg_history : Map[UInt32, Array[@ui_protocol.Color]] = Map([])
+  let transitions : Map[UInt32, @ui_protocol.Transition] = Map([])
+  @ui_protocol.set_direct_sink(fn(cmd) {
+    match cmd {
+      @ui_protocol.Command::SetTestId(id~, test_id~) => id_by_tid[test_id] = id
+      @ui_protocol.Command::SetLayoutStyle(id~, style~) =>
+        layouts[id.value] = style
+      @ui_protocol.Command::SetVisualStyle(id~, style~) => {
+        if style.radius is Some(r) {
+          radii[id.value] = r
+        }
+        if style.bg_color is Some(c) {
+          match bg_history.get(id.value) {
+            Some(arr) => arr.push(c)
+            None => bg_history[id.value] = [c]
+          }
+        }
+      }
+      @ui_protocol.Command::SetTransition(id~, transition~, ..) =>
+        transitions[id.value] = transition
+      _ => ()
+    }
+  })
+
+  // Static skeleton must NOT activate frame timers
+  let (_, static_scope) = @ui_reactive.with_scope(fn() {
+    let _ = @ui_widgets.skeleton(
+      width=@ui_protocol.Size::Px(120.0),
+      height=@ui_protocol.Size::Px(14.0),
+      animated=false,
+      sharp=true,
+      test_id="sk-static",
+    )
+  })
+  assert_eq(@ui_protocol.has_active_frame_timers(), false)
+  let static_id = id_by_tid.get("sk-static").unwrap()
+  assert_eq(radii.get(static_id.value), Some((0.0 : Float)))
+  static_scope.dispose()
+
+  // Animated skeletons: circle, round, text+repeat=3
+  let (_, anim_scope) = @ui_reactive.with_scope(fn() {
+    let _ = @ui_dsl.column(children=[
+      @ui_widgets.skeleton(
+        height=@ui_protocol.Size::Px(40.0),
+        circle=true,
+        test_id="sk-circle",
+      ),
+      @ui_widgets.skeleton(
+        width=@ui_protocol.Size::Px(100.0),
+        height=@ui_protocol.Size::Px(24.0),
+        round=true,
+        test_id="sk-round",
+      ),
+      @ui_widgets.skeleton(text=true, repeat=3, test_id="sk-lines"),
+    ])
+  })
+
+  assert_eq(@ui_protocol.has_active_frame_timers(), true)
+  let circle_id = id_by_tid.get("sk-circle").unwrap()
+  let round_id = id_by_tid.get("sk-round").unwrap()
+  assert_eq(
+    layouts.get(circle_id.value).unwrap().width,
+    Some(@ui_protocol.Size::Px(40.0)),
+  )
+  assert_eq(
+    layouts.get(circle_id.value).unwrap().height,
+    Some(@ui_protocol.Size::Px(40.0)),
+  )
+  assert_eq(radii.get(circle_id.value), Some((9999.0 : Float)))
+  assert_eq(radii.get(round_id.value), Some((9999.0 : Float)))
+  assert_true(id_by_tid.contains("sk-lines-line-0"))
+  assert_true(id_by_tid.contains("sk-lines-line-1"))
+  assert_true(id_by_tid.contains("sk-lines-line-2"))
+  assert_eq(
+    transitions.get(circle_id.value),
+    Some(
+      @ui_protocol.Transition::Tween(
+        duration_ms=750.0,
+        easing=@ui_protocol.Easing::EaseInOut,
+      ),
+    ),
+  )
+
+  // Advance virtual clock across two half-cycles: bg_color pulses lo -> hi -> lo (zero Signal mutations!)
+  let count_before = bg_history.get(circle_id.value).unwrap().length()
+  @ui_protocol.notify_frame_step(16.0)
+  @ui_protocol.notify_frame_step(750.0)
+  let hist = bg_history.get(circle_id.value).unwrap()
+  assert_true(hist.length() >= count_before + 2)
+  assert_true(hist[hist.length() - 1] != hist[hist.length() - 2])
+
+  assert_eq(@ui_reactive.take_diagnostics().length(), 0)
+  anim_scope.dispose()
+  // Cleanup MUST release all frame timers cleanly
+  assert_eq(@ui_protocol.has_active_frame_timers(), false)
+  @ui_protocol.clear_direct_sink()
+  @ui_reactive.set_diagnostics_enabled(false)
+}

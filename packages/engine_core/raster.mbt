@@ -1998,6 +1998,7 @@ priv struct DeferredOverlay {
   sy : Float
   px : Float
   py : Float
+  clip_rect : Rect?
 }
 
 ///|
@@ -2039,6 +2040,136 @@ fn apply_parent_scale_rect(
 }
 
 ///|
+fn NodeArena::slot_has_out_of_flow_descendant(
+  self : NodeArena,
+  slot : Int32,
+) -> Bool {
+  let mut c = self.first_child[slot]
+  while c != -1 {
+    if self.alive[c] {
+      let pos = self.layout_style[c].position
+      if pos == Some(@ui_protocol.PositionMode::Fixed) ||
+        pos == Some(@ui_protocol.PositionMode::Absolute) {
+        return true
+      }
+      if self.slot_has_out_of_flow_descendant(c) {
+        return true
+      }
+    }
+    c = self.next_sibling[c]
+  }
+  false
+}
+
+///|
+fn NodeArena::slot_visual_rect_and_clip(
+  self : NodeArena,
+  slot : Int32,
+) -> (Rect, Rect?, Float, Float, Float) {
+  let chain : Array[Int32] = []
+  let mut cur = slot
+  let mut depth = 0
+  while cur >= 0 && cur < self.alive.length() && self.alive[cur] && depth < 256 {
+    chain.push(cur)
+    if self.layout_style[cur].position == Some(@ui_protocol.PositionMode::Fixed) {
+      break
+    }
+    cur = self.parent[cur]
+    depth = depth + 1
+  }
+  let mut ox : Float = 0.0
+  let mut oy : Float = 0.0
+  let mut psx : Float = 1.0
+  let mut psy : Float = 1.0
+  let mut px : Float = 0.0
+  let mut py : Float = 0.0
+  let mut clip_rect : Rect? = None
+  let mut total_rot : Float = 0.0
+  let mut rot_cx : Float = 0.0
+  let mut rot_cy : Float = 0.0
+  let mut draw_rect = Rect::zero()
+  let mut idx = chain.length() - 1
+  while idx >= 0 {
+    let s = chain[idx]
+    if self.node_kind[s] != @ui_protocol.NodeKind::Group {
+      let lstyle = self.layout_style[s]
+      let vstyle = self.visual_style[s]
+      let is_fixed = lstyle.position == Some(@ui_protocol.PositionMode::Fixed)
+      let base_ox = if is_fixed { (0.0 : Float) } else { ox }
+      let base_oy = if is_fixed { (0.0 : Float) } else { oy }
+      let cur_psx = if is_fixed { (1.0 : Float) } else { psx }
+      let cur_psy = if is_fixed { (1.0 : Float) } else { psy }
+      let cur_px = if is_fixed { (0.0 : Float) } else { px }
+      let cur_py = if is_fixed { (0.0 : Float) } else { py }
+      if is_fixed {
+        clip_rect = None
+        total_rot = 0.0
+      }
+      let rect = self.layout_rect[s]
+      let tr = self.transform[s]
+      let raw_rect : Rect = {
+        x: rect.x + base_ox + tr.tx,
+        y: rect.y + base_oy + tr.ty,
+        width: rect.width,
+        height: rect.height,
+      }
+      let parent_scaled = apply_parent_scale_rect(
+        raw_rect, cur_psx, cur_psy, cur_px, cur_py,
+      )
+      let local_sx = if tr.sx < (0.001 : Float) {
+        (0.001 : Float)
+      } else {
+        tr.sx
+      }
+      let local_sy = if tr.sy < (0.001 : Float) {
+        (0.001 : Float)
+      } else {
+        tr.sy
+      }
+      let has_local_scale = local_sx != (1.0 : Float) ||
+        local_sy != (1.0 : Float)
+      let self_cx = parent_scaled.x + parent_scaled.width * (0.5 : Float)
+      let self_cy = parent_scaled.y + parent_scaled.height * (0.5 : Float)
+      draw_rect = if has_local_scale {
+        let sw = parent_scaled.width * local_sx
+        let sh = parent_scaled.height * local_sy
+        {
+          x: self_cx - sw * (0.5 : Float),
+          y: self_cy - sh * (0.5 : Float),
+          width: sw,
+          height: sh,
+        }
+      } else {
+        parent_scaled
+      }
+      if tr.rotation > (0.0001 : Float) || tr.rotation < (-0.0001 : Float) {
+        total_rot = total_rot + tr.rotation
+        rot_cx = self_cx
+        rot_cy = self_cy
+      }
+      if idx > 0 {
+        let do_clip = self.node_kind[s] == @ui_protocol.NodeKind::Scroll ||
+          vstyle.clip_overflow == Some(true)
+        if do_clip {
+          clip_rect = match clip_rect {
+            Some(prev_cr) => Some(intersect_rect(prev_cr, draw_rect))
+            None => Some(draw_rect)
+          }
+        }
+        ox = base_ox + tr.tx - Float::from_double(self.scroll_x[s])
+        oy = base_oy + tr.ty - Float::from_double(self.scroll_y[s])
+        psx = cur_psx * local_sx
+        psy = cur_psy * local_sy
+        px = if has_local_scale { self_cx } else { cur_px }
+        py = if has_local_scale { self_cy } else { cur_py }
+      }
+    }
+    idx = idx - 1
+  }
+  (draw_rect, clip_rect, rot_cx, rot_cy, total_rot)
+}
+
+///|
 fn NodeArena::emit_display_slot(
   self : NodeArena,
   slot : Int32,
@@ -2050,6 +2181,7 @@ fn NodeArena::emit_display_slot(
   pivot_x : Float,
   pivot_y : Float,
   defer_z : Bool,
+  active_clip : Rect?,
   ops : Array[DisplayOp],
   overlays : Array[DeferredOverlay],
 ) -> Unit {
@@ -2064,7 +2196,7 @@ fn NodeArena::emit_display_slot(
     while child != -1 {
       self.emit_display_slot(
         child, ox, oy, parent_opacity, parent_sx, parent_sy, pivot_x, pivot_y, defer_z,
-        ops, overlays,
+        active_clip, ops, overlays,
       )
       child = self.next_sibling[child]
     }
@@ -2078,8 +2210,14 @@ fn NodeArena::emit_display_slot(
   let cur_psy = if is_fixed { (1.0 : Float) } else { parent_sy }
   let cur_px = if is_fixed { (0.0 : Float) } else { pivot_x }
   let cur_py = if is_fixed { (0.0 : Float) } else { pivot_y }
+  let cur_clip : Rect? = if is_fixed { None } else { active_clip }
   if defer_z {
     if lstyle.z_index is Some(z) && z > 0 {
+      let overlay_clip : Rect? = if is_out_of_flow_position(lstyle) {
+        None
+      } else {
+        cur_clip
+      }
       overlays.push({
         slot,
         z_index: z,
@@ -2091,6 +2229,7 @@ fn NodeArena::emit_display_slot(
         sy: cur_psy,
         px: cur_px,
         py: cur_py,
+        clip_rect: overlay_clip,
       })
       return
     }
@@ -2229,6 +2368,73 @@ fn NodeArena::emit_display_slot(
       DisplayOp::FillRoundedRect(rect=draw_rect, radius~, color=bg, opacity~),
     )
   }
+  if visual.shimmer == Some(true) &&
+    draw_rect.width > (1.0 : Float) &&
+    draw_rect.height > (1.0 : Float) {
+    let cycle = 1600.0
+    let elapsed = self.ambient_anim_elapsed_ms
+    let phase = Float::from_double(
+      (elapsed - (elapsed / cycle).floor() * cycle) / cycle,
+    )
+    let band_w = max_f32(draw_rect.width * (0.48 : Float), (48.0 : Float))
+    let band_half = band_w * (0.5 : Float)
+    let band_x = draw_rect.x - band_w + (draw_rect.width + band_w) * phase
+    let is_light_bg = match visual.bg_color {
+      Some(bg) => {
+        let luma = bg.r.to_int() * 299 +
+          bg.g.to_int() * 587 +
+          bg.b.to_int() * 114
+        luma >= 140000
+      }
+      None => false
+    }
+    let peak_color = if is_light_bg {
+      @ui_protocol.Color::rgba(255, 255, 255, 0.55)
+    } else {
+      @ui_protocol.Color::rgba(255, 255, 255, 0.12)
+    }
+    let edge_color = @ui_protocol.Color::rgba(255, 255, 255, 0.0)
+    if radius > (0.01 : Float) {
+      ops.push(DisplayOp::PushRoundedClip(rect=draw_rect, radius~))
+    } else {
+      ops.push(DisplayOp::PushClip(rect=draw_rect))
+    }
+    ops.push(
+      DisplayOp::FillGradientRect(
+        rect={
+          x: band_x,
+          y: draw_rect.y,
+          width: band_half,
+          height: draw_rect.height,
+        },
+        radius=0.0,
+        gradient=@ui_protocol.Gradient::linear(
+          edge_color,
+          peak_color,
+          angle_deg=0.0,
+        ),
+        opacity~,
+      ),
+    )
+    ops.push(
+      DisplayOp::FillGradientRect(
+        rect={
+          x: band_x + band_half,
+          y: draw_rect.y,
+          width: band_half,
+          height: draw_rect.height,
+        },
+        radius=0.0,
+        gradient=@ui_protocol.Gradient::linear(
+          peak_color,
+          edge_color,
+          angle_deg=0.0,
+        ),
+        opacity~,
+      ),
+    )
+    ops.push(DisplayOp::PopClip)
+  }
   if self.node_kind[slot] == @ui_protocol.NodeKind::Image ||
     self.node_kind[slot] == @ui_protocol.NodeKind::Custom {
     let raw_nid = self.slot_to_id[slot]
@@ -2322,39 +2528,60 @@ fn NodeArena::emit_display_slot(
       ),
     )
   }
-  match (visual.border_width, visual.border_gradient, visual.border_color) {
-    (Some(bw), Some(bg_grad), _) =>
-      if bw > (0.0 : Float) {
-        ops.push(
-          DisplayOp::StrokeGradientRect(
-            rect=draw_rect,
-            radius~,
-            width=bw * eff_scale_min,
-            gradient=bg_grad,
-            opacity~,
-          ),
-        )
-      }
-    (Some(bw), None, Some(bc)) =>
-      if bw > (0.0 : Float) {
-        ops.push(
-          DisplayOp::StrokeRoundedRect(
-            rect=draw_rect,
-            radius~,
-            width=bw * eff_scale_min,
-            color=bc,
-            opacity~,
-          ),
-        )
-      }
-    _ => ()
+  let is_scroll = self.node_kind[slot] == @ui_protocol.NodeKind::Scroll
+  let do_clip = is_scroll || visual.clip_overflow == Some(true)
+  let border_stroke_w : Float = match
+    (visual.border_width, visual.border_gradient, visual.border_color) {
+    (Some(bw), Some(_), _) if bw > (0.0 : Float) => bw * eff_scale_min
+    (Some(bw), None, Some(_)) if bw > (0.0 : Float) => bw * eff_scale_min
+    _ => (0.0 : Float)
+  }
+  let defer_border_after_clip = do_clip && border_stroke_w > (0.0 : Float)
+  if !defer_border_after_clip {
+    match (visual.border_width, visual.border_gradient, visual.border_color) {
+      (Some(bw), Some(bg_grad), _) =>
+        if bw > (0.0 : Float) {
+          ops.push(
+            DisplayOp::StrokeGradientRect(
+              rect=draw_rect,
+              radius~,
+              width=bw * eff_scale_min,
+              gradient=bg_grad,
+              opacity~,
+            ),
+          )
+        }
+      (Some(bw), None, Some(bc)) =>
+        if bw > (0.0 : Float) {
+          ops.push(
+            DisplayOp::StrokeRoundedRect(
+              rect=draw_rect,
+              radius~,
+              width=bw * eff_scale_min,
+              color=bc,
+              opacity~,
+            ),
+          )
+        }
+      _ => ()
+    }
   }
   if self.node_kind[slot] == @ui_protocol.NodeKind::Text {
     let is_editable = (self.node_flags[slot] & NODE_FLAG_EDITABLE_TEXT) != 0U
     let is_read_only = (
         self.slot_a11y_state_bits(slot) & @ui_protocol.A11Y_STATE_READ_ONLY
       ) !=
-      0U
+      0U ||
+      (
+        self.focused_slot >= 0 &&
+        self.focused_slot < self.alive.length() &&
+        self.alive[self.focused_slot] &&
+        (
+          self.slot_a11y_state_bits(self.focused_slot) &
+          @ui_protocol.A11Y_STATE_READ_ONLY
+        ) !=
+        0U
+      )
     let focused = is_editable &&
       !is_read_only &&
       self.is_slot_focus_active(slot)
@@ -2474,33 +2701,81 @@ fn NodeArena::emit_display_slot(
         max_width=text_max_w,
       ),
     )
-    if focused && laid_opt is Some(laid) {
-      let c_rect = laid.caret_rect(self.caret_pos[slot])
-      ops.push(
-        DisplayOp::FillRoundedRect(
-          rect={
-            x: draw_rect.x + c_rect.x * eff_sx,
-            y: draw_rect.y + c_rect.y * eff_sy,
-            width: (1.5 : Float) * eff_sx,
-            height: c_rect.height * eff_sy,
-          },
-          radius=0.0,
-          color=@ui_protocol.Color::hex(0x4F46E5U),
-          opacity~,
-        ),
-      )
-    }
     if clip_text {
       ops.push(DisplayOp::PopClip)
     }
+    if focused && self.is_caret_blink_visible() && laid_opt is Some(laid) {
+      let c_rect = laid.caret_rect(self.caret_pos[slot])
+      let caret_rel_x = c_rect.x * eff_sx
+      if !clip_text ||
+        (
+          caret_rel_x >= (-1.0 : Float) &&
+          caret_rel_x <= draw_rect.width + (1.5 : Float) * eff_sx
+        ) {
+        let tc = self.text_style[slot].color
+        let caret_color : @ui_protocol.Color = {
+          r: tc.r,
+          g: tc.g,
+          b: tc.b,
+          a: b'\xFF',
+        }
+        ops.push(
+          DisplayOp::FillRoundedRect(
+            rect={
+              x: draw_rect.x + caret_rel_x,
+              y: draw_rect.y + c_rect.y * eff_sy,
+              width: (1.0 : Float) * eff_sx,
+              height: c_rect.height * eff_sy,
+            },
+            radius=0.0,
+            color=caret_color,
+            opacity~,
+          ),
+        )
+      }
+    }
   }
-  let is_scroll = self.node_kind[slot] == @ui_protocol.NodeKind::Scroll
-  let do_clip = is_scroll || visual.clip_overflow == Some(true)
+  let child_clip_rect : Rect = if defer_border_after_clip {
+    let inset = min_f32(
+      border_stroke_w * (0.5 : Float),
+      min_f32(draw_rect.width, draw_rect.height) * (0.5 : Float),
+    )
+    {
+      x: draw_rect.x + inset,
+      y: draw_rect.y + inset,
+      width: max_f32((0.0 : Float), draw_rect.width - inset * (2.0 : Float)),
+      height: max_f32((0.0 : Float), draw_rect.height - inset * (2.0 : Float)),
+    }
+  } else {
+    draw_rect
+  }
+  let child_clip_radius : Float = if defer_border_after_clip {
+    let inset = min_f32(
+      border_stroke_w * (0.5 : Float),
+      min_f32(draw_rect.width, draw_rect.height) * (0.5 : Float),
+    )
+    max_f32((0.0 : Float), radius - inset)
+  } else {
+    radius
+  }
+  let child_clip : Rect? = if do_clip {
+    match cur_clip {
+      Some(prev_cr) => Some(intersect_rect(prev_cr, child_clip_rect))
+      None => Some(child_clip_rect)
+    }
+  } else {
+    cur_clip
+  }
   if do_clip {
-    if radius > (0.01 : Float) {
-      ops.push(DisplayOp::PushRoundedClip(rect=draw_rect, radius~))
+    if child_clip_radius > (0.01 : Float) {
+      ops.push(
+        DisplayOp::PushRoundedClip(
+          rect=child_clip_rect,
+          radius=child_clip_radius,
+        ),
+      )
     } else {
-      ops.push(DisplayOp::PushClip(rect=draw_rect))
+      ops.push(DisplayOp::PushClip(rect=child_clip_rect))
     }
   }
   let child_ox = base_ox + tr.tx - Float::from_double(self.scroll_x[slot])
@@ -2509,7 +2784,7 @@ fn NodeArena::emit_display_slot(
   while child != -1 {
     self.emit_display_slot(
       child, child_ox, child_oy, opacity, eff_sx, eff_sy, next_px, next_py, true,
-      ops, overlays,
+      child_clip, ops, overlays,
     )
     child = self.next_sibling[child]
   }
@@ -2648,6 +2923,35 @@ fn NodeArena::emit_display_slot(
       }
     }
   }
+  if defer_border_after_clip {
+    match (visual.border_width, visual.border_gradient, visual.border_color) {
+      (Some(bw), Some(bg_grad), _) =>
+        if bw > (0.0 : Float) {
+          ops.push(
+            DisplayOp::StrokeGradientRect(
+              rect=draw_rect,
+              radius~,
+              width=bw * eff_scale_min,
+              gradient=bg_grad,
+              opacity~,
+            ),
+          )
+        }
+      (Some(bw), None, Some(bc)) =>
+        if bw > (0.0 : Float) {
+          ops.push(
+            DisplayOp::StrokeRoundedRect(
+              rect=draw_rect,
+              radius~,
+              width=bw * eff_scale_min,
+              color=bc,
+              opacity~,
+            ),
+          )
+        }
+      _ => ()
+    }
+  }
   if has_crt {
     ops.push(DisplayOp::EndContentCapture)
   }
@@ -2683,6 +2987,7 @@ pub fn NodeArena::build_display_list(
       0.0,
       0.0,
       true,
+      None,
       ops,
       overlays,
     )
@@ -2692,19 +2997,92 @@ pub fn NodeArena::build_display_list(
     overlays.clear()
     sort_deferred_overlays(batch)
     for item in batch {
-      self.emit_display_slot(
-        item.slot,
-        item.ox,
-        item.oy,
-        item.opacity,
-        item.sx,
-        item.sy,
-        item.px,
-        item.py,
-        false,
-        ops,
-        overlays,
-      )
+      match item.clip_rect {
+        Some(cr) => {
+          if cr.width <= (0.0 : Float) || cr.height <= (0.0 : Float) {
+            continue
+          }
+          let rect = self.layout_rect[item.slot]
+          let tr = self.transform[item.slot]
+          let raw_rect : Rect = {
+            x: rect.x + item.ox + tr.tx,
+            y: rect.y + item.oy + tr.ty,
+            width: rect.width,
+            height: rect.height,
+          }
+          let parent_scaled = apply_parent_scale_rect(
+            raw_rect,
+            item.sx,
+            item.sy,
+            item.px,
+            item.py,
+          )
+          let local_sx = if tr.sx < (0.001 : Float) {
+            (0.001 : Float)
+          } else {
+            tr.sx
+          }
+          let local_sy = if tr.sy < (0.001 : Float) {
+            (0.001 : Float)
+          } else {
+            tr.sy
+          }
+          let item_draw_rect : Rect = if local_sx != (1.0 : Float) ||
+            local_sy != (1.0 : Float) {
+            let cx = parent_scaled.x + parent_scaled.width * (0.5 : Float)
+            let cy = parent_scaled.y + parent_scaled.height * (0.5 : Float)
+            let sw = parent_scaled.width * local_sx
+            let sh = parent_scaled.height * local_sy
+            {
+              x: cx - sw * (0.5 : Float),
+              y: cy - sh * (0.5 : Float),
+              width: sw,
+              height: sh,
+            }
+          } else {
+            parent_scaled
+          }
+          let vis = intersect_rect(item_draw_rect, cr)
+          if item_draw_rect.width > (0.0 : Float) &&
+            item_draw_rect.height > (0.0 : Float) &&
+            (vis.width <= (0.0 : Float) || vis.height <= (0.0 : Float)) &&
+            self.visual_style[item.slot].shadow is None &&
+            !self.slot_has_out_of_flow_descendant(item.slot) {
+            continue
+          }
+          ops.push(DisplayOp::PushClip(rect=cr))
+          self.emit_display_slot(
+            item.slot,
+            item.ox,
+            item.oy,
+            item.opacity,
+            item.sx,
+            item.sy,
+            item.px,
+            item.py,
+            false,
+            Some(cr),
+            ops,
+            overlays,
+          )
+          ops.push(DisplayOp::PopClip)
+        }
+        None =>
+          self.emit_display_slot(
+            item.slot,
+            item.ox,
+            item.oy,
+            item.opacity,
+            item.sx,
+            item.sy,
+            item.px,
+            item.py,
+            false,
+            None,
+            ops,
+            overlays,
+          )
+      }
     }
   }
   // Keyboard `:focus-visible` ring (only shown after Tab/Shift+Tab navigation, cleared on pointer down/click).
@@ -2721,13 +3099,24 @@ pub fn NodeArena::build_display_list(
         role == @ui_protocol.A11yRole::Alert ||
         role == @ui_protocol.A11yRole::Window
       if !suppress_ring {
-        let r = self.slot_screen_rect(fslot)
+        let (r, anc_clip, rot_cx, rot_cy, total_rot) = self.slot_visual_rect_and_clip(
+          fslot,
+        )
+        let vp_rect : Rect = {
+          x: 0.0,
+          y: 0.0,
+          width: viewport_width,
+          height: viewport_height,
+        }
+        let eff_clip = match anc_clip {
+          Some(cr) => intersect_rect(cr, vp_rect)
+          None => vp_rect
+        }
+        let vis = intersect_rect(r, eff_clip)
         let in_viewport = r.width > (0.0 : Float) &&
           r.height > (0.0 : Float) &&
-          r.x + r.width >= (0.0 : Float) &&
-          r.y + r.height >= (0.0 : Float) &&
-          r.x <= viewport_width &&
-          r.y <= viewport_height
+          vis.width > (0.0 : Float) &&
+          vis.height > (0.0 : Float)
         if in_viewport {
           let node_r = match self.visual_style[fslot].radius {
             Some(rv) if rv >= (0.0 : Float) => rv
@@ -2740,6 +3129,17 @@ pub fn NodeArena::build_display_list(
             width: r.width + (4.0 : Float),
             height: r.height + (4.0 : Float),
           }
+          let has_clip = anc_clip is Some(_)
+          let has_rot = total_rot > (0.0001 : Float) ||
+            total_rot < (-0.0001 : Float)
+          if has_clip {
+            ops.push(DisplayOp::PushClip(rect=eff_clip))
+          }
+          if has_rot {
+            ops.push(
+              DisplayOp::PushRotation(cx=rot_cx, cy=rot_cy, angle=total_rot),
+            )
+          }
           ops.push(
             DisplayOp::StrokeRoundedRect(
               rect=padded,
@@ -2749,6 +3149,12 @@ pub fn NodeArena::build_display_list(
               opacity=1.0,
             ),
           )
+          if has_rot {
+            ops.push(DisplayOp::PopRotation)
+          }
+          if has_clip {
+            ops.push(DisplayOp::PopClip)
+          }
         }
       }
     }
@@ -3050,7 +3456,7 @@ pub fn rasterize_display_list(
     width: Float::from_int(fb.width),
     height: Float::from_int(fb.height),
   }
-  let clip_stack : Array[(Rect, Float)] = [(root_clip, 0.0)]
+  let clip_stack : Array[(Rect, Rect, Float)] = [(root_clip, root_clip, 0.0)]
   let rot_stack : Array[(Float, Float, Float)] = [(0.0, 0.0, 0.0)]
   let blend_stack : Array[@ui_protocol.BlendMode] = [
     @ui_protocol.BlendMode::Normal,
@@ -3062,7 +3468,7 @@ pub fn rasterize_display_list(
   let mut content_ox : Float = 0.0
   let mut content_oy : Float = 0.0
   for op in ops {
-    let (cur_clip, cur_clip_r) = clip_stack[clip_stack.length() - 1]
+    let (cur_clip, cur_rclip, cur_clip_r) = clip_stack[clip_stack.length() - 1]
     let (rot_cx, rot_cy, rot_ang) = rot_stack[rot_stack.length() - 1]
     let cur_add = blend_stack[blend_stack.length() - 1] ==
       @ui_protocol.BlendMode::Additive
@@ -3071,6 +3477,12 @@ pub fn rasterize_display_list(
       y: cur_clip.y - content_oy,
       width: cur_clip.width,
       height: cur_clip.height,
+    }
+    let adj_rclip : Rect = {
+      x: cur_rclip.x - content_ox,
+      y: cur_rclip.y - content_oy,
+      width: cur_rclip.width,
+      height: cur_rclip.height,
     }
     match op {
       FillRoundedRect(rect~, radius~, color~, opacity~) => {
@@ -3092,6 +3504,7 @@ pub fn rasterize_display_list(
             @ui_protocol.Gradient::linear(color, color),
             opacity,
             adj_clip,
+            adj_rclip,
             cur_clip_r,
             rot_cx - content_ox,
             rot_cy - content_oy,
@@ -3116,6 +3529,7 @@ pub fn rasterize_display_list(
           gradient,
           opacity,
           adj_clip,
+          adj_rclip,
           cur_clip_r,
           rot_cx - content_ox,
           rot_cy - content_oy,
@@ -3143,6 +3557,7 @@ pub fn rasterize_display_list(
             @ui_protocol.Gradient::linear(color, color),
             opacity,
             adj_clip,
+            adj_rclip,
             cur_clip_r,
             rot_cx - content_ox,
             rot_cy - content_oy,
@@ -3175,6 +3590,7 @@ pub fn rasterize_display_list(
           gradient,
           opacity,
           adj_clip,
+          adj_rclip,
           cur_clip_r,
           rot_cx - content_ox,
           rot_cy - content_oy,
@@ -3226,6 +3642,7 @@ pub fn rasterize_display_list(
           color,
           opacity,
           adj_clip,
+          adj_rclip,
           cur_clip_r,
           rot_cx - content_ox,
           rot_cy - content_oy,
@@ -3248,6 +3665,7 @@ pub fn rasterize_display_list(
           color,
           opacity,
           adj_clip,
+          adj_rclip,
           cur_clip_r,
           rot_cx - content_ox,
           rot_cy - content_oy,
@@ -3269,6 +3687,7 @@ pub fn rasterize_display_list(
           effect,
           opacity,
           adj_clip,
+          adj_rclip,
           cur_clip_r,
           quality_tier,
           s,
@@ -3298,7 +3717,7 @@ pub fn rasterize_display_list(
             CrtGlass(scanlines~, curvature~, vignette~) =>
               active_fb.composite_crt_content(
                 captured, sr, cr, scanlines, curvature, vignette, op_, cur_clip,
-                cur_clip_r, quality_tier,
+                cur_rclip, cur_clip_r, quality_tier,
               )
             _ => ()
           }
@@ -3410,11 +3829,23 @@ pub fn rasterize_display_list(
           s,
         )
       PushClip(rect~) =>
-        clip_stack.push((intersect_rect(cur_clip, scale_rect(rect, s)), 0.0))
-      PushRoundedClip(rect~, radius~) =>
         clip_stack.push(
-          (intersect_rect(cur_clip, scale_rect(rect, s)), radius * s),
+          (intersect_rect(cur_clip, scale_rect(rect, s)), cur_rclip, cur_clip_r),
         )
+      PushRoundedClip(rect~, radius~) => {
+        let sr = scale_rect(rect, s)
+        let nr = radius * s
+        let next_scissor = intersect_rect(cur_clip, sr)
+        if nr > (0.01 : Float) {
+          if cur_clip_r > (0.01 : Float) && sr == cur_rclip && cur_clip_r > nr {
+            clip_stack.push((next_scissor, cur_rclip, cur_clip_r))
+          } else {
+            clip_stack.push((next_scissor, sr, nr))
+          }
+        } else {
+          clip_stack.push((next_scissor, cur_rclip, cur_clip_r))
+        }
+      }
       PopClip => if clip_stack.length() > 1 { let _ = clip_stack.pop() }
       PushRotation(cx~, cy~, angle~) =>
         rot_stack.push((cx * s, cy * s, rot_ang + angle))

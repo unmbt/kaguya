@@ -191,6 +191,8 @@ pub const VISUAL_MASK_SHADOW : UInt32 = 32
 
 pub const VISUAL_MASK_SHARED_ID : UInt32 = 32768
 
+pub const VISUAL_MASK_SHIMMER : UInt32 = 1048576
+
 pub const VISUAL_MASK_TEXT_OVERFLOW : UInt32 = 262144
 
 pub const VISUAL_MASK_TRANSITION_DELAY : UInt32 = 65536
@@ -877,6 +879,7 @@ pub(all) struct VisualStyle {
   cursor : CursorIcon?
   text_overflow : TextOverflow?
   pointer_events_none : Bool?
+  shimmer : Bool?
 }
 pub fn VisualStyle::empty() -> Self
 

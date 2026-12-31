@@ -496,28 +496,6 @@ fn GpuSceneCompiler::push_quad_ex(
 }
 
 ///|
-fn GpuSceneCompiler::push_quad(
-  self : GpuSceneCompiler,
-  index : Int32,
-  rect : Rect,
-  clip : Rect,
-  color : @ui_protocol.Color,
-  opacity : Float,
-  u0 : Float,
-  v0 : Float,
-  u1 : Float,
-  v1 : Float,
-  radius : Float,
-  stroke_width : Float,
-  kind : Float,
-) -> Int32 {
-  self.push_quad_ex(
-    index, rect, clip, color, opacity, u0, v0, u1, v1, radius, stroke_width, kind,
-    0.0, 0.0, 0.0, 0.0, 0.0, false,
-  )
-}
-
-///|
 fn rasterize_fallback_5x7_glyph(
   ch : Char,
   scale : Int32,
@@ -1170,6 +1148,127 @@ fn GpuSceneCompiler::compute_swapchain_damage(
 }
 
 ///|
+fn rect_inside_rect(inner : Rect, outer : Rect) -> Bool {
+  let eps : Float = 0.01
+  inner.x >= outer.x - eps &&
+  inner.y >= outer.y - eps &&
+  inner.x + inner.width <= outer.x + outer.width + eps &&
+  inner.y + inner.height <= outer.y + outer.height + eps
+}
+
+///|
+fn rect_overlaps_rect(a : Rect, b : Rect) -> Bool {
+  a.x < b.x + b.width &&
+  a.x + a.width > b.x &&
+  a.y < b.y + b.height &&
+  a.y + a.height > b.y
+}
+
+///|
+fn rect_touches_rounded_corners(
+  r : Rect,
+  round_rect : Rect,
+  round_r : Float,
+) -> Bool {
+  if r.width <= (0.0 : Float) ||
+    r.height <= (0.0 : Float) ||
+    round_r <= (0.01 : Float) {
+    return false
+  }
+  let cr = clamp_f32(
+    round_r,
+    0.0,
+    min_f32(round_rect.width, round_rect.height) * (0.5 : Float),
+  )
+  let x0 = round_rect.x
+  let y0 = round_rect.y
+  let x1 = round_rect.x + round_rect.width - cr
+  let y1 = round_rect.y + round_rect.height - cr
+  rect_overlaps_rect(r, { x: x0, y: y0, width: cr, height: cr, }) ||
+  rect_overlaps_rect(r, { x: x1, y: y0, width: cr, height: cr, }) ||
+  rect_overlaps_rect(r, { x: x0, y: y1, width: cr, height: cr, }) ||
+  rect_overlaps_rect(r, { x: x1, y: y1, width: cr, height: cr, })
+}
+
+///|
+fn resolve_gpu_clip(
+  qrect : Rect,
+  scissor : Rect,
+  round_rect : Rect,
+  round_r : Float,
+  can_clamp_rect : Bool,
+  base_flags_no_round : Float,
+) -> (Rect, Rect, Float, Float) {
+  if round_r <= (0.01 : Float) {
+    return (qrect, scissor, 0.0, base_flags_no_round)
+  }
+  if scissor == round_rect {
+    return (
+      qrect,
+      round_rect,
+      round_r,
+      base_flags_no_round + GPU_QUAD_FLAG_ROUNDED_CLIP,
+    )
+  }
+  let clamped = intersect_rect(qrect, scissor)
+  if clamped.width <= (0.0 : Float) || clamped.height <= (0.0 : Float) {
+    return (qrect, scissor, 0.0, base_flags_no_round)
+  }
+  if rect_inside_rect(qrect, scissor) {
+    return (
+      qrect,
+      round_rect,
+      round_r,
+      base_flags_no_round + GPU_QUAD_FLAG_ROUNDED_CLIP,
+    )
+  }
+  if can_clamp_rect {
+    return (
+      clamped,
+      round_rect,
+      round_r,
+      base_flags_no_round + GPU_QUAD_FLAG_ROUNDED_CLIP,
+    )
+  }
+  if !rect_touches_rounded_corners(clamped, round_rect, round_r) {
+    return (qrect, scissor, 0.0, base_flags_no_round)
+  }
+  if scissor.width >= round_r * (2.0 : Float) &&
+    scissor.height >= round_r * (2.0 : Float) {
+    (qrect, scissor, round_r, base_flags_no_round + GPU_QUAD_FLAG_ROUNDED_CLIP)
+  } else {
+    (qrect, scissor, 0.0, base_flags_no_round)
+  }
+}
+
+///|
+fn clamp_uv_quad_to_scissor(
+  qrect : Rect,
+  scissor : Rect,
+  u0 : Float,
+  v0 : Float,
+  u1 : Float,
+  v1 : Float,
+) -> (Rect, Float, Float, Float, Float) {
+  let c = intersect_rect(qrect, scissor)
+  if c.width <= (0.0 : Float) ||
+    c.height <= (0.0 : Float) ||
+    qrect.width <= (0.0 : Float) ||
+    qrect.height <= (0.0 : Float) {
+    return (c, u0, v0, u1, v1)
+  }
+  let tx0 = (c.x - qrect.x) / qrect.width
+  let tx1 = (c.x + c.width - qrect.x) / qrect.width
+  let ty0 = (c.y - qrect.y) / qrect.height
+  let ty1 = (c.y + c.height - qrect.y) / qrect.height
+  let nu0 = u0 + (u1 - u0) * tx0
+  let nu1 = u0 + (u1 - u0) * tx1
+  let nv0 = v0 + (v1 - v0) * ty0
+  let nv1 = v0 + (v1 - v0) * ty1
+  (c, nu0, nv0, nu1, nv1)
+}
+
+///|
 /// Compile a flat `DisplayList` into a packed GPU instanced quad batch, swapchain damage
 /// scissor rectangles (4-frame `Ages` history, max 8 disjoint rects), and minimal
 /// R8 glyph / RGBA8 atlas delta uploads at physical HiDPI resolution.
@@ -1222,7 +1321,7 @@ pub fn GpuSceneCompiler::compile(
     width: Float::from_int(phys_w),
     height: Float::from_int(phys_h),
   }
-  let clip_stack : Array[(Rect, Float)] = [(root_clip, 0.0)]
+  let clip_stack : Array[(Rect, Rect, Float)] = [(root_clip, root_clip, 0.0)]
   let rot_stack : Array[Float] = [0.0]
   let blend_stack : Array[@ui_protocol.BlendMode] = [
     @ui_protocol.BlendMode::Normal,
@@ -1240,42 +1339,51 @@ pub fn GpuSceneCompiler::compile(
   let has_native_raster = native_glyph_rasterizer.val is Some(_)
 
   for op in ops {
-    let (cur_clip, cur_clip_r) = clip_stack[clip_stack.length() - 1]
+    let (cur_clip, cur_rclip, cur_clip_r) = clip_stack[clip_stack.length() - 1]
     let cur_rot = rot_stack[rot_stack.length() - 1]
+    let is_rotated = cur_rot > (0.0001 : Float) || cur_rot < (-0.0001 : Float)
     let cur_add = blend_stack[blend_stack.length() - 1] ==
       @ui_protocol.BlendMode::Additive
-    let mut base_flags : Float = 0.0
+    let mut base_flags_no_round : Float = 0.0
     if cur_add {
-      base_flags = base_flags + GPU_QUAD_FLAG_ADDITIVE
+      base_flags_no_round = base_flags_no_round + GPU_QUAD_FLAG_ADDITIVE
     }
-    if cur_clip_r > (0.01 : Float) {
-      base_flags = base_flags + GPU_QUAD_FLAG_ROUNDED_CLIP
-    }
-    if cur_rot > (0.0001 : Float) || cur_rot < (-0.0001 : Float) {
-      base_flags = base_flags + GPU_QUAD_FLAG_ROTATED
+    if is_rotated {
+      base_flags_no_round = base_flags_no_round + GPU_QUAD_FLAG_ROTATED
     }
     match op {
-      FillRoundedRect(rect~, radius~, color~, opacity~) =>
+      FillRoundedRect(rect~, radius~, color~, opacity~) => {
+        let sr = scale_rect(rect, s)
+        let pr = radius * s
+        let (qr, eff_clip, eff_cr, eff_flags) = resolve_gpu_clip(
+          sr,
+          cur_clip,
+          cur_rclip,
+          cur_clip_r,
+          pr <= (0.01 : Float) && !is_rotated,
+          base_flags_no_round,
+        )
         quad_count = self.push_quad_ex(
           quad_count,
-          scale_rect(rect, s),
-          cur_clip,
+          qr,
+          eff_clip,
           color,
           opacity,
           cur_rot,
-          cur_clip_r,
+          eff_cr,
           0.0,
           0.0,
-          radius * s,
+          pr,
           0.0,
           GPU_QUAD_KIND_FILL_RECT,
-          base_flags,
+          eff_flags,
           0.0,
           0.0,
           0.0,
           0.0,
           false,
         )
+      }
       FillGradientRect(rect~, radius~, gradient~, opacity~) => {
         let (gtype, gang) : (Float, Float) = match gradient.kind {
           Linear(angle_deg~) =>
@@ -1291,20 +1399,24 @@ pub fn GpuSceneCompiler::compile(
           0.0,
           1.0,
         )
+        let sr = scale_rect(rect, s)
+        let (qr, eff_clip, eff_cr, eff_flags) = resolve_gpu_clip(
+          sr, cur_clip, cur_rclip, cur_clip_r, false, base_flags_no_round,
+        )
         quad_count = self.push_quad_ex(
           quad_count,
-          scale_rect(rect, s),
-          cur_clip,
+          qr,
+          eff_clip,
           gradient.start_color,
           opacity,
           cur_rot,
-          cur_clip_r,
+          eff_cr,
           gang,
           gtype,
           radius * s,
           0.0,
           GPU_QUAD_KIND_FILL_RECT,
-          base_flags,
+          eff_flags,
           Float::from_int(gradient.end_color.r.to_int()) / (255.0 : Float),
           Float::from_int(gradient.end_color.g.to_int()) / (255.0 : Float),
           Float::from_int(gradient.end_color.b.to_int()) / (255.0 : Float),
@@ -1314,20 +1426,24 @@ pub fn GpuSceneCompiler::compile(
       }
       StrokeRoundedRect(rect~, radius~, width~, color~, opacity~) =>
         if width > (0.0 : Float) {
+          let sr = scale_rect(rect, s)
+          let (qr, eff_clip, eff_cr, eff_flags) = resolve_gpu_clip(
+            sr, cur_clip, cur_rclip, cur_clip_r, false, base_flags_no_round,
+          )
           quad_count = self.push_quad_ex(
             quad_count,
-            scale_rect(rect, s),
-            cur_clip,
+            qr,
+            eff_clip,
             color,
             opacity,
             cur_rot,
-            cur_clip_r,
+            eff_cr,
             0.0,
             0.0,
             radius * s,
             width * s,
             GPU_QUAD_KIND_STROKE_RECT,
-            base_flags,
+            eff_flags,
             0.0,
             0.0,
             0.0,
@@ -1351,20 +1467,24 @@ pub fn GpuSceneCompiler::compile(
             0.0,
             1.0,
           )
+          let sr = scale_rect(rect, s)
+          let (qr, eff_clip, eff_cr, eff_flags) = resolve_gpu_clip(
+            sr, cur_clip, cur_rclip, cur_clip_r, false, base_flags_no_round,
+          )
           quad_count = self.push_quad_ex(
             quad_count,
-            scale_rect(rect, s),
-            cur_clip,
+            qr,
+            eff_clip,
             gradient.start_color,
             opacity,
             cur_rot,
-            cur_clip_r,
+            eff_cr,
             gang,
             gtype,
             radius * s,
             width * s,
             GPU_QUAD_KIND_STROKE_RECT,
-            base_flags,
+            eff_flags,
             Float::from_int(gradient.end_color.r.to_int()) / (255.0 : Float),
             Float::from_int(gradient.end_color.g.to_int()) / (255.0 : Float),
             Float::from_int(gradient.end_color.b.to_int()) / (255.0 : Float),
@@ -1374,20 +1494,24 @@ pub fn GpuSceneCompiler::compile(
         }
       BoxShadow(rect~, radius~, blur~, color~, opacity~) => {
         let sigma = max_f32((0.0 : Float), blur * (0.5 : Float) * s)
+        let sr = scale_rect(rect, s)
+        let (qr, eff_clip, eff_cr, eff_flags) = resolve_gpu_clip(
+          sr, cur_clip, cur_rclip, cur_clip_r, false, base_flags_no_round,
+        )
         quad_count = self.push_quad_ex(
           quad_count,
-          scale_rect(rect, s),
-          cur_clip,
+          qr,
+          eff_clip,
           color,
           opacity,
           cur_rot,
-          cur_clip_r,
+          eff_cr,
           0.0,
           0.0,
           radius * s,
           sigma,
           GPU_QUAD_KIND_BOX_SHADOW,
-          base_flags,
+          eff_flags,
           0.0,
           0.0,
           0.0,
@@ -1406,20 +1530,24 @@ pub fn GpuSceneCompiler::compile(
         opacity~,
       ) => {
         let sigma = max_f32((0.0 : Float), blur * (0.5 : Float) * s)
+        let sr = scale_rect(rect, s)
+        let (qr, eff_clip, eff_cr, eff_flags) = resolve_gpu_clip(
+          sr, cur_clip, cur_rclip, cur_clip_r, false, base_flags_no_round,
+        )
         quad_count = self.push_quad_ex(
           quad_count,
-          scale_rect(rect, s),
-          cur_clip,
+          qr,
+          eff_clip,
           color,
           opacity,
           cur_rot,
-          cur_clip_r,
+          eff_cr,
           offset_x * s,
           offset_y * s,
           radius * s,
           sigma,
           GPU_QUAD_KIND_INSET_SHADOW,
-          base_flags,
+          eff_flags,
           spread * s,
           0.0,
           0.0,
@@ -1430,20 +1558,24 @@ pub fn GpuSceneCompiler::compile(
       OuterGlow(rect~, radius~, glow_radius~, strength~, color~, opacity~) => {
         let gr = max_f32((0.0 : Float), glow_radius * s)
         let bleed = gr * (2.5 : Float) + (2.0 : Float)
+        let sr = scale_rect(rect, s)
+        let (qr, eff_clip, eff_cr, eff_flags) = resolve_gpu_clip(
+          sr, cur_clip, cur_rclip, cur_clip_r, false, base_flags_no_round,
+        )
         quad_count = self.push_quad_ex(
           quad_count,
-          scale_rect(rect, s),
-          cur_clip,
+          qr,
+          eff_clip,
           color,
           opacity,
           cur_rot,
-          cur_clip_r,
+          eff_cr,
           strength,
           bleed,
           radius * s,
           gr,
           GPU_QUAD_KIND_OUTER_GLOW,
-          base_flags,
+          eff_flags,
           0.0,
           0.0,
           0.0,
@@ -1469,20 +1601,24 @@ pub fn GpuSceneCompiler::compile(
         }
         if mode >= (0.0 : Float) {
           has_offscreen_passes = true
+          let sr = scale_rect(rect, s)
+          let (qr, eff_clip, eff_cr, eff_flags) = resolve_gpu_clip(
+            sr, cur_clip, cur_rclip, cur_clip_r, false, base_flags_no_round,
+          )
           quad_count = self.push_quad_ex(
             quad_count,
-            scale_rect(rect, s),
-            cur_clip,
+            qr,
+            eff_clip,
             tint,
             opacity,
             mode,
             p1,
             p2,
-            cur_clip_r,
+            eff_cr,
             radius * s,
             blur_px,
             GPU_QUAD_KIND_BACKDROP_EFFECT,
-            base_flags,
+            eff_flags,
             s,
             opacity,
             0.0,
@@ -1524,20 +1660,23 @@ pub fn GpuSceneCompiler::compile(
               (scanlines, curvature, vignette)
             _ => (200.0, 0.6, 0.65)
           }
+          let (qr, eff_clip, eff_cr, eff_flags) = resolve_gpu_clip(
+            sr, cur_clip, cur_rclip, cur_clip_r, false, base_flags_no_round,
+          )
           quad_count = self.push_quad_ex(
             quad_count,
-            sr,
-            cur_clip,
+            qr,
+            eff_clip,
             @ui_protocol.Color::rgb(255, 255, 255),
             op_,
             scanlines,
             curvature,
             vignette,
-            cur_clip_r,
+            eff_cr,
             cr,
             0.0,
             GPU_QUAD_KIND_END_CONTENT,
-            base_flags,
+            eff_flags,
             s,
             0.0,
             0.0,
@@ -1584,10 +1723,14 @@ pub fn GpuSceneCompiler::compile(
             )
         }
         if slot.width > 0 && slot.height > 0 {
+          let sr = scale_rect(rect, s)
+          let (qr, eff_clip, eff_cr, eff_flags) = resolve_gpu_clip(
+            sr, cur_clip, cur_rclip, cur_clip_r, false, base_flags_no_round,
+          )
           quad_count = self.push_quad_ex(
             quad_count,
-            scale_rect(rect, s),
-            cur_clip,
+            qr,
+            eff_clip,
             @ui_protocol.Color::rgb(255, 255, 255),
             opacity,
             slot.u0,
@@ -1597,9 +1740,9 @@ pub fn GpuSceneCompiler::compile(
             radius * s,
             0.0,
             GPU_QUAD_KIND_IMAGE_RGBA,
-            base_flags,
+            eff_flags,
             cur_rot,
-            cur_clip_r,
+            eff_cr,
             0.0,
             0.0,
             false,
@@ -1633,10 +1776,14 @@ pub fn GpuSceneCompiler::compile(
           @ui_protocol.FilterMode::Nearest => 1.0
           @ui_protocol.FilterMode::Linear => 0.0
         }
+        let sr = scale_rect(rect, s)
+        let (qr, eff_clip, eff_cr, eff_flags) = resolve_gpu_clip(
+          sr, cur_clip, cur_rclip, cur_clip_r, false, base_flags_no_round,
+        )
         quad_count = self.push_quad_ex(
           quad_count,
-          scale_rect(rect, s),
-          cur_clip,
+          qr,
+          eff_clip,
           @ui_protocol.Color::rgb(255, 255, 255),
           opacity,
           0.0,
@@ -1646,9 +1793,9 @@ pub fn GpuSceneCompiler::compile(
           radius * s,
           filter_tag,
           GPU_QUAD_KIND_STREAMING_SURFACE,
-          base_flags,
+          eff_flags,
           cur_rot,
-          cur_clip_r,
+          eff_cr,
           Float::reinterpret_from_uint(surface_id),
           0.0,
           true,
@@ -1667,10 +1814,14 @@ pub fn GpuSceneCompiler::compile(
           has_offscreen_passes = true
           let h_lo = (handle & 0xFFFFFFFFUL).to_uint()
           let h_hi = ((handle >> 32) & 0xFFFFFFFFUL).to_uint()
+          let sr = scale_rect(rect, s)
+          let (qr, eff_clip, eff_cr, eff_flags) = resolve_gpu_clip(
+            sr, cur_clip, cur_rclip, cur_clip_r, false, base_flags_no_round,
+          )
           quad_count = self.push_quad_ex(
             quad_count,
-            scale_rect(rect, s),
-            cur_clip,
+            qr,
+            eff_clip,
             @ui_protocol.Color::rgb(255, 255, 255),
             opacity,
             0.0,
@@ -1680,9 +1831,9 @@ pub fn GpuSceneCompiler::compile(
             radius * s,
             0.0,
             GPU_QUAD_KIND_EXTERNAL_TEXTURE,
-            base_flags,
+            eff_flags,
             cur_rot,
-            cur_clip_r,
+            eff_cr,
             Float::reinterpret_from_uint(h_lo),
             Float::reinterpret_from_uint(h_hi),
             true,
@@ -1788,10 +1939,13 @@ pub fn GpuSceneCompiler::compile(
             tex_ids: eff_tex_ids,
           })
           has_offscreen_passes = true
+          let (qr, eff_clip, eff_cr, eff_flags) = resolve_gpu_clip(
+            sr, cur_clip, cur_rclip, cur_clip_r, false, base_flags_no_round,
+          )
           quad_count = self.push_quad_ex(
             quad_count,
-            sr,
-            cur_clip,
+            qr,
+            eff_clip,
             @ui_protocol.Color::rgb(255, 255, 255),
             opacity,
             0.0,
@@ -1801,9 +1955,9 @@ pub fn GpuSceneCompiler::compile(
             radius * s,
             phys_bleed,
             GPU_QUAD_KIND_CUSTOM_EFFECT,
-            base_flags,
+            eff_flags,
             cur_rot,
-            cur_clip_r,
+            eff_cr,
             Float::reinterpret_from_uint(draw_idx.reinterpret_as_uint()),
             0.0,
             true,
@@ -1897,13 +2051,21 @@ pub fn GpuSceneCompiler::compile(
                     slot_opt = Some(cached_slot)
                   }
                 } else if cu >= 0x80 && (cu < 0xD800 || cu > 0xDFFF) {
-                  let sz_q = (phys_size * (10.0 : Float) + (0.5 : Float))
-                    .to_int()
-                    .to_uint64()
-                  let w_q = style.weight.to_u16().to_int().to_uint64()
-                  uni_key = (cu.to_uint64() << 32) |
-                    (sz_q << 12) |
-                    (w_q & 0xFFFUL)
+                  let sz_raw = (phys_size * (10.0 : Float) + (0.5 : Float)).to_int()
+                  let sz_q = (if sz_raw < 0 {
+                    0
+                  } else if sz_raw > 0x1FFFFF {
+                    0x1FFFFF
+                  } else {
+                    sz_raw
+                  }).to_uint64()
+                  let w_q = style.weight.to_u16().to_int().to_uint64() & 0x3FFUL
+                  let m_q : UInt64 = if style.monospace {
+                    1UL << 10
+                  } else {
+                    0UL
+                  }
+                  uni_key = (cu.to_uint64() << 32) | (sz_q << 11) | m_q | w_q
                   if self.unicode_glyph_cache.get(uni_key) is Some(cached_slot) {
                     if cached_slot.shelf_idx >= 0 &&
                       cached_slot.shelf_idx < self.shelves.length() {
@@ -2010,20 +2172,56 @@ pub fn GpuSceneCompiler::compile(
                   height: Float::from_int(c_slot.height),
                 }
               }
-              quad_count = self.push_quad(
-                quad_count,
-                qrect,
-                cur_clip,
-                @ui_protocol.Color::rgb(255, 255, 255),
-                opacity,
-                c_slot.u0,
-                c_slot.v0,
-                c_slot.u1,
-                c_slot.v1,
-                0.0,
-                0.0,
-                GPU_QUAD_KIND_IMAGE_RGBA,
-              )
+              let (qr, gu0, gv0, gu1, gv1, eff_clip, eff_cr, eff_flags) = if !is_rotated &&
+                cur_clip_r > (0.01 : Float) &&
+                cur_clip != cur_rclip &&
+                !rect_inside_rect(qrect, cur_clip) {
+                let (cq, nu0, nv0, nu1, nv1) = clamp_uv_quad_to_scissor(
+                  qrect,
+                  cur_clip,
+                  c_slot.u0,
+                  c_slot.v0,
+                  c_slot.u1,
+                  c_slot.v1,
+                )
+                (
+                  cq,
+                  nu0,
+                  nv0,
+                  nu1,
+                  nv1,
+                  cur_rclip,
+                  cur_clip_r,
+                  base_flags_no_round + GPU_QUAD_FLAG_ROUNDED_CLIP,
+                )
+              } else {
+                let (rq, ec, ecr, ef) = resolve_gpu_clip(
+                  qrect, cur_clip, cur_rclip, cur_clip_r, false, base_flags_no_round,
+                )
+                (rq, c_slot.u0, c_slot.v0, c_slot.u1, c_slot.v1, ec, ecr, ef)
+              }
+              if qr.width > (0.0 : Float) && qr.height > (0.0 : Float) {
+                quad_count = self.push_quad_ex(
+                  quad_count,
+                  qr,
+                  eff_clip,
+                  @ui_protocol.Color::rgb(255, 255, 255),
+                  opacity,
+                  gu0,
+                  gv0,
+                  gu1,
+                  gv1,
+                  0.0,
+                  0.0,
+                  GPU_QUAD_KIND_IMAGE_RGBA,
+                  eff_flags,
+                  cur_rot,
+                  eff_cr,
+                  0.0,
+                  0.0,
+                  false,
+                )
+              }
               rel_x = rel_x + cluster.advance
               cursor_x = cursor_x + cluster.advance * s
               continue
@@ -2077,26 +2275,56 @@ pub fn GpuSceneCompiler::compile(
                   height: Float::from_int(slot.height),
                 }
               }
-              quad_count = self.push_quad_ex(
-                quad_count,
-                qrect,
-                cur_clip,
-                style.color,
-                opacity,
-                slot.u0,
-                slot.v0,
-                slot.u1,
-                slot.v1,
-                0.0,
-                0.0,
-                GPU_QUAD_KIND_GLYPH,
-                base_flags,
-                cur_rot,
-                cur_clip_r,
-                0.0,
-                0.0,
-                false,
-              )
+              let (qr, gu0, gv0, gu1, gv1, eff_clip, eff_cr, eff_flags) = if !is_rotated &&
+                cur_clip_r > (0.01 : Float) &&
+                cur_clip != cur_rclip &&
+                !rect_inside_rect(qrect, cur_clip) {
+                let (cq, nu0, nv0, nu1, nv1) = clamp_uv_quad_to_scissor(
+                  qrect,
+                  cur_clip,
+                  slot.u0,
+                  slot.v0,
+                  slot.u1,
+                  slot.v1,
+                )
+                (
+                  cq,
+                  nu0,
+                  nv0,
+                  nu1,
+                  nv1,
+                  cur_rclip,
+                  cur_clip_r,
+                  base_flags_no_round + GPU_QUAD_FLAG_ROUNDED_CLIP,
+                )
+              } else {
+                let (rq, ec, ecr, ef) = resolve_gpu_clip(
+                  qrect, cur_clip, cur_rclip, cur_clip_r, false, base_flags_no_round,
+                )
+                (rq, slot.u0, slot.v0, slot.u1, slot.v1, ec, ecr, ef)
+              }
+              if qr.width > (0.0 : Float) && qr.height > (0.0 : Float) {
+                quad_count = self.push_quad_ex(
+                  quad_count,
+                  qr,
+                  eff_clip,
+                  style.color,
+                  opacity,
+                  gu0,
+                  gv0,
+                  gu1,
+                  gv1,
+                  0.0,
+                  0.0,
+                  GPU_QUAD_KIND_GLYPH,
+                  eff_flags,
+                  cur_rot,
+                  eff_cr,
+                  0.0,
+                  0.0,
+                  false,
+                )
+              }
             }
             rel_x = rel_x + cluster.advance
             cursor_x = cursor_x + cluster.advance * s
@@ -2104,11 +2332,23 @@ pub fn GpuSceneCompiler::compile(
         }
       }
       PushClip(rect~) =>
-        clip_stack.push((intersect_rect(cur_clip, scale_rect(rect, s)), 0.0))
-      PushRoundedClip(rect~, radius~) =>
         clip_stack.push(
-          (intersect_rect(cur_clip, scale_rect(rect, s)), radius * s),
+          (intersect_rect(cur_clip, scale_rect(rect, s)), cur_rclip, cur_clip_r),
         )
+      PushRoundedClip(rect~, radius~) => {
+        let sr = scale_rect(rect, s)
+        let nr = radius * s
+        let next_scissor = intersect_rect(cur_clip, sr)
+        if nr > (0.01 : Float) {
+          if cur_clip_r > (0.01 : Float) && sr == cur_rclip && cur_clip_r > nr {
+            clip_stack.push((next_scissor, cur_rclip, cur_clip_r))
+          } else {
+            clip_stack.push((next_scissor, sr, nr))
+          }
+        } else {
+          clip_stack.push((next_scissor, cur_rclip, cur_clip_r))
+        }
+      }
       PopClip => if clip_stack.length() > 1 { let _ = clip_stack.pop() }
       PushRotation(cx=_, cy=_, angle~) => rot_stack.push(cur_rot + angle)
       PopRotation => if rot_stack.length() > 1 { let _ = rot_stack.pop() }

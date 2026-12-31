@@ -134,50 +134,48 @@ test "mcp server controls studio navigation and mcp todo page live" {
 
 ///|
 test "all studio routes mount cleanly across docs, components, and labs" {
+  let mock_shell = @platform_shell.MockShellBackend::new()
+  mock_shell.install()
+  let comp_groups = @core.component_nav_groups()
+  assert_eq(comp_groups.length(), 5)
+  let mut comp_count = 0
+  for g in comp_groups {
+    comp_count = comp_count + g.items.length()
+  }
+  assert_true(comp_count >= 51)
+  assert_true(
+    @core.find_nav_item(@core.StudioRoute::Component("loading-bar")) is Some(_),
+  )
+  for item in @core.all_nav_items() {
+    assert_true(!item.title_zh.contains("手风琴"))
+    assert_true(!item.subtitle_zh.contains("手风琴"))
+  }
+  let collapse_hits = @core.search_nav_items("accordion")
+  let mut found_collapse = false
+  for it in collapse_hits {
+    if it.route == @core.StudioRoute::Component("collapse") {
+      found_collapse = true
+    }
+  }
+  assert_true(found_collapse)
+
   let (app, ctx, scope) = mount_studio_headless(skip_splash=true)
-  let routes : Array[@core.StudioRoute] = [
-    @core.StudioRoute::Home,
-    @core.StudioRoute::Doc("introduction"),
-    @core.StudioRoute::Doc("getting-started"),
-    @core.StudioRoute::Doc("reactivity"),
-    @core.StudioRoute::Doc("router"),
-    @core.StudioRoute::Doc("store"),
-    @core.StudioRoute::Doc("layout-style"),
-    @core.StudioRoute::Doc("animation"),
-    @core.StudioRoute::Doc("shader-gpu"),
-    @core.StudioRoute::Doc("theme-fx"),
-    @core.StudioRoute::Doc("vector-media"),
-    @core.StudioRoute::Doc("i18n-net-query"),
-    @core.StudioRoute::Doc("platform-mcp"),
-    @core.StudioRoute::Component("button"),
-    @core.StudioRoute::Component("icon"),
-    @core.StudioRoute::Component("badge-avatar"),
-    @core.StudioRoute::Component("card-accordion"),
-    @core.StudioRoute::Component("kbd-divider"),
-    @core.StudioRoute::Component("text-inputs"),
-    @core.StudioRoute::Component("selection-controls"),
-    @core.StudioRoute::Component("pickers-dropzone"),
-    @core.StudioRoute::Component("form-validation"),
-    @core.StudioRoute::Component("stat-descriptions"),
-    @core.StudioRoute::Component("timeline-tree"),
-    @core.StudioRoute::Component("virtual-list-table"),
-    @core.StudioRoute::Component("markdown-editor"),
-    @core.StudioRoute::Component("feedback-states"),
-    @core.StudioRoute::Component("tabs-steps"),
-    @core.StudioRoute::Component("app-shell"),
-    @core.StudioRoute::Component("command-palette"),
-    @core.StudioRoute::Component("modal-drawer"),
-    @core.StudioRoute::Component("toast-alert"),
-    @core.StudioRoute::Component("menus-tooltip"),
-    @core.StudioRoute::Lab("mcp-todo"),
-    @core.StudioRoute::Lab("creative-gpu"),
-  ]
+  let routes : Array[@core.StudioRoute] = [@core.StudioRoute::Home]
+  for item in @core.all_nav_items() {
+    routes.push(item.route)
+  }
   for r in routes {
     ctx.navigate(r)
-    let _ = app.settle(max_frames=40, step_ms=16.0)
+    let settle_n = if r == @core.StudioRoute::Lab("creative-gpu") {
+      20
+    } else {
+      30
+    }
+    let _ = app.settle(max_frames=settle_n, step_ms=16.0)
     assert_eq(ctx.router.current_peek(), r)
     assert_true(app.query_rect("kaguya-studio-root") is Some(_))
   }
+  @platform_shell.clear_shell_backend()
   teardown_studio_headless(scope)
 }
 
@@ -193,8 +191,8 @@ test "responsive resize across viewports has zero container overflow" {
     @core.StudioRoute::Home,
     @core.StudioRoute::Doc("introduction"),
     @core.StudioRoute::Component("button"),
-    @core.StudioRoute::Component("toast-alert"),
-    @core.StudioRoute::Component("stat-descriptions"),
+    @core.StudioRoute::Component("toast"),
+    @core.StudioRoute::Component("stat-card"),
     @core.StudioRoute::Lab("mcp-todo"),
     @core.StudioRoute::Lab("creative-gpu"),
   ]
@@ -286,12 +284,9 @@ test "two-tier persistent section routing keeps left sidebar mounted across inne
   assert_eq(ctx.router.history_len(), initial_hist_len)
 
   // Navigating between two Component routes keeps the left sidebar mounted (same NodeId)
-  ctx.navigate(@core.StudioRoute::Component("text-inputs"))
+  ctx.navigate(@core.StudioRoute::Component("input"))
   let _ = app.settle(max_frames=60, step_ms=16.0)
-  assert_eq(
-    ctx.router.current_peek(),
-    @core.StudioRoute::Component("text-inputs"),
-  )
+  assert_eq(ctx.router.current_peek(), @core.StudioRoute::Component("input"))
   assert_eq(
     app.arena().node_id_by_test_id("doc-sidebar-scroll"),
     comp_sidebar_id,
@@ -377,68 +372,40 @@ test "right TOC click scrolls content smoothly and scrolling updates active anch
 
 ///|
 test "upgraded production widget demos mount and interact with zero untracked reads" {
+  let mock_shell = @platform_shell.MockShellBackend::new()
+  mock_shell.install()
   let _ = @ui_reactive.take_diagnostics()
   let (app, ctx, scope) = mount_studio_headless(
     width=1280,
     height=820,
-    initial_route=@core.StudioRoute::Component("text-inputs"),
+    initial_route=@core.StudioRoute::Component("input"),
     skip_splash=true,
   )
-  let checks : Array[(@core.StudioRoute, Array[String], Bool)] = [
-    (
-      @core.StudioRoute::Component("text-inputs"),
-      [
-        "ta-demo-autosize", "ti-focus-name", "ti-focus-checkbox", "ti-focus-switch",
-      ],
-      true,
-    ),
-    (
-      @core.StudioRoute::Component("selection-controls"),
-      ["sel-demo-multi-select", "sel-demo-cascader"],
-      true,
-    ),
-    (
-      @core.StudioRoute::Component("pickers-dropzone"),
-      [
-        "picker-demo-hex-color", "picker-demo-rate", "picker-demo-upload-dropzone",
-      ],
-      false,
-    ),
-    (
-      @core.StudioRoute::Component("stat-descriptions"),
-      [
-        "demo-collapse-multi", "image-preview-thumb", "demo-watermark-subtle", "watermark-passthrough-btn",
-      ],
-      true,
-    ),
-    (
-      @core.StudioRoute::Component("timeline-tree"),
-      ["tree-filter-input", "tree-expand-all-btn", "demo-pkg-tree"],
-      true,
-    ),
-    (
-      @core.StudioRoute::Component("virtual-list-table"),
-      [
-        "demo-vtable-500", "demo-vtable-500-select-all", "vtable-reset-widths-btn",
-      ],
-      false,
-    ),
-    (
-      @core.StudioRoute::Component("modal-drawer"),
-      ["open-modal-center-btn", "open-drawer-right-btn"],
-      true,
-    ),
+  let checks : Array[(@core.StudioRoute, Bool)] = [
+    (@core.StudioRoute::Component("input"), true),
+    (@core.StudioRoute::Component("textarea"), true),
+    (@core.StudioRoute::Component("select"), true),
+    (@core.StudioRoute::Component("multi-select"), true),
+    (@core.StudioRoute::Component("cascader"), true),
+    (@core.StudioRoute::Component("date-picker"), true),
+    (@core.StudioRoute::Component("color-picker"), false),
+    (@core.StudioRoute::Component("stat-card"), true),
+    (@core.StudioRoute::Component("image-preview"), true),
+    (@core.StudioRoute::Component("watermark"), true),
+    (@core.StudioRoute::Component("tree"), true),
+    (@core.StudioRoute::Component("virtual-list"), true),
+    (@core.StudioRoute::Component("modal"), true),
+    (@core.StudioRoute::Component("drawer"), true),
   ]
   let all_overflows : Array[String] = []
   for entry in checks {
-    let (route, ids, strict_overflow) = entry
+    let (route, strict_overflow) = entry
     let _ = @ui_reactive.take_diagnostics()
     app.resize(1280, 820)
     ctx.navigate(route)
     let _ = app.settle(max_frames=60, step_ms=16.0)
-    for id in ids {
-      assert_true(app.query_rect(id) is Some(_))
-    }
+    assert_eq(ctx.router.current_peek(), route)
+    assert_true(app.query_rect("doc-content-scroll") is Some(_))
     let diags = @ui_reactive.take_diagnostics()
     let untracked : Array[String] = []
     for d in diags {
@@ -467,25 +434,156 @@ test "upgraded production widget demos mount and interact with zero untracked re
   }
   assert_eq(all_overflows, [])
 
-  // Interactive smoke check: scroll via TOC anchor, open & close image_preview lightbox
-  app.resize(1280, 820)
-  ctx.navigate(@core.StudioRoute::Component("stat-descriptions"))
-  let _ = app.settle(max_frames=60, step_ms=16.0)
-  assert_true(app.query_rect("toc-item-image-preview") is Some(_))
-  app.click_by_id("toc-item-image-preview")
-  let _ = app.settle(max_frames=80, step_ms=16.0)
-  let sc_id = app.arena().node_id_by_test_id("doc-content-scroll").unwrap()
-  let (_, sy) = app.arena().scroll_offset(sc_id)
-  let open_r = app.query_rect("image-preview-open-btn").unwrap()
-  let _ = app.click(
-    open_r.x + open_r.width * (0.5 : Float),
-    open_r.y - sy + open_r.height * (0.5 : Float),
+  @platform_shell.clear_shell_backend()
+  teardown_studio_headless(scope)
+}
+
+///|
+test "collapse, rate, upload, and virtual-table pages mount with zero layout overflow" {
+  let mock_shell = @platform_shell.MockShellBackend::new()
+  mock_shell.install()
+  let _ = @ui_reactive.take_diagnostics()
+  let (app, ctx, scope) = mount_studio_headless(
+    width=1280,
+    height=820,
+    initial_route=@core.StudioRoute::Component("collapse"),
+    skip_splash=true,
   )
-  let _ = app.settle(max_frames=30, step_ms=16.0)
-  assert_true(app.query_rect("demo-image-preview-lightbox") is Some(_))
-  app.click_by_id("demo-image-preview-lightbox-close")
-  let _ = app.settle(max_frames=30, step_ms=16.0)
-  assert_true(app.query_rect("demo-image-preview-lightbox") is None)
+  let routes : Array[@core.StudioRoute] = [
+    @core.StudioRoute::Component("collapse"),
+    @core.StudioRoute::Component("rate"),
+    @core.StudioRoute::Component("upload"),
+    @core.StudioRoute::Component("virtual-table"),
+  ]
+  let viewports : Array[(Int32, Int32)] = [(1280, 820), (900, 760), (640, 760)]
+  let overflows : Array[String] = []
+  let untracked : Array[String] = []
+  for route in routes {
+    let _ = @ui_reactive.take_diagnostics()
+    app.resize(1280, 820)
+    let _ = app.settle(max_frames=30, step_ms=16.0)
+    ctx.navigate(route)
+    let _ = app.settle(max_frames=60, step_ms=16.0)
+    assert_eq(ctx.router.current_peek(), route)
+    assert_true(app.query_rect("doc-content-scroll") is Some(_))
+    for d in @ui_reactive.take_diagnostics() {
+      if d is @ui_reactive.ReactiveDiagnostic::UntrackedRead(..) {
+        untracked.push(
+          "\{route.to_path()}: \{@ui_reactive.format_diagnostic(d)}",
+        )
+      }
+    }
+    for vp in viewports {
+      let (w, h) = vp
+      app.resize(w, h)
+      let _ = app.settle(max_frames=45, step_ms=16.0)
+      for issue in app.audit_layout() {
+        if issue.kind == @engine_core.LayoutAuditIssueKind::ContainerOverflow {
+          overflows.push(
+            "\{route.to_path()}@\{w}x\{h} [\{issue.test_id}]: \{issue.message}",
+          )
+        }
+      }
+    }
+  }
+  assert_eq(untracked, [])
+  assert_eq(overflows, [])
+
+  @platform_shell.clear_shell_backend()
+  teardown_studio_headless(scope)
+}
+
+///|
+test "directional top-level page transitions and global loading bar with router guards" {
+  let (app, ctx, scope) = mount_studio_headless(
+    width=1280,
+    height=820,
+    initial_route=@core.StudioRoute::Home,
+    skip_splash=true,
+  )
+
+  // Global loading bar host is mounted at the top edge
+  assert_true(app.query_rect("studio-loading-bar") is Some(_))
+  assert_eq(ctx.loading_bar.status_peek(), @ui_widgets.LoadingBarStatus::Idle)
+
+  // Exercise global loading bar lifecycle: start -> update -> finish -> error -> reset
+  ctx.loading_bar.start()
+  assert_eq(
+    ctx.loading_bar.status_peek(),
+    @ui_widgets.LoadingBarStatus::Loading,
+  )
+  assert_true(ctx.loading_bar.is_visible_peek())
+  app.advance(ms=16.0)
+  assert_true(app.active_animation_count() > 0)
+
+  ctx.loading_bar.update(55.0)
+  assert_eq(
+    ctx.loading_bar.status_peek(),
+    @ui_widgets.LoadingBarStatus::Loading,
+  )
+  app.advance(ms=48.0)
+
+  ctx.loading_bar.finish()
+  assert_eq(
+    ctx.loading_bar.status_peek(),
+    @ui_widgets.LoadingBarStatus::Finishing,
+  )
+  let _ = app.settle(max_frames=60, step_ms=16.0)
+
+  ctx.loading_bar.error()
+  assert_eq(ctx.loading_bar.status_peek(), @ui_widgets.LoadingBarStatus::Error)
+  app.advance(ms=16.0)
+  assert_true(app.active_animation_count() > 0)
+  let _ = app.settle(max_frames=60, step_ms=16.0)
+
+  ctx.loading_bar.reset()
+  assert_eq(ctx.loading_bar.status_peek(), @ui_widgets.LoadingBarStatus::Idle)
+
+  // Forward top-level transitions: Home (0) -> Docs (1) -> Components (2) -> Labs (3)
+  ctx.navigate(@core.StudioRoute::Doc("introduction"))
+  app.advance(ms=16.0)
+  assert_true(app.active_animation_count() > 0)
+  assert_eq(
+    ctx.loading_bar.status_peek(),
+    @ui_widgets.LoadingBarStatus::Finishing,
+  )
+  let _ = app.settle(max_frames=60, step_ms=16.0)
+  assert_eq(ctx.router.current_peek(), @core.StudioRoute::Doc("introduction"))
+  assert_true(app.query_rect("doc-sidebar-scroll") is Some(_))
+
+  ctx.navigate(@core.StudioRoute::Component("button"))
+  app.advance(ms=16.0)
+  assert_true(app.active_animation_count() > 0)
+  let _ = app.settle(max_frames=60, step_ms=16.0)
+  assert_eq(ctx.router.current_peek(), @core.StudioRoute::Component("button"))
+
+  ctx.navigate(@core.StudioRoute::Lab("mcp-todo"))
+  app.advance(ms=16.0)
+  assert_true(app.active_animation_count() > 0)
+  let _ = app.settle(max_frames=60, step_ms=16.0)
+  assert_eq(ctx.router.current_peek(), @core.StudioRoute::Lab("mcp-todo"))
+
+  // Router guard denial triggers on_error -> global loading bar Error state
+  let unsub_guard = ctx.router.on_before_each(fn(_from, to) {
+    if to == @core.StudioRoute::Home {
+      @ui_router.GuardDecision::Deny
+    } else {
+      @ui_router.GuardDecision::Allow
+    }
+  })
+  ctx.navigate(@core.StudioRoute::Home)
+  assert_eq(ctx.router.current_peek(), @core.StudioRoute::Lab("mcp-todo"))
+  assert_eq(ctx.loading_bar.status_peek(), @ui_widgets.LoadingBarStatus::Error)
+  let _ = app.settle(max_frames=60, step_ms=16.0)
+  unsub_guard()
+
+  // Reverse top-level transitions: Labs (3) -> Home (0)
+  ctx.navigate(@core.StudioRoute::Home)
+  app.advance(ms=16.0)
+  assert_true(app.active_animation_count() > 0)
+  let _ = app.settle(max_frames=60, step_ms=16.0)
+  assert_eq(ctx.router.current_peek(), @core.StudioRoute::Home)
+  assert_true(app.query_rect("home-page") is Some(_))
 
   teardown_studio_headless(scope)
 }

@@ -718,7 +718,9 @@ fn NodeArena::find_direct_key_handler_child(
   let mut fallback = -1
   let mut child = self.first_child[slot]
   while child != -1 {
-    if self.alive[child] && !self.slot_a11y_hidden(child) {
+    if self.alive[child] &&
+      !self.slot_a11y_hidden(child) &&
+      self.visual_style[child].pointer_events_none != Some(true) {
       let child_op = parent_opacity * self.slot_local_active_opacity(child)
       if child_op > (0.05 : Float) {
         if self.node_kind[child] == @ui_protocol.NodeKind::Group {
@@ -765,7 +767,10 @@ fn NodeArena::find_topmost_active_key_overlay(
   let mut best_order : Int32 = -1
   let mut order : Int32 = 0
   fn walk(slot : Int32, acc_opacity : Float) -> Unit {
-    if slot < 0 || !self.alive[slot] || self.slot_a11y_hidden(slot) {
+    if slot < 0 ||
+      !self.alive[slot] ||
+      self.slot_a11y_hidden(slot) ||
+      self.visual_style[slot].pointer_events_none == Some(true) {
       return
     }
     let next_op = acc_opacity * self.slot_local_active_opacity(slot)
@@ -821,7 +826,10 @@ fn NodeArena::find_topmost_active_dialog_slot(self : NodeArena) -> Int32 {
   let mut best_order : Int32 = -1
   let mut order : Int32 = 0
   fn walk(slot : Int32, cur_z : Int32, acc_opacity : Float) -> Unit {
-    if slot < 0 || !self.alive[slot] || self.slot_a11y_hidden(slot) {
+    if slot < 0 ||
+      !self.alive[slot] ||
+      self.slot_a11y_hidden(slot) ||
+      self.visual_style[slot].pointer_events_none == Some(true) {
       return
     }
     let next_op = acc_opacity * self.slot_local_active_opacity(slot)
@@ -886,7 +894,10 @@ pub fn NodeArena::focusable_node_ids(
   let top_dialog = self.find_topmost_active_dialog_slot()
   let start_slot = if top_dialog != -1 { top_dialog } else { self.root_slot }
   fn walk(slot : Int32, acc_opacity : Float) -> Unit {
-    if slot < 0 || !self.alive[slot] || self.slot_a11y_hidden(slot) {
+    if slot < 0 ||
+      !self.alive[slot] ||
+      self.slot_a11y_hidden(slot) ||
+      self.visual_style[slot].pointer_events_none == Some(true) {
       return
     }
     let next_op = acc_opacity * self.slot_local_active_opacity(slot)

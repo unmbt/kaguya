@@ -34,6 +34,11 @@ priv struct FwHarness {
   roles : Map[UInt32, @ui_protocol.A11yRole]
   texts : Map[UInt32, String]
   transforms : Map[UInt32, @ui_protocol.Transform2D]
+  bg_colors : Map[UInt32, @ui_protocol.Color]
+  opacities : Map[UInt32, Float]
+  directions : Map[UInt32, @ui_protocol.Direction]
+  node_kinds : Map[UInt32, @ui_protocol.NodeKind]
+  last_selection : Ref[(Int32, Int32, Int32)]
 }
 
 ///|
@@ -48,9 +53,16 @@ fn FwHarness::install() -> FwHarness {
     roles: Map([]),
     texts: Map([]),
     transforms: Map([]),
+    bg_colors: Map([]),
+    opacities: Map([]),
+    directions: Map([]),
+    node_kinds: Map([]),
+    last_selection: Ref((0, 0, 0)),
   }
   @ui_protocol.set_direct_sink(fn(cmd) {
     match cmd {
+      @ui_protocol.Command::CreateNode(id~, kind~, ..) =>
+        h.node_kinds[id.value] = kind
       @ui_protocol.Command::SetTestId(id~, test_id~) =>
         h.id_by_tid[test_id] = id
       @ui_protocol.Command::BindEvent(id~, kind~, handler_id~) =>
@@ -61,8 +73,22 @@ fn FwHarness::install() -> FwHarness {
         }
       @ui_protocol.Command::SetText(id~, content~) =>
         h.texts[id.value] = content
+      @ui_protocol.Command::SetTextSelection(caret~, sel_start~, sel_end~, ..) =>
+        h.last_selection.val = (caret, sel_start, sel_end)
       @ui_protocol.Command::SetTransform(id~, transform~) =>
         h.transforms[id.value] = transform
+      @ui_protocol.Command::SetVisualStyle(id~, style~) => {
+        if style.bg_color is Some(bg) {
+          h.bg_colors[id.value] = bg
+        }
+        if style.opacity is Some(op) {
+          h.opacities[id.value] = op
+        }
+      }
+      @ui_protocol.Command::SetLayoutStyle(id~, style~) =>
+        if style.direction is Some(dir) {
+          h.directions[id.value] = dir
+        }
       _ => ()
     }
   })
@@ -756,6 +782,842 @@ test "form_widgets: image_preview zoom/rotate/reset GPU transform and back_top v
   assert_true(@ui_dsl.active_exiting_transition_count() >= 1)
   let _ = @ui_dsl.tick_exiting_transitions(300.0)
 
+  assert_eq(@ui_reactive.take_diagnostics().length(), 0)
+  scope.dispose()
+  FwHarness::cleanup()
+}
+
+///|
+test "form_widgets: rate star cells use non-focusable Group role and popup panels swallow Click" {
+  let h = FwHarness::install()
+  let rating = @ui_reactive.use_signal(3.5)
+  let hex = @ui_reactive.use_signal("#18A058")
+  let sel : @ui_reactive.Signal[Array[String]] = @ui_reactive.use_signal([])
+  let cas_path : @ui_reactive.Signal[Array[String]] = @ui_reactive.use_signal([])
+
+  let (_, scope) = @ui_reactive.with_scope(fn() {
+    let _ = @ui_dsl.column(children=[
+      @ui_widgets.rate(rating, allow_half=true, test_id="rt-a11y"),
+      @ui_widgets.hex_color_picker(hex, test_id="hcp-swallow"),
+      @ui_widgets.multi_select(sel, [("a", "Alpha")], test_id="ms-swallow"),
+      @ui_widgets.cascader(
+        cas_path,
+        [@ui_widgets.CascaderOption::new(value="x", label="X")],
+        test_id="cas-swallow",
+      ),
+    ])
+  })
+
+  // Rate star cells must have A11yRole::Group so Tab does not create N bogus stops
+  guard h.id_by_tid.get("rt-a11y-star-1") is Some(star1_id) else {
+    fail("expected rt-a11y-star-1")
+  }
+  assert_eq(h.roles.get(star1_id.value), Some(@ui_protocol.A11yRole::Group))
+
+  // Open popups and verify panels bind Click swallow handlers
+  assert_true(
+    h.dispatch(
+      "hcp-swallow-trigger",
+      @ui_protocol.EventKind::Click,
+      fw_click_event(),
+    ),
+  )
+  guard h.id_by_tid.get("hcp-swallow-panel") is Some(hcp_panel) else {
+    fail("expected hcp-swallow-panel")
+  }
+  assert_eq(h.roles.get(hcp_panel.value), Some(@ui_protocol.A11yRole::Group))
+  assert_true(
+    h.handlers.contains(
+      (hcp_panel.value, @ui_protocol.EventKind::Click.to_byte()),
+    ),
+  )
+
+  assert_true(
+    h.dispatch(
+      "ms-swallow-trigger",
+      @ui_protocol.EventKind::Click,
+      fw_click_event(),
+    ),
+  )
+  guard h.id_by_tid.get("ms-swallow-menu") is Some(ms_menu) else {
+    fail("expected ms-swallow-menu")
+  }
+  assert_true(
+    h.handlers.contains(
+      (ms_menu.value, @ui_protocol.EventKind::Click.to_byte()),
+    ),
+  )
+
+  assert_true(
+    h.dispatch(
+      "cas-swallow-trigger",
+      @ui_protocol.EventKind::Click,
+      fw_click_event(),
+    ),
+  )
+  guard h.id_by_tid.get("cas-swallow-menu") is Some(cas_menu) else {
+    fail("expected cas-swallow-menu")
+  }
+  assert_true(
+    h.handlers.contains(
+      (cas_menu.value, @ui_protocol.EventKind::Click.to_byte()),
+    ),
+  )
+
+  assert_eq(@ui_reactive.take_diagnostics().length(), 0)
+  scope.dispose()
+  FwHarness::cleanup()
+}
+
+///|
+test "form_widgets: Naive UI upload supports Button trigger, manual submit, download, remove, and Dragger mode" {
+  let h = FwHarness::install()
+  let files : @ui_reactive.Signal[Array[@ui_widgets.UploadFileItem]] = @ui_reactive.use_signal([
+      @ui_widgets.UploadFileItem::new(
+        id="doc1",
+        name="spec.pdf",
+        size_bytes=51200L,
+        status=@ui_widgets.UploadFileStatus::Pending,
+        path="/tmp/spec.pdf",
+      ),
+    ],
+  )
+  let drag_files : @ui_reactive.Signal[Array[@ui_widgets.UploadFileItem]] = @ui_reactive.use_signal([],
+  )
+  let picked = Ref(0)
+  let submitted = Ref(0)
+  let downloaded = Ref("")
+  let removed = Ref("")
+  let drag_picked = Ref(0)
+
+  let (_, scope) = @ui_reactive.with_scope(fn() {
+    let _ = @ui_dsl.column(children=[
+      @ui_widgets.upload(
+        files,
+        trigger_mode=@ui_widgets.UploadTriggerMode::Button("选择文件"),
+        default_upload=false,
+        submit_label="开始上传",
+        show_download_button=true,
+        show_remove_button=true,
+        test_id="nu-btn",
+        on_pick=fn() { picked.val = picked.val + 1 },
+        on_submit=fn() { submitted.val = submitted.val + 1 },
+        on_download=fn(it) { downloaded.val = it.path },
+        on_remove=fn(id) { removed.val = id },
+      ),
+      @ui_widgets.upload(
+        drag_files,
+        trigger_mode=@ui_widgets.UploadTriggerMode::Dragger,
+        max_files=3,
+        test_id="nu-drag",
+        on_pick=fn() { drag_picked.val = drag_picked.val + 1 },
+      ),
+    ])
+  })
+
+  // Button trigger invokes on_pick
+  assert_true(
+    h.dispatch(
+      "nu-btn-trigger",
+      @ui_protocol.EventKind::Click,
+      fw_click_event(),
+    ),
+  )
+  assert_eq(picked.val, 1)
+
+  // Manual submit invokes on_submit when Pending files exist
+  assert_true(
+    h.dispatch("nu-btn-submit", @ui_protocol.EventKind::Click, fw_click_event()),
+  )
+  assert_eq(submitted.val, 1)
+
+  // Download button passes full UploadFileItem (including path)
+  assert_true(
+    h.dispatch(
+      "nu-btn-download-doc1",
+      @ui_protocol.EventKind::Click,
+      fw_click_event(),
+    ),
+  )
+  assert_eq(downloaded.val, "/tmp/spec.pdf")
+
+  // Remove button removes from list & fires on_remove
+  assert_true(
+    h.dispatch(
+      "nu-btn-remove-doc1",
+      @ui_protocol.EventKind::Click,
+      fw_click_event(),
+    ),
+  )
+  assert_eq(removed.val, "doc1")
+  assert_eq(files.peek().length(), 0)
+
+  // Dragger mode invokes on_pick
+  assert_true(
+    h.dispatch("nu-drag-area", @ui_protocol.EventKind::Click, fw_click_event()),
+  )
+  assert_eq(drag_picked.val, 1)
+
+  assert_eq(@ui_reactive.take_diagnostics().length(), 0)
+  scope.dispose()
+  FwHarness::cleanup()
+}
+
+///|
+test "form_widgets: upload dragger keeps bg constant on hover, animates dashed border, and handles FileDrop" {
+  let h = FwHarness::install()
+  let drag_files : @ui_reactive.Signal[Array[@ui_widgets.UploadFileItem]] = @ui_reactive.use_signal([],
+  )
+  let btn_files : @ui_reactive.Signal[Array[@ui_widgets.UploadFileItem]] = @ui_reactive.use_signal([],
+  )
+  let dropped_drag : Ref[Array[String]] = Ref([])
+  let dropped_btn : Ref[Array[String]] = Ref([])
+
+  let (_, scope) = @ui_reactive.with_scope(fn() {
+    let _ = @ui_dsl.column(children=[
+      @ui_widgets.upload(
+        drag_files,
+        trigger_mode=@ui_widgets.UploadTriggerMode::Dragger,
+        max_files=2,
+        test_id="drg",
+        on_drop_paths=fn(ps) { dropped_drag.val = ps },
+      ),
+      @ui_widgets.upload(
+        btn_files,
+        trigger_mode=@ui_widgets.UploadTriggerMode::Button("上传"),
+        test_id="ubtn",
+        on_drop_paths=fn(ps) { dropped_btn.val = ps },
+      ),
+    ])
+  })
+
+  guard h.id_by_tid.get("drg-area") is Some(area_id) else {
+    fail("expected drg-area")
+  }
+  guard h.id_by_tid.get("drg-border-active") is Some(border_id) else {
+    fail("expected drg-border-active")
+  }
+
+  let idle_bg = h.bg_colors.get(area_id.value)
+  assert_true(idle_bg is Some(_))
+  assert_eq(h.opacities.get(border_id.value), Some((0.0 : Float)))
+
+  // Hovering dragger animates active dashed border 0 -> 1 without changing bg_color
+  assert_true(
+    h.dispatch(
+      "drg-area",
+      @ui_protocol.EventKind::PointerEnter,
+      @ui_protocol.EventFrame::Pointer(
+        kind=@ui_protocol.EventKind::PointerEnter,
+        x=40.0,
+        y=40.0,
+        local_x=40.0,
+        local_y=40.0,
+        button=b'\x00',
+        modifiers=b'\x00',
+      ),
+    ),
+  )
+  assert_eq(h.bg_colors.get(area_id.value), idle_bg)
+  assert_eq(h.opacities.get(border_id.value), Some((1.0 : Float)))
+
+  // Leaving dragger restores active dashed border opacity back to 0
+  assert_true(
+    h.dispatch(
+      "drg-area",
+      @ui_protocol.EventKind::PointerLeave,
+      @ui_protocol.EventFrame::Pointer(
+        kind=@ui_protocol.EventKind::PointerLeave,
+        x=0.0,
+        y=0.0,
+        local_x=0.0,
+        local_y=0.0,
+        button=b'\x00',
+        modifiers=b'\x00',
+      ),
+    ),
+  )
+  assert_eq(h.bg_colors.get(area_id.value), idle_bg)
+  assert_eq(h.opacities.get(border_id.value), Some((0.0 : Float)))
+
+  // OS FileDrop on dragger delivers paths to on_drop_paths
+  assert_true(
+    h.dispatch(
+      "drg-area",
+      @ui_protocol.EventKind::FileDrop,
+      @ui_protocol.EventFrame::FileDrop(
+        paths=["C:\\docs\\design.png", "C:\\docs\\spec.pdf"],
+        x=60.0,
+        y=60.0,
+      ),
+    ),
+  )
+  assert_eq(dropped_drag.val, ["C:\\docs\\design.png", "C:\\docs\\spec.pdf"])
+
+  // OS FileDrop on Button trigger also delivers paths
+  assert_true(
+    h.dispatch(
+      "ubtn-trigger",
+      @ui_protocol.EventKind::FileDrop,
+      @ui_protocol.EventFrame::FileDrop(
+        paths=["/tmp/avatar.webp"],
+        x=20.0,
+        y=20.0,
+      ),
+    ),
+  )
+  assert_eq(dropped_btn.val, ["/tmp/avatar.webp"])
+
+  // Reaching max_files=2 gates subsequent FileDrop on dragger
+  drag_files.set([
+    @ui_widgets.UploadFileItem::new(id="1", name="a.png"),
+    @ui_widgets.UploadFileItem::new(id="2", name="b.png"),
+  ])
+  dropped_drag.val = []
+  assert_true(
+    h.dispatch(
+      "drg-area",
+      @ui_protocol.EventKind::FileDrop,
+      @ui_protocol.EventFrame::FileDrop(paths=["c.png"], x=60.0, y=60.0),
+    ),
+  )
+  assert_eq(dropped_drag.val.length(), 0)
+
+  assert_eq(@ui_reactive.take_diagnostics().length(), 0)
+  scope.dispose()
+  FwHarness::cleanup()
+}
+
+///|
+test "form_widgets: demo_image_rgba, image_preview_gallery, previewable_image, and image_group" {
+  // Procedural RGBA generator returns exact w*h*4 bytes and distinct presets
+  let img0 = @ui_widgets.demo_image_rgba(0, width=64, height=48)
+  let img1 = @ui_widgets.demo_image_rgba(1, width=64, height=48)
+  let img2 = @ui_widgets.demo_image_rgba(2, width=64, height=48)
+  let img3 = @ui_widgets.demo_image_rgba(3, width=64, height=48)
+  assert_eq(img0.length(), 64 * 48 * 4)
+  assert_eq(img1.length(), 64 * 48 * 4)
+  assert_eq(img2.length(), 64 * 48 * 4)
+  assert_eq(img3.length(), 64 * 48 * 4)
+  assert_true(img0 != img1)
+  assert_true(img1 != img2)
+  assert_true(img2 != img3)
+
+  let h = FwHarness::install()
+  let open = @ui_reactive.use_signal(false)
+  let cur_idx = @ui_reactive.use_signal(0)
+  let downloaded_gal : Ref[(Int32, String)] = Ref((-1, ""))
+  let closed_gal = Ref(0)
+  let downloaded_single = Ref("")
+  let downloaded_grp : Ref[(Int32, String)] = Ref((-1, ""))
+
+  let items : Array[@ui_widgets.ImagePreviewItem] = [
+    @ui_widgets.ImagePreviewItem::new(
+      title="Sunset",
+      src_label="64x48",
+      width=480.0,
+      height=320.0,
+      rgba=img0,
+      img_w=64,
+      img_h=48,
+    ),
+    @ui_widgets.ImagePreviewItem::new(
+      title="Neon City",
+      src_label="64x48",
+      width=500.0,
+      height=340.0,
+      rgba=img1,
+      img_w=64,
+      img_h=48,
+    ),
+    @ui_widgets.ImagePreviewItem::new(
+      title="Nordic Sea",
+      src_label="64x48",
+      width=520.0,
+      height=360.0,
+      rgba=img2,
+      img_w=64,
+      img_h=48,
+    ),
+  ]
+
+  let (_, scope) = @ui_reactive.with_scope(fn() {
+    let _ = @ui_dsl.column(children=[
+      @ui_widgets.image_preview_gallery(
+        open,
+        items,
+        current_index=cur_idx,
+        zoom_step=0.25,
+        test_id="gal",
+        on_download=fn(idx, it) { downloaded_gal.val = (idx, it.title) },
+        on_close=fn() { closed_gal.val = closed_gal.val + 1 },
+      ),
+      @ui_widgets.previewable_image(items[0], test_id="pimg", on_download=fn(
+        it,
+      ) {
+        downloaded_single.val = it.title
+      }),
+      @ui_widgets.image_group(items, test_id="igrp", on_download=fn(idx, it) {
+        downloaded_grp.val = (idx, it.title)
+      }),
+    ])
+  })
+
+  // Open multi-image gallery
+  open.set(true)
+  guard h.id_by_tid.get("gal-toolbar") is Some(tb_id) else {
+    fail("expected gal-toolbar")
+  }
+  // Bottom pill toolbar MUST be horizontal Row
+  assert_eq(h.directions.get(tb_id.value), Some(@ui_protocol.Direction::Row))
+
+  guard h.id_by_tid.get("gal-stage") is Some(stage_id) else {
+    fail("expected gal-stage")
+  }
+  guard h.id_by_tid.get("gal-counter") is Some(cnt_id) else {
+    fail("expected gal-counter")
+  }
+  assert_eq(h.texts.get(cnt_id.value), Some("1 / 3"))
+
+  // Rotate left (-90°), then rotate right (+90° -> 0°), then rotate right (+90°)
+  assert_true(
+    h.dispatch(
+      "gal-rotate-left",
+      @ui_protocol.EventKind::Click,
+      fw_click_event(),
+    ),
+  )
+  guard h.transforms.get(stage_id.value) is Some(tr_l) else {
+    fail("expected rotate-left transform")
+  }
+  assert_true(tr_l.rotation < (-1.5 : Float) && tr_l.rotation > (-1.6 : Float))
+
+  assert_true(
+    h.dispatch(
+      "gal-rotate-right",
+      @ui_protocol.EventKind::Click,
+      fw_click_event(),
+    ),
+  )
+  guard h.transforms.get(stage_id.value) is Some(tr_0) else {
+    fail("expected rotate-right transform")
+  }
+  assert_eq(tr_0.rotation, (0.0 : Float))
+
+  // Zoom in via button (+25% -> 125%) & via wheel scroll up (+25% -> 150%) & zoom out (-25% -> 125%)
+  assert_true(
+    h.dispatch("gal-zoom-in", @ui_protocol.EventKind::Click, fw_click_event()),
+  )
+  assert_true(
+    h.dispatch(
+      "gal-stage",
+      @ui_protocol.EventKind::Scroll,
+      @ui_protocol.EventFrame::Scroll(
+        dx=0.0,
+        dy=-120.0,
+        scroll_x=0.0,
+        scroll_y=0.0,
+      ),
+    ),
+  )
+  assert_true(
+    h.dispatch("gal-zoom-out", @ui_protocol.EventKind::Click, fw_click_event()),
+  )
+  guard h.transforms.get(stage_id.value) is Some(tr_z) else {
+    fail("expected zoom transform")
+  }
+  assert_eq(tr_z.sx, (1.25 : Float))
+
+  // Drag-to-pan moves tx / ty cleanly
+  assert_true(
+    h.dispatch(
+      "gal-stage",
+      @ui_protocol.EventKind::PointerDown,
+      @ui_protocol.EventFrame::Pointer(
+        kind=@ui_protocol.EventKind::PointerDown,
+        x=100.0,
+        y=100.0,
+        local_x=50.0,
+        local_y=50.0,
+        button=b'\x00',
+        modifiers=b'\x00',
+      ),
+    ),
+  )
+  assert_true(
+    h.dispatch(
+      "gal-stage",
+      @ui_protocol.EventKind::PointerMove,
+      @ui_protocol.EventFrame::Pointer(
+        kind=@ui_protocol.EventKind::PointerMove,
+        x=145.0,
+        y=80.0,
+        local_x=95.0,
+        local_y=30.0,
+        button=b'\x00',
+        modifiers=b'\x00',
+      ),
+    ),
+  )
+  assert_true(
+    h.dispatch(
+      "gal-stage",
+      @ui_protocol.EventKind::PointerUp,
+      @ui_protocol.EventFrame::Pointer(
+        kind=@ui_protocol.EventKind::PointerUp,
+        x=145.0,
+        y=80.0,
+        local_x=95.0,
+        local_y=30.0,
+        button=b'\x00',
+        modifiers=b'\x00',
+      ),
+    ),
+  )
+  guard h.transforms.get(stage_id.value) is Some(tr_pan) else {
+    fail("expected pan transform")
+  }
+  assert_eq(tr_pan.tx, (45.0 : Float))
+  assert_eq(tr_pan.ty, (-20.0 : Float))
+
+  // 1:1 Reset restores scale=1.0, rotation=0.0, pan=(0,0)
+  assert_true(
+    h.dispatch("gal-reset", @ui_protocol.EventKind::Click, fw_click_event()),
+  )
+  guard h.transforms.get(stage_id.value) is Some(tr_rst) else {
+    fail("expected reset transform")
+  }
+  assert_eq(tr_rst.sx, (1.0 : Float))
+  assert_eq(tr_rst.tx, (0.0 : Float))
+  assert_eq(tr_rst.ty, (0.0 : Float))
+  assert_eq(tr_rst.rotation, (0.0 : Float))
+
+  // Next button switches 0 -> 1 and resets any active zoom; Prev wraps 0 -> 2
+  assert_true(
+    h.dispatch("gal-zoom-in", @ui_protocol.EventKind::Click, fw_click_event()),
+  )
+  assert_true(
+    h.dispatch("gal-next", @ui_protocol.EventKind::Click, fw_click_event()),
+  )
+  assert_eq(cur_idx.peek(), 1)
+  assert_eq(h.texts.get(cnt_id.value), Some("2 / 3"))
+  guard h.transforms.get(stage_id.value) is Some(tr_sw) else {
+    fail("expected switch reset transform")
+  }
+  assert_eq(tr_sw.sx, (1.0 : Float))
+
+  // Download passes active index & ImagePreviewItem
+  assert_true(
+    h.dispatch("gal-download", @ui_protocol.EventKind::Click, fw_click_event()),
+  )
+  assert_eq(downloaded_gal.val, (1, "Neon City"))
+
+  // Prev twice wraps 1 -> 0 -> 2
+  assert_true(
+    h.dispatch("gal-prev", @ui_protocol.EventKind::Click, fw_click_event()),
+  )
+  assert_eq(cur_idx.peek(), 0)
+  assert_true(
+    h.dispatch("gal-prev", @ui_protocol.EventKind::Click, fw_click_event()),
+  )
+  assert_eq(cur_idx.peek(), 2)
+  assert_eq(h.texts.get(cnt_id.value), Some("3 / 3"))
+
+  // Close button closes gallery & fires on_close
+  assert_true(
+    h.dispatch("gal-close", @ui_protocol.EventKind::Click, fw_click_event()),
+  )
+  assert_eq(open.peek(), false)
+  assert_eq(closed_gal.val, 1)
+  let _ = @ui_dsl.tick_exiting_transitions(300.0)
+
+  // previewable_image click opens single lightbox & download works
+  assert_true(
+    h.dispatch("pimg", @ui_protocol.EventKind::Click, fw_click_event()),
+  )
+  assert_true(h.id_by_tid.get("pimg-preview-stage") is Some(_))
+  assert_true(
+    h.dispatch(
+      "pimg-preview-download",
+      @ui_protocol.EventKind::Click,
+      fw_click_event(),
+    ),
+  )
+  assert_eq(downloaded_single.val, "Sunset")
+  assert_true(
+    h.dispatch(
+      "pimg-preview-close",
+      @ui_protocol.EventKind::Click,
+      fw_click_event(),
+    ),
+  )
+  let _ = @ui_dsl.tick_exiting_transitions(300.0)
+
+  // image_group clicking thumbnail 2 opens gallery at index 2 (3 / 3)
+  assert_true(
+    h.dispatch("igrp-thumb-2", @ui_protocol.EventKind::Click, fw_click_event()),
+  )
+  guard h.id_by_tid.get("igrp-preview-counter") is Some(gcnt_id) else {
+    fail("expected igrp-preview-counter")
+  }
+  assert_eq(h.texts.get(gcnt_id.value), Some("3 / 3"))
+  assert_true(
+    h.dispatch(
+      "igrp-preview-download",
+      @ui_protocol.EventKind::Click,
+      fw_click_event(),
+    ),
+  )
+  assert_eq(downloaded_grp.val, (2, "Nordic Sea"))
+  assert_true(
+    h.dispatch(
+      "igrp-preview-close",
+      @ui_protocol.EventKind::Click,
+      fw_click_event(),
+    ),
+  )
+  let _ = @ui_dsl.tick_exiting_transitions(300.0)
+
+  assert_eq(@ui_reactive.take_diagnostics().length(), 0)
+  scope.dispose()
+  FwHarness::cleanup()
+}
+
+///|
+test "form_widgets: textarea vertical scroll_container, caret-follow scroll, and edge drag-selection" {
+  let h = FwHarness::install()
+  let scroll_calls : Array[(UInt32, Float)] = []
+  let cur_y : Ref[Float] = Ref(0.0)
+  @ui_protocol.set_scroll_to_hook(
+    Some(fn(nid, _x, y, _smooth) {
+      cur_y.val = y
+      scroll_calls.push((nid.value, y))
+      if h.handlers.get((nid.value, @ui_protocol.EventKind::Scroll.to_byte()))
+        is Some(hid) {
+        let _ = @ui_protocol.dispatch_event(
+          hid,
+          @ui_protocol.EventFrame::Scroll(
+            dx=0.0,
+            dy=0.0,
+            scroll_x=0.0,
+            scroll_y=y,
+          ),
+        )
+      }
+    }),
+  )
+
+  let initial_text = "Line 0\nLine 1\nLine 2\nLine 3\nLine 4\nLine 5\nLine 6\nLine 7\nLine 8\nLine 9"
+  let val = @ui_reactive.use_signal(initial_text)
+
+  let (_, scope) = @ui_reactive.with_scope(fn() {
+    let _ = @ui_widgets.textarea(
+      val,
+      autosize=false,
+      min_rows=3,
+      max_rows=3,
+      font_size=14.0,
+      test_id="ta-scr",
+    )
+  })
+
+  // Inner viewport must be a real NodeKind::Scroll container
+  guard h.id_by_tid.get("ta-scr-scroll") is Some(scroll_id) else {
+    fail("expected ta-scr-scroll node")
+  }
+  assert_eq(
+    h.node_kinds.get(scroll_id.value),
+    Some(@ui_protocol.NodeKind::Scroll),
+  )
+
+  // Click near line 0 (top of viewport), then ArrowDown 6 times -> caret-follow scrolls down
+  assert_true(
+    h.dispatch(
+      "ta-scr",
+      @ui_protocol.EventKind::PointerDown,
+      @ui_protocol.EventFrame::Pointer(
+        kind=@ui_protocol.EventKind::PointerDown,
+        x=16.0,
+        y=14.0,
+        local_x=16.0,
+        local_y=14.0,
+        button=b'\x00',
+        modifiers=b'\x00',
+      ),
+    ),
+  )
+  assert_true(
+    h.dispatch(
+      "ta-scr",
+      @ui_protocol.EventKind::PointerUp,
+      @ui_protocol.EventFrame::Pointer(
+        kind=@ui_protocol.EventKind::PointerUp,
+        x=16.0,
+        y=14.0,
+        local_x=16.0,
+        local_y=14.0,
+        button=b'\x00',
+        modifiers=b'\x00',
+      ),
+    ),
+  )
+  for _ in 0..<6 {
+    assert_true(
+      h.dispatch(
+        "ta-scr",
+        @ui_protocol.EventKind::KeyDown,
+        fw_key_event(@ui_protocol.KEY_DOWN),
+      ),
+    )
+  }
+  assert_true(scroll_calls.length() > 0)
+  assert_true(cur_y.val > (40.0 : Float))
+
+  // ArrowUp 6 times back to line 0 -> caret-follow scrolls back up to 0.0
+  for _ in 0..<6 {
+    assert_true(
+      h.dispatch(
+        "ta-scr",
+        @ui_protocol.EventKind::KeyDown,
+        fw_key_event(@ui_protocol.KEY_UP),
+      ),
+    )
+  }
+  assert_eq(cur_y.val, (0.0 : Float))
+
+  // Edge drag-selection: press near line 0, drag below bottom edge (vp_h ~ 77px)
+  assert_true(
+    h.dispatch(
+      "ta-scr",
+      @ui_protocol.EventKind::PointerDown,
+      @ui_protocol.EventFrame::Pointer(
+        kind=@ui_protocol.EventKind::PointerDown,
+        x=16.0,
+        y=14.0,
+        local_x=16.0,
+        local_y=14.0,
+        button=b'\x00',
+        modifiers=b'\x00',
+      ),
+    ),
+  )
+  assert_true(
+    h.dispatch(
+      "ta-scr",
+      @ui_protocol.EventKind::PointerMove,
+      @ui_protocol.EventFrame::Pointer(
+        kind=@ui_protocol.EventKind::PointerMove,
+        x=32.0,
+        y=120.0,
+        local_x=32.0,
+        local_y=120.0,
+        button=b'\x00',
+        modifiers=b'\x00',
+      ),
+    ),
+  )
+  let after_move_y = cur_y.val
+  assert_true(after_move_y > (0.0 : Float))
+  assert_true(@ui_protocol.has_active_frame_timers())
+  let (_, sel_lo1, sel_hi1) = h.last_selection.val
+  assert_true(sel_hi1 > sel_lo1)
+
+  // Holding pointer below bottom edge keeps auto-scrolling and expanding selection on frame steps
+  for _ in 0..<6 {
+    let _ = @ui_dsl.dispatch_frame_step_listeners(32.0)
+  }
+  assert_true(cur_y.val > after_move_y)
+  let (_, sel_lo2, sel_hi2) = h.last_selection.val
+  assert_true(sel_hi2 > sel_hi1)
+  assert_eq(sel_lo2, sel_lo1)
+
+  // Dragging above top edge auto-scrolls back up
+  let peak_y = cur_y.val
+  assert_true(
+    h.dispatch(
+      "ta-scr",
+      @ui_protocol.EventKind::PointerMove,
+      @ui_protocol.EventFrame::Pointer(
+        kind=@ui_protocol.EventKind::PointerMove,
+        x=16.0,
+        y=-20.0,
+        local_x=16.0,
+        local_y=-20.0,
+        button=b'\x00',
+        modifiers=b'\x00',
+      ),
+    ),
+  )
+  for _ in 0..<4 {
+    let _ = @ui_dsl.dispatch_frame_step_listeners(32.0)
+  }
+  assert_true(cur_y.val < peak_y)
+
+  // Releasing pointer stops the frame timer immediately
+  assert_true(
+    h.dispatch(
+      "ta-scr",
+      @ui_protocol.EventKind::PointerUp,
+      @ui_protocol.EventFrame::Pointer(
+        kind=@ui_protocol.EventKind::PointerUp,
+        x=16.0,
+        y=-20.0,
+        local_x=16.0,
+        local_y=-20.0,
+        button=b'\x00',
+        modifiers=b'\x00',
+      ),
+    ),
+  )
+  assert_eq(@ui_protocol.has_active_frame_timers(), false)
+
+  // Sync from mouse wheel EventFrame::Scroll keeps hit-testing aligned to scrolled lines
+  assert_true(
+    h.dispatch(
+      "ta-scr-scroll",
+      @ui_protocol.EventKind::Scroll,
+      @ui_protocol.EventFrame::Scroll(
+        dx=0.0,
+        dy=80.0,
+        scroll_x=0.0,
+        scroll_y=100.0,
+      ),
+    ),
+  )
+  assert_true(
+    h.dispatch(
+      "ta-scr",
+      @ui_protocol.EventKind::PointerDown,
+      @ui_protocol.EventFrame::Pointer(
+        kind=@ui_protocol.EventKind::PointerDown,
+        x=16.0,
+        y=14.0,
+        local_x=16.0,
+        local_y=14.0,
+        button=b'\x00',
+        modifiers=b'\x00',
+      ),
+    ),
+  )
+  let (scrolled_caret, _, _) = h.last_selection.val
+  assert_true(scrolled_caret > 20)
+  assert_true(
+    h.dispatch(
+      "ta-scr",
+      @ui_protocol.EventKind::PointerUp,
+      @ui_protocol.EventFrame::Pointer(
+        kind=@ui_protocol.EventKind::PointerUp,
+        x=16.0,
+        y=14.0,
+        local_x=16.0,
+        local_y=14.0,
+        button=b'\x00',
+        modifiers=b'\x00',
+      ),
+    ),
+  )
+
+  @ui_protocol.set_scroll_to_hook(None)
   assert_eq(@ui_reactive.take_diagnostics().length(), 0)
   scope.dispose()
   FwHarness::cleanup()

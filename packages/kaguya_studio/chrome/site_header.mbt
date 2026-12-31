@@ -85,26 +85,54 @@ fn header_action_button(
   test_id : String,
   on_click : () -> Unit,
 ) -> @ui_dsl.Node {
+  let hovered = @ui_reactive.use_signal(false)
   let txt = themed_text_dyn(
     label_fn,
-    size=12.0,
-    weight=@ui_protocol.FontWeight::Medium,
-    color_fn=fn(t) { t.text_primary },
+    size=13.5,
+    weight=@ui_protocol.FontWeight::Regular,
+    color_fn=fn(t) {
+      if hovered.get() {
+        t.accent_primary
+      } else {
+        t.text_primary
+      }
+    },
   )
   let btn = @ui_dsl.row(
     style=@ui_dsl.Style::of([
-      @ui_dsl.pad_xy(8.0, 5.0),
+      @ui_dsl.pad_xy(4.0, 6.0),
       @ui_dsl.align(@ui_protocol.Align::Center),
       @ui_dsl.justify(@ui_protocol.Justify::Center),
-      @ui_dsl.radius_dyn(fn() { @ui_dsl.use_theme().radius_sm }),
       @ui_dsl.cursor(@ui_protocol.CursorIcon::Pointer),
-      @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface_secondary }),
-      @ui_dsl.border_dyn(fn() { (1.0, @ui_dsl.use_theme().border_subtle) }),
-      @ui_dsl.animate(@ui_dsl.theme_transition()),
+      @ui_dsl.animate(@ui_protocol.Transition::snappy()),
     ]),
     test_id~,
     children=[txt],
   )
+  let hov_hid = @ui_protocol.register_handler(fn(ev) {
+    match ev {
+      @ui_protocol.EventFrame::Pointer(
+        kind=@ui_protocol.EventKind::PointerEnter,
+        ..
+      ) => hovered.set(true)
+      @ui_protocol.EventFrame::Pointer(
+        kind=@ui_protocol.EventKind::PointerLeave,
+        ..
+      ) => hovered.set(false)
+      _ => ()
+    }
+  })
+  @ui_protocol.emit_bind_event(
+    btn.id(),
+    @ui_protocol.EventKind::PointerEnter,
+    hov_hid,
+  )
+  @ui_protocol.emit_bind_event(
+    btn.id(),
+    @ui_protocol.EventKind::PointerLeave,
+    hov_hid,
+  )
+  @ui_reactive.on_cleanup(fn() { @ui_protocol.unregister_handler(hov_hid) })
   bind_clickable(btn, a11y_label, on_click)
 }
 
@@ -298,20 +326,20 @@ pub fn site_header(ctx : @core.StudioContext) -> @ui_dsl.Node {
         },
       )
       let version_txt = themed_text(
-        "v" + @core.KAGUYA_VERSION,
-        size=12.0,
-        weight=@ui_protocol.FontWeight::Medium,
-        color_fn=fn(t) { t.text_secondary },
+        @core.KAGUYA_VERSION,
+        size=13.5,
+        weight=@ui_protocol.FontWeight::Regular,
+        color_fn=fn(t) { t.text_primary },
         test_id="header-version",
       )
-      @ui_dsl.row(gap=6.0, align=@ui_protocol.Align::Center, children=[
+      @ui_dsl.row(gap=16.0, align=@ui_protocol.Align::Center, children=[
         github_btn, version_txt,
       ])
     },
   )
 
   let right_group = @ui_dsl.row(
-    gap=6.0,
+    gap=16.0,
     flex_shrink=0.0,
     align=@ui_protocol.Align::Center,
     children=[lang_btn, theme_btn, secondary_controls],

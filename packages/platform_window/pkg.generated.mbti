@@ -101,6 +101,7 @@ pub struct NativeWindow {
   mut last_pointer_y : Float
   mut last_cursor : @ui_protocol.CursorIcon
   mut last_hit_region_epoch : Int32
+  mut vsync_enabled : Bool
 }
 pub fn NativeWindow::a11y_announce(Self, String, assertive? : Bool) -> Unit
 pub fn NativeWindow::a11y_focused_provider_summary(Self) -> String
@@ -222,6 +223,9 @@ pub(all) enum WindowEvent {
   ImeEnd
   ThemeChanged(dark~ : Bool)
   FocusChanged(focused~ : Bool)
+  FileDrop(paths~ : Array[String], x~ : Float, y~ : Float)
+  FileDragOver(x~ : Float, y~ : Float)
+  FileDragLeave
 }
 
 #derive(Eq, @debug.Debug)

@@ -20,6 +20,9 @@ let custom_animators : Map[UInt32, (Double, Int32, Int32) -> CustomFrameOutput?]
 let custom_animator_pending : Map[UInt32, Bool] = Map([])
 
 ///|
+let custom_animator_ambient : Map[UInt32, Bool] = Map([])
+
+///|
 /// Register a render-thread procedural frame producer for a `NodeKind::Custom` node.
 /// The callback runs strictly inside `NodeArena::step_animations(dt_ms)` with 0 reactive/JS overhead.
 pub fn register_custom_animator(
@@ -28,6 +31,20 @@ pub fn register_custom_animator(
 ) -> Unit {
   custom_animators[id.value] = step
   custom_animator_pending[id.value] = true
+  custom_animator_ambient.remove(id.value)
+}
+
+///|
+/// Register a continuous ambient render-thread procedural frame producer for a `NodeKind::Custom` node.
+/// Renders its initial frame deterministically on the first `advance()`, then steps continuously
+/// via `step_ambient_animations(dt_ms)` in interactive windows WITHOUT blocking `HeadlessApp::is_idle()` or `settle()`.
+pub fn register_ambient_animator(
+  id : @ui_protocol.NodeId,
+  step : (Double, Int32, Int32) -> CustomFrameOutput?,
+) -> Unit {
+  custom_animators[id.value] = step
+  custom_animator_pending[id.value] = true
+  custom_animator_ambient[id.value] = true
 }
 
 ///|
@@ -44,6 +61,7 @@ pub fn wake_custom_animator(id : @ui_protocol.NodeId) -> Unit {
 pub fn unregister_custom_animator(id : @ui_protocol.NodeId) -> Unit {
   custom_animators.remove(id.value)
   custom_animator_pending.remove(id.value)
+  custom_animator_ambient.remove(id.value)
 }
 
 ///|
@@ -51,6 +69,7 @@ pub fn unregister_custom_animator(id : @ui_protocol.NodeId) -> Unit {
 pub fn clear_custom_animators() -> Unit {
   custom_animators.clear()
   custom_animator_pending.clear()
+  custom_animator_ambient.clear()
   gpu_effect_nodes.clear()
 }
 
@@ -100,8 +119,9 @@ fn NodeArena::active_custom_animator_count(self : NodeArena) -> Int32 {
   custom_animators.each(fn(raw_id, _) {
     if self.id_to_slot.get(raw_id) is Some(slot) && self.alive[slot] {
       let pending = custom_animator_pending.get(raw_id) == Some(true)
+      let is_ambient = custom_animator_ambient.get(raw_id) == Some(true)
       let active = self.custom_animator_active.get(slot) == Some(true)
-      if pending || active {
+      if pending || (!is_ambient && active) {
         count = count + 1
       }
     }
@@ -119,8 +139,9 @@ fn NodeArena::step_custom_animators(self : NodeArena, dt_ms : Double) -> Int32 {
   custom_animators.each(fn(raw_id, step_fn) {
     if self.id_to_slot.get(raw_id) is Some(slot) && self.alive[slot] {
       let pending = custom_animator_pending.get(raw_id) == Some(true)
+      let is_ambient = custom_animator_ambient.get(raw_id) == Some(true)
       let active = self.custom_animator_active.get(slot) == Some(true)
-      if !pending && !active {
+      if !pending && (is_ambient || !active) {
         return
       }
       custom_animator_pending[raw_id] = false
@@ -147,12 +168,89 @@ fn NodeArena::step_custom_animators(self : NodeArena, dt_ms : Double) -> Int32 {
             }
           }
           self.custom_animator_active[slot] = out.still_active
-          let anim_flag = if out.still_active {
+          let anim_flag = if !is_ambient && out.still_active {
             DIRTY_ANIMATION
           } else {
             DIRTY_NONE
           }
           self.mark_dirty(slot, DIRTY_PAINT | anim_flag)
+        }
+        None => self.custom_animator_active[slot] = false
+      }
+    }
+  })
+  stepped
+}
+
+///|
+fn NodeArena::has_active_ambient_custom_animators(self : NodeArena) -> Bool {
+  if custom_animator_ambient.length() == 0 {
+    return false
+  }
+  let mut found = false
+  custom_animator_ambient.each(fn(raw_id, is_amb) {
+    if !found && is_amb {
+      if self.id_to_slot.get(raw_id) is Some(slot) &&
+        self.alive[slot] &&
+        !self.is_slot_effectively_hidden(slot) &&
+        (
+          custom_animator_pending.get(raw_id) == Some(true) ||
+          self.custom_animator_active.get(slot) == Some(true)
+        ) {
+        found = true
+      }
+    }
+  })
+  found
+}
+
+///|
+fn NodeArena::step_ambient_custom_animators(
+  self : NodeArena,
+  dt_ms : Double,
+) -> Int32 {
+  if custom_animator_ambient.length() == 0 {
+    return 0
+  }
+  let mut stepped = 0
+  let scale = native_glyph_scale.val
+  custom_animator_ambient.each(fn(raw_id, is_amb) {
+    if !is_amb {
+      return
+    }
+    if custom_animators.get(raw_id) is Some(step_fn) &&
+      self.id_to_slot.get(raw_id) is Some(slot) &&
+      self.alive[slot] &&
+      !self.is_slot_effectively_hidden(slot) {
+      let pending = custom_animator_pending.get(raw_id) == Some(true)
+      let active = self.custom_animator_active.get(slot) == Some(true)
+      if !pending && !active {
+        return
+      }
+      custom_animator_pending[raw_id] = false
+      let (lw, lh) = resolve_custom_target_dims(self, slot)
+      let pw = max_i32_custom(
+        1,
+        (Float::from_int(lw) * scale + (0.5 : Float)).to_int(),
+      )
+      let ph = max_i32_custom(
+        1,
+        (Float::from_int(lh) * scale + (0.5 : Float)).to_int(),
+      )
+      match step_fn(dt_ms, pw, ph) {
+        Some(out) => {
+          stepped = stepped + 1
+          if out.width > 0 && out.height > 0 {
+            self.image_data[slot] = {
+              image_id: out.image_id,
+              revision: out.revision,
+              width: out.width,
+              height: out.height,
+              rgba: out.rgba,
+            }
+          }
+          self.custom_animator_active[slot] = out.still_active
+          self.mark_dirty(slot, DIRTY_PAINT)
         }
         None => self.custom_animator_active[slot] = false
       }

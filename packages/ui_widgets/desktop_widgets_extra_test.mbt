@@ -1239,3 +1239,250 @@ test "ui_widgets: collapse accordion mode and non-interactive watermark overlay"
   @ui_protocol.clear_direct_sink()
   @ui_reactive.set_diagnostics_enabled(false)
 }
+
+///|
+test "ui_widgets: collapse Naive UI arrow_placement, extra slot, bordered mode, disabled item, and tree empty-branch tri-state" {
+  @ui_protocol.reset_bridge()
+  @ui_dsl.reset_dsl_mounts()
+  @ui_reactive.set_diagnostics_enabled(true)
+  let _ = @ui_reactive.take_diagnostics()
+
+  // Empty branch (`has_children: true` with no actual child items) is treated consistently as a leaf
+  let tree_items : Array[@ui_base.HeadlessTreeItem] = [
+    { id: "root", label: "root", depth: 0, has_children: true, },
+    { id: "empty_dir", label: "empty_dir", depth: 1, has_children: true, },
+    { id: "file_a", label: "a.mbt", depth: 1, has_children: false, },
+  ]
+  assert_eq(
+    @ui_widgets.tree_node_check_state(tree_items, ["file_a"], "root"),
+    @ui_widgets.TreeCheckState::Indeterminate,
+  )
+  assert_eq(
+    @ui_widgets.tree_node_check_state(
+      tree_items,
+      ["empty_dir", "file_a"],
+      "root",
+    ),
+    @ui_widgets.TreeCheckState::Checked,
+  )
+
+  let id_by_tid : Map[String, @ui_protocol.NodeId] = Map([])
+  let handlers : Map[(UInt32, Byte), @ui_protocol.HandlerId] = Map([])
+  @ui_protocol.set_direct_sink(fn(cmd) {
+    match cmd {
+      @ui_protocol.Command::SetTestId(id~, test_id~) => id_by_tid[test_id] = id
+      @ui_protocol.Command::BindEvent(id~, kind~, handler_id~) =>
+        handlers[(id.value, kind.to_byte())] = handler_id
+      _ => ()
+    }
+  })
+
+  let exp = @ui_reactive.use_signal(["p1"])
+  let (_, scope) = @ui_reactive.with_scope(fn() {
+    let _ = @ui_widgets.collapse(
+      [
+        @ui_widgets.CollapseItem::new(
+          id="p1",
+          title="Panel 1",
+          extra=fn() { @ui_dsl.text("Extra 1", test_id="c-extra-1") },
+          fn() { @ui_dsl.text("Body 1") },
+        ),
+        @ui_widgets.CollapseItem::new(
+          id="p2",
+          title="Disabled Panel",
+          disabled=true,
+          fn() { @ui_dsl.text("Body 2") },
+        ),
+      ],
+      expanded=exp,
+      arrow_placement=@ui_widgets.CollapseArrowPlacement::Right,
+      bordered=true,
+      test_id="n-col",
+    )
+  })
+
+  assert_true(id_by_tid.contains("c-extra-1"))
+  // Clicking disabled panel header must NOT toggle expanded state
+  guard id_by_tid.get("n-col-header-p2") is Some(dis_hdr) else {
+    fail("expected n-col-header-p2")
+  }
+  if handlers.get((dis_hdr.value, @ui_protocol.EventKind::Click.to_byte()))
+    is Some(click_hid) {
+    let _ = @ui_protocol.dispatch_event(
+      click_hid,
+      @ui_protocol.EventFrame::Pointer(
+        kind=@ui_protocol.EventKind::Click,
+        x=10.0,
+        y=10.0,
+        local_x=5.0,
+        local_y=5.0,
+        button=b'\x00',
+        modifiers=b'\x00',
+      ),
+    )
+  }
+  assert_eq(exp.peek(), ["p1"])
+
+  assert_eq(@ui_reactive.take_diagnostics().length(), 0)
+  scope.dispose()
+  @ui_protocol.clear_direct_sink()
+  @ui_reactive.set_diagnostics_enabled(false)
+}
+
+///|
+test "ui_widgets: collapse smoothly animates height and opacity via use_node_rect and 240ms Tween without instant snap" {
+  @ui_protocol.reset_bridge()
+  @ui_dsl.reset_dsl_mounts()
+  @ui_reactive.set_diagnostics_enabled(true)
+  let _ = @ui_reactive.take_diagnostics()
+
+  let id_by_tid : Map[String, @ui_protocol.NodeId] = Map([])
+  let handlers : Map[(UInt32, Byte), @ui_protocol.HandlerId] = Map([])
+  let height_history : Map[UInt32, Array[@ui_protocol.Size]] = Map([])
+  let opacity_by_node : Map[UInt32, Float] = Map([])
+  let pe_by_node : Map[UInt32, Bool] = Map([])
+  let semantics_bits : Map[UInt32, UInt32] = Map([])
+  let transitions : Map[UInt32, @ui_protocol.Transition] = Map([])
+  @ui_protocol.set_direct_sink(fn(cmd) {
+    match cmd {
+      @ui_protocol.Command::SetTestId(id~, test_id~) => id_by_tid[test_id] = id
+      @ui_protocol.Command::BindEvent(id~, kind~, handler_id~) =>
+        handlers[(id.value, kind.to_byte())] = handler_id
+      @ui_protocol.Command::SetLayoutStyle(id~, style~) =>
+        if style.height is Some(h) {
+          match height_history.get(id.value) {
+            Some(arr) => arr.push(h)
+            None => height_history[id.value] = [h]
+          }
+        }
+      @ui_protocol.Command::SetVisualStyle(id~, style~) => {
+        if style.opacity is Some(op) {
+          opacity_by_node[id.value] = op
+        }
+        if style.pointer_events_none is Some(pe) {
+          pe_by_node[id.value] = pe
+        }
+      }
+      @ui_protocol.Command::SetSemantics(id~, props~) =>
+        if props.state_bits is Some(bits) {
+          semantics_bits[id.value] = bits
+        }
+      @ui_protocol.Command::SetTransition(id~, transition~, ..) =>
+        transitions[id.value] = transition
+      _ => ()
+    }
+  })
+
+  let exp = @ui_reactive.use_signal(([] : Array[String]))
+  let (_, scope) = @ui_reactive.with_scope(fn() {
+    let _ = @ui_widgets.collapse(
+      [
+        @ui_widgets.CollapseItem::new(id="p1", title="Animated Panel", fn() {
+          @ui_dsl.text("Smooth expanding body content")
+        }),
+      ],
+      expanded=exp,
+      test_id="anim-col",
+    )
+  })
+
+  let panel_id = id_by_tid.get("anim-col-panel-p1").unwrap()
+  let content_id = id_by_tid.get("anim-col-content-p1").unwrap()
+  let hdr_id = id_by_tid.get("anim-col-header-p1").unwrap()
+
+  // Closed initial state: height=Px(0.0), opacity=0.0, pointer_events_none=true, A11Y_STATE_HIDDEN, 240ms Tween
+  assert_eq(
+    transitions.get(panel_id.value),
+    Some(
+      @ui_protocol.Transition::Tween(
+        duration_ms=240.0,
+        easing=@ui_protocol.Easing::EaseInOut,
+      ),
+    ),
+  )
+  let h0 = height_history.get(panel_id.value).unwrap()
+  assert_eq(h0[h0.length() - 1], @ui_protocol.Size::Px(0.0))
+  assert_eq(opacity_by_node.get(panel_id.value), Some((0.0 : Float)))
+  assert_eq(pe_by_node.get(panel_id.value), Some(true))
+  assert_true(
+    (
+      semantics_bits.get(panel_id.value).unwrap_or(0U) &
+      @ui_protocol.A11Y_STATE_HIDDEN
+    ) !=
+    0U,
+  )
+
+  // Engine reports inner content's natural height = 96px while panel is still clipped at 0px
+  let layout_hid = handlers
+    .get((content_id.value, @ui_protocol.EventKind::LayoutChanged.to_byte()))
+    .unwrap()
+  assert_true(
+    @ui_protocol.dispatch_event(
+      layout_hid,
+      @ui_protocol.EventFrame::LayoutChanged(
+        x=0.0,
+        y=40.0,
+        width=360.0,
+        height=96.0,
+      ),
+    ),
+  )
+
+  // Click header to expand: transitions directly from Px(0.0) -> Px(96.0) (triggering 120Hz height tween!)
+  let click_hid = handlers
+    .get((hdr_id.value, @ui_protocol.EventKind::Click.to_byte()))
+    .unwrap()
+  let click_evt = @ui_protocol.EventFrame::Pointer(
+    kind=@ui_protocol.EventKind::Click,
+    x=10.0,
+    y=10.0,
+    local_x=5.0,
+    local_y=5.0,
+    button=b'\x00',
+    modifiers=b'\x00',
+  )
+  assert_true(@ui_protocol.dispatch_event(click_hid, click_evt))
+  let h1 = height_history.get(panel_id.value).unwrap()
+  assert_eq(h1[h1.length() - 1], @ui_protocol.Size::Px(96.0))
+  assert_eq(opacity_by_node.get(panel_id.value), Some((1.0 : Float)))
+  assert_eq(pe_by_node.get(panel_id.value), Some(false))
+  assert_eq(
+    semantics_bits.get(panel_id.value).unwrap_or(0U) &
+    @ui_protocol.A11Y_STATE_HIDDEN,
+    0U,
+  )
+
+  // Dynamic inner content resize (e.g. nested collapse expanding) smoothly tracks 96px -> 164px
+  assert_true(
+    @ui_protocol.dispatch_event(
+      layout_hid,
+      @ui_protocol.EventFrame::LayoutChanged(
+        x=0.0,
+        y=40.0,
+        width=360.0,
+        height=164.0,
+      ),
+    ),
+  )
+  let h2 = height_history.get(panel_id.value).unwrap()
+  assert_eq(h2[h2.length() - 1], @ui_protocol.Size::Px(164.0))
+
+  // Click header to collapse: transitions directly from Px(164.0) -> Px(0.0)
+  assert_true(@ui_protocol.dispatch_event(click_hid, click_evt))
+  let h3 = height_history.get(panel_id.value).unwrap()
+  assert_eq(h3[h3.length() - 1], @ui_protocol.Size::Px(0.0))
+  assert_eq(opacity_by_node.get(panel_id.value), Some((0.0 : Float)))
+  assert_eq(pe_by_node.get(panel_id.value), Some(true))
+  assert_true(
+    (
+      semantics_bits.get(panel_id.value).unwrap_or(0U) &
+      @ui_protocol.A11Y_STATE_HIDDEN
+    ) !=
+    0U,
+  )
+
+  assert_eq(@ui_reactive.take_diagnostics().length(), 0)
+  scope.dispose()
+  @ui_protocol.clear_direct_sink()
+  @ui_reactive.set_diagnostics_enabled(false)
+}

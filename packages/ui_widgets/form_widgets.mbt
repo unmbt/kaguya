@@ -175,6 +175,73 @@ fn fw_count_lines(s : String) -> Int32 {
 }
 
 ///|
+fn fw_count_visual_lines(
+  s : String,
+  content_width : Float,
+  font_size : Float,
+) -> Int32 {
+  if content_width <= (24.0 : Float) || font_size <= (1.0 : Float) {
+    return fw_count_lines(s)
+  }
+  let ascii_w = font_size * (0.6 : Float)
+  let cjk_w = font_size
+  let mut lines = 1
+  let mut line_w : Float = 0.0
+  for c in s {
+    if c == '\n' {
+      lines += 1
+      line_w = 0.0
+    } else {
+      let cw = if c.to_int() > 0x7F { cjk_w } else { ascii_w }
+      if line_w > (0.0 : Float) && line_w + cw > content_width {
+        lines += 1
+        line_w = cw
+      } else {
+        line_w = line_w + cw
+      }
+    }
+  }
+  lines
+}
+
+///|
+fn fw_caret_visual_line(
+  s : String,
+  caret_idx : Int32,
+  content_width : Float,
+  font_size : Float,
+) -> Int32 {
+  if caret_idx <= 0 {
+    return 0
+  }
+  let wrap_enabled = content_width > (24.0 : Float) && font_size > (1.0 : Float)
+  let ascii_w = font_size * (0.6 : Float)
+  let cjk_w = font_size
+  let mut line = 0
+  let mut line_w : Float = 0.0
+  let mut idx = 0
+  for c in s {
+    if idx >= caret_idx {
+      break
+    }
+    if c == '\n' {
+      line += 1
+      line_w = 0.0
+    } else if wrap_enabled {
+      let cw = if c.to_int() > 0x7F { cjk_w } else { ascii_w }
+      if line_w > (0.0 : Float) && line_w + cw > content_width {
+        line += 1
+        line_w = cw
+      } else {
+        line_w = line_w + cw
+      }
+    }
+    idx += 1
+  }
+  line
+}
+
+///|
 fn fw_format_1dp(v : Double) -> String {
   let scaled = (v * 10.0 + 0.5).to_int()
   let whole = scaled / 10
@@ -246,9 +313,13 @@ pub fn textarea(
       None => raw
     }
   }
-  let compute_height = fn(cur : String) -> Float {
+  let compute_height = fn(cur : String, content_w : Float) -> Float {
     let rows = if autosize {
-      fw_clamp_i(fw_count_lines(cur), eff_min, eff_max)
+      fw_clamp_i(
+        fw_count_visual_lines(cur, content_w, font_size),
+        eff_min,
+        eff_max,
+      )
     } else {
       eff_min
     }
@@ -304,6 +375,11 @@ pub fn textarea(
     }
   })
 
+  @ui_protocol.emit_set_layout(text_node.id(), {
+    ..@ui_protocol.LayoutStyle::empty(),
+    width: Some(@ui_protocol.Size::Fill),
+    min_width: Some(@ui_protocol.Size::Px(0.0)),
+  })
   let sync_selection = fn() {
     let (sel_lo, sel_hi) = editor.selection_range()
     @ui_protocol.emit_set_text_selection(
@@ -315,20 +391,52 @@ pub fn textarea(
   }
   sync_selection()
 
+  let pad_x : Float = 12.0
+  let pad_y : Float = 8.0
   let inner = @ui_dsl.column(
-    padding=@ui_protocol.Edge::symmetric(vertical=8.0, horizontal=12.0),
+    padding=@ui_protocol.Edge::symmetric(vertical=pad_y, horizontal=pad_x),
     width=@ui_protocol.Size::Fill,
     children=[text_node],
   )
+  let scroll_tid = match test_id {
+    Some(tid) => Some("\{tid}-scroll")
+    None => None
+  }
   let scroll_box = @ui_dsl.scroll_container(
     style=@ui_dsl.Style::of([@ui_dsl.cursor(area_cursor)]),
     width=@ui_protocol.Size::Fill,
-    height=@ui_protocol.Size::Px(compute_height(init_val)),
+    height=@ui_protocol.Size::Px(compute_height(init_val, 0.0)),
+    scrollbar_mode=@ui_protocol.ScrollbarMode::Overlay,
+    test_id?=scroll_tid,
     children=[inner],
   )
+  let scroll_rect = @ui_dsl.use_node_rect(scroll_box)
+  let inner_rect = @ui_dsl.use_node_rect(inner)
+  let cur_scroll_y : Ref[Float] = Ref(0.0)
+  let scroll_hid = @ui_protocol.register_handler(fn(evt) {
+    if evt is @ui_protocol.EventFrame::Scroll(scroll_y~, ..) {
+      cur_scroll_y.val = if scroll_y < (0.0 : Float) {
+        (0.0 : Float)
+      } else {
+        scroll_y
+      }
+    }
+  })
+  @ui_protocol.emit_bind_event(
+    scroll_box.id(),
+    @ui_protocol.EventKind::Scroll,
+    scroll_hid,
+  )
+  @ui_reactive.on_cleanup(fn() { @ui_protocol.unregister_handler(scroll_hid) })
   if autosize {
     @ui_dsl.bind_layout_style(scroll_box, fn() {
-      let h = compute_height(value.get())
+      let box_w = scroll_rect.get().width
+      let content_w = if box_w > (40.0 : Float) {
+        box_w - pad_x * (2.0 : Float)
+      } else {
+        (0.0 : Float)
+      }
+      let h = compute_height(value.get(), content_w)
       {
         ..@ui_protocol.LayoutStyle::empty(),
         height: Some(@ui_protocol.Size::Px(h)),
@@ -445,9 +553,105 @@ pub fn textarea(
     let owner_id = text_node.id().value
     let dragging : Ref[Bool] = Ref(false)
     let dragged : Ref[Bool] = Ref(false)
+    let last_local_x : Ref[Float] = Ref(0.0)
+    let last_local_y : Ref[Float] = Ref(0.0)
+    let edge_timer_active : Ref[Bool] = Ref(false)
+    let node_rect_ref : Ref[@ui_dsl.NodeRect] = Ref({
+      x: (0.0 : Float),
+      y: (0.0 : Float),
+      width: (0.0 : Float),
+      height: (0.0 : Float),
+    })
+
+    let start_edge_timer = fn() {
+      if !edge_timer_active.val {
+        edge_timer_active.val = true
+        @ui_protocol.begin_frame_timer()
+      }
+    }
+    let stop_edge_timer = fn() {
+      if edge_timer_active.val {
+        edge_timer_active.val = false
+        @ui_protocol.end_frame_timer()
+      }
+    }
+    let viewport_metrics = fn() -> (Float, Float, Float, Float) {
+      let nr = node_rect_ref.val
+      let sr = scroll_rect.peek()
+      let (off_x, off_y) = if nr.width > (0.0 : Float) &&
+        sr.width > (0.0 : Float) {
+        (sr.x - nr.x, sr.y - nr.y)
+      } else {
+        ((0.0 : Float), (0.0 : Float))
+      }
+      let content_w = if sr.width > pad_x * (2.0 : Float) + (12.0 : Float) {
+        sr.width - pad_x * (2.0 : Float)
+      } else {
+        (0.0 : Float)
+      }
+      let vp_h = if sr.height > (1.0 : Float) {
+        sr.height
+      } else {
+        compute_height(editor.text(), content_w)
+      }
+      (off_x, off_y, content_w, vp_h)
+    }
+    let max_scroll_y = fn() -> Float {
+      let (_, _, content_w, vp_h) = viewport_metrics()
+      let ir = inner_rect.peek()
+      let content_h = if ir.height > (1.0 : Float) {
+        ir.height
+      } else {
+        let lines = fw_count_visual_lines(editor.text(), content_w, font_size)
+        Float::from_int(lines) * line_h + pad_y * (2.0 : Float)
+      }
+      let diff = content_h - vp_h
+      if diff > (0.0 : Float) {
+        diff
+      } else {
+        (0.0 : Float)
+      }
+    }
+    let apply_scroll_y = fn(raw_y : Float) -> Bool {
+      let clamped = fw_clamp_f(raw_y, 0.0, max_scroll_y())
+      let diff = clamped - cur_scroll_y.val
+      if diff > (0.01 : Float) || diff < (-0.01 : Float) {
+        cur_scroll_y.val = clamped
+        @ui_protocol.scroll_to(scroll_box.id(), 0.0, clamped, smooth=false)
+        true
+      } else {
+        false
+      }
+    }
+    let ensure_caret_visible = fn() -> Unit {
+      let (_, _, content_w, vp_h) = viewport_metrics()
+      let max_y = max_scroll_y()
+      if cur_scroll_y.val > max_y {
+        let _ = apply_scroll_y(max_y)
+      }
+      if max_y <= (0.0 : Float) || vp_h <= pad_y * (2.0 : Float) {
+        return
+      }
+      let caret_line = fw_caret_visual_line(
+        editor.text(),
+        editor.caret(),
+        content_w,
+        font_size,
+      )
+      let caret_top = pad_y + Float::from_int(caret_line) * line_h
+      let caret_bottom = caret_top + line_h
+      let sy = cur_scroll_y.val
+      if caret_top < sy + pad_y {
+        let _ = apply_scroll_y(caret_top - pad_y)
+      } else if caret_bottom > sy + vp_h - pad_y {
+        let _ = apply_scroll_y(caret_bottom - vp_h + pad_y)
+      }
+    }
+
     let clear_selection = fn() {
       dragging.val = false
       dragged.val = false
+      stop_edge_timer()
       editor.set_caret(editor.caret(), select=false)
       sync_selection()
     }
@@ -462,24 +666,94 @@ pub fn textarea(
         on_change(clamped)
       }
       sync_selection()
+      ensure_caret_visible()
+      @ui_dsl.next_frame(fn() { ensure_caret_visible() })
     }
     let hit_pos = fn(local_x : Float, local_y : Float) -> Int32 {
       if editor.text().length() == 0 {
         return 0
       }
+      let (off_x, off_y, _, _) = viewport_metrics()
+      let vp_x = local_x - off_x
+      let vp_y = local_y - off_y
+      let scrolled_y = vp_y + cur_scroll_y.val
       match
         @ui_protocol.hit_test_text(
           text_node.id(),
-          local_x - (12.0 : Float),
-          local_y - (8.0 : Float),
+          vp_x - pad_x,
+          scrolled_y - pad_y,
         ) {
         Some(idx) => idx
-        None => editor.hit_test_approx(local_x, local_y, font_size, 12.0, 8.0)
+        None =>
+          editor.hit_test_approx(vp_x, scrolled_y, font_size, pad_x, pad_y)
       }
     }
+    let compute_edge_delta = fn(local_y : Float, dt_ms : Double) -> Float {
+      let (_, off_y, _, vp_h) = viewport_metrics()
+      let max_y = max_scroll_y()
+      if max_y <= (0.0 : Float) || vp_h <= (4.0 : Float) {
+        return (0.0 : Float)
+      }
+      let vp_y = local_y - off_y
+      let edge_zone : Float = 6.0
+      let dt_sec = Float::from_double(fw_clamp_d(dt_ms, 1.0, 50.0) / 1000.0)
+      if vp_y < edge_zone && cur_scroll_y.val > (0.0 : Float) {
+        let overshoot = edge_zone - vp_y
+        let speed = fw_clamp_f(
+          (160.0 : Float) + overshoot * (7.0 : Float),
+          160.0,
+          960.0,
+        )
+        -speed * dt_sec
+      } else if vp_y > vp_h - edge_zone && cur_scroll_y.val < max_y {
+        let overshoot = vp_y - (vp_h - edge_zone)
+        let speed = fw_clamp_f(
+          (160.0 : Float) + overshoot * (7.0 : Float),
+          160.0,
+          960.0,
+        )
+        speed * dt_sec
+      } else {
+        (0.0 : Float)
+      }
+    }
+    let step_edge_drag_scroll = fn(dt_ms : Double) -> Bool {
+      if !dragging.val {
+        stop_edge_timer()
+        return false
+      }
+      let delta = compute_edge_delta(last_local_y.val, dt_ms)
+      if delta == (0.0 : Float) {
+        stop_edge_timer()
+        return false
+      }
+      let moved = apply_scroll_y(cur_scroll_y.val + delta)
+      if moved {
+        let pos = hit_pos(last_local_x.val, last_local_y.val)
+        if pos != editor.caret() {
+          dragged.val = true
+        }
+        editor.set_caret(pos, select=true)
+        sync_selection()
+      }
+      let next_delta = compute_edge_delta(last_local_y.val, 16.0)
+      if next_delta == (0.0 : Float) {
+        stop_edge_timer()
+      }
+      moved
+    }
+
+    @ui_dsl.on_frame_step(fn(dt_ms) {
+      if dragging.val && edge_timer_active.val {
+        let _ = step_edge_drag_scroll(dt_ms)
+      }
+    })
+
     let input_handler = @ui_protocol.register_handler(fn(evt) {
       editor.sync_external(value.peek())
       match evt {
+        @ui_protocol.EventFrame::LayoutChanged(x~, y~, width~, height~) =>
+          node_rect_ref.val = { x, y, width, height, }
         @ui_protocol.EventFrame::Focus(focused=is_f) => {
           focused.set(is_f)
           if !is_f {
@@ -512,6 +786,7 @@ pub fn textarea(
                 claim_active_text_selection(owner_id, clear_selection)
               }
               sync_selection()
+              ensure_caret_visible()
             }
             TextKeyAction::Submit => on_submit(editor.text())
             TextKeyAction::Ignored => ()
@@ -531,6 +806,9 @@ pub fn textarea(
           editor.set_caret(pos, select=shift)
           dragging.val = true
           dragged.val = false
+          last_local_x.val = local_x
+          last_local_y.val = local_y
+          stop_edge_timer()
           sync_selection()
         }
         @ui_protocol.EventFrame::Pointer(
@@ -540,6 +818,15 @@ pub fn textarea(
           ..
         ) =>
           if dragging.val {
+            last_local_x.val = local_x
+            last_local_y.val = local_y
+            let edge_delta = compute_edge_delta(local_y, 16.0)
+            if edge_delta != (0.0 : Float) {
+              let _ = apply_scroll_y(cur_scroll_y.val + edge_delta)
+              start_edge_timer()
+            } else {
+              stop_edge_timer()
+            }
             let pos = hit_pos(local_x, local_y)
             if pos != editor.caret() {
               dragged.val = true
@@ -550,7 +837,10 @@ pub fn textarea(
         @ui_protocol.EventFrame::Pointer(
           kind=@ui_protocol.EventKind::PointerUp,
           ..
-        ) => dragging.val = false
+        ) => {
+          dragging.val = false
+          stop_edge_timer()
+        }
         @ui_protocol.EventFrame::Pointer(
           kind=@ui_protocol.EventKind::Click,
           local_x~,
@@ -574,6 +864,11 @@ pub fn textarea(
         _ => ()
       }
     })
+    @ui_protocol.emit_bind_event(
+      node.id(),
+      @ui_protocol.EventKind::LayoutChanged,
+      input_handler,
+    )
     @ui_protocol.emit_bind_event(
       node.id(),
       @ui_protocol.EventKind::FocusChange,
@@ -625,6 +920,7 @@ pub fn textarea(
       input_handler,
     )
     @ui_reactive.on_cleanup(fn() {
+      stop_edge_timer()
       release_active_text_selection(owner_id)
       @ui_protocol.unregister_handler(input_handler)
     })
@@ -656,8 +952,8 @@ pub fn rate(
   let max_val = n.to_double()
   let step : Double = if allow_half { 0.5 } else { 1.0 }
   let star_size = if size < (12.0 : Float) { (12.0 : Float) } else { size }
-  let star_box_w = star_size + (4.0 : Float)
-  let star_box_h = star_size + (4.0 : Float)
+  let star_box_w = star_size + (6.0 : Float)
+  let star_box_h = star_size * (1.35 : Float) + (2.0 : Float)
   let active_col = match color {
     Some(c) => c
     None => @ui_protocol.Color::hex(0xF5A623U)
@@ -693,19 +989,11 @@ pub fn rate(
       None => None
     }
 
-    let base_glyph = @ui_dsl.text_dyn(
-      fn() {
-        let v = effective_val()
-        if v >= star_num - 1.0e-6 {
-          "★"
-        } else {
-          "☆"
-        }
-      },
+    let base_glyph = @ui_dsl.text(
+      "★",
       size=star_size,
-      color=t0.text_muted,
+      color=t0.border_strong,
       align=@ui_protocol.TextAlign::Center,
-      animate=motion_color_transition(),
     )
     @ui_dsl.bind_text_style(base_glyph, fn() {
       let t = @ui_dsl.use_theme()
@@ -717,7 +1005,7 @@ pub fn rate(
         color: if is_full {
           active_col
         } else {
-          t.text_muted
+          t.border_strong
         },
         align: @ui_protocol.TextAlign::Center,
         monospace: false,
@@ -732,6 +1020,14 @@ pub fn rate(
         color=active_col,
         align=@ui_protocol.TextAlign::Center,
       )
+      let half_inner = @ui_dsl.row(
+        width=@ui_protocol.Size::Px(star_box_w),
+        height=@ui_protocol.Size::Px(star_box_h),
+        flex_shrink=0.0,
+        align=@ui_protocol.Align::Center,
+        justify=@ui_protocol.Justify::Center,
+        children=[half_glyph],
+      )
       let half_clip = @ui_dsl.row(
         style=@ui_dsl.Style::of([
           @ui_dsl.clip_overflow(),
@@ -745,8 +1041,7 @@ pub fn rate(
         align=@ui_protocol.Align::Center,
         justify=@ui_protocol.Justify::Start,
         opacity=0.0,
-        animate=motion_color_transition(),
-        children=[half_glyph],
+        children=[half_inner],
       )
       @ui_dsl.bind_visual_style(half_clip, fn() {
         let v = effective_val()
@@ -780,6 +1075,13 @@ pub fn rate(
       test_id?=star_tid,
       children=star_children,
     )
+    @ui_protocol.emit_set_semantics(star_cell.id(), {
+      role: Some(@ui_protocol.A11yRole::Group),
+      label: None,
+      value: None,
+      description: None,
+      state_bits: Some(@ui_protocol.A11Y_STATE_NONE),
+    })
     @ui_dsl.bind_transform(star_cell, fn() {
       if !read_only && hovered_idx.get() == idx {
         @ui_protocol.Transform2D::scale(1.18, 1.18)
@@ -817,7 +1119,11 @@ pub fn rate(
           @ui_protocol.EventFrame::Pointer(
             kind=@ui_protocol.EventKind::PointerLeave,
             ..
-          ) => if hovered_idx.peek() == idx { hovered_idx.set(-1) }
+          ) =>
+            if hovered_idx.peek() == idx {
+              hovered_idx.set(-1)
+              hover_val.set(None)
+            }
           @ui_protocol.EventFrame::Pointer(
             kind=@ui_protocol.EventKind::Click,
             local_x~,
@@ -1504,8 +1810,9 @@ pub fn hex_color_picker(
             kind=@ui_protocol.EventKind::PointerDown,
             local_x~,
             local_y~,
+            button~,
             ..
-          ) => {
+          ) if button == b'\x00' => {
             sv_dragging.val = true
             update_sv(local_x, local_y)
           }
@@ -1647,8 +1954,9 @@ pub fn hex_color_picker(
           @ui_protocol.EventFrame::Pointer(
             kind=@ui_protocol.EventKind::PointerDown,
             local_x~,
+            button~,
             ..
-          ) => {
+          ) if button == b'\x00' => {
             hue_dragging.val = true
             update_hue(local_x)
           }
@@ -1774,8 +2082,9 @@ pub fn hex_color_picker(
             @ui_protocol.EventFrame::Pointer(
               kind=@ui_protocol.EventKind::PointerDown,
               local_x~,
+              button~,
               ..
-            ) => {
+            ) if button == b'\x00' => {
               alpha_dragging.val = true
               update_alpha(local_x)
             }
@@ -2026,6 +2335,13 @@ pub fn hex_color_picker(
         test_id="\{base_tid}-panel",
         children=body_children,
       )
+      @ui_protocol.emit_set_semantics(panel.id(), {
+        role: Some(@ui_protocol.A11yRole::Group),
+        label: Some("Color picker"),
+        value: None,
+        description: None,
+        state_bits: Some(@ui_protocol.A11Y_STATE_NONE),
+      })
       let esc_hid = @ui_protocol.register_handler(fn(evt) {
         if evt
           is @ui_protocol.EventFrame::Key(
@@ -2037,6 +2353,11 @@ pub fn hex_color_picker(
           open.set(false)
         }
       })
+      @ui_protocol.emit_bind_event(
+        panel.id(),
+        @ui_protocol.EventKind::Click,
+        esc_hid,
+      )
       @ui_protocol.emit_bind_event(
         panel.id(),
         @ui_protocol.EventKind::KeyDown,
@@ -2077,7 +2398,7 @@ pub(all) enum UploadFileStatus {
 }
 
 ///|
-/// Reactive file descriptor displayed in `upload_dropzone`'s file list.
+/// Reactive file descriptor displayed in `upload` / `upload_dropzone`'s file list.
 #derive(Eq, Debug)
 pub(all) struct UploadFileItem {
   id : String
@@ -2086,6 +2407,8 @@ pub(all) struct UploadFileItem {
   progress : Float
   status : UploadFileStatus
   error_msg : String
+  path : String
+  url : String
 }
 
 ///|
@@ -2097,8 +2420,1176 @@ pub fn UploadFileItem::new(
   progress~ : Float = 0.0,
   status~ : UploadFileStatus = UploadFileStatus::Pending,
   error_msg~ : String = "",
+  path~ : String = "",
+  url~ : String = "",
 ) -> UploadFileItem {
-  { id, name, size_bytes, progress, status, error_msg, }
+  { id, name, size_bytes, progress, status, error_msg, path, url, }
+}
+
+///|
+fn fw_abs_d(v : Double) -> Double {
+  if v < 0.0 {
+    -v
+  } else {
+    v
+  }
+}
+
+///|
+fn fw_max_d(a : Double, b : Double) -> Double {
+  if a > b {
+    a
+  } else {
+    b
+  }
+}
+
+///|
+fn fw_min_d(a : Double, b : Double) -> Double {
+  if a < b {
+    a
+  } else {
+    b
+  }
+}
+
+///|
+fn fw_sd_rounded_box(
+  px : Double,
+  py : Double,
+  cx : Double,
+  cy : Double,
+  hx : Double,
+  hy : Double,
+  r : Double,
+) -> Double {
+  let qx = fw_abs_d(px - cx) - (hx - r)
+  let qy = fw_abs_d(py - cy) - (hy - r)
+  let ox = fw_max_d(qx, 0.0)
+  let oy = fw_max_d(qy, 0.0)
+  (ox * ox + oy * oy).sqrt() + fw_min_d(fw_max_d(qx, qy), 0.0) - r
+}
+
+///|
+fn fw_dashed_strip_rgba(length : Int32, color : @ui_protocol.Color) -> Bytes {
+  let n = if length < 1 { 1 } else { length }
+  let buf = FixedArray::make(n * 4, b'\x00')
+  let mut i = 0
+  while i < n {
+    if i % 9 < 5 {
+      let off = i * 4
+      buf[off] = color.r
+      buf[off + 1] = color.g
+      buf[off + 2] = color.b
+      buf[off + 3] = color.a
+    }
+    i = i + 1
+  }
+  Bytes::from_array(buf)
+}
+
+///|
+/// Crisp anti-aliased Naive UI ArchiveOutline icon (`size x size` RGBA8) with
+/// rounded lid, lower tray body, and centered handle bar.
+fn fw_upload_archive_icon_rgba(
+  size : Int32,
+  color : @ui_protocol.Color,
+) -> Bytes {
+  let s = if size < 16 { 16 } else { size }
+  let sd = s.to_double()
+  let buf = FixedArray::make(s * s * 4, b'\x00')
+  let sw = 0.028
+  let mut y = 0
+  while y < s {
+    let v = (y.to_double() + 0.5) / sd
+    let mut x = 0
+    while x < s {
+      let u = (x.to_double() + 0.5) / sd
+      // Top lid outline: [0.10, 0.90] x [0.18, 0.34]
+      let d_lid = fw_abs_d(fw_sd_rounded_box(u, v, 0.5, 0.26, 0.40, 0.08, 0.04)) -
+        sw
+      // Lower body outline: [0.16, 0.84] x [0.34, 0.82]
+      let d_body_raw = fw_abs_d(
+          fw_sd_rounded_box(u, v, 0.5, 0.58, 0.34, 0.24, 0.06),
+        ) -
+        sw
+      // Trim the body's top stroke right underneath the lid seam so the lid stays clean
+      let d_body = if v < 0.34 { 1.0 } else { d_body_raw }
+      // Centered handle slot pill inside the box body: [0.38, 0.62], y = 0.50
+      let d_handle = fw_sd_rounded_box(u, v, 0.5, 0.50, 0.12, 0.028, 0.028)
+      let d = fw_min_d(fw_min_d(d_lid, d_body), d_handle)
+      let cov = fw_clamp_d(0.5 - d * sd, 0.0, 1.0)
+      if cov > 0.004 {
+        let a_f = color.a.to_int().to_double() * cov
+        let a_i = fw_clamp_i((a_f + 0.5).to_int(), 0, 255)
+        let off = (y * s + x) * 4
+        buf[off] = color.r
+        buf[off + 1] = color.g
+        buf[off + 2] = color.b
+        buf[off + 3] = a_i.to_byte()
+      }
+      x = x + 1
+    }
+    y = y + 1
+  }
+  Bytes::from_array(buf)
+}
+
+///|
+/// Clean Naive UI upload dragger archive icon without any surrounding box or
+/// independent hover animation.
+fn fw_upload_dragger_icon() -> @ui_dsl.Node {
+  let icon_px = 48
+  let t0 = @ui_dsl.use_theme_peek()
+  let init_rgba = fw_upload_archive_icon_rgba(icon_px, t0.text_muted)
+  let img = @ui_dsl.image_rgba(
+    init_rgba,
+    img_width=icon_px,
+    img_height=icon_px,
+    width=@ui_protocol.Size::Px(40.0),
+    height=@ui_protocol.Size::Px(40.0),
+  )
+  let _ = @ui_reactive.use_effect(fn() {
+    let t = @ui_dsl.use_theme()
+    let rgba = fw_upload_archive_icon_rgba(icon_px, t.text_muted)
+    let img_id = @ui_protocol.hash_rgba_image(icon_px, icon_px, rgba)
+    @ui_protocol.emit_set_image(img.id(), img_id, icon_px, icon_px, rgba)
+  })
+  @ui_dsl.row(
+    style=@ui_dsl.Style::of([
+      @ui_dsl.margin_edge(@ui_protocol.Edge::only(bottom=6.0)),
+      @ui_dsl.align(@ui_protocol.Align::Center),
+      @ui_dsl.justify(@ui_protocol.Justify::Center),
+      @ui_dsl.pointer_events_none(),
+    ]),
+    children=[img],
+  )
+}
+
+///|
+fn fw_dashed_border_layer(
+  color_fn : () -> @ui_protocol.Color,
+  opacity_fn : () -> Float,
+  test_id? : String,
+) -> @ui_dsl.Node {
+  let h_len = 1600
+  let v_len = 480
+  let init_col = @ui_reactive.untracked(color_fn)
+  let init_h = fw_dashed_strip_rgba(h_len, init_col)
+  let init_v = fw_dashed_strip_rgba(v_len, init_col)
+  let top_img = @ui_dsl.image_rgba(
+    init_h,
+    img_width=h_len,
+    img_height=1,
+    width=@ui_protocol.Size::Px(Float::from_int(h_len)),
+    height=@ui_protocol.Size::Px(1.0),
+  )
+  let bottom_img = @ui_dsl.image_rgba(
+    init_h,
+    img_width=h_len,
+    img_height=1,
+    width=@ui_protocol.Size::Px(Float::from_int(h_len)),
+    height=@ui_protocol.Size::Px(1.0),
+  )
+  let left_img = @ui_dsl.image_rgba(
+    init_v,
+    img_width=1,
+    img_height=v_len,
+    width=@ui_protocol.Size::Px(1.0),
+    height=@ui_protocol.Size::Px(Float::from_int(v_len)),
+  )
+  let right_img = @ui_dsl.image_rgba(
+    init_v,
+    img_width=1,
+    img_height=v_len,
+    width=@ui_protocol.Size::Px(1.0),
+    height=@ui_protocol.Size::Px(Float::from_int(v_len)),
+  )
+  let _ = @ui_reactive.use_effect(fn() {
+    let col = color_fn()
+    let h_rgba = fw_dashed_strip_rgba(h_len, col)
+    let h_id = @ui_protocol.hash_rgba_image(h_len, 1, h_rgba)
+    @ui_protocol.emit_set_image(top_img.id(), h_id, h_len, 1, h_rgba)
+    @ui_protocol.emit_set_image(bottom_img.id(), h_id, h_len, 1, h_rgba)
+    let v_rgba = fw_dashed_strip_rgba(v_len, col)
+    let v_id = @ui_protocol.hash_rgba_image(1, v_len, v_rgba)
+    @ui_protocol.emit_set_image(left_img.id(), v_id, 1, v_len, v_rgba)
+    @ui_protocol.emit_set_image(right_img.id(), v_id, 1, v_len, v_rgba)
+  })
+  let top_edge = @ui_dsl.row(
+    style=@ui_dsl.Style::of([
+      @ui_dsl.position(@ui_protocol.PositionMode::Absolute),
+      @ui_dsl.top(0.0),
+      @ui_dsl.left(3.0),
+      @ui_dsl.right(3.0),
+      @ui_dsl.h(1.0),
+      @ui_dsl.clip_overflow(),
+      @ui_dsl.pointer_events_none(),
+    ]),
+    children=[top_img],
+  )
+  let bottom_edge = @ui_dsl.row(
+    style=@ui_dsl.Style::of([
+      @ui_dsl.position(@ui_protocol.PositionMode::Absolute),
+      @ui_dsl.bottom(0.0),
+      @ui_dsl.left(3.0),
+      @ui_dsl.right(3.0),
+      @ui_dsl.h(1.0),
+      @ui_dsl.clip_overflow(),
+      @ui_dsl.pointer_events_none(),
+    ]),
+    children=[bottom_img],
+  )
+  let left_edge = @ui_dsl.column(
+    style=@ui_dsl.Style::of([
+      @ui_dsl.position(@ui_protocol.PositionMode::Absolute),
+      @ui_dsl.left(0.0),
+      @ui_dsl.top(3.0),
+      @ui_dsl.bottom(3.0),
+      @ui_dsl.w(1.0),
+      @ui_dsl.clip_overflow(),
+      @ui_dsl.pointer_events_none(),
+    ]),
+    children=[left_img],
+  )
+  let right_edge = @ui_dsl.column(
+    style=@ui_dsl.Style::of([
+      @ui_dsl.position(@ui_protocol.PositionMode::Absolute),
+      @ui_dsl.right(0.0),
+      @ui_dsl.top(3.0),
+      @ui_dsl.bottom(3.0),
+      @ui_dsl.w(1.0),
+      @ui_dsl.clip_overflow(),
+      @ui_dsl.pointer_events_none(),
+    ]),
+    children=[right_img],
+  )
+  let layer = @ui_dsl.column(
+    style=@ui_dsl.Style::of([
+      @ui_dsl.position(@ui_protocol.PositionMode::Absolute),
+      @ui_dsl.top(0.0),
+      @ui_dsl.right(0.0),
+      @ui_dsl.bottom(0.0),
+      @ui_dsl.left(0.0),
+      @ui_dsl.pointer_events_none(),
+      @ui_dsl.animate(
+        @ui_protocol.Transition::Tween(
+          duration_ms=220.0,
+          easing=@ui_protocol.Easing::EaseInOut,
+        ),
+      ),
+    ]),
+    test_id?,
+    children=[top_edge, bottom_edge, left_edge, right_edge],
+  )
+  @ui_dsl.bind_visual_style(layer, fn() {
+    {
+      ..@ui_protocol.VisualStyle::empty(),
+      opacity: Some(opacity_fn()),
+      pointer_events_none: Some(true),
+    }
+  })
+  layer
+}
+
+///|
+/// Naive UI dashed border overlay: smoothly cross-fades dashed border color
+/// from `theme.border` to `theme.accent_primary` on hover/focus without ever
+/// altering the dragger background fill.
+fn fw_dashed_border_overlay(
+  hovered : @ui_reactive.Signal[Bool],
+  focused : @ui_reactive.Signal[Bool],
+  disabled : Bool,
+  is_full_get : () -> Bool,
+  active_test_id : String,
+) -> Array[@ui_dsl.Node] {
+  let is_active = fn() -> Bool {
+    let blocked = disabled || is_full_get()
+    !blocked && (hovered.get() || focused.get())
+  }
+  let base_layer = fw_dashed_border_layer(fn() { @ui_dsl.use_theme().border }, fn() {
+    if is_active() {
+      (0.0 : Float)
+    } else {
+      (1.0 : Float)
+    }
+  })
+  let active_layer = fw_dashed_border_layer(
+    fn() { @ui_dsl.use_theme().accent_primary },
+    fn() { if is_active() { (1.0 : Float) } else { (0.0 : Float) } },
+    test_id=active_test_id,
+  )
+  [base_layer, active_layer]
+}
+
+///|
+/// Trigger presentation mode for Naive UI-inspired `upload` (`Button(label)` or `Dragger` panel).
+#derive(Eq, Debug)
+pub(all) enum UploadTriggerMode {
+  Button(String)
+  Dragger
+}
+
+///|
+/// Naive UI-inspired `upload` (`NUpload`) supporting both bordered `Button(label)` trigger
+/// and `Dragger` drop panel modes, optional manual submit workflow (`default_upload=false`),
+/// OS file-drop integration, compact paperclip file list with semantic status coloring,
+/// slim 2px progress bar, optional download (`↓`) and remove (`×`) actions, and pure MoonBit
+/// callbacks ready for `@platform_shell` native file dialogs.
+pub fn upload(
+  files : @ui_reactive.Signal[Array[UploadFileItem]],
+  trigger_mode~ : UploadTriggerMode = UploadTriggerMode::Button("上传文件"),
+  dragger_title~ : String = "点击或者拖动文件到该区域来上传",
+  dragger_subtitle~ : String = "支持单文件或批量上传",
+  accept_hint~ : String = "",
+  max_files? : Int32,
+  disabled~ : Bool = false,
+  show_file_list~ : Bool = true,
+  show_download_button~ : Bool = false,
+  show_remove_button~ : Bool = true,
+  default_upload~ : Bool = true,
+  submit_label~ : String = "上传文件",
+  test_id? : String,
+  on_pick~ : () -> Unit = fn() {  },
+  on_submit~ : () -> Unit = fn() {  },
+  on_download~ : (UploadFileItem) -> Unit = fn(_) {  },
+  on_remove~ : (String) -> Unit = fn(_) {  },
+  on_drop_paths~ : (Array[String]) -> Unit = fn(_) {  },
+) -> @ui_dsl.Node {
+  let base_tid = match test_id {
+    Some(tid) => tid
+    None => "upload"
+  }
+  let hovered = @ui_reactive.use_signal(false)
+  let focused = @ui_reactive.use_signal(false)
+  let is_full_get = fn() -> Bool {
+    match max_files {
+      Some(lim) => lim >= 0 && files.get().length() >= lim
+      None => false
+    }
+  }
+  let is_full_peek = fn() -> Bool {
+    match max_files {
+      Some(lim) => lim >= 0 && files.peek().length() >= lim
+      None => false
+    }
+  }
+  let has_pending_get = fn() -> Bool {
+    for it in files.get() {
+      if it.status == UploadFileStatus::Pending {
+        return true
+      }
+    }
+    false
+  }
+
+  let trigger_section : @ui_dsl.Node = match trigger_mode {
+    Button(btn_label) => {
+      let t0 = @ui_dsl.use_theme_peek()
+      let lbl_txt = @ui_dsl.text(
+        btn_label,
+        size=13.5,
+        weight=@ui_protocol.FontWeight::Medium,
+        color=t0.text_primary,
+        align=@ui_protocol.TextAlign::Center,
+      )
+      @ui_dsl.bind_text_style(lbl_txt, fn() {
+        let t = @ui_dsl.use_theme()
+        let blocked = disabled || is_full_get()
+        {
+          font_size: 13.5,
+          weight: @ui_protocol.FontWeight::Medium,
+          color: if !blocked && (hovered.get() || focused.get()) {
+            t.accent_primary
+          } else {
+            t.text_primary
+          },
+          align: @ui_protocol.TextAlign::Center,
+          monospace: false,
+        }
+      })
+      let trigger_btn = @ui_dsl.row(
+        style=@ui_dsl.Style::of([
+          @ui_dsl.h(34.0),
+          @ui_dsl.pad_xy(14.0, 0.0),
+          @ui_dsl.gap(6.0),
+          @ui_dsl.align(@ui_protocol.Align::Center),
+          @ui_dsl.justify(@ui_protocol.Justify::Center),
+          @ui_dsl.animate(fw_input_transition()),
+        ]),
+        test_id="\{base_tid}-trigger",
+        children=[lbl_txt],
+      )
+      @ui_dsl.bind_visual_style(trigger_btn, fn() {
+        let t = @ui_dsl.use_theme()
+        let blocked = disabled || is_full_get()
+        let is_hov = !blocked && hovered.get()
+        let is_foc = !blocked && focused.get()
+        let bc = if blocked {
+          t.border
+        } else if is_foc {
+          t.border_focus
+        } else if is_hov {
+          t.accent_hover
+        } else {
+          t.border
+        }
+        {
+          ..@ui_protocol.VisualStyle::empty(),
+          bg_color: Some(t.bg_surface),
+          radius: Some((5.0 : Float)),
+          border_width: Some((1.0 : Float)),
+          border_color: Some(bc),
+          shadow: Some(fw_focus_glow(t.border_focus, is_foc)),
+          opacity: Some(if blocked { (0.5 : Float) } else { (1.0 : Float) }),
+          cursor: Some(
+            if blocked {
+              @ui_protocol.CursorIcon::NotAllowed
+            } else {
+              @ui_protocol.CursorIcon::Pointer
+            },
+          ),
+        }
+      })
+      let _ = @ui_reactive.use_effect(fn() {
+        let blocked = disabled || is_full_get()
+        let mut bits = @ui_protocol.A11Y_STATE_FOCUSABLE
+        if blocked {
+          bits = bits | @ui_protocol.A11Y_STATE_DISABLED
+        }
+        @ui_protocol.emit_set_semantics(trigger_btn.id(), {
+          role: Some(@ui_protocol.A11yRole::Button),
+          label: Some(btn_label),
+          value: Some("\{files.get().length()} files"),
+          description: None,
+          state_bits: Some(bits),
+        })
+      })
+      if !disabled {
+        let trig_hid = @ui_protocol.register_handler(fn(evt) {
+          match evt {
+            @ui_protocol.EventFrame::Pointer(
+              kind=@ui_protocol.EventKind::PointerEnter,
+              ..
+            ) => hovered.set(true)
+            @ui_protocol.EventFrame::Pointer(
+              kind=@ui_protocol.EventKind::PointerLeave,
+              ..
+            ) => hovered.set(false)
+            @ui_protocol.EventFrame::Focus(focused=is_f) => focused.set(is_f)
+            @ui_protocol.EventFrame::Pointer(
+              kind=@ui_protocol.EventKind::Click,
+              ..
+            ) => if !is_full_peek() { on_pick() }
+            @ui_protocol.EventFrame::Key(
+              kind=@ui_protocol.EventKind::KeyDown,
+              key_code~,
+              ..
+            ) if key_code == @ui_protocol.KEY_ENTER ||
+              key_code == @ui_protocol.KEY_SPACE =>
+              if !is_full_peek() {
+                on_pick()
+              }
+            _ => ()
+          }
+        })
+        @ui_protocol.emit_bind_event(
+          trigger_btn.id(),
+          @ui_protocol.EventKind::PointerEnter,
+          trig_hid,
+        )
+        @ui_protocol.emit_bind_event(
+          trigger_btn.id(),
+          @ui_protocol.EventKind::PointerLeave,
+          trig_hid,
+        )
+        @ui_protocol.emit_bind_event(
+          trigger_btn.id(),
+          @ui_protocol.EventKind::FocusChange,
+          trig_hid,
+        )
+        @ui_protocol.emit_bind_event(
+          trigger_btn.id(),
+          @ui_protocol.EventKind::Click,
+          trig_hid,
+        )
+        @ui_protocol.emit_bind_event(
+          trigger_btn.id(),
+          @ui_protocol.EventKind::KeyDown,
+          trig_hid,
+        )
+        @ui_reactive.on_cleanup(fn() {
+          @ui_protocol.unregister_handler(trig_hid)
+        })
+        @ui_dsl.on_file_drop(trigger_btn, fn(paths, _x, _y) {
+          if !is_full_peek() && !paths.is_empty() {
+            on_drop_paths(paths)
+          }
+        })
+      }
+      let bar_children : Array[@ui_dsl.Node] = [trigger_btn]
+      if !default_upload {
+        bar_children.push(
+          button(
+            submit_label,
+            variant=ButtonVariant::Primary,
+            disabled_when=fn() { disabled || !has_pending_get() },
+            test_id="\{base_tid}-submit",
+            on_click=on_submit,
+          ),
+        )
+      }
+      if !accept_hint.is_empty() || max_files is Some(_) {
+        let hint_txt = @ui_dsl.text_dyn(
+          fn() {
+            let cur_n = files.get().length()
+            match max_files {
+              Some(lim) =>
+                if accept_hint.is_empty() {
+                  "\{cur_n} / \{lim}"
+                } else {
+                  "\{accept_hint}  ·  \{cur_n} / \{lim}"
+                }
+              None => accept_hint
+            }
+          },
+          size=12.0,
+          color=t0.text_muted,
+        )
+        @ui_dsl.bind_text_style(hint_txt, fn() {
+          let t = @ui_dsl.use_theme()
+          {
+            font_size: 12.0,
+            weight: @ui_protocol.FontWeight::Regular,
+            color: t.text_muted,
+            align: @ui_protocol.TextAlign::Left,
+            monospace: false,
+          }
+        })
+        bar_children.push(hint_txt)
+      }
+      @ui_dsl.row(
+        width=@ui_protocol.Size::Fill,
+        gap=8.0,
+        align=@ui_protocol.Align::Center,
+        flex_wrap=@ui_protocol.FlexWrap::Wrap,
+        children=bar_children,
+      )
+    }
+    Dragger => {
+      let t0 = @ui_dsl.use_theme_peek()
+      let icon_node = fw_upload_dragger_icon()
+      let title_node = @ui_dsl.text(
+        dragger_title,
+        size=16.0,
+        weight=@ui_protocol.FontWeight::Regular,
+        color=t0.text_primary,
+        align=@ui_protocol.TextAlign::Center,
+      )
+      @ui_dsl.bind_text_style(title_node, fn() {
+        let t = @ui_dsl.use_theme()
+        {
+          font_size: 16.0,
+          weight: @ui_protocol.FontWeight::Regular,
+          color: t.text_primary,
+          align: @ui_protocol.TextAlign::Center,
+          monospace: false,
+        }
+      })
+      let dragger_children : Array[@ui_dsl.Node] = [icon_node, title_node]
+      if !dragger_subtitle.is_empty() {
+        let sub_node = @ui_dsl.text(
+          dragger_subtitle,
+          size=13.0,
+          color=t0.text_muted,
+          align=@ui_protocol.TextAlign::Center,
+        )
+        @ui_dsl.bind_text_style(sub_node, fn() {
+          let t = @ui_dsl.use_theme()
+          {
+            font_size: 13.0,
+            weight: @ui_protocol.FontWeight::Regular,
+            color: t.text_muted,
+            align: @ui_protocol.TextAlign::Center,
+            monospace: false,
+          }
+        })
+        dragger_children.push(sub_node)
+      }
+      if !accept_hint.is_empty() || max_files is Some(_) {
+        let meta_txt = @ui_dsl.text_dyn(
+          fn() {
+            let cur_n = files.get().length()
+            match max_files {
+              Some(lim) =>
+                if accept_hint.is_empty() {
+                  "\{cur_n} / \{lim} files"
+                } else {
+                  "\{accept_hint}  ·  \{cur_n} / \{lim}"
+                }
+              None => accept_hint
+            }
+          },
+          size=12.0,
+          color=t0.text_muted,
+          align=@ui_protocol.TextAlign::Center,
+        )
+        @ui_dsl.bind_text_style(meta_txt, fn() {
+          let t = @ui_dsl.use_theme()
+          {
+            font_size: 12.0,
+            weight: @ui_protocol.FontWeight::Regular,
+            color: t.text_muted,
+            align: @ui_protocol.TextAlign::Center,
+            monospace: false,
+          }
+        })
+        dragger_children.push(meta_txt)
+      }
+      for
+        border_layer in fw_dashed_border_overlay(
+          hovered,
+          focused,
+          disabled,
+          is_full_get,
+          "\{base_tid}-border-active",
+        ) {
+        dragger_children.push(border_layer)
+      }
+      let dragger_box = @ui_dsl.column(
+        style=@ui_dsl.Style::of([
+          @ui_dsl.position(@ui_protocol.PositionMode::Relative),
+          @ui_dsl.w_fill(),
+          @ui_dsl.pad_xy(16.0, 24.0),
+          @ui_dsl.gap(6.0),
+          @ui_dsl.align(@ui_protocol.Align::Center),
+        ]),
+        test_id="\{base_tid}-area",
+        children=dragger_children,
+      )
+      @ui_dsl.bind_visual_style(dragger_box, fn() {
+        let t = @ui_dsl.use_theme()
+        let blocked = disabled || is_full_get()
+        {
+          ..@ui_protocol.VisualStyle::empty(),
+          bg_color: Some(t.bg_surface_secondary),
+          radius: Some((4.0 : Float)),
+          opacity: Some(if disabled { (0.5 : Float) } else { (1.0 : Float) }),
+          cursor: Some(
+            if blocked {
+              @ui_protocol.CursorIcon::NotAllowed
+            } else {
+              @ui_protocol.CursorIcon::Pointer
+            },
+          ),
+        }
+      })
+      let _ = @ui_reactive.use_effect(fn() {
+        let blocked = disabled || is_full_get()
+        let mut bits = @ui_protocol.A11Y_STATE_FOCUSABLE
+        if blocked {
+          bits = bits | @ui_protocol.A11Y_STATE_DISABLED
+        }
+        @ui_protocol.emit_set_semantics(dragger_box.id(), {
+          role: Some(@ui_protocol.A11yRole::Button),
+          label: Some(dragger_title),
+          value: Some("\{files.get().length()} files"),
+          description: if dragger_subtitle.is_empty() {
+            None
+          } else {
+            Some(dragger_subtitle)
+          },
+          state_bits: Some(bits),
+        })
+      })
+      if !disabled {
+        let zone_hid = @ui_protocol.register_handler(fn(evt) {
+          match evt {
+            @ui_protocol.EventFrame::Pointer(
+              kind=@ui_protocol.EventKind::PointerEnter,
+              ..
+            ) => hovered.set(true)
+            @ui_protocol.EventFrame::Pointer(
+              kind=@ui_protocol.EventKind::PointerLeave,
+              ..
+            ) => hovered.set(false)
+            @ui_protocol.EventFrame::Focus(focused=is_f) => focused.set(is_f)
+            @ui_protocol.EventFrame::Pointer(
+              kind=@ui_protocol.EventKind::Click,
+              ..
+            ) => if !is_full_peek() { on_pick() }
+            @ui_protocol.EventFrame::Key(
+              kind=@ui_protocol.EventKind::KeyDown,
+              key_code~,
+              ..
+            ) if key_code == @ui_protocol.KEY_ENTER ||
+              key_code == @ui_protocol.KEY_SPACE =>
+              if !is_full_peek() {
+                on_pick()
+              }
+            _ => ()
+          }
+        })
+        @ui_protocol.emit_bind_event(
+          dragger_box.id(),
+          @ui_protocol.EventKind::PointerEnter,
+          zone_hid,
+        )
+        @ui_protocol.emit_bind_event(
+          dragger_box.id(),
+          @ui_protocol.EventKind::PointerLeave,
+          zone_hid,
+        )
+        @ui_protocol.emit_bind_event(
+          dragger_box.id(),
+          @ui_protocol.EventKind::FocusChange,
+          zone_hid,
+        )
+        @ui_protocol.emit_bind_event(
+          dragger_box.id(),
+          @ui_protocol.EventKind::Click,
+          zone_hid,
+        )
+        @ui_protocol.emit_bind_event(
+          dragger_box.id(),
+          @ui_protocol.EventKind::KeyDown,
+          zone_hid,
+        )
+        @ui_reactive.on_cleanup(fn() {
+          @ui_protocol.unregister_handler(zone_hid)
+        })
+        @ui_dsl.on_file_drop(dragger_box, fn(paths, _x, _y) {
+          if !is_full_peek() && !paths.is_empty() {
+            on_drop_paths(paths)
+          }
+        })
+      }
+      if !default_upload {
+        @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=8.0, children=[
+          dragger_box,
+          @ui_dsl.row(
+            width=@ui_protocol.Size::Fill,
+            justify=@ui_protocol.Justify::End,
+            children=[
+              button(
+                submit_label,
+                variant=ButtonVariant::Primary,
+                disabled_when=fn() { disabled || !has_pending_get() },
+                test_id="\{base_tid}-submit",
+                on_click=on_submit,
+              ),
+            ],
+          ),
+        ])
+      } else {
+        dragger_box
+      }
+    }
+  }
+
+  let root_children : Array[@ui_dsl.Node] = [trigger_section]
+  if show_file_list {
+    let file_list = @ui_dsl.for_each_reactive(
+      fn() { files.get() },
+      key=fn(item) { item.id },
+      fn(item_id, item_memo) {
+        let row_hovered = @ui_reactive.use_signal(false)
+        let dl_hovered = @ui_reactive.use_signal(false)
+        let rm_hovered = @ui_reactive.use_signal(false)
+        let t0 = @ui_dsl.use_theme_peek()
+        let clip_icon = @ui_dsl.text(
+          "📎",
+          size=12.0,
+          color=t0.text_muted,
+          align=@ui_protocol.TextAlign::Center,
+        )
+        @ui_dsl.bind_text_style(clip_icon, fn() {
+          let t = @ui_dsl.use_theme()
+          let st = item_memo.get().status
+          {
+            font_size: 12.0,
+            weight: @ui_protocol.FontWeight::Regular,
+            color: match st {
+              Error => t.danger
+              Done => t.accent_primary
+              _ => t.text_muted
+            },
+            align: @ui_protocol.TextAlign::Center,
+            monospace: false,
+          }
+        })
+        let name_txt = @ui_dsl.text_dyn(
+          fn() { item_memo.get().name },
+          size=13.0,
+          weight=@ui_protocol.FontWeight::Regular,
+          color=t0.text_primary,
+          overflow=@ui_protocol.TextOverflow::Ellipsis,
+        )
+        @ui_dsl.bind_text_style(name_txt, fn() {
+          let t = @ui_dsl.use_theme()
+          let st = item_memo.get().status
+          {
+            font_size: 13.0,
+            weight: @ui_protocol.FontWeight::Regular,
+            color: match st {
+              Done => t.accent_primary
+              Error => t.danger
+              _ => t.text_primary
+            },
+            align: @ui_protocol.TextAlign::Left,
+            monospace: false,
+          }
+        })
+        let size_txt = @ui_dsl.text_dyn(
+          fn() {
+            let sz = item_memo.get().size_bytes
+            if sz > 0L {
+              fw_format_bytes(sz)
+            } else {
+              ""
+            }
+          },
+          size=11.5,
+          color=t0.text_muted,
+        )
+        @ui_dsl.bind_text_style(size_txt, fn() {
+          let t = @ui_dsl.use_theme()
+          {
+            font_size: 11.5,
+            weight: @ui_protocol.FontWeight::Regular,
+            color: t.text_muted,
+            align: @ui_protocol.TextAlign::Left,
+            monospace: false,
+          }
+        })
+        let status_txt = @ui_dsl.text_dyn(
+          fn() {
+            let it = item_memo.get()
+            match it.status {
+              Uploading => {
+                let pct = fw_clamp_i(
+                  (it.progress * (100.0 : Float) + (0.5 : Float)).to_int(),
+                  0,
+                  100,
+                )
+                "\{pct}%"
+              }
+              Pending => if default_upload { "" } else { "待上传" }
+              Done => ""
+              Error => "失败"
+            }
+          },
+          size=11.5,
+          weight=@ui_protocol.FontWeight::Medium,
+        )
+        @ui_dsl.bind_text_style(status_txt, fn() {
+          let t = @ui_dsl.use_theme()
+          let c = match item_memo.get().status {
+            Uploading => t.accent_primary
+            Error => t.danger
+            _ => t.text_muted
+          }
+          {
+            font_size: 11.5,
+            weight: @ui_protocol.FontWeight::Medium,
+            color: c,
+            align: @ui_protocol.TextAlign::Right,
+            monospace: false,
+          }
+        })
+        let action_nodes : Array[@ui_dsl.Node] = [status_txt]
+        if show_download_button {
+          let dl_glyph = @ui_dsl.text(
+            "↓",
+            size=13.0,
+            weight=@ui_protocol.FontWeight::Medium,
+            color=t0.text_muted,
+            align=@ui_protocol.TextAlign::Center,
+          )
+          @ui_dsl.bind_text_style(dl_glyph, fn() {
+            let t = @ui_dsl.use_theme()
+            {
+              font_size: 13.0,
+              weight: @ui_protocol.FontWeight::Medium,
+              color: if dl_hovered.get() {
+                t.accent_primary
+              } else {
+                t.text_muted
+              },
+              align: @ui_protocol.TextAlign::Center,
+              monospace: false,
+            }
+          })
+          let dl_btn = @ui_dsl.row(
+            style=@ui_dsl.Style::of([
+              @ui_dsl.w(22.0),
+              @ui_dsl.h(22.0),
+              @ui_dsl.radius(4.0),
+              @ui_dsl.align(@ui_protocol.Align::Center),
+              @ui_dsl.justify(@ui_protocol.Justify::Center),
+              @ui_dsl.cursor(@ui_protocol.CursorIcon::Pointer),
+              @ui_dsl.animate(motion_color_transition()),
+              @ui_dsl.bg_dyn(fn() {
+                let t = @ui_dsl.use_theme()
+                if dl_hovered.get() {
+                  widget_color_alpha(t.accent_primary, 0.14)
+                } else {
+                  @ui_protocol.Color::rgba(0, 0, 0, 0.0)
+                }
+              }),
+            ]),
+            test_id="\{base_tid}-download-\{item_id}",
+            children=[dl_glyph],
+          )
+          let dl_hid = @ui_protocol.register_handler(fn(evt) {
+            match evt {
+              @ui_protocol.EventFrame::Pointer(
+                kind=@ui_protocol.EventKind::PointerEnter,
+                ..
+              ) => dl_hovered.set(true)
+              @ui_protocol.EventFrame::Pointer(
+                kind=@ui_protocol.EventKind::PointerLeave,
+                ..
+              ) => dl_hovered.set(false)
+              _ => ()
+            }
+          })
+          @ui_protocol.emit_bind_event(
+            dl_btn.id(),
+            @ui_protocol.EventKind::PointerEnter,
+            dl_hid,
+          )
+          @ui_protocol.emit_bind_event(
+            dl_btn.id(),
+            @ui_protocol.EventKind::PointerLeave,
+            dl_hid,
+          )
+          @ui_reactive.on_cleanup(fn() {
+            @ui_protocol.unregister_handler(dl_hid)
+          })
+          action_nodes.push(
+            @ui_base.headless_button(dl_btn, "Download file", disabled~, on_press=fn() {
+              on_download(item_memo.peek())
+            }),
+          )
+        }
+        if show_remove_button {
+          let rm_glyph = @ui_dsl.text(
+            "×",
+            size=14.0,
+            weight=@ui_protocol.FontWeight::Medium,
+            color=t0.text_muted,
+            align=@ui_protocol.TextAlign::Center,
+          )
+          @ui_dsl.bind_text_style(rm_glyph, fn() {
+            let t = @ui_dsl.use_theme()
+            {
+              font_size: 14.0,
+              weight: @ui_protocol.FontWeight::Medium,
+              color: if rm_hovered.get() {
+                t.danger
+              } else {
+                t.text_muted
+              },
+              align: @ui_protocol.TextAlign::Center,
+              monospace: false,
+            }
+          })
+          let rm_btn = @ui_dsl.row(
+            style=@ui_dsl.Style::of([
+              @ui_dsl.w(22.0),
+              @ui_dsl.h(22.0),
+              @ui_dsl.radius(4.0),
+              @ui_dsl.align(@ui_protocol.Align::Center),
+              @ui_dsl.justify(@ui_protocol.Justify::Center),
+              @ui_dsl.cursor(@ui_protocol.CursorIcon::Pointer),
+              @ui_dsl.animate(motion_color_transition()),
+              @ui_dsl.bg_dyn(fn() {
+                let t = @ui_dsl.use_theme()
+                if rm_hovered.get() {
+                  widget_color_alpha(t.danger, 0.14)
+                } else {
+                  @ui_protocol.Color::rgba(0, 0, 0, 0.0)
+                }
+              }),
+            ]),
+            test_id="\{base_tid}-remove-\{item_id}",
+            children=[rm_glyph],
+          )
+          let rm_hid = @ui_protocol.register_handler(fn(evt) {
+            match evt {
+              @ui_protocol.EventFrame::Pointer(
+                kind=@ui_protocol.EventKind::PointerEnter,
+                ..
+              ) => rm_hovered.set(true)
+              @ui_protocol.EventFrame::Pointer(
+                kind=@ui_protocol.EventKind::PointerLeave,
+                ..
+              ) => rm_hovered.set(false)
+              _ => ()
+            }
+          })
+          @ui_protocol.emit_bind_event(
+            rm_btn.id(),
+            @ui_protocol.EventKind::PointerEnter,
+            rm_hid,
+          )
+          @ui_protocol.emit_bind_event(
+            rm_btn.id(),
+            @ui_protocol.EventKind::PointerLeave,
+            rm_hid,
+          )
+          @ui_reactive.on_cleanup(fn() {
+            @ui_protocol.unregister_handler(rm_hid)
+          })
+          action_nodes.push(
+            @ui_base.headless_button(rm_btn, "Remove file", disabled~, on_press=fn() {
+              files.update(fn(arr) {
+                let kept : Array[UploadFileItem] = []
+                for it in arr {
+                  if it.id != item_id {
+                    kept.push(it)
+                  }
+                }
+                kept
+              })
+              on_remove(item_id)
+            }),
+          )
+        }
+        let main_row = @ui_dsl.row(
+          width=@ui_protocol.Size::Fill,
+          gap=8.0,
+          align=@ui_protocol.Align::Center,
+          justify=@ui_protocol.Justify::SpaceBetween,
+          children=[
+            @ui_dsl.row(
+              flex_grow=1.0,
+              min_width=@ui_protocol.Size::Px(0.0),
+              gap=6.0,
+              align=@ui_protocol.Align::Center,
+              children=[clip_icon, name_txt, size_txt],
+            ),
+            @ui_dsl.row(
+              gap=4.0,
+              align=@ui_protocol.Align::Center,
+              flex_shrink=0.0,
+              children=action_nodes,
+            ),
+          ],
+        )
+        let progress_row = @ui_dsl.show(
+          fn() { item_memo.get().status == UploadFileStatus::Uploading },
+          fn() {
+            let fill = @ui_dsl.row(
+              height=@ui_protocol.Size::Px(2.0),
+              width=@ui_protocol.Size::Px(0.0),
+              radius=999.0,
+              bg=@ui_dsl.use_theme_peek().accent_primary,
+              animate=@ui_protocol.Transition::snappy(),
+            )
+            let track = @ui_dsl.row(
+              style=@ui_dsl.Style::of([
+                @ui_dsl.w_fill(),
+                @ui_dsl.h(2.0),
+                @ui_dsl.radius(999.0),
+                @ui_dsl.clip_overflow(),
+                @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface_secondary }),
+              ]),
+              children=[fill],
+            )
+            let track_rect = @ui_dsl.use_node_rect(track)
+            @ui_dsl.bind_layout_style(fill, fn() {
+              let frac = fw_clamp_f(item_memo.get().progress, 0.0, 1.0)
+              let rw = track_rect.get().width
+              let bar_w = if rw > (1.0 : Float) { rw } else { (220.0 : Float) }
+              {
+                ..@ui_protocol.LayoutStyle::empty(),
+                width: Some(@ui_protocol.Size::Px(bar_w * frac)),
+              }
+            })
+            @ui_dsl.bind_visual_style(fill, fn() {
+              let t = @ui_dsl.use_theme()
+              {
+                ..@ui_protocol.VisualStyle::empty(),
+                bg_color: Some(t.accent_primary),
+                radius: Some((999.0 : Float)),
+              }
+            })
+            track
+          },
+        )
+        let err_row = @ui_dsl.show(
+          fn() {
+            let it = item_memo.get()
+            it.status == UploadFileStatus::Error && !it.error_msg.is_empty()
+          },
+          fn() {
+            @ui_dsl.text_dyn(
+              fn() { item_memo.get().error_msg },
+              size=11.5,
+              color=@ui_dsl.use_theme_peek().danger,
+            )
+          },
+        )
+        let item_row = @ui_dsl.column(
+          style=@ui_dsl.Style::of([
+            @ui_dsl.w_fill(),
+            @ui_dsl.pad_xy(10.0, 6.0),
+            @ui_dsl.gap(4.0),
+            @ui_dsl.radius(4.0),
+            @ui_dsl.animate(motion_color_transition()),
+            @ui_dsl.bg_dyn(fn() {
+              let t = @ui_dsl.use_theme()
+              if row_hovered.get() {
+                t.bg_surface_secondary
+              } else {
+                @ui_protocol.Color::rgba(0, 0, 0, 0.0)
+              }
+            }),
+          ]),
+          test_id="\{base_tid}-item-\{item_id}",
+          children=[main_row, progress_row, err_row],
+        )
+        let row_hid = @ui_protocol.register_handler(fn(evt) {
+          match evt {
+            @ui_protocol.EventFrame::Pointer(
+              kind=@ui_protocol.EventKind::PointerEnter,
+              ..
+            ) => row_hovered.set(true)
+            @ui_protocol.EventFrame::Pointer(
+              kind=@ui_protocol.EventKind::PointerLeave,
+              ..
+            ) => row_hovered.set(false)
+            _ => ()
+          }
+        })
+        @ui_protocol.emit_bind_event(
+          item_row.id(),
+          @ui_protocol.EventKind::PointerEnter,
+          row_hid,
+        )
+        @ui_protocol.emit_bind_event(
+          item_row.id(),
+          @ui_protocol.EventKind::PointerLeave,
+          row_hid,
+        )
+        @ui_reactive.on_cleanup(fn() {
+          @ui_protocol.unregister_handler(row_hid)
+        })
+        item_row
+      },
+      gap=2.0,
+    )
+    root_children.push(file_list)
+  }
+
+  @ui_dsl.column(
+    width=@ui_protocol.Size::Fill,
+    gap=8.0,
+    test_id?,
+    children=root_children,
+  )
 }
 
 ///|
@@ -2137,79 +3628,44 @@ pub fn upload_dropzone(
     }
   }
 
-  let icon_glyph = @ui_dsl.text(
-    "↑",
-    size=18.0,
-    weight=@ui_protocol.FontWeight::Bold,
-    color=@ui_dsl.use_theme_peek().accent_primary,
-    align=@ui_protocol.TextAlign::Center,
-  )
-  @ui_dsl.bind_text_style(icon_glyph, fn() {
-    let t = @ui_dsl.use_theme()
-    {
-      font_size: 18.0,
-      weight: @ui_protocol.FontWeight::Bold,
-      color: t.accent_primary,
-      align: @ui_protocol.TextAlign::Center,
-      monospace: false,
-    }
-  })
-  let icon_circle = @ui_dsl.row(
-    style=@ui_dsl.Style::of([
-      @ui_dsl.w(38.0),
-      @ui_dsl.h(38.0),
-      @ui_dsl.radius(999.0),
-      @ui_dsl.align(@ui_protocol.Align::Center),
-      @ui_dsl.justify(@ui_protocol.Justify::Center),
-      @ui_dsl.animate(motion_color_transition()),
-      @ui_dsl.bg_dyn(fn() {
-        let t = @ui_dsl.use_theme()
-        if hovered.get() && !disabled && !is_full_get() {
-          widget_color_alpha(t.accent_primary, 0.16)
-        } else {
-          t.bg_surface
-        }
-      }),
-      @ui_dsl.border_dyn(fn() {
-        ((1.0 : Float), @ui_dsl.use_theme().border_subtle)
-      }),
-    ]),
-    children=[icon_glyph],
-  )
+  let icon_node = fw_upload_dragger_icon()
   let title_node = @ui_dsl.text(
     title,
-    size=14.0,
-    weight=@ui_protocol.FontWeight::SemiBold,
+    size=16.0,
+    weight=@ui_protocol.FontWeight::Regular,
     align=@ui_protocol.TextAlign::Center,
   )
   @ui_dsl.bind_text_style(title_node, fn() {
     let t = @ui_dsl.use_theme()
     {
-      font_size: 14.0,
-      weight: @ui_protocol.FontWeight::SemiBold,
+      font_size: 16.0,
+      weight: @ui_protocol.FontWeight::Regular,
       color: t.text_primary,
       align: @ui_protocol.TextAlign::Center,
       monospace: false,
     }
   })
-  let sub_node = @ui_dsl.text(
-    subtitle,
-    size=12.0,
-    color=@ui_dsl.use_theme_peek().text_secondary,
-    align=@ui_protocol.TextAlign::Center,
-  )
-  @ui_dsl.bind_text_style(sub_node, fn() {
-    let t = @ui_dsl.use_theme()
-    {
-      font_size: 12.0,
-      weight: @ui_protocol.FontWeight::Regular,
-      color: t.text_secondary,
-      align: @ui_protocol.TextAlign::Center,
-      monospace: false,
-    }
-  })
 
-  let drop_children : Array[@ui_dsl.Node] = [icon_circle, title_node, sub_node]
+  let drop_children : Array[@ui_dsl.Node] = [icon_node, title_node]
+  if !subtitle.is_empty() {
+    let sub_node = @ui_dsl.text(
+      subtitle,
+      size=13.0,
+      color=@ui_dsl.use_theme_peek().text_muted,
+      align=@ui_protocol.TextAlign::Center,
+    )
+    @ui_dsl.bind_text_style(sub_node, fn() {
+      let t = @ui_dsl.use_theme()
+      {
+        font_size: 13.0,
+        weight: @ui_protocol.FontWeight::Regular,
+        color: t.text_muted,
+        align: @ui_protocol.TextAlign::Center,
+        monospace: false,
+      }
+    })
+    drop_children.push(sub_node)
+  }
   if !accept_hint.is_empty() || max_files is Some(_) {
     let meta_txt = @ui_dsl.text_dyn(
       fn() {
@@ -2224,14 +3680,14 @@ pub fn upload_dropzone(
           None => accept_hint
         }
       },
-      size=11.5,
+      size=12.0,
       color=@ui_dsl.use_theme_peek().text_muted,
       align=@ui_protocol.TextAlign::Center,
     )
     @ui_dsl.bind_text_style(meta_txt, fn() {
       let t = @ui_dsl.use_theme()
       {
-        font_size: 11.5,
+        font_size: 12.0,
         weight: @ui_protocol.FontWeight::Regular,
         color: t.text_muted,
         align: @ui_protocol.TextAlign::Center,
@@ -2240,14 +3696,24 @@ pub fn upload_dropzone(
     })
     drop_children.push(meta_txt)
   }
+  for
+    border_layer in fw_dashed_border_overlay(
+      hovered,
+      focused,
+      disabled,
+      is_full_get,
+      "\{base_tid}-border-active",
+    ) {
+    drop_children.push(border_layer)
+  }
 
   let drop_zone = @ui_dsl.column(
     style=@ui_dsl.Style::of([
+      @ui_dsl.position(@ui_protocol.PositionMode::Relative),
       @ui_dsl.w_fill(),
-      @ui_dsl.pad(20.0),
+      @ui_dsl.pad_xy(16.0, 24.0),
       @ui_dsl.gap(6.0),
       @ui_dsl.align(@ui_protocol.Align::Center),
-      @ui_dsl.animate(fw_input_transition()),
     ]),
     test_id="\{base_tid}-area",
     children=drop_children,
@@ -2255,29 +3721,10 @@ pub fn upload_dropzone(
   @ui_dsl.bind_visual_style(drop_zone, fn() {
     let t = @ui_dsl.use_theme()
     let blocked = disabled || is_full_get()
-    let is_hov = !blocked && hovered.get()
-    let is_foc = !blocked && focused.get()
-    let bc = if blocked {
-      t.border
-    } else if is_foc {
-      t.border_focus
-    } else if is_hov {
-      t.accent_hover
-    } else {
-      t.border_strong
-    }
-    let bg = if is_hov {
-      widget_color_alpha(t.accent_primary, 0.06)
-    } else {
-      t.bg_surface_secondary
-    }
     {
       ..@ui_protocol.VisualStyle::empty(),
-      bg_color: Some(bg),
-      radius: Some(t.radius_md),
-      border_width: Some((1.5 : Float)),
-      border_color: Some(bc),
-      shadow: Some(fw_focus_glow(t.border_focus, is_foc)),
+      bg_color: Some(t.bg_surface_secondary),
+      radius: Some((4.0 : Float)),
       opacity: Some(if disabled { (0.5 : Float) } else { (1.0 : Float) }),
       cursor: Some(
         if blocked {
@@ -3318,6 +4765,11 @@ pub fn multi_select(
       })
       @ui_protocol.emit_bind_event(
         panel.id(),
+        @ui_protocol.EventKind::Click,
+        esc_hid,
+      )
+      @ui_protocol.emit_bind_event(
+        panel.id(),
         @ui_protocol.EventKind::KeyDown,
         esc_hid,
       )
@@ -3983,6 +5435,11 @@ pub fn cascader(
       })
       @ui_protocol.emit_bind_event(
         panel.id(),
+        @ui_protocol.EventKind::Click,
+        esc_hid,
+      )
+      @ui_protocol.emit_bind_event(
+        panel.id(),
         @ui_protocol.EventKind::KeyDown,
         esc_hid,
       )
@@ -4009,29 +5466,427 @@ pub fn cascader(
 
 ///|
 // ============================================================================
-// 7A. Image Preview Lightbox (`image_preview`, z_index=750, GPU SetTransform)
+// 7A. Image Preview, Gallery & Thumbnails (`n-image`, `n-image-group`,
+//     `n-image-preview`, z_index=750, GPU SetTransform)
 // ============================================================================
 
 ///|
-/// Full-viewport Naive UI-inspired Lightbox image preview (`z_index=750`) with dark
-/// backdrop, GPU-accelerated smooth `scale` & `rotation` (`SetTransform`), floating
-/// toolbar (`-`, `100%`, `+`, `↻ 90°`, `Reset`, `×`), symmetric enter/exit animations,
-/// and `Esc` + backdrop dismissal.
-pub fn image_preview(
-  open : @ui_reactive.Signal[Bool],
-  title~ : String = "Image Preview",
+/// Item descriptor for Naive UI-inspired `image_preview_gallery`,
+/// `previewable_image`, and `image_group`.
+pub(all) struct ImagePreviewItem {
+  title : String
+  src_label : String
+  width : Float
+  height : Float
+  rgba : Bytes?
+  img_w : Int32
+  img_h : Int32
+  content : (() -> @ui_dsl.Node)?
+}
+
+///|
+/// Construct an `ImagePreviewItem` with sensible Naive UI defaults.
+pub fn ImagePreviewItem::new(
+  title~ : String = "",
   src_label~ : String = "",
-  width~ : Float = 520.0,
-  height~ : Float = 360.0,
-  zoom_step~ : Float = 0.25,
-  test_id? : String,
-  on_close~ : () -> Unit = fn() {  },
-  content~ : () -> @ui_dsl.Node = fn() { @ui_dsl.column(children=[]) },
-) -> @ui_dsl.Node {
-  let base_tid = match test_id {
-    Some(tid) => tid
-    None => "image-preview"
+  width~ : Float = 560.0,
+  height~ : Float = 380.0,
+  rgba? : Bytes,
+  img_w~ : Int32 = 0,
+  img_h~ : Int32 = 0,
+  content? : () -> @ui_dsl.Node,
+) -> ImagePreviewItem {
+  { title, src_label, width, height, rgba, img_w, img_h, content, }
+}
+
+///|
+/// Fast pure-MoonBit sine approximation (period 2π, max error < 0.002) for
+/// procedural demo artwork generation with zero extra package dependencies.
+fn fw_fast_sin(x : Double) -> Double {
+  let pi = 3.141592653589793
+  let two_pi = 6.283185307179586
+  let mut t = x - (x / two_pi).floor() * two_pi
+  if t > pi {
+    t = t - two_pi
   }
+  let y = 1.2732395447351628 * t - 0.4052847345693511 * t * fw_abs_d(t)
+  0.225 * (y * fw_abs_d(y) - y) + y
+}
+
+///|
+fn fw_mix_d(a : Double, b : Double, t : Double) -> Double {
+  a + (b - a) * fw_clamp_d(t, 0.0, 1.0)
+}
+
+///|
+fn fw_put_rgb(
+  buf : FixedArray[Byte],
+  off : Int32,
+  r : Double,
+  g : Double,
+  b : Double,
+) -> Unit {
+  buf[off] = fw_clamp_i((r + 0.5).to_int(), 0, 255).to_byte()
+  buf[off + 1] = fw_clamp_i((g + 0.5).to_int(), 0, 255).to_byte()
+  buf[off + 2] = fw_clamp_i((b + 0.5).to_int(), 0, 255).to_byte()
+  buf[off + 3] = b'\xFF'
+}
+
+///|
+/// Generate a crisp pure-MoonBit procedural RGBA8 demo artwork for image
+/// previews and galleries without external assets or network I/O.
+///
+/// Presets (mod 4):
+/// - `0`: Emerald Mountain Sunset
+/// - `1`: Cyberpunk Neon Grid City
+/// - `2`: Nordic Minimalist Ocean & Sun
+/// - `3`: Kaguya Studio Prism Waves
+pub fn demo_image_rgba(
+  preset : Int32,
+  width~ : Int32 = 320,
+  height~ : Int32 = 220,
+) -> Bytes {
+  let w = if width < 1 { 1 } else { width }
+  let h = if height < 1 { 1 } else { height }
+  let p = (preset % 4 + 4) % 4
+  let buf = FixedArray::make(w * h * 4, b'\x00')
+  let inv_w = 1.0 / w.to_double()
+  let inv_h = 1.0 / h.to_double()
+  let aspect = w.to_double() / h.to_double()
+
+  let mut y = 0
+  while y < h {
+    let ny = (y.to_double() + 0.5) * inv_h
+    let mut x = 0
+    while x < w {
+      let nx = (x.to_double() + 0.5) * inv_w
+      let off = (y * w + x) * 4
+      if p == 0 {
+        // Preset 0: Emerald Mountain Sunset
+        let mut r = 0.0
+        let mut g = 0.0
+        let mut b = 0.0
+        if ny < 0.72 {
+          // Twilight sky gradient: midnight teal -> dusk violet -> warm amber horizon
+          let t1 = fw_clamp_d(ny / 0.42, 0.0, 1.0)
+          let t2 = fw_clamp_d((ny - 0.36) / 0.36, 0.0, 1.0)
+          r = fw_mix_d(fw_mix_d(11.0, 74.0, t1), 248.0, t2)
+          g = fw_mix_d(fw_mix_d(31.0, 48.0, t1), 156.0, t2)
+          b = fw_mix_d(fw_mix_d(52.0, 102.0, t1), 98.0, t2)
+          // Glowing sun disc + warm halo at (0.68, 0.36)
+          let dx = (nx - 0.68) * aspect
+          let dy = ny - 0.36
+          let dist = (dx * dx + dy * dy).sqrt()
+          if dist < 0.135 {
+            let core = fw_clamp_d(1.0 - dist / 0.135, 0.0, 1.0)
+            r = fw_mix_d(r, 255.0, fw_clamp_d(core * 2.2, 0.0, 1.0))
+            g = fw_mix_d(g, 244.0, fw_clamp_d(core * 2.0, 0.0, 1.0))
+            b = fw_mix_d(b, 198.0, fw_clamp_d(core * 1.8, 0.0, 1.0))
+          } else if dist < 0.45 {
+            let halo = 1.0 - (dist - 0.135) / 0.315
+            let h2 = halo * halo * 0.55
+            r = fw_mix_d(r, 255.0, h2)
+            g = fw_mix_d(g, 196.0, h2 * 0.8)
+            b = fw_mix_d(b, 120.0, h2 * 0.5)
+          }
+          // 3 layered mountain silhouettes
+          let ridge1 = 0.53 +
+            0.09 * fw_fast_sin(nx * 6.5 + 0.6) +
+            0.04 * fw_fast_sin(nx * 14.0)
+          let ridge2 = 0.60 +
+            0.08 * fw_fast_sin(nx * 5.2 + 2.3) +
+            0.035 * fw_fast_sin(nx * 11.5 + 1.0)
+          let ridge3 = 0.67 +
+            0.06 * fw_fast_sin(nx * 7.8 + 4.1) +
+            0.025 * fw_fast_sin(nx * 16.0)
+          if ny > ridge1 {
+            r = 30.0
+            g = 58.0
+            b = 92.0
+          }
+          if ny > ridge2 {
+            r = 16.0
+            g = 82.0
+            b = 64.0
+          }
+          if ny > ridge3 {
+            r = 8.0
+            g = 42.0
+            b = 34.0
+          }
+        } else {
+          // Calm lake reflection with shimmering golden sun trail
+          let lt = (ny - 0.72) / 0.28
+          let wave = 0.5 + 0.5 * fw_fast_sin(ny * 130.0 + nx * 18.0)
+          r = fw_mix_d(28.0, 9.0, lt)
+          g = fw_mix_d(66.0, 32.0, lt)
+          b = fw_mix_d(72.0, 44.0, lt)
+          let sun_dx = fw_abs_d(nx - 0.68)
+          let spread = 0.04 + lt * 0.14
+          if sun_dx < spread {
+            let shimmer = (1.0 - sun_dx / spread) * (0.45 + 0.55 * wave)
+            r = fw_mix_d(r, 255.0, shimmer * 0.85)
+            g = fw_mix_d(g, 208.0, shimmer * 0.72)
+            b = fw_mix_d(b, 128.0, shimmer * 0.45)
+          }
+        }
+        fw_put_rgb(buf, off, r, g, b)
+      } else if p == 1 {
+        // Preset 1: Cyberpunk Neon Grid City
+        let mut r = 0.0
+        let mut g = 0.0
+        let mut b = 0.0
+        if ny < 0.62 {
+          // Deep indigo-magenta synthwave night sky
+          let st = ny / 0.62
+          r = fw_mix_d(12.0, 56.0, st * st)
+          g = fw_mix_d(8.0, 18.0, st)
+          b = fw_mix_d(34.0, 98.0, st)
+          // Retro striped neon sun at (0.5, 0.42)
+          let dx = (nx - 0.5) * aspect
+          let dy = ny - 0.42
+          let dist = (dx * dx + dy * dy).sqrt()
+          if dist < 0.22 {
+            let stripe_gap = ny > 0.40 && (y % 7 == 0 || y % 7 == 1)
+            if !stripe_gap {
+              let sy = fw_clamp_d((ny - 0.20) / 0.44, 0.0, 1.0)
+              r = 255.0
+              g = fw_mix_d(214.0, 42.0, sy)
+              b = fw_mix_d(68.0, 148.0, sy)
+            }
+          } else if dist < 0.42 {
+            let glow = 1.0 - (dist - 0.22) / 0.20
+            let g2 = glow * glow * 0.45
+            r = fw_mix_d(r, 255.0, g2)
+            g = fw_mix_d(g, 46.0, g2 * 0.7)
+            b = fw_mix_d(b, 152.0, g2)
+          }
+          // Silhouette skyline buildings with lit cyan/amber windows
+          let col_idx = (nx * 16.0).to_int()
+          let bh_seed = (col_idx * 37 + 13) % 11
+          let b_top = 0.40 + bh_seed.to_double() * 0.018
+          if ny > b_top {
+            r = 12.0
+            g = 11.0
+            b = 26.0
+            let cell_x = x % 9
+            let cell_y = y % 11
+            if cell_x >= 2 &&
+              cell_x <= 5 &&
+              cell_y >= 2 &&
+              cell_y <= 6 &&
+              (col_idx * 7 + y / 11 * 13 + x / 9 * 5) % 5 != 0 {
+              if (col_idx + y / 11) % 3 == 0 {
+                r = 56.0
+                g = 232.0
+                b = 255.0
+              } else {
+                r = 255.0
+                g = 186.0
+                b = 73.0
+              }
+            }
+          }
+        } else {
+          // Perspective neon grid floor
+          let gt = (ny - 0.62) / 0.38
+          let z = 1.0 / (gt + 0.08)
+          let gx = (nx - 0.5) * z * 1.4
+          let frac_x = fw_abs_d(gx - (gx + 0.5).floor())
+          let frac_z = fw_abs_d(z * 0.55 - (z * 0.55 + 0.5).floor())
+          let line_x = frac_x < 0.045 + gt * 0.03
+          let line_z = frac_z < 0.055
+          r = fw_mix_d(26.0, 8.0, gt)
+          g = fw_mix_d(12.0, 6.0, gt)
+          b = fw_mix_d(58.0, 22.0, gt)
+          if line_x || line_z {
+            let fade = fw_clamp_d(0.35 + gt * 0.65, 0.0, 1.0)
+            r = fw_mix_d(r, 244.0, fade * 0.72)
+            g = fw_mix_d(g, 72.0, fade * 0.55)
+            b = fw_mix_d(b, 212.0, fade)
+          }
+          // Horizon neon cyan rim
+          if gt < 0.035 {
+            r = 92.0
+            g = 242.0
+            b = 255.0
+          }
+        }
+        fw_put_rgb(buf, off, r, g, b)
+      } else if p == 2 {
+        // Preset 2: Nordic Minimalist Ocean & Sun
+        let mut r = 0.0
+        let mut g = 0.0
+        let mut b = 0.0
+        if ny < 0.56 {
+          // Crisp pastel sky -> warm peach horizon
+          let st = ny / 0.56
+          r = fw_mix_d(214.0, 252.0, st)
+          g = fw_mix_d(232.0, 228.0, st)
+          b = fw_mix_d(246.0, 210.0, st)
+          // Vermilion-coral geometric sun disc at (0.34, 0.41)
+          let dx = (nx - 0.34) * aspect
+          let dy = ny - 0.41
+          let dist = (dx * dx + dy * dy).sqrt()
+          if dist < 0.145 {
+            let edge = fw_clamp_d((0.145 - dist) * 90.0, 0.0, 1.0)
+            r = fw_mix_d(r, 240.0, edge)
+            g = fw_mix_d(g, 100.0, edge)
+            b = fw_mix_d(b, 73.0, edge)
+          }
+          // Distant misty Nordic coastal hill
+          let hill = 0.51 +
+            0.045 * fw_fast_sin(nx * 4.4 - 0.7) +
+            0.02 * fw_fast_sin(nx * 9.0 + 1.4)
+          if ny > hill {
+            r = 108.0
+            g = 142.0
+            b = 164.0
+          }
+        } else {
+          // Layered Scandinavian slate-teal ocean waves
+          let ot = (ny - 0.56) / 0.44
+          let w1 = 0.65 + 0.025 * fw_fast_sin(nx * 10.0 + 0.8)
+          let w2 = 0.78 + 0.03 * fw_fast_sin(nx * 8.0 + 2.6)
+          if ny < w1 {
+            r = 35.0
+            g = 94.0
+            b = 122.0
+          } else if ny < w2 {
+            r = 24.0
+            g = 68.0
+            b = 92.0
+          } else {
+            r = 14.0
+            g = 44.0
+            b = 62.0
+          }
+          // Soft sun reflection on water
+          let sdx = fw_abs_d(nx - 0.34)
+          let sband = 0.05 + ot * 0.10
+          if sdx < sband {
+            let ripple = 0.5 + 0.5 * fw_fast_sin(ny * 95.0 + nx * 12.0)
+            let amt = (1.0 - sdx / sband) * ripple * 0.55
+            r = fw_mix_d(r, 248.0, amt)
+            g = fw_mix_d(g, 152.0, amt)
+            b = fw_mix_d(b, 120.0, amt)
+          }
+        }
+        fw_put_rgb(buf, off, r, g, b)
+      } else {
+        // Preset 3: Kaguya Studio Prism Waves
+        let mut r = fw_mix_d(10.0, 17.0, ny)
+        let mut g = fw_mix_d(16.0, 26.0, ny)
+        let mut b = fw_mix_d(30.0, 44.0, ny)
+        // Flowing emerald, mint, cyan, and indigo silk ribbons
+        let wave1 = 0.34 + 0.11 * fw_fast_sin(nx * 5.4 + 0.4)
+        let wave2 = 0.50 + 0.12 * fw_fast_sin(nx * 4.6 + 1.8)
+        let wave3 = 0.66 + 0.10 * fw_fast_sin(nx * 6.0 + 3.1)
+        let d1 = fw_abs_d(ny - wave1)
+        let d2 = fw_abs_d(ny - wave2)
+        let d3 = fw_abs_d(ny - wave3)
+        if d1 < 0.12 {
+          let k = 1.0 - d1 / 0.12
+          let k2 = k * k
+          r = fw_mix_d(r, 24.0, k2 * 0.9)
+          g = fw_mix_d(g, 160.0, k2 * 0.9)
+          b = fw_mix_d(b, 88.0, k2 * 0.9)
+        }
+        if d2 < 0.13 {
+          let k = 1.0 - d2 / 0.13
+          let k2 = k * k
+          r = fw_mix_d(r, 56.0, k2 * 0.85)
+          g = fw_mix_d(g, 189.0, k2 * 0.85)
+          b = fw_mix_d(b, 248.0, k2 * 0.85)
+        }
+        if d3 < 0.12 {
+          let k = 1.0 - d3 / 0.12
+          let k2 = k * k
+          r = fw_mix_d(r, 129.0, k2 * 0.85)
+          g = fw_mix_d(g, 140.0, k2 * 0.85)
+          b = fw_mix_d(b, 248.0, k2 * 0.85)
+        }
+        // Luminous center prism diamond
+        let pd = fw_abs_d((nx - 0.5) * aspect) + fw_abs_d(ny - 0.5)
+        if pd < 0.24 {
+          let rim = fw_abs_d(pd - 0.21)
+          if rim < 0.014 {
+            r = 226.0
+            g = 252.0
+            b = 240.0
+          } else {
+            let glow = (1.0 - pd / 0.24) * 0.35
+            r = fw_mix_d(r, 99.0, glow)
+            g = fw_mix_d(g, 226.0, glow)
+            b = fw_mix_d(b, 183.0, glow)
+          }
+        }
+        fw_put_rgb(buf, off, r, g, b)
+      }
+      x = x + 1
+    }
+    y = y + 1
+  }
+  Bytes::from_array(buf)
+}
+
+///|
+fn fw_render_preview_item_node(
+  item : ImagePreviewItem,
+  target_w : Float,
+  target_h : Float,
+  radius : Float,
+  fallback_preset : Int32,
+) -> @ui_dsl.Node {
+  match item.rgba {
+    Some(bytes) if item.img_w > 0 && item.img_h > 0 =>
+      @ui_dsl.image_rgba(
+        bytes,
+        img_width=item.img_w,
+        img_height=item.img_h,
+        width=@ui_protocol.Size::Px(target_w),
+        height=@ui_protocol.Size::Px(target_h),
+        radius~,
+      )
+    _ =>
+      match item.content {
+        Some(render_fn) => render_fn()
+        None => {
+          let fallback = demo_image_rgba(fallback_preset, width=320, height=220)
+          @ui_dsl.image_rgba(
+            fallback,
+            img_width=320,
+            img_height=220,
+            width=@ui_protocol.Size::Px(target_w),
+            height=@ui_protocol.Size::Px(target_h),
+            radius~,
+          )
+        }
+      }
+  }
+}
+
+///|
+fn fw_image_preview_lightbox(
+  open : @ui_reactive.Signal[Bool],
+  base_tid : String,
+  zoom_step : Float,
+  show_toolbar_tooltip : Bool,
+  has_nav : Bool,
+  rotate_cw_tid : String,
+  dialog_label : String,
+  dialog_value : String?,
+  title_fn : () -> String,
+  src_label_fn : () -> String,
+  counter_fn : () -> String,
+  stage_size_fn : () -> (Float, Float),
+  stage_content_fn : () -> @ui_dsl.Node,
+  on_prev_action : () -> Unit,
+  on_next_action : () -> Unit,
+  on_download_action : () -> Unit,
+  on_close : () -> Unit,
+  test_id? : String,
+) -> @ui_dsl.Node {
   let eff_step = if zoom_step <= (0.01 : Float) {
     (0.25 : Float)
   } else {
@@ -4039,8 +5894,26 @@ pub fn image_preview(
   }
   let scale = @ui_reactive.use_signal((1.0 : Float))
   let rotation_deg = @ui_reactive.use_signal(0)
+  let pan_x = @ui_reactive.use_signal((0.0 : Float))
+  let pan_y = @ui_reactive.use_signal((0.0 : Float))
+  let dragging = @ui_reactive.use_signal(false)
+  let tooltip_text = @ui_reactive.use_signal("")
 
+  let drag_start_x : Ref[Float] = Ref(0.0)
+  let drag_start_y : Ref[Float] = Ref(0.0)
+  let pan_start_x : Ref[Float] = Ref(0.0)
+  let pan_start_y : Ref[Float] = Ref(0.0)
+  let drag_moved : Ref[Bool] = Ref(false)
+
+  let reset_transform = fn() {
+    scale.set(1.0)
+    rotation_deg.set(0)
+    pan_x.set(0.0)
+    pan_y.set(0.0)
+  }
   let close_now = fn() {
+    dragging.set(false)
+    tooltip_text.set("")
     open.set(false)
     on_close()
   }
@@ -4050,16 +5923,22 @@ pub fn image_preview(
   let zoom_out = fn() {
     scale.set(fw_clamp_f(scale.peek() - eff_step, 0.25, 4.0))
   }
-  let rotate_90 = fn() { rotation_deg.set(rotation_deg.peek() + 90) }
-  let reset_view = fn() {
-    scale.set(1.0)
-    rotation_deg.set(0)
+  let rotate_left = fn() { rotation_deg.set(rotation_deg.peek() - 90) }
+  let rotate_right = fn() { rotation_deg.set(rotation_deg.peek() + 90) }
+  let do_prev = fn() {
+    reset_transform()
+    on_prev_action()
+  }
+  let do_next = fn() {
+    reset_transform()
+    on_next_action()
   }
 
   let _ = @ui_reactive.use_watch(fn() { open.get() }, fn(is_open, _prev) {
     if is_open {
-      scale.set(1.0)
-      rotation_deg.set(0)
+      reset_transform()
+      dragging.set(false)
+      tooltip_text.set("")
     }
   })
 
@@ -4073,44 +5952,57 @@ pub fn image_preview(
     exit_sx=0.92,
     exit_sy=0.92,
     fn() {
-      let pill_bg = @ui_protocol.Color::rgba(15, 23, 42, 0.78)
-      let pill_border = @ui_protocol.Color::rgba(255, 255, 255, 0.16)
-      let fg_white = @ui_protocol.Color::hex(0xF8FAFCU)
-      let fg_muted = @ui_protocol.Color::rgba(248, 250, 252, 0.72)
+      let pill_bg = @ui_protocol.Color::rgba(0, 0, 0, 0.55)
+      let pill_border = @ui_protocol.Color::rgba(255, 255, 255, 0.12)
+      let fg_white = @ui_protocol.Color::rgba(255, 255, 255, 0.92)
+      let fg_muted = @ui_protocol.Color::rgba(255, 255, 255, 0.68)
 
-      let header_children : Array[@ui_dsl.Node] = [
-        @ui_dsl.text(
-          title,
-          size=13.5,
-          weight=@ui_protocol.FontWeight::SemiBold,
-          color=fg_white,
-        ),
-      ]
-      if !src_label.is_empty() {
-        header_children.push(@ui_dsl.text(src_label, size=12.0, color=fg_muted))
-      }
-      let header_bar = @ui_dsl.overlay(
-        position=@ui_protocol.PositionMode::Fixed,
-        top=20.0,
-        left=24.0,
-        z_index=752,
-        padding=@ui_protocol.Edge::symmetric(vertical=7.0, horizontal=14.0),
-        gap=10.0,
-        align=@ui_protocol.Align::Center,
-        bg=pill_bg,
-        radius=999.0,
-        border_width=1.0,
-        border_color=pill_border,
-        children=header_children,
+      // Subtle centered top caption pill (only visible when title or src_label is non-empty)
+      let caption_bar = @ui_dsl.show(
+        fn() { !title_fn().is_empty() || !src_label_fn().is_empty() },
+        fn() {
+          let title_txt = @ui_dsl.text_dyn(
+            title_fn,
+            size=13.0,
+            weight=@ui_protocol.FontWeight::Medium,
+            color=fg_white,
+          )
+          let src_txt = @ui_dsl.show(fn() { !src_label_fn().is_empty() }, fn() {
+            @ui_dsl.text_dyn(src_label_fn, size=12.0, color=fg_muted)
+          })
+          let cap_pill = @ui_dsl.row(
+            padding=@ui_protocol.Edge::symmetric(vertical=6.0, horizontal=14.0),
+            gap=8.0,
+            align=@ui_protocol.Align::Center,
+            bg=pill_bg,
+            radius=999.0,
+            border_width=1.0,
+            border_color=pill_border,
+            children=[title_txt, src_txt],
+          )
+          @ui_dsl.row(
+            style=@ui_dsl.Style::of([
+              @ui_dsl.position(@ui_protocol.PositionMode::Fixed),
+              @ui_dsl.top(20.0),
+              @ui_dsl.left(0.0),
+              @ui_dsl.right(0.0),
+              @ui_dsl.z_index(752),
+              @ui_dsl.justify(@ui_protocol.Justify::Center),
+              @ui_dsl.align(@ui_protocol.Align::Center),
+              @ui_dsl.pointer_events_none(),
+            ]),
+            children=[cap_pill],
+          )
+        },
       )
 
-      let stage_content = content()
+      let (init_w, init_h) = @ui_reactive.untracked(stage_size_fn)
       let stage = @ui_dsl.column(
-        width=@ui_protocol.Size::Px(width),
-        height=@ui_protocol.Size::Px(height),
+        width=@ui_protocol.Size::Px(init_w),
+        height=@ui_protocol.Size::Px(init_h),
         align=@ui_protocol.Align::Center,
         justify=@ui_protocol.Justify::Center,
-        radius=8.0,
+        radius=6.0,
         shadow=@ui_protocol.BoxShadow::new(
           offset_y=16.0,
           blur=36.0,
@@ -4118,23 +6010,114 @@ pub fn image_preview(
         ),
         animate=@ui_protocol.Transition::spring_duration(
           duration_s=0.22,
-          bounce=0.06,
+          bounce=0.05,
         ),
         test_id="\{base_tid}-stage",
-        children=[stage_content],
+        children=[stage_content_fn()],
       )
+      @ui_dsl.bind_layout_style(stage, fn() {
+        let (sw, sh) = stage_size_fn()
+        {
+          ..@ui_protocol.LayoutStyle::empty(),
+          width: Some(@ui_protocol.Size::Px(sw)),
+          height: Some(@ui_protocol.Size::Px(sh)),
+        }
+      })
+      @ui_dsl.bind_visual_style(stage, fn() {
+        {
+          ..@ui_protocol.VisualStyle::empty(),
+          radius: Some((6.0 : Float)),
+          cursor: Some(
+            if dragging.get() {
+              @ui_protocol.CursorIcon::Grabbing
+            } else {
+              @ui_protocol.CursorIcon::Grab
+            },
+          ),
+        }
+      })
       @ui_dsl.bind_transform(stage, fn() {
         let s = scale.get()
         let rad = Float::from_double(
           rotation_deg.get().to_double() * 3.141592653589793 / 180.0,
         )
-        { tx: 0.0, ty: 0.0, sx: s, sy: s, rotation: rad, }
+        { tx: pan_x.get(), ty: pan_y.get(), sx: s, sy: s, rotation: rad, }
       })
-      // Swallow clicks inside stage so they don't close the lightbox
-      let stage_hid = @ui_protocol.register_handler(fn(_) {  })
+      @ui_protocol.emit_set_semantics(stage.id(), {
+        role: Some(@ui_protocol.A11yRole::Group),
+        label: None,
+        value: None,
+        description: None,
+        state_bits: Some(@ui_protocol.A11Y_STATE_NONE),
+      })
+      // Drag-to-pan, scroll-to-zoom, and swallow clicks inside stage
+      let stage_hid = @ui_protocol.register_handler(fn(evt) {
+        match evt {
+          @ui_protocol.EventFrame::Pointer(
+            kind=@ui_protocol.EventKind::PointerDown,
+            x~,
+            y~,
+            button~,
+            ..
+          ) if button == b'\x00' => {
+            dragging.set(true)
+            drag_moved.val = false
+            drag_start_x.val = x
+            drag_start_y.val = y
+            pan_start_x.val = pan_x.peek()
+            pan_start_y.val = pan_y.peek()
+          }
+          @ui_protocol.EventFrame::Pointer(
+            kind=@ui_protocol.EventKind::PointerMove,
+            x~,
+            y~,
+            ..
+          ) =>
+            if dragging.peek() {
+              let dx = x - drag_start_x.val
+              let dy = y - drag_start_y.val
+              if dx * dx + dy * dy > (16.0 : Float) {
+                drag_moved.val = true
+              }
+              pan_x.set(pan_start_x.val + dx)
+              pan_y.set(pan_start_y.val + dy)
+            }
+          @ui_protocol.EventFrame::Pointer(
+            kind=@ui_protocol.EventKind::PointerUp,
+            ..
+          ) => dragging.set(false)
+          @ui_protocol.EventFrame::Scroll(dy~, ..) =>
+            if dy < (0.0 : Float) {
+              zoom_in()
+            } else if dy > (0.0 : Float) {
+              zoom_out()
+            }
+          _ => ()
+        }
+      })
       @ui_protocol.emit_bind_event(
         stage.id(),
         @ui_protocol.EventKind::Click,
+        stage_hid,
+      )
+      @ui_protocol.emit_bind_event(
+        stage.id(),
+        @ui_protocol.EventKind::PointerDown,
+        stage_hid,
+      )
+      @ui_protocol.emit_bind_event(
+        stage.id(),
+        @ui_protocol.EventKind::PointerMove,
+        stage_hid,
+      )
+      @ui_protocol.emit_bind_event(
+        stage.id(),
+        @ui_protocol.EventKind::PointerUp,
+        stage_hid,
+      )
+      @ui_protocol.emit_bind_event(
+        stage.id(),
+        @ui_protocol.EventKind::Scroll,
         stage_hid,
       )
       @ui_reactive.on_cleanup(fn() {
@@ -4143,21 +6126,23 @@ pub fn image_preview(
 
       let make_tool_btn = fn(
         label : String,
-        a11y_label : String,
+        tip_label : String,
         tid : String,
         on_press : () -> Unit,
       ) -> @ui_dsl.Node {
         let btn_hov = @ui_reactive.use_signal(false)
         let txt = @ui_dsl.text(
           label,
-          size=13.5,
-          weight=@ui_protocol.FontWeight::SemiBold,
+          size=15.0,
+          weight=@ui_protocol.FontWeight::Medium,
           color=fg_white,
           align=@ui_protocol.TextAlign::Center,
         )
         let btn = @ui_dsl.row(
           style=@ui_dsl.Style::of([
-            @ui_dsl.pad_xy(10.0, 6.0),
+            @ui_dsl.min_width(@ui_protocol.Size::Px(32.0)),
+            @ui_dsl.h(32.0),
+            @ui_dsl.pad_xy(8.0, 0.0),
             @ui_dsl.radius(999.0),
             @ui_dsl.align(@ui_protocol.Align::Center),
             @ui_dsl.justify(@ui_protocol.Justify::Center),
@@ -4165,7 +6150,7 @@ pub fn image_preview(
             @ui_dsl.animate(motion_color_transition()),
             @ui_dsl.bg_dyn(fn() {
               if btn_hov.get() {
-                @ui_protocol.Color::rgba(255, 255, 255, 0.18)
+                @ui_protocol.Color::rgba(255, 255, 255, 0.16)
               } else {
                 @ui_protocol.Color::rgba(0, 0, 0, 0.0)
               }
@@ -4179,11 +6164,21 @@ pub fn image_preview(
             @ui_protocol.EventFrame::Pointer(
               kind=@ui_protocol.EventKind::PointerEnter,
               ..
-            ) => btn_hov.set(true)
+            ) => {
+              btn_hov.set(true)
+              if show_toolbar_tooltip {
+                tooltip_text.set(tip_label)
+              }
+            }
             @ui_protocol.EventFrame::Pointer(
               kind=@ui_protocol.EventKind::PointerLeave,
               ..
-            ) => btn_hov.set(false)
+            ) => {
+              btn_hov.set(false)
+              if show_toolbar_tooltip && tooltip_text.peek() == tip_label {
+                tooltip_text.set("")
+              }
+            }
             _ => ()
           }
         })
@@ -4198,27 +6193,104 @@ pub fn image_preview(
           h_hid,
         )
         @ui_reactive.on_cleanup(fn() { @ui_protocol.unregister_handler(h_hid) })
-        @ui_base.headless_button(btn, a11y_label, on_press~)
+        @ui_base.headless_button(btn, tip_label, on_press~)
       }
 
+      // Build exact Naive UI floating bottom capsule toolbar buttons
+      let toolbar_items : Array[@ui_dsl.Node] = []
+      if has_nav {
+        toolbar_items.push(
+          make_tool_btn("←", "上一张", "\{base_tid}-prev", do_prev),
+        )
+        toolbar_items.push(
+          make_tool_btn("→", "下一张", "\{base_tid}-next", do_next),
+        )
+        let counter_txt = @ui_dsl.text_dyn(
+          counter_fn,
+          size=12.0,
+          weight=@ui_protocol.FontWeight::Medium,
+          color=fg_muted,
+          align=@ui_protocol.TextAlign::Center,
+          test_id="\{base_tid}-counter",
+        )
+        toolbar_items.push(
+          @ui_dsl.row(
+            padding=@ui_protocol.Edge::symmetric(vertical=0.0, horizontal=4.0),
+            align=@ui_protocol.Align::Center,
+            justify=@ui_protocol.Justify::Center,
+            children=[counter_txt],
+          ),
+        )
+        toolbar_items.push(
+          @ui_dsl.row(
+            width=@ui_protocol.Size::Px(1.0),
+            height=@ui_protocol.Size::Px(16.0),
+            bg=@ui_protocol.Color::rgba(255, 255, 255, 0.16),
+            children=[],
+          ),
+        )
+      }
+      toolbar_items.push(
+        make_tool_btn(
+          "↺",
+          "向左旋转",
+          "\{base_tid}-rotate-left",
+          rotate_left,
+        ),
+      )
+      toolbar_items.push(
+        make_tool_btn("↻", "向右旋转", rotate_cw_tid, rotate_right),
+      )
+      toolbar_items.push(
+        make_tool_btn(
+          "1:1",
+          "缩放到原始大小",
+          "\{base_tid}-reset",
+          reset_transform,
+        ),
+      )
+      toolbar_items.push(
+        make_tool_btn("−", "缩小", "\{base_tid}-zoom-out", zoom_out),
+      )
       let zoom_readout = @ui_dsl.text_dyn(
         fn() {
           let pct = (scale.get() * (100.0 : Float) + (0.5 : Float)).to_int()
           "\{pct}%"
         },
-        size=12.5,
+        size=12.0,
         weight=@ui_protocol.FontWeight::Medium,
-        color=fg_white,
+        color=fg_muted,
         align=@ui_protocol.TextAlign::Center,
         test_id="\{base_tid}-zoom-label",
       )
-      let toolbar = @ui_dsl.overlay(
-        position=@ui_protocol.PositionMode::Fixed,
-        bottom=26.0,
-        z_index=752,
-        padding=@ui_protocol.Edge::symmetric(vertical=6.0, horizontal=12.0),
-        gap=4.0,
+      toolbar_items.push(
+        @ui_dsl.row(
+          width=@ui_protocol.Size::Px(42.0),
+          align=@ui_protocol.Align::Center,
+          justify=@ui_protocol.Justify::Center,
+          children=[zoom_readout],
+        ),
+      )
+      toolbar_items.push(
+        make_tool_btn("+", "放大", "\{base_tid}-zoom-in", zoom_in),
+      )
+      toolbar_items.push(
+        make_tool_btn(
+          "↓",
+          "下载",
+          "\{base_tid}-download",
+          on_download_action,
+        ),
+      )
+      toolbar_items.push(
+        make_tool_btn("×", "关闭", "\{base_tid}-close", close_now),
+      )
+
+      let toolbar_pill = @ui_dsl.row(
+        padding=@ui_protocol.Edge::symmetric(vertical=6.0, horizontal=16.0),
+        gap=6.0,
         align=@ui_protocol.Align::Center,
+        justify=@ui_protocol.Justify::Center,
         bg=pill_bg,
         radius=999.0,
         border_width=1.0,
@@ -4226,39 +6298,72 @@ pub fn image_preview(
         shadow=@ui_protocol.BoxShadow::new(
           offset_y=8.0,
           blur=24.0,
-          color=@ui_protocol.Color::rgba(0, 0, 0, 0.45),
+          color=@ui_protocol.Color::rgba(0, 0, 0, 0.42),
         ),
         test_id="\{base_tid}-toolbar",
-        children=[
-          make_tool_btn("-", "Zoom out", "\{base_tid}-zoom-out", zoom_out),
-          @ui_dsl.row(
-            width=@ui_protocol.Size::Px(50.0),
-            justify=@ui_protocol.Justify::Center,
-            children=[zoom_readout],
-          ),
-          make_tool_btn("+", "Zoom in", "\{base_tid}-zoom-in", zoom_in),
-          make_tool_btn(
-            "↻ 90°",
-            "Rotate 90 degrees",
-            "\{base_tid}-rotate",
-            rotate_90,
-          ),
-          make_tool_btn(
-            "Reset",
-            "Reset transform",
-            "\{base_tid}-reset",
-            reset_view,
-          ),
-          make_tool_btn("×", "Close preview", "\{base_tid}-close", close_now),
-        ],
+        children=toolbar_items,
       )
+      @ui_protocol.emit_set_semantics(toolbar_pill.id(), {
+        role: Some(@ui_protocol.A11yRole::Group),
+        label: Some("Image controls"),
+        value: None,
+        description: None,
+        state_bits: Some(@ui_protocol.A11Y_STATE_NONE),
+      })
       let tb_hid = @ui_protocol.register_handler(fn(_) {  })
       @ui_protocol.emit_bind_event(
-        toolbar.id(),
+        toolbar_pill.id(),
         @ui_protocol.EventKind::Click,
         tb_hid,
       )
       @ui_reactive.on_cleanup(fn() { @ui_protocol.unregister_handler(tb_hid) })
+
+      let tooltip_banner = @ui_dsl.show(
+        fn() { show_toolbar_tooltip && !tooltip_text.get().is_empty() },
+        fn() {
+          let tip_pill = @ui_dsl.row(
+            padding=@ui_protocol.Edge::symmetric(vertical=4.0, horizontal=10.0),
+            bg=@ui_protocol.Color::rgba(15, 23, 42, 0.88),
+            radius=6.0,
+            border_width=1.0,
+            border_color=pill_border,
+            children=[
+              @ui_dsl.text_dyn(
+                fn() { tooltip_text.get() },
+                size=11.5,
+                color=fg_white,
+                align=@ui_protocol.TextAlign::Center,
+              ),
+            ],
+          )
+          @ui_dsl.row(
+            style=@ui_dsl.Style::of([
+              @ui_dsl.position(@ui_protocol.PositionMode::Fixed),
+              @ui_dsl.left(0.0),
+              @ui_dsl.right(0.0),
+              @ui_dsl.bottom(92.0),
+              @ui_dsl.z_index(753),
+              @ui_dsl.justify(@ui_protocol.Justify::Center),
+              @ui_dsl.align(@ui_protocol.Align::Center),
+              @ui_dsl.pointer_events_none(),
+            ]),
+            children=[tip_pill],
+          )
+        },
+      )
+
+      // Full-width bottom dock centers the horizontal capsule pill cleanly at
+      // any viewport width without blocking backdrop dismissal on the sides.
+      let toolbar_dock = @ui_dsl.row(
+        position=@ui_protocol.PositionMode::Fixed,
+        left=0.0,
+        right=0.0,
+        bottom=40.0,
+        z_index=752,
+        justify=@ui_protocol.Justify::Center,
+        align=@ui_protocol.Align::Center,
+        children=[toolbar_pill],
+      )
 
       let backdrop = @ui_dsl.overlay(
         position=@ui_protocol.PositionMode::Fixed,
@@ -4269,38 +6374,82 @@ pub fn image_preview(
         z_index=750,
         align=@ui_protocol.Align::Center,
         justify=@ui_protocol.Justify::Center,
-        bg=@ui_protocol.Color::rgba(0, 0, 0, 0.78),
+        bg=@ui_protocol.Color::rgba(0, 0, 0, 0.62),
         test_id?,
-        children=[header_bar, stage, toolbar],
+        children=[caption_bar, stage, tooltip_banner, toolbar_dock],
       )
       @ui_protocol.emit_set_semantics(backdrop.id(), {
         role: Some(@ui_protocol.A11yRole::Dialog),
-        label: Some(title),
-        value: if src_label.is_empty() {
-          None
-        } else {
-          Some(src_label)
-        },
+        label: Some(dialog_label),
+        value: dialog_value,
         description: None,
         state_bits: Some(@ui_protocol.A11Y_STATE_FOCUSABLE),
       })
       let bd_hid = @ui_protocol.register_handler(fn(evt) {
         match evt {
           @ui_protocol.EventFrame::Pointer(
+            kind=@ui_protocol.EventKind::PointerMove,
+            x~,
+            y~,
+            ..
+          ) =>
+            if dragging.peek() {
+              let dx = x - drag_start_x.val
+              let dy = y - drag_start_y.val
+              if dx * dx + dy * dy > (16.0 : Float) {
+                drag_moved.val = true
+              }
+              pan_x.set(pan_start_x.val + dx)
+              pan_y.set(pan_start_y.val + dy)
+            }
+          @ui_protocol.EventFrame::Pointer(
+            kind=@ui_protocol.EventKind::PointerUp,
+            ..
+          ) => dragging.set(false)
+          @ui_protocol.EventFrame::Pointer(
             kind=@ui_protocol.EventKind::Click,
             ..
-          ) => close_now()
+          ) => if drag_moved.val { drag_moved.val = false } else { close_now() }
+          @ui_protocol.EventFrame::Scroll(dy~, ..) =>
+            if dy < (0.0 : Float) {
+              zoom_in()
+            } else if dy > (0.0 : Float) {
+              zoom_out()
+            }
           @ui_protocol.EventFrame::Key(
             kind=@ui_protocol.EventKind::KeyDown,
             key_code~,
+            modifiers~,
             ..
           ) =>
             if key_code == @ui_protocol.KEY_ESCAPE {
               close_now()
-            } else if key_code == @ui_protocol.KEY_UP {
+            } else if key_code == @ui_protocol.KEY_LEFT {
+              if has_nav {
+                do_prev()
+              }
+            } else if key_code == @ui_protocol.KEY_RIGHT {
+              if has_nav {
+                do_next()
+              }
+            } else if key_code == @ui_protocol.KEY_UP ||
+              key_code == 187U ||
+              key_code == 107U ||
+              key_code == 43U {
               zoom_in()
-            } else if key_code == @ui_protocol.KEY_DOWN {
+            } else if key_code == @ui_protocol.KEY_DOWN ||
+              key_code == 189U ||
+              key_code == 109U ||
+              key_code == 45U {
               zoom_out()
+            } else if key_code == 48U || key_code == 96U {
+              reset_transform()
+            } else if key_code == 82U {
+              if (modifiers & @ui_protocol.KEY_MOD_SHIFT) != b'\x00' {
+                rotate_left()
+              } else {
+                rotate_right()
+              }
             }
           _ => ()
         }
@@ -4312,10 +6461,30 @@ pub fn image_preview(
       )
       @ui_protocol.emit_bind_event(
         backdrop.id(),
+        @ui_protocol.EventKind::PointerMove,
+        bd_hid,
+      )
+      @ui_protocol.emit_bind_event(
+        backdrop.id(),
+        @ui_protocol.EventKind::PointerUp,
+        bd_hid,
+      )
+      @ui_protocol.emit_bind_event(
+        backdrop.id(),
+        @ui_protocol.EventKind::Scroll,
+        bd_hid,
+      )
+      @ui_protocol.emit_bind_event(
+        backdrop.id(),
         @ui_protocol.EventKind::KeyDown,
         bd_hid,
       )
       @ui_reactive.on_cleanup(fn() { @ui_protocol.unregister_handler(bd_hid) })
+      @ui_dsl.on_mounted(fn() {
+        if open.peek() {
+          @ui_protocol.request_focus(backdrop.id())
+        }
+      })
 
       @ui_dsl.animate_enter(
         backdrop,
@@ -4334,6 +6503,437 @@ pub fn image_preview(
       backdrop
     },
   )
+}
+
+///|
+/// Full-viewport Naive UI-inspired Lightbox image preview (`z_index=750`) with
+/// translucent backdrop, GPU-accelerated smooth pan/scale/rotation (`SetTransform`),
+/// centered floating bottom pill toolbar (`←`, `→`, `↺`, `↻`, `1:1`, `−`, `+`, `↓`, `×`),
+/// wheel zoom, drag-to-pan, keyboard shortcuts, and `Esc` + backdrop dismissal.
+pub fn image_preview(
+  open : @ui_reactive.Signal[Bool],
+  title~ : String = "Image Preview",
+  src_label~ : String = "",
+  width~ : Float = 520.0,
+  height~ : Float = 360.0,
+  zoom_step~ : Float = 0.25,
+  counter_label~ : String = "",
+  show_toolbar_tooltip~ : Bool = true,
+  test_id? : String,
+  on_download? : () -> Unit,
+  on_prev? : () -> Unit,
+  on_next? : () -> Unit,
+  on_close~ : () -> Unit = fn() {  },
+  content~ : () -> @ui_dsl.Node = fn() { @ui_dsl.column(children=[]) },
+) -> @ui_dsl.Node {
+  let base_tid = match test_id {
+    Some(tid) => tid
+    None => "image-preview"
+  }
+  let has_nav = on_prev is Some(_) ||
+    on_next is Some(_) ||
+    !counter_label.is_empty()
+  fw_image_preview_lightbox(
+    open,
+    base_tid,
+    zoom_step,
+    show_toolbar_tooltip,
+    has_nav,
+    "\{base_tid}-rotate",
+    if title.is_empty() {
+      "Image Preview"
+    } else {
+      title
+    },
+    if src_label.is_empty() {
+      None
+    } else {
+      Some(src_label)
+    },
+    fn() { title },
+    fn() { src_label },
+    fn() { counter_label },
+    fn() { (width, height) },
+    content,
+    fn() {
+      match on_prev {
+        Some(cb) => cb()
+        None => ()
+      }
+    },
+    fn() {
+      match on_next {
+        Some(cb) => cb()
+        None => ()
+      }
+    },
+    fn() {
+      match on_download {
+        Some(cb) => cb()
+        None => ()
+      }
+    },
+    on_close,
+    test_id?,
+  )
+}
+
+///|
+/// Naive UI-inspired multi-image Lightbox gallery (`n-image-preview` +
+/// `n-image-group` viewer) with Prev/Next navigation, live counter (`1 / N`),
+/// counter-clockwise & clockwise 90° rotation, 1:1 original-size reset,
+/// zoom in/out, wheel zoom, drag-to-pan, download callback, keyboard shortcuts,
+/// and smooth GPU transforms.
+pub fn image_preview_gallery(
+  open : @ui_reactive.Signal[Bool],
+  items : Array[ImagePreviewItem],
+  current_index? : @ui_reactive.Signal[Int32],
+  zoom_step~ : Float = 0.25,
+  show_toolbar_tooltip~ : Bool = true,
+  test_id? : String,
+  on_download? : (Int32, ImagePreviewItem) -> Unit,
+  on_close~ : () -> Unit = fn() {  },
+) -> @ui_dsl.Node {
+  let base_tid = match test_id {
+    Some(tid) => tid
+    None => "image-preview-gallery"
+  }
+  let idx_sig = match current_index {
+    Some(s) => s
+    None => @ui_reactive.use_signal(0)
+  }
+  let n = items.length()
+  let clamp_idx = fn(i : Int32) -> Int32 {
+    if n <= 0 {
+      0
+    } else {
+      (i % n + n) % n
+    }
+  }
+  let has_nav = n > 1
+
+  fw_image_preview_lightbox(
+    open,
+    base_tid,
+    zoom_step,
+    show_toolbar_tooltip,
+    has_nav,
+    "\{base_tid}-rotate-right",
+    "Image Gallery Preview",
+    None,
+    fn() { if n == 0 { "" } else { items[clamp_idx(idx_sig.get())].title } },
+    fn() { if n == 0 { "" } else { items[clamp_idx(idx_sig.get())].src_label } },
+    fn() {
+      if n == 0 {
+        "0 / 0"
+      } else {
+        "\{clamp_idx(idx_sig.get()) + 1} / \{n}"
+      }
+    },
+    fn() {
+      if n == 0 {
+        ((520.0 : Float), (360.0 : Float))
+      } else {
+        let it = items[clamp_idx(idx_sig.get())]
+        (it.width, it.height)
+      }
+    },
+    fn() {
+      if n == 0 {
+        @ui_dsl.column(children=[])
+      } else {
+        @ui_dsl.for_each(fn() { [clamp_idx(idx_sig.get())] }, key=fn(i) { i }, fn(
+          i,
+        ) {
+          let it = items[i]
+          fw_render_preview_item_node(it, it.width, it.height, 6.0, i)
+        })
+      }
+    },
+    fn() { if n > 1 { idx_sig.set(clamp_idx(idx_sig.peek() - 1)) } },
+    fn() { if n > 1 { idx_sig.set(clamp_idx(idx_sig.peek() + 1)) } },
+    fn() {
+      if n > 0 {
+        let ci = clamp_idx(idx_sig.peek())
+        match on_download {
+          Some(cb) => cb(ci, items[ci])
+          None => ()
+        }
+      }
+    },
+    on_close,
+    test_id?,
+  )
+}
+
+///|
+fn fw_image_thumbnail_tile(
+  item : ImagePreviewItem,
+  index : Int32,
+  thumb_width : Float,
+  thumb_height : Float,
+  radius : Float,
+  preview_disabled : Bool,
+  tile_tid : String,
+  on_open : () -> Unit,
+) -> @ui_dsl.Node {
+  let hovered = @ui_reactive.use_signal(false)
+  let t0 = @ui_dsl.use_theme_peek()
+  let img_inner = @ui_dsl.row(
+    width=@ui_protocol.Size::Px(thumb_width),
+    height=@ui_protocol.Size::Px(thumb_height),
+    align=@ui_protocol.Align::Center,
+    justify=@ui_protocol.Justify::Center,
+    animate=@ui_protocol.Transition::Tween(
+      duration_ms=200.0,
+      easing=@ui_protocol.Easing::EaseOut,
+    ),
+    children=[
+      fw_render_preview_item_node(item, thumb_width, thumb_height, 0.0, index),
+    ],
+  )
+  @ui_dsl.bind_transform(img_inner, fn() {
+    if !preview_disabled && hovered.get() {
+      @ui_protocol.Transform2D::scale(1.05, 1.05)
+    } else {
+      @ui_protocol.Transform2D::identity()
+    }
+  })
+
+  let tile_children : Array[@ui_dsl.Node] = [img_inner]
+  if !preview_disabled {
+    let hover_scrim = @ui_dsl.row(
+      style=@ui_dsl.Style::of([
+        @ui_dsl.position(@ui_protocol.PositionMode::Absolute),
+        @ui_dsl.top(0.0),
+        @ui_dsl.right(0.0),
+        @ui_dsl.bottom(0.0),
+        @ui_dsl.left(0.0),
+        @ui_dsl.align(@ui_protocol.Align::Center),
+        @ui_dsl.justify(@ui_protocol.Justify::Center),
+        @ui_dsl.pointer_events_none(),
+        @ui_dsl.bg(@ui_protocol.Color::rgba(0, 0, 0, 0.38)),
+        @ui_dsl.animate(
+          @ui_protocol.Transition::Tween(
+            duration_ms=180.0,
+            easing=@ui_protocol.Easing::EaseOut,
+          ),
+        ),
+      ]),
+      children=[
+        @ui_dsl.text(
+          "预览",
+          size=13.0,
+          weight=@ui_protocol.FontWeight::Medium,
+          color=@ui_protocol.Color::rgba(255, 255, 255, 0.94),
+          align=@ui_protocol.TextAlign::Center,
+        ),
+      ],
+    )
+    @ui_dsl.bind_visual_style(hover_scrim, fn() {
+      {
+        ..@ui_protocol.VisualStyle::empty(),
+        bg_color: Some(@ui_protocol.Color::rgba(0, 0, 0, 0.38)),
+        opacity: Some(if hovered.get() { (1.0 : Float) } else { (0.0 : Float) }),
+        pointer_events_none: Some(true),
+      }
+    })
+    tile_children.push(hover_scrim)
+  }
+
+  let card = @ui_dsl.row(
+    style=@ui_dsl.Style::of([
+      @ui_dsl.position(@ui_protocol.PositionMode::Relative),
+      @ui_dsl.w(thumb_width),
+      @ui_dsl.h(thumb_height),
+      @ui_dsl.radius(radius),
+      @ui_dsl.clip_overflow(),
+      @ui_dsl.bg(t0.bg_surface_secondary),
+      @ui_dsl.border(1.0, t0.border_subtle),
+      @ui_dsl.cursor(
+        if preview_disabled {
+          @ui_protocol.CursorIcon::Default
+        } else {
+          @ui_protocol.CursorIcon::Pointer
+        },
+      ),
+    ]),
+    test_id=tile_tid,
+    children=tile_children,
+  )
+  @ui_dsl.bind_visual_style(card, fn() {
+    let t = @ui_dsl.use_theme()
+    {
+      ..@ui_protocol.VisualStyle::empty(),
+      bg_color: Some(t.bg_surface_secondary),
+      radius: Some(radius),
+      border_width: Some((1.0 : Float)),
+      border_color: Some(
+        if !preview_disabled && hovered.get() {
+          t.accent_primary
+        } else {
+          t.border_subtle
+        },
+      ),
+      clip_overflow: Some(true),
+      cursor: Some(
+        if preview_disabled {
+          @ui_protocol.CursorIcon::Default
+        } else {
+          @ui_protocol.CursorIcon::Pointer
+        },
+      ),
+    }
+  })
+
+  if !preview_disabled {
+    let hov_hid = @ui_protocol.register_handler(fn(evt) {
+      match evt {
+        @ui_protocol.EventFrame::Pointer(
+          kind=@ui_protocol.EventKind::PointerEnter,
+          ..
+        ) => hovered.set(true)
+        @ui_protocol.EventFrame::Pointer(
+          kind=@ui_protocol.EventKind::PointerLeave,
+          ..
+        ) => hovered.set(false)
+        _ => ()
+      }
+    })
+    @ui_protocol.emit_bind_event(
+      card.id(),
+      @ui_protocol.EventKind::PointerEnter,
+      hov_hid,
+    )
+    @ui_protocol.emit_bind_event(
+      card.id(),
+      @ui_protocol.EventKind::PointerLeave,
+      hov_hid,
+    )
+    @ui_reactive.on_cleanup(fn() { @ui_protocol.unregister_handler(hov_hid) })
+    let a11y_lbl = if item.title.is_empty() {
+      "Preview image"
+    } else {
+      "Preview \{item.title}"
+    }
+    @ui_base.headless_button(card, a11y_lbl, on_press=on_open)
+  } else {
+    @ui_protocol.emit_set_semantics(card.id(), {
+      role: Some(@ui_protocol.A11yRole::Image),
+      label: if item.title.is_empty() {
+        Some("Image")
+      } else {
+        Some(item.title)
+      },
+      value: None,
+      description: None,
+      state_bits: Some(@ui_protocol.A11Y_STATE_NONE),
+    })
+    card
+  }
+}
+
+///|
+/// Naive UI-inspired `n-image` thumbnail card that renders an `ImagePreviewItem`
+/// with hover zoom + `"预览"` scrim and opens the full `image_preview_gallery`
+/// lightbox when clicked (unless `preview_disabled=true`).
+pub fn previewable_image(
+  item : ImagePreviewItem,
+  thumb_width~ : Float = 140.0,
+  thumb_height~ : Float = 100.0,
+  radius~ : Float = 6.0,
+  preview_disabled~ : Bool = false,
+  on_download? : (ImagePreviewItem) -> Unit,
+  test_id? : String,
+) -> @ui_dsl.Node {
+  let base_tid = match test_id {
+    Some(tid) => tid
+    None => "previewable-image"
+  }
+  let open = @ui_reactive.use_signal(false)
+  let tile = fw_image_thumbnail_tile(
+    item,
+    0,
+    thumb_width,
+    thumb_height,
+    radius,
+    preview_disabled,
+    base_tid,
+    fn() { open.set(true) },
+  )
+  if preview_disabled {
+    tile
+  } else {
+    let lightbox = image_preview_gallery(
+      open,
+      [item],
+      test_id="\{base_tid}-preview",
+      on_download=fn(_idx, it) {
+        match on_download {
+          Some(cb) => cb(it)
+          None => ()
+        }
+      },
+    )
+    @ui_dsl.group(children=[tile, lightbox])
+  }
+}
+
+///|
+/// Naive UI-inspired `n-image-group` multi-image thumbnail gallery. Clicking any
+/// thumbnail opens the shared `image_preview_gallery` lightbox at that index
+/// with working `←`/`→` switching, rotation, 1:1 reset, zoom, pan, download, and close.
+pub fn image_group(
+  items : Array[ImagePreviewItem],
+  thumb_width~ : Float = 140.0,
+  thumb_height~ : Float = 100.0,
+  gap~ : Float = 12.0,
+  radius~ : Float = 6.0,
+  on_download? : (Int32, ImagePreviewItem) -> Unit,
+  test_id? : String,
+) -> @ui_dsl.Node {
+  let base_tid = match test_id {
+    Some(tid) => tid
+    None => "image-group"
+  }
+  let open = @ui_reactive.use_signal(false)
+  let active_idx = @ui_reactive.use_signal(0)
+  let thumbs : Array[@ui_dsl.Node] = []
+  let mut i = 0
+  while i < items.length() {
+    let idx = i
+    let item = items[idx]
+    thumbs.push(
+      fw_image_thumbnail_tile(
+        item,
+        idx,
+        thumb_width,
+        thumb_height,
+        radius,
+        false,
+        "\{base_tid}-thumb-\{idx}",
+        fn() {
+          active_idx.set(idx)
+          open.set(true)
+        },
+      ),
+    )
+    i = i + 1
+  }
+  let gallery_wrap = @ui_dsl.wrap(
+    gap~,
+    cross_gap=gap,
+    test_id?,
+    children=thumbs,
+  )
+  let lightbox = image_preview_gallery(
+    open,
+    items,
+    current_index=active_idx,
+    test_id="\{base_tid}-preview",
+    on_download?,
+  )
+  @ui_dsl.group(children=[gallery_wrap, lightbox])
 }
 
 ///|

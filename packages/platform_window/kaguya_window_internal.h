@@ -29,6 +29,9 @@
 #define KGY_EVT_IME_END       12
 #define KGY_EVT_THEME_CHANGED 13
 #define KGY_EVT_FOCUS_CHANGED 14
+#define KGY_EVT_FILE_DROP       15
+#define KGY_EVT_FILE_DRAG_OVER  16
+#define KGY_EVT_FILE_DRAG_LEAVE 17
 
 #define KGY_EVT_QUEUE_CAP 128
 
@@ -256,11 +259,28 @@ typedef struct {
   int32_t win32_dib_w;
   int32_t win32_dib_h;
   HCURSOR win32_cursors[12];
+  void *win32_drop_target;
+  int32_t win32_ole_inited;
 #elif defined(__linux__)
   void *x_display;
   unsigned long x_window;
   void *x_gc;
   unsigned long x_wm_delete;
+  unsigned long x_xdnd_aware;
+  unsigned long x_xdnd_enter;
+  unsigned long x_xdnd_position;
+  unsigned long x_xdnd_status;
+  unsigned long x_xdnd_leave;
+  unsigned long x_xdnd_drop;
+  unsigned long x_xdnd_finished;
+  unsigned long x_xdnd_selection;
+  unsigned long x_xdnd_action_copy;
+  unsigned long x_uri_list;
+  unsigned long x_xdnd_prop;
+  unsigned long x_xdnd_source;
+  int32_t x_xdnd_version;
+  float x_xdnd_x;
+  float x_xdnd_y;
   void *x_im;
   void *x_ic;
   int x_screen;

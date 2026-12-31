@@ -16,6 +16,15 @@ pub(all) struct ShellBackend {
 }
 
 ///|
+/// Pluggable filesystem I/O backend (implemented by `packages/platform_shell/native`
+/// for real OS filesystem access, or `MockShellBackend` for deterministic in-memory Headless CI).
+pub(all) struct FileIoBackend {
+  read_bytes : (String) -> Bytes?
+  write_bytes : (String, Bytes) -> Bool
+  file_size : (String) -> Int64?
+}
+
+///|
 /// Snapshot of an active OS-native modal file dialog surfaced to `AutomationSession::snapshot`
 /// so AI agents see `@modal [file_dialog] mode=... status=WAITING_FOR_USER_FILE_PICK` instead of hanging.
 #derive(Eq, Debug)
@@ -28,6 +37,9 @@ pub(all) struct ActiveFileDialogState {
 
 ///|
 let active_backend : Ref[ShellBackend?] = Ref(None)
+
+///|
+let active_file_io_backend : Ref[FileIoBackend?] = Ref(None)
 
 ///|
 let active_dialog_state : Ref[ActiveFileDialogState?] = Ref(None)
@@ -156,10 +168,77 @@ pub fn set_shell_backend(backend : ShellBackend) -> Unit {
 }
 
 ///|
-/// Clear the active desktop shell backend and disconnect its snapshot bridge.
+/// Clear the active desktop shell backend, its file I/O backend, and disconnect its snapshot bridge.
 pub fn clear_shell_backend() -> Unit {
   active_backend.val = None
+  active_file_io_backend.val = None
   disconnect_automation_bridge()
+}
+
+///|
+/// Install a filesystem I/O backend (native OS or in-memory headless mock).
+pub fn set_file_io_backend(backend : FileIoBackend) -> Unit {
+  active_file_io_backend.val = Some(backend)
+}
+
+///|
+/// Clear the active filesystem I/O backend.
+pub fn clear_file_io_backend() -> Unit {
+  active_file_io_backend.val = None
+}
+
+///|
+/// Read raw bytes from `path` via the active `FileIoBackend`.
+/// Returns `None` if no backend is installed, `path` is empty, or the file cannot be read.
+pub fn read_file_bytes(path : String) -> Bytes? {
+  if path.length() == 0 {
+    return None
+  }
+  match active_file_io_backend.val {
+    Some(b) => (b.read_bytes)(path)
+    None => None
+  }
+}
+
+///|
+/// Write raw `data` bytes to `path` via the active `FileIoBackend`.
+/// Returns `false` if no backend is installed, `path` is empty, or the write fails.
+pub fn write_file_bytes(path : String, data : Bytes) -> Bool {
+  if path.length() == 0 {
+    return false
+  }
+  match active_file_io_backend.val {
+    Some(b) => (b.write_bytes)(path, data)
+    None => false
+  }
+}
+
+///|
+/// Query the size in bytes of `path` via the active `FileIoBackend`.
+/// Returns `None` if no backend is installed, `path` is empty, or the file cannot be stat'd.
+pub fn file_size(path : String) -> Int64? {
+  if path.length() == 0 {
+    return None
+  }
+  match active_file_io_backend.val {
+    Some(b) => (b.file_size)(path)
+    None => None
+  }
+}
+
+///|
+/// Read UTF-8 text from `path` via the active `FileIoBackend` (lossy UTF-8 decode).
+pub fn read_file_text(path : String) -> String? {
+  match read_file_bytes(path) {
+    Some(data) => Some(@utf8.decode_lossy(data[:]))
+    None => None
+  }
+}
+
+///|
+/// Write UTF-8 `text` to `path` via the active `FileIoBackend`.
+pub fn write_file_text(path : String, text : String) -> Bool {
+  write_file_bytes(path, @utf8.encode(text))
 }
 
 ///|
@@ -364,6 +443,8 @@ pub struct MockShellBackend {
   mut next_context_choice : String?
   events : Array[ShellEvent]
   opened_urls : Array[String]
+  files : Map[String, Bytes]
+  written_files : Map[String, Bytes]
 }
 
 ///|
@@ -378,7 +459,29 @@ pub fn MockShellBackend::new() -> MockShellBackend {
     next_context_choice: None,
     events: [],
     opened_urls: [],
+    files: Map([]),
+    written_files: Map([]),
   }
+}
+
+///|
+/// Pre-populate an in-memory mock file at `path` for `read_file_bytes` / `file_size`.
+pub fn MockShellBackend::add_file(
+  self : MockShellBackend,
+  path : String,
+  data : Bytes,
+) -> Unit {
+  self.files[path] = data
+}
+
+///|
+/// Return a snapshot map of all files written through `write_file_bytes` / `write_file_text`.
+pub fn MockShellBackend::saved_files(
+  self : MockShellBackend,
+) -> Map[String, Bytes] {
+  let out : Map[String, Bytes] = Map([])
+  self.written_files.each(fn(k, v) { out[k] = v })
+  out
 }
 
 ///|
@@ -471,6 +574,20 @@ pub fn MockShellBackend::install(self : MockShellBackend) -> Unit {
     open_external_url: fn(url) {
       self.opened_urls.push(url)
       true
+    },
+  })
+  set_file_io_backend({
+    read_bytes: fn(path) { self.files.get(path) },
+    write_bytes: fn(path, data) {
+      self.files[path] = data
+      self.written_files[path] = data
+      true
+    },
+    file_size: fn(path) {
+      match self.files.get(path) {
+        Some(data) => Some(data.length().to_int64())
+        None => None
+      }
     },
   })
 }

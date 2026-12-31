@@ -338,9 +338,13 @@ pub fn NodeArena::audit_layout(
       }
     }
 
-    // 1b. ContainerOverflow check (skip Scroll, Group, TextInput/MultilineTextInput, and collapsed boxes <= 1px)
+    // 1b. ContainerOverflow check (skip Scroll, Group, TextInput/MultilineTextInput,
+    // decorative clipped pointer-transparent masks like half-stars/watermarks, and collapsed boxes <= 1px)
+    let is_decorative_clip_mask = vstyle.clip_overflow == Some(true) &&
+      vstyle.pointer_events_none == Some(true)
     if kind != @ui_protocol.NodeKind::Scroll &&
       kind != @ui_protocol.NodeKind::Group &&
+      !is_decorative_clip_mask &&
       screen.width > (1.0 : Float) &&
       screen.height > (1.0 : Float) {
       let mut is_text_input_role = false

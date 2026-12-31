@@ -976,7 +976,6 @@ pub fn date_picker(
   }
   let open = @ui_reactive.use_signal(false)
   let hovered = @ui_reactive.use_signal(false)
-  let just_cleared : Ref[Bool] = Ref(false)
 
   let view_year = @ui_reactive.use_signal(DEFAULT_TODAY_YEAR)
   let view_month = @ui_reactive.use_signal(DEFAULT_TODAY_MONTH)
@@ -1141,7 +1140,6 @@ pub fn date_picker(
         children=[x_txt],
       )
       @ui_base.headless_button(clear_box, "Clear", on_press=fn() {
-        just_cleared.val = true
         draft_has_date.set(false)
         commit_value("", true)
       })
@@ -1231,10 +1229,6 @@ pub fn date_picker(
     let trig_hid = @ui_protocol.register_handler(fn(ev) {
       match ev {
         @ui_protocol.EventFrame::Pointer(kind=@ui_protocol.EventKind::Click, ..) => {
-          if just_cleared.val {
-            just_cleared.val = false
-            return
-          }
           let next_open = !open.peek()
           if next_open {
             sync_draft_from_value()

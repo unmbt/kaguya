@@ -66,6 +66,7 @@ priv struct HitOverlay {
   order : Int32
   ox : Float
   oy : Float
+  clip_rect : Rect?
 }
 
 ///|
@@ -99,6 +100,7 @@ fn NodeArena::collect_hit_overlays(
   slot : Int32,
   ox : Float,
   oy : Float,
+  active_clip : Rect?,
   out : Array[HitOverlay],
 ) -> Unit {
   if slot < 0 || !self.alive[slot] || self.is_slot_hidden_for_hit(slot) {
@@ -107,7 +109,7 @@ fn NodeArena::collect_hit_overlays(
   if self.node_kind[slot] == @ui_protocol.NodeKind::Group {
     let mut child = self.first_child[slot]
     while child != -1 {
-      self.collect_hit_overlays(child, ox, oy, out)
+      self.collect_hit_overlays(child, ox, oy, active_clip, out)
       child = self.next_sibling[child]
     }
     return
@@ -116,21 +118,45 @@ fn NodeArena::collect_hit_overlays(
   let is_fixed = lstyle.position == Some(@ui_protocol.PositionMode::Fixed)
   let base_ox = if is_fixed { (0.0 : Float) } else { ox }
   let base_oy = if is_fixed { (0.0 : Float) } else { oy }
+  let cur_clip : Rect? = if is_fixed { None } else { active_clip }
   if lstyle.z_index is Some(z) && z > 0 {
+    let overlay_clip : Rect? = if is_out_of_flow_position(lstyle) {
+      None
+    } else {
+      cur_clip
+    }
     out.push({
       slot,
       z_index: z,
       order: out.length(),
       ox: base_ox,
       oy: base_oy,
+      clip_rect: overlay_clip,
     })
   }
   let tr = self.transform[slot]
+  let do_clip = self.node_kind[slot] == @ui_protocol.NodeKind::Scroll ||
+    self.visual_style[slot].clip_overflow == Some(true)
+  let child_clip : Rect? = if do_clip {
+    let r = self.layout_rect[slot]
+    let sr : Rect = {
+      x: r.x + base_ox + tr.tx,
+      y: r.y + base_oy + tr.ty,
+      width: r.width,
+      height: r.height,
+    }
+    match cur_clip {
+      Some(prev_cr) => Some(intersect_rect(prev_cr, sr))
+      None => Some(sr)
+    }
+  } else {
+    cur_clip
+  }
   let child_ox = base_ox + tr.tx - Float::from_double(self.scroll_x[slot])
   let child_oy = base_oy + tr.ty - Float::from_double(self.scroll_y[slot])
   let mut child = self.first_child[slot]
   while child != -1 {
-    self.collect_hit_overlays(child, child_ox, child_oy, out)
+    self.collect_hit_overlays(child, child_ox, child_oy, child_clip, out)
     child = self.next_sibling[child]
   }
 }
@@ -268,10 +294,13 @@ pub fn NodeArena::hit_test_top_slot(
     return None
   }
   let overlays : Array[HitOverlay] = []
-  self.collect_hit_overlays(self.root_slot, 0.0, 0.0, overlays)
+  self.collect_hit_overlays(self.root_slot, 0.0, 0.0, None, overlays)
   if overlays.length() > 0 {
     sort_hit_overlays_desc(overlays)
     for ov in overlays {
+      if ov.clip_rect is Some(cr) && !cr.contains(x, y) {
+        continue
+      }
       if self.hit_test_top_slot_recursive(ov.slot, x - ov.ox, y - ov.oy, false)
         is Some(hit) {
         return Some(hit)
@@ -294,10 +323,13 @@ pub fn NodeArena::hit_test(
   }
   let kind_byte = kind.to_byte()
   let overlays : Array[HitOverlay] = []
-  self.collect_hit_overlays(self.root_slot, 0.0, 0.0, overlays)
+  self.collect_hit_overlays(self.root_slot, 0.0, 0.0, None, overlays)
   if overlays.length() > 0 {
     sort_hit_overlays_desc(overlays)
     for ov in overlays {
+      if ov.clip_rect is Some(cr) && !cr.contains(x, y) {
+        continue
+      }
       if self.hit_test_slot(ov.slot, x - ov.ox, y - ov.oy, kind_byte, false)
         is Some(hit) {
         return Some(hit)
@@ -373,10 +405,13 @@ pub fn NodeArena::hit_test_scroll_slot(
     return None
   }
   let overlays : Array[HitOverlay] = []
-  self.collect_hit_overlays(self.root_slot, 0.0, 0.0, overlays)
+  self.collect_hit_overlays(self.root_slot, 0.0, 0.0, None, overlays)
   if overlays.length() > 0 {
     sort_hit_overlays_desc(overlays)
     for ov in overlays {
+      if ov.clip_rect is Some(cr) && !cr.contains(x, y) {
+        continue
+      }
       if self.hit_test_scroll_recursive(ov.slot, x - ov.ox, y - ov.oy, false)
         is Some(found) {
         return Some(found)
@@ -501,10 +536,14 @@ pub fn NodeArena::collect_window_hit_regions(
     return out
   }
   let overlays : Array[HitOverlay] = []
-  self.collect_hit_overlays(self.root_slot, 0.0, 0.0, overlays)
+  self.collect_hit_overlays(self.root_slot, 0.0, 0.0, None, overlays)
   if overlays.length() > 0 {
     sort_hit_overlays_desc(overlays)
     for ov in overlays {
+      if ov.clip_rect is Some(cr) &&
+        (cr.width <= (0.0 : Float) || cr.height <= (0.0 : Float)) {
+        continue
+      }
       self.collect_window_regions_recursive(
         ov.slot,
         ov.ox,

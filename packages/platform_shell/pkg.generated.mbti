@@ -19,6 +19,8 @@ pub fn active_file_dialog() -> ActiveFileDialogState?
 
 pub fn bytes_to_hex_lower(Bytes) -> String
 
+pub fn clear_file_io_backend() -> Unit
+
 pub fn clear_shell_backend() -> Unit
 
 pub fn compare_semver(String, String) -> Int32?
@@ -26,6 +28,8 @@ pub fn compare_semver(String, String) -> Int32?
 pub fn connect_automation_bridge() -> Unit
 
 pub fn disconnect_automation_bridge() -> Unit
+
+pub fn file_size(String) -> Int64?
 
 pub fn open_external_url(String) -> Bool
 
@@ -36,6 +40,10 @@ pub fn open_files_dialog(options? : FileDialogOptions) -> FileDialogResult
 pub fn pick_folder_dialog(options? : FileDialogOptions) -> FileDialogResult
 
 pub fn poll_shell_event() -> ShellEvent?
+
+pub fn read_file_bytes(String) -> Bytes?
+
+pub fn read_file_text(String) -> String?
 
 pub fn register_global_hotkey(HotkeySpec) -> Bool
 
@@ -50,6 +58,8 @@ pub fn set_active_file_dialog(ActiveFileDialogState?) -> Unit
 pub fn set_app_menu(Array[MenuItem]) -> Bool
 
 pub fn set_controlled_file_dialog_hook(((FileDialogMode, FileDialogOptions) -> FileDialogResult?)?) -> Unit
+
+pub fn set_file_io_backend(FileIoBackend) -> Unit
 
 pub fn set_shell_backend(ShellBackend) -> Unit
 
@@ -66,6 +76,10 @@ pub fn show_context_menu(Array[MenuItem], x? : Float, y? : Float) -> String?
 pub fn unregister_global_hotkey(String) -> Bool
 
 pub fn upsert_tray(TrayConfig) -> Bool
+
+pub fn write_file_bytes(String, Bytes) -> Bool
+
+pub fn write_file_text(String, String) -> Bool
 
 // Errors
 
@@ -108,6 +122,12 @@ pub(all) struct FileFilter {
 }
 pub fn FileFilter::new(String, Array[String]) -> Self
 
+pub(all) struct FileIoBackend {
+  read_bytes : (String) -> Bytes?
+  write_bytes : (String, Bytes) -> Bool
+  file_size : (String) -> Int64?
+}
+
 #derive(Eq, @debug.Debug)
 pub(all) struct HotkeySpec {
   id : String
@@ -147,11 +167,15 @@ pub struct MockShellBackend {
   mut next_context_choice : String?
   events : Array[ShellEvent]
   opened_urls : Array[String]
+  files : Map[String, Bytes]
+  written_files : Map[String, Bytes]
 }
+pub fn MockShellBackend::add_file(Self, String, Bytes) -> Unit
 pub fn MockShellBackend::install(Self) -> Unit
 pub fn MockShellBackend::new() -> Self
 pub fn MockShellBackend::push_event(Self, ShellEvent) -> Unit
 pub fn MockShellBackend::queue_dialog_result(Self, FileDialogResult) -> Unit
+pub fn MockShellBackend::saved_files(Self) -> Map[String, Bytes]
 pub fn MockShellBackend::set_next_context_choice(Self, String?) -> Unit
 
 #derive(Eq, @debug.Debug)

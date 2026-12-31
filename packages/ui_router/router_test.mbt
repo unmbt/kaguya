@@ -533,3 +533,320 @@ test "nested_outlet without transitions remains backwards-compatible with immedi
   assert_eq(@ui_dsl.active_exiting_transition_count(), 0)
   root_scope.dispose()
 }
+
+///|
+test "Vue Router-grade guards: on_before_each, before_enter, before_resolve, on_after_each, on_error, and unsubscribe" {
+  let router = @ui_router.Router::new(
+    TestRoute::Home,
+    store_key="vue_guards_order",
+  )
+  let order : Array[String] = []
+  let errors : Array[String] = []
+
+  let unsub_err = router.on_error(fn(_from, _to, reason) { errors.push(reason) })
+  let unsub_before = router.on_before_each(fn(_from, _to) {
+    order.push("before_each")
+    @ui_router.GuardDecision::Allow
+  })
+  let unsub_enter = router.before_enter(fn(to) { to is Settings(..) }, fn(
+    _from,
+    _to,
+  ) {
+    order.push("before_enter")
+    @ui_router.GuardDecision::Allow
+  })
+  let unsub_resolve = router.before_resolve(fn(_from, _to) {
+    order.push("before_resolve")
+    @ui_router.GuardDecision::Allow
+  })
+  let unsub_after = router.on_after_each(fn(_from, _to) {
+    order.push("after_each")
+  })
+
+  // Navigating to Settings triggers full Vue Router order:
+  // before_each -> before_enter -> before_resolve -> commit -> after_each
+  assert_eq(router.push(TestRoute::Settings(section="general")), true)
+  assert_eq(order, [
+    "before_each", "before_enter", "before_resolve", "after_each",
+  ])
+  assert_eq(errors.length(), 0)
+
+  // Navigating to Project does NOT trigger Settings-only before_enter
+  order.clear()
+  assert_eq(router.push(TestRoute::Project(id=1)), true)
+  assert_eq(order, ["before_each", "before_resolve", "after_each"])
+
+  // Unsubscribe removable hooks (and confirm idempotency)
+  unsub_before()
+  unsub_before()
+  unsub_enter()
+  unsub_resolve()
+  unsub_after()
+
+  order.clear()
+  assert_eq(router.push(TestRoute::Settings(section="security")), true)
+  assert_eq(order.length(), 0)
+
+  // Verify on_error triggers with exact stage reason on Deny & redirect limit
+  let unsub_deny_enter = router.before_enter(fn(to) { to is Project(..) }, fn(
+    _from,
+    _to,
+  ) {
+    @ui_router.GuardDecision::Deny
+  })
+  assert_eq(router.push(TestRoute::Project(id=99)), false)
+  assert_eq(errors, ["before_enter"])
+  unsub_deny_enter()
+
+  let unsub_deny_resolve = router.before_resolve(fn(_from, _to) {
+    @ui_router.GuardDecision::Deny
+  })
+  assert_eq(router.push(TestRoute::Project(id=100)), false)
+  assert_eq(errors, ["before_enter", "before_resolve"])
+  unsub_deny_resolve()
+
+  // Redirect loop hits redirect_limit and fires on_error("redirect_limit")
+  let unsub_loop = router.on_before_each(fn(_from, to) {
+    match to {
+      Login => @ui_router.GuardDecision::Redirect(TestRoute::Home)
+      _ => @ui_router.GuardDecision::Redirect(TestRoute::Login)
+    }
+  })
+  assert_eq(router.push(TestRoute::Login), false)
+  assert_eq(errors, ["before_enter", "before_resolve", "redirect_limit"])
+  unsub_loop()
+  unsub_err()
+}
+
+///|
+test "Vue Router guards apply to replace, back, forward, push_async, and use_before_leave" {
+  @ui_protocol.reset_bridge()
+  let router_ctx : @ui_router.RouterContext[TestRoute] = @ui_router.create_router_context()
+  let router = @ui_router.Router::new(
+    TestRoute::Home,
+    store_key="vue_guards_nav_ops",
+  )
+  let errors : Array[String] = []
+  let _ = router.on_error(fn(_from, _to, reason) { errors.push(reason) })
+
+  assert_eq(router.push(TestRoute::Project(id=1)), true)
+  assert_eq(router.push(TestRoute::Project(id=2)), true)
+
+  // before_resolve blocks replace/back/forward cleanly
+  let block_resolve = Ref(true)
+  let unsub_res = router.before_resolve(fn(_from, _to) {
+    if block_resolve.val {
+      @ui_router.GuardDecision::Deny
+    } else {
+      @ui_router.GuardDecision::Allow
+    }
+  })
+  assert_eq(router.replace(TestRoute::Settings(section="x")), false)
+  assert_eq(router.back(), false)
+  assert_eq(router.current_peek(), TestRoute::Project(id=2))
+  assert_eq(errors, ["before_resolve", "before_resolve"])
+  block_resolve.val = false
+  assert_eq(router.back(), true)
+  assert_eq(router.current_peek(), TestRoute::Project(id=1))
+  // Block forward via before_enter
+  let unsub_enter = router.before_enter(
+    fn(to) { to == TestRoute::Project(id=2) },
+    fn(_from, _to) { @ui_router.GuardDecision::Deny },
+  )
+  assert_eq(router.forward(), false)
+  assert_eq(router.current_peek(), TestRoute::Project(id=1))
+  assert_eq(errors[2], "before_enter")
+  unsub_enter()
+  assert_eq(router.forward(), true)
+  assert_eq(router.current_peek(), TestRoute::Project(id=2))
+  unsub_res()
+
+  // use_before_leave reads router from context and auto-cleans up with scope
+  let dirty = Ref(true)
+  let (_, form_scope) = @ui_reactive.with_scope(fn() {
+    @ui_router.provide_router(router_ctx, router, fn() {
+      @ui_router.use_before_leave(router_ctx, fn(_from, _to) { !dirty.val })
+    })
+  })
+  assert_eq(router.replace(TestRoute::Home), false)
+  assert_eq(errors[3], "before_leave")
+  form_scope.dispose()
+  assert_eq(router.replace(TestRoute::Home), true)
+  assert_eq(router.current_peek(), TestRoute::Home)
+
+  // push_async runs before_each_async BEFORE before_resolve
+  let trace : Array[String] = []
+  let resolver : Ref[((@ui_router.GuardDecision[TestRoute]) -> Unit)?] = Ref(
+    None,
+  )
+  router.before_each_async(fn(_from, _to, resolve) {
+    trace.push("async")
+    resolver.val = Some(resolve)
+  })
+  let unsub_res2 = router.before_resolve(fn(_from, _to) {
+    trace.push("before_resolve")
+    @ui_router.GuardDecision::Allow
+  })
+  let done = Ref(false)
+  router.push_async(TestRoute::Settings(section="async"), on_complete=fn(ok) {
+    done.val = ok
+  })
+  assert_eq(trace, ["async"])
+  assert_eq(done.val, false)
+  resolver.val.unwrap()(@ui_router.GuardDecision::Allow)
+  assert_eq(trace, ["async", "before_resolve"])
+  assert_eq(done.val, true)
+  assert_eq(router.current_peek(), TestRoute::Settings(section="async"))
+  unsub_res2()
+}
+
+///|
+test "keyed_outlet directional order slides left on forward and right on backward" {
+  @ui_protocol.reset_bridge()
+  @ui_dsl.reset_dsl_mounts()
+  let enter_txs : Array[Float] = []
+  let exit_txs : Array[Float] = []
+  let saw_absolute_exit = Ref(false)
+  @ui_protocol.set_direct_sink(fn(cmd) {
+    match cmd {
+      @ui_protocol.Command::SetTransform(transform~, ..) =>
+        if transform.tx != (0.0 : Float) {
+          enter_txs.push(transform.tx)
+        }
+      @ui_protocol.Command::SetTransformWithVelocity(transform~, ..) =>
+        if transform.tx != (0.0 : Float) {
+          exit_txs.push(transform.tx)
+        }
+      @ui_protocol.Command::SetLayoutStyle(style~, ..) =>
+        if style.position == Some(@ui_protocol.PositionMode::Absolute) &&
+          style.top == Some((0.0 : Float)) &&
+          style.left == Some((0.0 : Float)) &&
+          style.right == Some((0.0 : Float)) &&
+          style.bottom == Some((0.0 : Float)) {
+          saw_absolute_exit.val = true
+        }
+      _ => ()
+    }
+  })
+
+  let router = @ui_router.Router::new(
+    TestRoute::Home,
+    store_key="p21_dir_keyed",
+  )
+  let tr = @ui_protocol.Transition::Tween(
+    duration_ms=200.0,
+    easing=@ui_protocol.Easing::EaseOut,
+  )
+  let rank_of = fn(k : String) -> Int32 {
+    if k == "home" {
+      0
+    } else if k == "docs" {
+      1
+    } else if k == "components" {
+      2
+    } else {
+      3
+    }
+  }
+  let (_, scope) = @ui_reactive.with_scope(fn() {
+    let _ = @ui_router.keyed_outlet(
+      router,
+      key=fn(r) {
+        match r {
+          Home => "home"
+          Project(id=1) => "docs"
+          Project(id=2) => "components"
+          _ => "labs"
+        }
+      },
+      order=rank_of,
+      slide_distance=56.0,
+      enter_transition=tr,
+      exit_transition=tr,
+      render=fn(sec) { @ui_dsl.text(sec) },
+    )
+  })
+  assert_eq(enter_txs.length(), 0)
+  assert_eq(exit_txs.length(), 0)
+
+  // Forward: home(0) -> components(2): outgoing exits LEFT (-56), incoming enters from RIGHT (+56)
+  assert_eq(router.push(TestRoute::Project(id=2)), true)
+  assert_eq(saw_absolute_exit.val, true)
+  assert_eq(exit_txs, [(-56.0 : Float)])
+  assert_eq(enter_txs, [(56.0 : Float)])
+
+  // Backward: components(2) -> docs(1): outgoing exits RIGHT (+56), incoming enters from LEFT (-56)
+  enter_txs.clear()
+  exit_txs.clear()
+  assert_eq(router.push(TestRoute::Project(id=1)), true)
+  assert_eq(exit_txs, [(56.0 : Float)])
+  assert_eq(enter_txs, [(-56.0 : Float)])
+
+  // Settle both exiting transitions
+  let _ = @ui_dsl.tick_exiting_transitions(250.0)
+  assert_eq(@ui_dsl.active_exiting_transition_count(), 0)
+  scope.dispose()
+  @ui_protocol.clear_direct_sink()
+}
+
+///|
+test "nested_outlet supports directional order slide transitions" {
+  @ui_protocol.reset_bridge()
+  @ui_dsl.reset_dsl_mounts()
+  let enter_txs : Array[Float] = []
+  let exit_txs : Array[Float] = []
+  @ui_protocol.set_direct_sink(fn(cmd) {
+    match cmd {
+      @ui_protocol.Command::SetTransform(transform~, ..) =>
+        if transform.tx != (0.0 : Float) {
+          enter_txs.push(transform.tx)
+        }
+      @ui_protocol.Command::SetTransformWithVelocity(transform~, ..) =>
+        if transform.tx != (0.0 : Float) {
+          exit_txs.push(transform.tx)
+        }
+      _ => ()
+    }
+  })
+
+  let router = @ui_router.Router::new(
+    TestRoute::Settings(section="general"),
+    store_key="p21_dir_nested",
+  )
+  let tr = @ui_protocol.Transition::Tween(
+    duration_ms=160.0,
+    easing=@ui_protocol.Easing::EaseOut,
+  )
+  let (_, scope) = @ui_reactive.with_scope(fn() {
+    let _ = @ui_router.nested_outlet(
+      router,
+      match_branch=fn(r) {
+        match r {
+          Settings(section~) => Some(section)
+          _ => None
+        }
+      },
+      render=fn(sec) { @ui_dsl.text(sec) },
+      order=fn(sec) { if sec == "general" { 0 } else { 1 } },
+      slide_distance=40.0,
+      enter_transition=tr,
+      exit_transition=tr,
+    )
+  })
+
+  // Forward: general(0) -> security(1)
+  assert_eq(router.push(TestRoute::Settings(section="security")), true)
+  assert_eq(exit_txs, [(-40.0 : Float)])
+  assert_eq(enter_txs, [(40.0 : Float)])
+
+  // Backward: security(1) -> general(0)
+  enter_txs.clear()
+  exit_txs.clear()
+  assert_eq(router.push(TestRoute::Settings(section="general")), true)
+  assert_eq(exit_txs, [(40.0 : Float)])
+  assert_eq(enter_txs, [(-40.0 : Float)])
+
+  let _ = @ui_dsl.tick_exiting_transitions(200.0)
+  scope.dispose()
+  @ui_protocol.clear_direct_sink()
+}

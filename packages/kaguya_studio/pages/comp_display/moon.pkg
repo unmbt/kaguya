@@ -10,6 +10,9 @@ import {
   "unmbt/kaguya/packages/ui_markdown",
   "unmbt/kaguya/packages/ui_editor",
   "unmbt/kaguya/packages/ui_dynamic",
+  "unmbt/kaguya/packages/ui_image",
+  "unmbt/kaguya/packages/platform_shell",
+  "unmbt/kaguya/packages/ui_router",
 }
 
 pkgtype(kind: "library")

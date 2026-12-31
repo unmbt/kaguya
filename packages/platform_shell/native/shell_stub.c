@@ -1,18 +1,28 @@
+#ifndef _CRT_SECURE_NO_WARNINGS
+#define _CRT_SECURE_NO_WARNINGS
+#endif
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <sys/types.h>
 #include "moonbit.h"
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#include <wchar.h>
 #include <windows.h>
 #include <commdlg.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #elif defined(__APPLE__) || defined(__linux__)
+#include <errno.h>
+#include <fcntl.h>
 #include <spawn.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #if defined(__APPLE__)
 #include <crt_externs.h>
@@ -24,6 +34,8 @@ extern char **environ;
 #define KGY_SHELL_MAX_HOTKEYS 64
 #define KGY_SHELL_MAX_TRAYS 16
 #define KGY_SHELL_EVT_CAP 64
+#define KGY_SHELL_MAX_READ_BYTES (64 * 1024 * 1024)
+#define KGY_SHELL_WIN32_MULTI_BUF_CHARS 32768
 
 typedef struct {
   int32_t kind; /* 1=menu, 2=tray, 3=hotkey */
@@ -162,7 +174,180 @@ static moonbit_bytes_t kgy_wide_to_mbt_utf8(const wchar_t *ws) {
   WideCharToMultiByte(CP_UTF8, 0, ws, -1, (char *)out, u8len - 1, NULL, NULL);
   return out;
 }
+
+static moonbit_bytes_t kgy_join_win32_multi_select(const wchar_t *buf, size_t max_chars) {
+  size_t dir_len = 0;
+  while (dir_len < max_chars && buf[dir_len] != L'\0') dir_len++;
+  if (dir_len == 0) return moonbit_make_bytes(0, 0);
+
+  /* Single file selected: only one NUL-terminated string followed by L'\0' */
+  if (dir_len + 1 >= max_chars || buf[dir_len + 1] == L'\0') {
+    return kgy_wide_to_mbt_utf8(buf);
+  }
+
+  /* Multiple files selected: dir\0name1\0name2\0\0 */
+  int dir_u8_len = WideCharToMultiByte(CP_UTF8, 0, buf, (int)dir_len, NULL, 0, NULL, NULL);
+  if (dir_u8_len <= 0) return moonbit_make_bytes(0, 0);
+  char *dir_u8 = (char *)malloc((size_t)dir_u8_len);
+  if (!dir_u8) return moonbit_make_bytes(0, 0);
+  WideCharToMultiByte(CP_UTF8, 0, buf, (int)dir_len, dir_u8, dir_u8_len, NULL, NULL);
+  int need_sep = (dir_u8[dir_u8_len - 1] != '\\' && dir_u8[dir_u8_len - 1] != '/') ? 1 : 0;
+
+  /* Pass 1: measure total UTF-8 length */
+  size_t total_len = 0;
+  size_t count = 0;
+  size_t pos = dir_len + 1;
+  while (pos < max_chars && buf[pos] != L'\0') {
+    size_t name_len = 0;
+    while (pos + name_len < max_chars && buf[pos + name_len] != L'\0') name_len++;
+    if (name_len > 0) {
+      int name_u8_len = WideCharToMultiByte(
+        CP_UTF8, 0, buf + pos, (int)name_len, NULL, 0, NULL, NULL
+      );
+      if (name_u8_len > 0) {
+        if (count > 0) total_len += 1;
+        total_len += (size_t)dir_u8_len + (size_t)need_sep + (size_t)name_u8_len;
+        count++;
+      }
+    }
+    pos += name_len + 1;
+  }
+
+  if (count == 0 || total_len > (size_t)0x7FFFFFFF) {
+    free(dir_u8);
+    return moonbit_make_bytes(0, 0);
+  }
+
+  /* Pass 2: encode joined UTF-8 paths separated by '\n' */
+  moonbit_bytes_t out = moonbit_make_bytes((int32_t)total_len, 0);
+  char *dst = (char *)out;
+  size_t offset = 0;
+  size_t written_count = 0;
+  pos = dir_len + 1;
+  while (pos < max_chars && buf[pos] != L'\0') {
+    size_t name_len = 0;
+    while (pos + name_len < max_chars && buf[pos + name_len] != L'\0') name_len++;
+    if (name_len > 0) {
+      int name_u8_len = WideCharToMultiByte(
+        CP_UTF8, 0, buf + pos, (int)name_len, NULL, 0, NULL, NULL
+      );
+      if (name_u8_len > 0) {
+        if (written_count > 0) dst[offset++] = '\n';
+        memcpy(dst + offset, dir_u8, (size_t)dir_u8_len);
+        offset += (size_t)dir_u8_len;
+        if (need_sep) dst[offset++] = '\\';
+        WideCharToMultiByte(
+          CP_UTF8, 0, buf + pos, (int)name_len, dst + offset, name_u8_len, NULL, NULL
+        );
+        offset += (size_t)name_u8_len;
+        written_count++;
+      }
+    }
+    pos += name_len + 1;
+  }
+  free(dir_u8);
+  return out;
+}
+#elif defined(__APPLE__) || defined(__linux__)
+static char *kgy_mbt_bytes_to_cstr(moonbit_bytes_t b) {
+  int32_t len = (int32_t)Moonbit_array_length(b);
+  if (len <= 0) {
+    return (char *)calloc(1, 1);
+  }
+  char *s = (char *)malloc((size_t)len + 1);
+  if (!s) return NULL;
+  memcpy(s, (const char *)b, (size_t)len);
+  s[len] = '\0';
+  return s;
+}
+
+static int kgy_spawn_capture_stdout(
+  const char *prog,
+  char *const argv[],
+  char **out_buf,
+  size_t *out_len,
+  int *exit_code
+) {
+  *out_buf = NULL;
+  *out_len = 0;
+  if (exit_code) *exit_code = -1;
+
+  int pipefd[2];
+  if (pipe(pipefd) != 0) return -1;
+
+  posix_spawn_file_actions_t actions;
+  if (posix_spawn_file_actions_init(&actions) != 0) {
+    close(pipefd[0]);
+    close(pipefd[1]);
+    return -1;
+  }
+  posix_spawn_file_actions_addclose(&actions, pipefd[0]);
+  posix_spawn_file_actions_adddup2(&actions, pipefd[1], STDOUT_FILENO);
+  posix_spawn_file_actions_addclose(&actions, pipefd[1]);
+  posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+
+  pid_t pid = 0;
+#if defined(__APPLE__)
+  char **envp = *_NSGetEnviron();
+#else
+  char **envp = environ;
 #endif
+  int rc = posix_spawnp(&pid, prog, &actions, NULL, argv, envp);
+  posix_spawn_file_actions_destroy(&actions);
+  close(pipefd[1]);
+  if (rc != 0) {
+    close(pipefd[0]);
+    return -1;
+  }
+
+  size_t cap = 4096;
+  size_t len = 0;
+  char *buf = (char *)malloc(cap);
+  if (!buf) {
+    close(pipefd[0]);
+    int st = 0;
+    while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+    return -1;
+  }
+  const size_t kMaxOut = 1024 * 1024;
+  for (;;) {
+    if (len + 1 >= cap) {
+      if (cap >= kMaxOut) break;
+      size_t new_cap = cap * 2;
+      if (new_cap > kMaxOut) new_cap = kMaxOut;
+      char *nb = (char *)realloc(buf, new_cap);
+      if (!nb) break;
+      buf = nb;
+      cap = new_cap;
+    }
+    ssize_t n = read(pipefd[0], buf + len, cap - len - 1);
+    if (n > 0) {
+      len += (size_t)n;
+    } else if (n < 0 && errno == EINTR) {
+      continue;
+    } else {
+      break;
+    }
+  }
+  close(pipefd[0]);
+
+  int status = 0;
+  while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+  if (exit_code) {
+    if (WIFEXITED(status)) *exit_code = WEXITSTATUS(status);
+    else *exit_code = -1;
+  }
+  buf[len] = '\0';
+  *out_buf = buf;
+  *out_len = len;
+  return 0;
+}
+#endif
+
+static int kgy_path_has_embedded_nul(moonbit_bytes_t path_utf8, int32_t len) {
+  if (len <= 0) return 1;
+  return memchr((const void *)path_utf8, '\0', (size_t)len) != NULL;
+}
 
 MOONBIT_FFI_EXPORT
 moonbit_bytes_t kaguya_shell_backend_name(void) {
@@ -385,13 +570,17 @@ moonbit_bytes_t kaguya_shell_file_dialog(
     return ok ? kgy_wide_to_mbt_utf8(path_buf) : moonbit_make_bytes(0, 0);
   }
   if (!g_get_open_fn || !g_get_save_fn) return moonbit_make_bytes(0, 0);
-  wchar_t file_buf[4096];
-  memset(file_buf, 0, sizeof(file_buf));
+  const DWORD max_file_chars = KGY_SHELL_WIN32_MULTI_BUF_CHARS;
+  wchar_t *file_buf = (wchar_t *)calloc((size_t)max_file_chars, sizeof(wchar_t));
+  if (!file_buf) return moonbit_make_bytes(0, 0);
   int32_t dn_len = (int32_t)Moonbit_array_length(default_name_utf8);
   if (dn_len > 0) {
     wchar_t *wname = kgy_utf8_to_wide_alloc((const char *)default_name_utf8, dn_len);
     if (wname) {
-      wcsncpy(file_buf, wname, 4095);
+      size_t wn_len = wcslen(wname);
+      if (wn_len >= (size_t)max_file_chars) wn_len = (size_t)max_file_chars - 1;
+      memcpy(file_buf, wname, wn_len * sizeof(wchar_t));
+      file_buf[wn_len] = L'\0';
       free(wname);
     }
   }
@@ -407,7 +596,7 @@ moonbit_bytes_t kaguya_shell_file_dialog(
   memset(&ofn, 0, sizeof(ofn));
   ofn.lStructSize = sizeof(ofn);
   ofn.lpstrFile = file_buf;
-  ofn.nMaxFile = 4096;
+  ofn.nMaxFile = max_file_chars;
   ofn.lpstrTitle = (wtitle && wtitle[0]) ? wtitle : NULL;
   ofn.lpstrInitialDir = (wdir && wdir[0]) ? wdir : NULL;
   ofn.Flags = OFN_EXPLORER | OFN_NOCHANGEDIR;
@@ -422,7 +611,270 @@ moonbit_bytes_t kaguya_shell_file_dialog(
   }
   if (wtitle) free(wtitle);
   if (wdir) free(wdir);
-  return ok ? kgy_wide_to_mbt_utf8(file_buf) : moonbit_make_bytes(0, 0);
+  moonbit_bytes_t result = NULL;
+  if (ok) {
+    if (mode == 1) {
+      result = kgy_join_win32_multi_select(file_buf, (size_t)max_file_chars);
+    } else {
+      result = kgy_wide_to_mbt_utf8(file_buf);
+    }
+  }
+  free(file_buf);
+  return result ? result : moonbit_make_bytes(0, 0);
+#elif defined(__linux__)
+  char *title_s = kgy_mbt_bytes_to_cstr(title_utf8);
+  char *dir_s = kgy_mbt_bytes_to_cstr(default_dir_utf8);
+  char *name_s = kgy_mbt_bytes_to_cstr(default_name_utf8);
+  if (!title_s || !dir_s || !name_s) {
+    free(title_s);
+    free(dir_s);
+    free(name_s);
+    return moonbit_make_bytes(0, 0);
+  }
+
+  char *combined_path = NULL;
+  if (dir_s[0] != '\0' && name_s[0] != '\0') {
+    size_t dl = strlen(dir_s);
+    size_t nl = strlen(name_s);
+    int need_slash = (dir_s[dl - 1] != '/') ? 1 : 0;
+    combined_path = (char *)malloc(dl + (size_t)need_slash + nl + 1);
+    if (combined_path) {
+      memcpy(combined_path, dir_s, dl);
+      if (need_slash) combined_path[dl] = '/';
+      memcpy(combined_path + dl + need_slash, name_s, nl + 1);
+    }
+  } else if (dir_s[0] != '\0') {
+    size_t dl = strlen(dir_s);
+    int need_slash = (dir_s[dl - 1] != '/') ? 1 : 0;
+    combined_path = (char *)malloc(dl + (size_t)need_slash + 1);
+    if (combined_path) {
+      memcpy(combined_path, dir_s, dl);
+      if (need_slash) combined_path[dl] = '/';
+      combined_path[dl + need_slash] = '\0';
+    }
+  } else if (name_s[0] != '\0') {
+    size_t nl = strlen(name_s);
+    combined_path = (char *)malloc(nl + 1);
+    if (combined_path) memcpy(combined_path, name_s, nl + 1);
+  }
+
+  char *title_arg = NULL;
+  if (title_s[0] != '\0') {
+    size_t tl = strlen(title_s);
+    title_arg = (char *)malloc(8 + tl + 1);
+    if (title_arg) {
+      memcpy(title_arg, "--title=", 8);
+      memcpy(title_arg + 8, title_s, tl + 1);
+    }
+  }
+  char *file_arg = NULL;
+  if (combined_path && combined_path[0] != '\0') {
+    size_t fl = strlen(combined_path);
+    file_arg = (char *)malloc(11 + fl + 1);
+    if (file_arg) {
+      memcpy(file_arg, "--filename=", 11);
+      memcpy(file_arg + 11, combined_path, fl + 1);
+    }
+  }
+
+  char prog_zenity[] = "zenity";
+  char arg_fs[] = "--file-selection";
+  char arg_mult[] = "--multiple";
+  char arg_sep[] = "--separator=\n";
+  char arg_save[] = "--save";
+  char arg_confirm[] = "--confirm-overwrite";
+  char arg_dir[] = "--directory";
+
+  char *zargv[10];
+  int zc = 0;
+  zargv[zc++] = prog_zenity;
+  zargv[zc++] = arg_fs;
+  if (mode == 1) {
+    zargv[zc++] = arg_mult;
+    zargv[zc++] = arg_sep;
+  } else if (mode == 2) {
+    zargv[zc++] = arg_save;
+    zargv[zc++] = arg_confirm;
+  } else if (mode == 3) {
+    zargv[zc++] = arg_dir;
+  }
+  if (title_arg) zargv[zc++] = title_arg;
+  if (file_arg) zargv[zc++] = file_arg;
+  zargv[zc] = NULL;
+
+  char *out_buf = NULL;
+  size_t out_len = 0;
+  int exit_code = -1;
+  int rc = kgy_spawn_capture_stdout("zenity", zargv, &out_buf, &out_len, &exit_code);
+  moonbit_bytes_t result = NULL;
+
+  if (rc == 0 && exit_code != 127) {
+    if (exit_code == 0 && out_len > 0 && out_len <= (size_t)0x7FFFFFFF) {
+      result = moonbit_make_bytes((int32_t)out_len, 0);
+      memcpy((char *)result, out_buf, out_len);
+    }
+  } else {
+    /* Fallback to kdialog when zenity is unavailable */
+    free(out_buf);
+    out_buf = NULL;
+    out_len = 0;
+    exit_code = -1;
+
+    char prog_kdialog[] = "kdialog";
+    char arg_ktitle[] = "--title";
+    char arg_kopen[] = "--getopenfilename";
+    char arg_kmult[] = "--multiple";
+    char arg_ksep[] = "--separate-output";
+    char arg_ksave[] = "--getsavefilename";
+    char arg_kdir[] = "--getexistingdirectory";
+    char arg_dot[] = ".";
+    char *start_path = (combined_path && combined_path[0] != '\0') ? combined_path : arg_dot;
+
+    char *kargv[10];
+    int kc = 0;
+    kargv[kc++] = prog_kdialog;
+    if (title_s[0] != '\0') {
+      kargv[kc++] = arg_ktitle;
+      kargv[kc++] = title_s;
+    }
+    if (mode == 1) {
+      kargv[kc++] = arg_kopen;
+      kargv[kc++] = arg_kmult;
+      kargv[kc++] = arg_ksep;
+      kargv[kc++] = start_path;
+    } else if (mode == 2) {
+      kargv[kc++] = arg_ksave;
+      kargv[kc++] = start_path;
+    } else if (mode == 3) {
+      kargv[kc++] = arg_kdir;
+      kargv[kc++] = start_path;
+    } else {
+      kargv[kc++] = arg_kopen;
+      kargv[kc++] = start_path;
+    }
+    kargv[kc] = NULL;
+
+    rc = kgy_spawn_capture_stdout("kdialog", kargv, &out_buf, &out_len, &exit_code);
+    if (rc == 0 && exit_code == 0 && out_len > 0 && out_len <= (size_t)0x7FFFFFFF) {
+      result = moonbit_make_bytes((int32_t)out_len, 0);
+      memcpy((char *)result, out_buf, out_len);
+    }
+  }
+
+  free(out_buf);
+  free(file_arg);
+  free(title_arg);
+  free(combined_path);
+  free(title_s);
+  free(dir_s);
+  free(name_s);
+  return result ? result : moonbit_make_bytes(0, 0);
+#elif defined(__APPLE__)
+  char *title_s = kgy_mbt_bytes_to_cstr(title_utf8);
+  char *dir_s = kgy_mbt_bytes_to_cstr(default_dir_utf8);
+  char *name_s = kgy_mbt_bytes_to_cstr(default_name_utf8);
+  if (!title_s || !dir_s || !name_s) {
+    free(title_s);
+    free(dir_s);
+    free(name_s);
+    return moonbit_make_bytes(0, 0);
+  }
+
+  const char *script = NULL;
+  if (mode == 1) {
+    script =
+      "on run argv\n"
+      "  set dlgTitle to item 1 of argv\n"
+      "  set defDir to item 2 of argv\n"
+      "  if dlgTitle is not \"\" and defDir is not \"\" then\n"
+      "    set fs to choose file with prompt dlgTitle default location (POSIX file defDir) with multiple selections allowed\n"
+      "  else if dlgTitle is not \"\" then\n"
+      "    set fs to choose file with prompt dlgTitle with multiple selections allowed\n"
+      "  else if defDir is not \"\" then\n"
+      "    set fs to choose file default location (POSIX file defDir) with multiple selections allowed\n"
+      "  else\n"
+      "    set fs to choose file with multiple selections allowed\n"
+      "  end if\n"
+      "  set outList to {}\n"
+      "  repeat with f in fs\n"
+      "    set end of outList to POSIX path of f\n"
+      "  end repeat\n"
+      "  set AppleScript's text item delimiters to linefeed\n"
+      "  return outList as text\n"
+      "end run";
+  } else if (mode == 2) {
+    script =
+      "on run argv\n"
+      "  set dlgTitle to item 1 of argv\n"
+      "  set defDir to item 2 of argv\n"
+      "  set defName to item 3 of argv\n"
+      "  if defDir is not \"\" then\n"
+      "    if defName is not \"\" then\n"
+      "      set f to choose file name with prompt dlgTitle default name defName default location (POSIX file defDir)\n"
+      "    else\n"
+      "      set f to choose file name with prompt dlgTitle default location (POSIX file defDir)\n"
+      "    end if\n"
+      "  else\n"
+      "    if defName is not \"\" then\n"
+      "      set f to choose file name with prompt dlgTitle default name defName\n"
+      "    else\n"
+      "      set f to choose file name with prompt dlgTitle\n"
+      "    end if\n"
+      "  end if\n"
+      "  return POSIX path of f\n"
+      "end run";
+  } else if (mode == 3) {
+    script =
+      "on run argv\n"
+      "  set dlgTitle to item 1 of argv\n"
+      "  set defDir to item 2 of argv\n"
+      "  if dlgTitle is not \"\" and defDir is not \"\" then\n"
+      "    set f to choose folder with prompt dlgTitle default location (POSIX file defDir)\n"
+      "  else if dlgTitle is not \"\" then\n"
+      "    set f to choose folder with prompt dlgTitle\n"
+      "  else if defDir is not \"\" then\n"
+      "    set f to choose folder default location (POSIX file defDir)\n"
+      "  else\n"
+      "    set f to choose folder\n"
+      "  end if\n"
+      "  return POSIX path of f\n"
+      "end run";
+  } else {
+    script =
+      "on run argv\n"
+      "  set dlgTitle to item 1 of argv\n"
+      "  set defDir to item 2 of argv\n"
+      "  if dlgTitle is not \"\" and defDir is not \"\" then\n"
+      "    set f to choose file with prompt dlgTitle default location (POSIX file defDir)\n"
+      "  else if dlgTitle is not \"\" then\n"
+      "    set f to choose file with prompt dlgTitle\n"
+      "  else if defDir is not \"\" then\n"
+      "    set f to choose file default location (POSIX file defDir)\n"
+      "  else\n"
+      "    set f to choose file\n"
+      "  end if\n"
+      "  return POSIX path of f\n"
+      "end run";
+  }
+
+  char prog_osa[] = "osascript";
+  char arg_e[] = "-e";
+  char arg_dd[] = "--";
+  char *argv[] = { prog_osa, arg_e, (char *)script, arg_dd, title_s, dir_s, name_s, NULL };
+  char *out_buf = NULL;
+  size_t out_len = 0;
+  int exit_code = -1;
+  int rc = kgy_spawn_capture_stdout("osascript", argv, &out_buf, &out_len, &exit_code);
+  moonbit_bytes_t result = NULL;
+  if (rc == 0 && exit_code == 0 && out_len > 0 && out_len <= (size_t)0x7FFFFFFF) {
+    result = moonbit_make_bytes((int32_t)out_len, 0);
+    memcpy((char *)result, out_buf, out_len);
+  }
+  free(out_buf);
+  free(title_s);
+  free(dir_s);
+  free(name_s);
+  return result ? result : moonbit_make_bytes(0, 0);
 #else
   (void)mode;
   (void)title_utf8;
@@ -501,5 +953,191 @@ int32_t kaguya_shell_open_url(moonbit_bytes_t url_utf8) {
   return (rc == 0) ? 1 : 0;
 #else
   return 0;
+#endif
+}
+
+MOONBIT_FFI_EXPORT
+moonbit_bytes_t kaguya_shell_read_file_bytes(moonbit_bytes_t path_utf8) {
+  int32_t len = (int32_t)Moonbit_array_length(path_utf8);
+  if (kgy_path_has_embedded_nul(path_utf8, len)) {
+    return moonbit_make_bytes(0, 0);
+  }
+
+  FILE *fp = NULL;
+#if defined(_WIN32)
+  wchar_t *wpath = kgy_utf8_to_wide_alloc((const char *)path_utf8, len);
+  if (!wpath || wpath[0] == L'\0') {
+    if (wpath) free(wpath);
+    return moonbit_make_bytes(0, 0);
+  }
+  fp = _wfopen(wpath, L"rb");
+  free(wpath);
+  if (!fp) return moonbit_make_bytes(0, 0);
+  struct __stat64 st;
+  if (_fstat64(_fileno(fp), &st) != 0 || (st.st_mode & _S_IFREG) == 0) {
+    fclose(fp);
+    return moonbit_make_bytes(0, 0);
+  }
+  int64_t fsize64 = (int64_t)st.st_size;
+#else
+  char *cpath = (char *)malloc((size_t)len + 1);
+  if (!cpath) return moonbit_make_bytes(0, 0);
+  memcpy(cpath, (const char *)path_utf8, (size_t)len);
+  cpath[len] = '\0';
+  fp = fopen(cpath, "rb");
+  free(cpath);
+  if (!fp) return moonbit_make_bytes(0, 0);
+  struct stat st;
+  if (fstat(fileno(fp), &st) != 0 || !S_ISREG(st.st_mode)) {
+    fclose(fp);
+    return moonbit_make_bytes(0, 0);
+  }
+  int64_t fsize64 = (int64_t)st.st_size;
+#endif
+
+  if (fsize64 < 0 || fsize64 > (int64_t)KGY_SHELL_MAX_READ_BYTES) {
+    fclose(fp);
+    return moonbit_make_bytes(0, 0);
+  }
+  int32_t fsize = (int32_t)fsize64;
+  moonbit_bytes_t out = moonbit_make_bytes(1 + fsize, 0);
+  ((uint8_t *)out)[0] = 1;
+  if (fsize == 0) {
+    fclose(fp);
+    return out;
+  }
+
+  size_t got = 0;
+  while (got < (size_t)fsize) {
+    size_t n = fread((uint8_t *)out + 1 + got, 1, (size_t)fsize - got, fp);
+    if (n == 0) break;
+    got += n;
+  }
+  int err = ferror(fp);
+  fclose(fp);
+  if (err) {
+    moonbit_decref(out);
+    return moonbit_make_bytes(0, 0);
+  }
+  if (got != (size_t)fsize) {
+    moonbit_bytes_t shrunk = moonbit_make_bytes(1 + (int32_t)got, 0);
+    ((uint8_t *)shrunk)[0] = 1;
+    if (got > 0) memcpy((uint8_t *)shrunk + 1, (const uint8_t *)out + 1, got);
+    moonbit_decref(out);
+    return shrunk;
+  }
+  return out;
+}
+
+MOONBIT_FFI_EXPORT
+int32_t kaguya_shell_write_file_bytes(
+  moonbit_bytes_t path_utf8,
+  moonbit_bytes_t data
+) {
+  int32_t path_len = (int32_t)Moonbit_array_length(path_utf8);
+  if (kgy_path_has_embedded_nul(path_utf8, path_len)) {
+    return 0;
+  }
+  int32_t data_len = (int32_t)Moonbit_array_length(data);
+  if (data_len < 0) return 0;
+
+  FILE *fp = NULL;
+#if defined(_WIN32)
+  wchar_t *wpath = kgy_utf8_to_wide_alloc((const char *)path_utf8, path_len);
+  if (!wpath || wpath[0] == L'\0') {
+    if (wpath) free(wpath);
+    return 0;
+  }
+  fp = _wfopen(wpath, L"wb");
+  free(wpath);
+#else
+  char *cpath = (char *)malloc((size_t)path_len + 1);
+  if (!cpath) return 0;
+  memcpy(cpath, (const char *)path_utf8, (size_t)path_len);
+  cpath[path_len] = '\0';
+  fp = fopen(cpath, "wb");
+  free(cpath);
+#endif
+  if (!fp) return 0;
+
+  size_t written = 0;
+  while (written < (size_t)data_len) {
+    size_t n = fwrite((const uint8_t *)data + written, 1, (size_t)data_len - written, fp);
+    if (n == 0) break;
+    written += n;
+  }
+  int err = ferror(fp);
+  int close_rc = fclose(fp);
+  return (!err && close_rc == 0 && written == (size_t)data_len) ? 1 : 0;
+}
+
+MOONBIT_FFI_EXPORT
+int64_t kaguya_shell_file_size(moonbit_bytes_t path_utf8) {
+  int32_t len = (int32_t)Moonbit_array_length(path_utf8);
+  if (kgy_path_has_embedded_nul(path_utf8, len)) {
+    return -1;
+  }
+
+#if defined(_WIN32)
+  wchar_t *wpath = kgy_utf8_to_wide_alloc((const char *)path_utf8, len);
+  if (!wpath || wpath[0] == L'\0') {
+    if (wpath) free(wpath);
+    return -1;
+  }
+  struct __stat64 st;
+  int rc = _wstat64(wpath, &st);
+  free(wpath);
+  if (rc != 0 || (st.st_mode & _S_IFREG) == 0) return -1;
+  return (int64_t)st.st_size;
+#else
+  char *cpath = (char *)malloc((size_t)len + 1);
+  if (!cpath) return -1;
+  memcpy(cpath, (const char *)path_utf8, (size_t)len);
+  cpath[len] = '\0';
+  struct stat st;
+  int rc = stat(cpath, &st);
+  free(cpath);
+  if (rc != 0 || !S_ISREG(st.st_mode)) return -1;
+  return (int64_t)st.st_size;
+#endif
+}
+
+MOONBIT_FFI_EXPORT
+moonbit_bytes_t kaguya_shell_temp_dir(void) {
+#if defined(_WIN32)
+  wchar_t buf[MAX_PATH * 2];
+  DWORD n = GetTempPathW((DWORD)(MAX_PATH * 2), buf);
+  if (n == 0 || n >= (DWORD)(MAX_PATH * 2)) return kgy_shell_bytes_from_cstr(".");
+  return kgy_wide_to_mbt_utf8(buf);
+#else
+  const char *td = getenv("TMPDIR");
+  if (!td || td[0] == '\0') td = "/tmp";
+  return kgy_shell_bytes_from_cstr(td);
+#endif
+}
+
+MOONBIT_FFI_EXPORT
+int32_t kaguya_shell_remove_file(moonbit_bytes_t path_utf8) {
+  int32_t len = (int32_t)Moonbit_array_length(path_utf8);
+  if (kgy_path_has_embedded_nul(path_utf8, len)) {
+    return 0;
+  }
+#if defined(_WIN32)
+  wchar_t *wpath = kgy_utf8_to_wide_alloc((const char *)path_utf8, len);
+  if (!wpath || wpath[0] == L'\0') {
+    if (wpath) free(wpath);
+    return 0;
+  }
+  int rc = _wremove(wpath);
+  free(wpath);
+  return (rc == 0) ? 1 : 0;
+#else
+  char *cpath = (char *)malloc((size_t)len + 1);
+  if (!cpath) return 0;
+  memcpy(cpath, (const char *)path_utf8, (size_t)len);
+  cpath[len] = '\0';
+  int rc = remove(cpath);
+  free(cpath);
+  return (rc == 0) ? 1 : 0;
 #endif
 }

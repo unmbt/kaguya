@@ -19,12 +19,21 @@ pub fn required(
 }
 
 ///|
+fn count_codepoints(s : String) -> Int32 {
+  let mut n = 0
+  for _ in s {
+    n = n + 1
+  }
+  n
+}
+
+///|
 pub fn min_length(min : Int32, message? : String) -> (String) -> String? {
   let msg = match message {
     Some(m) => m
     None => "Must be at least \{min} characters"
   }
-  fn(v : String) { if v.length() < min { Some(msg) } else { None } }
+  fn(v : String) { if count_codepoints(v) < min { Some(msg) } else { None } }
 }
 
 ///|
@@ -33,7 +42,7 @@ pub fn max_length(max : Int32, message? : String) -> (String) -> String? {
     Some(m) => m
     None => "Must be at most \{max} characters"
   }
-  fn(v : String) { if v.length() > max { Some(msg) } else { None } }
+  fn(v : String) { if count_codepoints(v) > max { Some(msg) } else { None } }
 }
 
 ///|
@@ -503,6 +512,7 @@ pub struct FormField[T] {
   priv validator : ((T) -> String?)?
   priv async_validator : ((T, (String?) -> Unit) -> Unit)?
   priv mut bound_node : @ui_protocol.NodeId?
+  priv mut async_gen : Int32
 }
 
 ///|
@@ -561,10 +571,13 @@ pub fn[T] FormField::validate_on_blur(self : FormField[T]) -> Bool {
 ///|
 pub fn[T] FormField::validate(self : FormField[T]) -> Bool {
   self.touched.set(true)
+  self.async_gen = self.async_gen + 1
+  let gen = self.async_gen
   match self.validator {
     Some(check) =>
       match check(self.value.peek()) {
         Some(msg) => {
+          self.validating.set(false)
           self.error.set(Some(msg))
           return false
         }
@@ -577,18 +590,21 @@ pub fn[T] FormField::validate(self : FormField[T]) -> Bool {
       self.validating.set(true)
       @ui_protocol.begin_async_task()
       async_check(self.value.peek(), fn(err_opt) {
-        self.validating.set(false)
-        self.error.set(err_opt)
+        if self.async_gen == gen {
+          self.validating.set(false)
+          self.error.set(err_opt)
+        }
         @ui_protocol.end_async_task()
       })
     }
-    None => ()
+    None => self.validating.set(false)
   }
   self.error.peek() is None
 }
 
 ///|
 pub fn[T : Eq] FormField::reset(self : FormField[T]) -> Unit {
+  self.async_gen = self.async_gen + 1
   self.value.set(self.initial)
   self.error.set(None)
   self.touched.set(false)
@@ -639,6 +655,7 @@ pub fn[T : Eq] FormController::register_signal(
     validator,
     async_validator,
     bound_node: None,
+    async_gen: 0,
   }
   self.fields.push({
     name,

@@ -1220,6 +1220,8 @@ int kgy_a11y_win32_handle_getobject(
   if (!win->a11y.platform_provider) return 0;
   KgyUiaProvider *root = (KgyUiaProvider *)win->a11y.platform_provider;
   win->a11y.provider_queries++;
+  win->a11y.active_clients = 1;
+  kgy_win_wake_internal(win);
   *out_res = g_kgy_uia_return_provider(win->hwnd, wp, lp, &root->simple_vtbl);
   return 1;
 }
@@ -1730,6 +1732,22 @@ moonbit_bytes_t kaguya_win_a11y_backend_name(KgyNativeWindow *win) {
 MOONBIT_FFI_EXPORT
 int32_t kaguya_win_a11y_active_clients(KgyNativeWindow *win) {
   if (!win) return 0;
+  if (!win->headless && !win->a11y.active_clients) {
+#if defined(_WIN32)
+    if (win->a11y.provider_queries > 0 || kgy_win32_uia_clients_active()) {
+      win->a11y.active_clients = 1;
+    }
+#elif defined(__linux__)
+    if (kgy_linux_atspi_clients_active()) {
+      win->a11y.active_clients = 1;
+      kgy_linux_atspi_connect_if_needed(win);
+    }
+#elif defined(__APPLE__)
+    if (kgy_macos_a11y_clients_active(win)) {
+      win->a11y.active_clients = 1;
+    }
+#endif
+  }
   return win->a11y.active_clients;
 }
 

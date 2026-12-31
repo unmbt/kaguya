@@ -102,6 +102,9 @@ pub const ANIM_PROP_SHADOW_B : Byte = b'\x20'
 pub const ANIM_PROP_SHADOW_A : Byte = b'\x21'
 
 ///|
+pub const ANIM_PROP_MAX_HEIGHT : Byte = b'\x22'
+
+///|
 /// Bitmask bits matching `SetTransition(id, prop_bits, transition)`.
 pub const ANIM_BIT_TX : UInt32 = 1U << 0
 
@@ -746,6 +749,19 @@ fn NodeArena::apply_animated_value(
       self.layout_style[slot] = {
         ..ls,
         height: Some(@ui_protocol.Size::Px(clamped)),
+      }
+      self.node_flags[slot] = self.node_flags[slot] & NODE_FLAG_TIGHT.lnot()
+      self.mark_dirty(
+        slot,
+        DIRTY_LAYOUT | DIRTY_HIT_TEST | DIRTY_PAINT | anim_flag,
+      )
+    }
+    ANIM_PROP_MAX_HEIGHT => {
+      let clamped = if value < (0.0 : Float) { (0.0 : Float) } else { value }
+      let ls = self.layout_style[slot]
+      self.layout_style[slot] = {
+        ..ls,
+        max_height: Some(@ui_protocol.Size::Px(clamped)),
       }
       self.node_flags[slot] = self.node_flags[slot] & NODE_FLAG_TIGHT.lnot()
       self.mark_dirty(

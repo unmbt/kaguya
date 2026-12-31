@@ -125,13 +125,14 @@ test "CodeEditorState selection, line selection, clear, and clipboard copy" {
 }
 
 ///|
-test "code_editor read_only semantics, click line selection, focus, and keyboard shortcuts" {
+test "code_editor read_only semantics, no full-line tint or click-select, and keyboard shortcuts" {
   @ui_protocol.reset_bridge()
   @ui_protocol.clear_clipboard_backend()
   let mut focused_node : @ui_protocol.NodeId? = None
   @ui_protocol.set_focus_hook(Some(fn(nid) { focused_node = Some(nid) }))
 
   let mut saw_read_only_bits = false
+  let mut saw_caret_in_ro = false
   let mut container_key_handler : @ui_protocol.HandlerId? = None
   let mut container_text_handler : @ui_protocol.HandlerId? = None
   let mut container_click_handler : @ui_protocol.HandlerId? = None
@@ -151,6 +152,10 @@ test "code_editor read_only semantics, click line selection, focus, and keyboard
             ) {
             saw_read_only_bits = true
           }
+        }
+      @ui_protocol.Command::SetTextSelection(caret~, ..) =>
+        if caret >= 0 {
+          saw_caret_in_ro = true
         }
       @ui_protocol.Command::BindEvent(id~, kind~, handler_id~) =>
         if Some(id) == container_id_opt {
@@ -182,12 +187,16 @@ test "code_editor read_only semantics, click line selection, focus, and keyboard
     @ui_editor.code_editor(ed, read_only=true, test_id="ro-code")
   })
   assert_true(saw_read_only_bits)
+  assert_eq(saw_caret_in_ro, false)
   assert_true(container_click_handler is Some(_))
-  assert_eq(row_click_handlers.length(), 2)
+  // Line rows must NOT bind a single-click whole-line selector.
+  assert_eq(row_click_handlers.length(), 0)
 
-  // Note: `for_each` mounts newly inserted items right-to-left (`idx = n - 1 .. 0`),
-  // so `row_click_handlers[0]` corresponds to line 1 (`"let second = 2"`).
-  let (_, row1_click) = row_click_handlers[0]
+  // Clicking the container focuses it without selecting an entire line.
+  let c_click = match container_click_handler {
+    Some(h) => h
+    None => fail("missing container Click handler")
+  }
   let click_evt = @ui_protocol.EventFrame::Pointer(
     kind=@ui_protocol.EventKind::Click,
     x=12.0,
@@ -197,10 +206,15 @@ test "code_editor read_only semantics, click line selection, focus, and keyboard
     button=b'\x00',
     modifiers=b'\x00',
   )
-  assert_true(@ui_protocol.dispatch_event(row1_click, click_evt))
-  assert_eq(ed.selected_text(), "let second = 2")
+  assert_true(@ui_protocol.dispatch_event(c_click, click_evt))
   assert_eq(focused_node, Some(node.id()))
-  assert_true(saw_accent_tint)
+  assert_eq(ed.has_selection(), false)
+
+  // Explicit programmatic line selection still works without full-line row background tint.
+  ed.select_line(1)
+  assert_eq(ed.selected_text(), "let second = 2")
+  assert_eq(saw_accent_tint, false)
+  assert_eq(saw_caret_in_ro, false)
 
   // Ctrl+C copies the selected line to clipboard.
   let key_hid = match container_key_handler {
@@ -220,7 +234,7 @@ test "code_editor read_only semantics, click line selection, focus, and keyboard
   )
   assert_eq(@ui_protocol.clipboard_get_text(), "let second = 2")
 
-  // Cmd+A selects all and Cmd+C copies all.
+  // Cmd+A selects all and Cmd+C copies all (still with zero full-line row tint).
   assert_true(
     @ui_protocol.dispatch_event(
       key_hid,
@@ -233,6 +247,7 @@ test "code_editor read_only semantics, click line selection, focus, and keyboard
     ),
   )
   assert_eq(ed.selected_text(), "let first = 1\nlet second = 2")
+  assert_eq(saw_accent_tint, false)
   assert_true(
     @ui_protocol.dispatch_event(
       key_hid,
@@ -276,10 +291,13 @@ test "code_editor read_only semantics, click line selection, focus, and keyboard
   )
   let destructive_keys : Array[(UInt32, Byte)] = [
     (@ui_protocol.KEY_BACKSPACE, b'\x00'),
+    (@ui_protocol.KEY_DELETE, b'\x00'),
     (@ui_protocol.KEY_ENTER, b'\x00'),
     (@ui_protocol.KEY_TAB, b'\x00'),
     (@ui_protocol.KEY_Z, @ui_protocol.KEY_MOD_CTRL),
     (@ui_protocol.KEY_Y, @ui_protocol.KEY_MOD_CTRL),
+    (@ui_protocol.KEY_X, @ui_protocol.KEY_MOD_CTRL),
+    (@ui_protocol.KEY_V, @ui_protocol.KEY_MOD_CTRL),
   ]
   for pair in destructive_keys {
     let (kc, mods) = pair
@@ -296,6 +314,7 @@ test "code_editor read_only semantics, click line selection, focus, and keyboard
     )
   }
   assert_eq(ed.text(), "let first = 1\nlet second = 2")
+  assert_eq(saw_caret_in_ro, false)
 
   scope.dispose()
   @ui_protocol.set_focus_hook(None)
@@ -308,8 +327,12 @@ test "code_editor updates syntax highlight text styles reactively on Light/Dark 
   let dark_tokens = @ui_dsl.ThemeTokens::dark()
   let mut saw_dark_keyword_color = false
   let mut saw_dark_plain_color = false
+  let mut saw_monospace_span = false
   @ui_protocol.set_direct_sink(fn(cmd) {
     if cmd is @ui_protocol.Command::SetTextStyle(style~, ..) {
+      if style.monospace {
+        saw_monospace_span = true
+      }
       if style.color == dark_tokens.border_focus {
         saw_dark_keyword_color = true
       }
@@ -328,6 +351,7 @@ test "code_editor updates syntax highlight text styles reactively on Light/Dark 
       @ui_editor.code_editor(ed, read_only=true, test_id="themed-code")
     })
   })
+  assert_true(saw_monospace_span)
   assert_eq(saw_dark_keyword_color, false)
   assert_eq(saw_dark_plain_color, false)
 
@@ -497,6 +521,172 @@ test "code_editor upward multi-line drag selection (line 2 -> line 0) and partia
     }
   }
   assert_eq(after_clear_sel_spans, 0)
+
+  scope.dispose()
+  @ui_protocol.set_focus_hook(None)
+  @ui_protocol.set_text_hit_test_hook(None)
+  @ui_protocol.set_async_task_hooks(None, None)
+  @ui_protocol.clear_direct_sink()
+}
+
+///|
+fn count_caret_draw_ops(app : @engine_core.HeadlessApp) -> Int32 {
+  let mut count = 0
+  for op in app.build_display_list() {
+    if op is @engine_core.DisplayOp::FillRoundedRect(rect~, radius~, ..) &&
+      radius == (0.0 : Float) &&
+      rect.width == (1.0 : Float) &&
+      rect.height > (0.0 : Float) {
+      count = count + 1
+    }
+  }
+  count
+}
+
+///|
+test "code_editor editable caret visibility, arrow/Home/End/Shift/Delete navigation, and empty line caret" {
+  @ui_protocol.reset_bridge()
+  @ui_protocol.clear_clipboard_backend()
+  let app = @engine_core.HeadlessApp::new(width=640, height=360)
+  @ui_protocol.set_direct_sink(fn(cmd) { app.arena().apply_command(cmd) })
+
+  let ed = @ui_editor.CodeEditorState::new(
+    initial="let alpha = 1\n\nlet beta = 2",
+    language=@ui_editor.SyntaxLanguage::MoonBit,
+  )
+  let (_, scope) = @ui_reactive.with_scope(fn() {
+    @ui_dsl.column(
+      width=@ui_protocol.Size::Fill,
+      height=@ui_protocol.Size::Fill,
+      children=[
+        @ui_editor.code_editor(
+          ed,
+          width=@ui_protocol.Size::Px(500.0),
+          height=@ui_protocol.Size::Px(180.0),
+          read_only=false,
+          test_id="editable-code",
+        ),
+        @ui_dsl.row(
+          width=@ui_protocol.Size::Px(200.0),
+          height=@ui_protocol.Size::Px(40.0),
+          test_id="blur-target",
+          children=[@ui_dsl.text("Blur")],
+        ),
+      ],
+    )
+  })
+  app.advance(ms=0.0)
+
+  // Before focusing, no caret beam is painted.
+  assert_eq(count_caret_draw_ops(app), 0)
+
+  // Single-click at line 0 col 4 ("let |alpha = 1"): focuses editor, places caret at 4,
+  // does NOT select the whole line, and renders exactly 1 visible caret beam.
+  let code_x0 : Float = 48.0
+  let char_w : Float = 7.8
+  let line0_y : Float = 16.0
+  let col4_x = code_x0 + (4.0 : Float) * char_w
+  assert_true(app.pointer_down(col4_x, line0_y))
+  assert_true(app.pointer_up(col4_x, line0_y))
+  assert_eq(ed.has_selection(), false)
+  assert_eq(ed.primary_cursor().caret, 4)
+  assert_eq(count_caret_draw_ops(app), 1)
+
+  // Arrow Right / Left / Home / End navigation updates caret position and keeps exactly 1 visible caret.
+  assert_true(app.press_key(@ui_protocol.KEY_RIGHT))
+  assert_eq(ed.primary_cursor().caret, 5)
+  assert_eq(count_caret_draw_ops(app), 1)
+
+  assert_true(app.press_key(@ui_protocol.KEY_LEFT))
+  assert_eq(ed.primary_cursor().caret, 4)
+
+  assert_true(app.press_key(@ui_protocol.KEY_END))
+  assert_eq(ed.primary_cursor().caret, 13)
+  assert_eq(count_caret_draw_ops(app), 1)
+
+  assert_true(app.press_key(@ui_protocol.KEY_HOME))
+  assert_eq(ed.primary_cursor().caret, 0)
+  assert_eq(count_caret_draw_ops(app), 1)
+
+  // Move Down onto empty line 1 (offset 14): empty line renders its own visible caret beam!
+  assert_true(app.press_key(@ui_protocol.KEY_DOWN))
+  assert_eq(ed.primary_cursor().caret, 14)
+  assert_eq(count_caret_draw_ops(app), 1)
+
+  // Move Down onto line 2 (offset 15), then Shift+Right x3 selects "let", then Delete removes it.
+  assert_true(app.press_key(@ui_protocol.KEY_DOWN))
+  assert_eq(ed.primary_cursor().caret, 15)
+  assert_true(
+    app.press_key(@ui_protocol.KEY_RIGHT, modifiers=@ui_protocol.KEY_MOD_SHIFT),
+  )
+  assert_true(
+    app.press_key(@ui_protocol.KEY_RIGHT, modifiers=@ui_protocol.KEY_MOD_SHIFT),
+  )
+  assert_true(
+    app.press_key(@ui_protocol.KEY_RIGHT, modifiers=@ui_protocol.KEY_MOD_SHIFT),
+  )
+  assert_eq(ed.selected_text(), "let")
+  assert_true(app.press_key(@ui_protocol.KEY_DELETE))
+  assert_eq(ed.text(), "let alpha = 1\n\n beta = 2")
+  assert_eq(ed.primary_cursor().caret, 15)
+
+  // Forward Delete with collapsed caret deletes the space right after caret.
+  assert_true(app.press_key(@ui_protocol.KEY_DELETE))
+  assert_eq(ed.text(), "let alpha = 1\n\nbeta = 2")
+  app.advance(ms=0.0)
+  assert_eq(count_caret_draw_ops(app), 1)
+
+  // Blurring hides the caret beam.
+  app.arena().clear_focus()
+  assert_eq(count_caret_draw_ops(app), 0)
+
+  scope.dispose()
+  @ui_protocol.set_focus_hook(None)
+  @ui_protocol.set_text_hit_test_hook(None)
+  @ui_protocol.set_async_task_hooks(None, None)
+  @ui_protocol.clear_direct_sink()
+}
+
+///|
+test "code_editor drag selection stays accurate after vertical scrolling and uses no full-line row fill" {
+  @ui_protocol.reset_bridge()
+  @ui_protocol.clear_clipboard_backend()
+  let app = @engine_core.HeadlessApp::new(width=640, height=360)
+  @ui_protocol.set_direct_sink(fn(cmd) { app.arena().apply_command(cmd) })
+
+  let ed = @ui_editor.CodeEditorState::new(
+    initial="let line0 = 0\nlet line1 = 1\nlet line2 = 2\nlet line3 = 3\nlet line4 = 4\nlet line5 = 5",
+    language=@ui_editor.SyntaxLanguage::MoonBit,
+  )
+  let (_, scope) = @ui_reactive.with_scope(fn() {
+    @ui_editor.code_editor(
+      ed,
+      width=@ui_protocol.Size::Px(400.0),
+      height=@ui_protocol.Size::Px(72.0),
+      read_only=true,
+      test_id="scrolled-code",
+    )
+  })
+  app.advance(ms=0.0)
+
+  // Scroll down by 2 line strides (40.5 px) so line 2 is now at the top visible row.
+  let stride : Float = 20.25
+  assert_true(app.scroll(100.0, 30.0, 0.0, stride * (2.0 : Float)))
+  app.advance(ms=0.0)
+
+  // Drag from col 4 to col 9 on the top visible row (which is now line 2: "let line2 = 2").
+  let code_x0 : Float = 48.0
+  let char_w : Float = 7.8
+  let top_vis_y : Float = 16.0
+  let x_start = code_x0 + (4.0 : Float) * char_w
+  let x_end = code_x0 + (9.0 : Float) * char_w
+  assert_true(app.pointer_down(x_start, top_vis_y))
+  assert_true(app.pointer_move(x_end, top_vis_y))
+  assert_true(app.pointer_up(x_end, top_vis_y))
+  assert_eq(ed.selected_text(), "line2")
+
+  // Read-only editor never draws a caret beam even when focused.
+  assert_eq(count_caret_draw_ops(app), 0)
 
   scope.dispose()
   @ui_protocol.set_focus_hook(None)

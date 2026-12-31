@@ -330,12 +330,12 @@ fn home_pillars() -> Array[PillarSpec] {
     {
       id: "widgets",
       icon_svg: @ui_svg.icon_iconify_sliders(),
-      badge: "50+",
+      badge: "51",
       badge_variant: @ui_widgets.BadgeVariant::Success,
-      title_zh: "50+ 主题化组件库",
-      title_en: "50+ Themeable Widgets",
+      title_zh: "51 个独立组件页",
+      title_en: "51 Standalone Widget Pages",
       desc_zh: "覆盖输入、数据展示、虚拟列表与浮层，\n内置 WCAG-AA 响应式双主题体系。",
-      desc_en: "WCAG-AA reactive widgets covering forms,\nvirtual lists, command palettes & overlays.",
+      desc_en: "51 standalone component pages covering forms,\nvirtual tables, command palettes & overlays.",
       route: @core.StudioRoute::Component("button"),
     },
     {

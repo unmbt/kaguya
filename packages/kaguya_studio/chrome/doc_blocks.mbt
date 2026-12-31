@@ -248,6 +248,7 @@ pub fn doc_code_block(
   @ui_dsl.column(
     style=@ui_dsl.Style::of([
       @ui_dsl.w_fill(),
+      @ui_dsl.clip_overflow(),
       @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface }),
       @ui_dsl.border_dyn(fn() { (1.0, @ui_dsl.use_theme().border_subtle) }),
       @ui_dsl.radius_dyn(fn() { @ui_dsl.use_theme().radius_md }),
@@ -333,6 +334,7 @@ pub fn doc_kv_list(items : Array[(String, String)]) -> @ui_dsl.Node {
   @ui_dsl.column(
     style=@ui_dsl.Style::of([
       @ui_dsl.w_fill(),
+      @ui_dsl.clip_overflow(),
       @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface }),
       @ui_dsl.border_dyn(fn() { (1.0, @ui_dsl.use_theme().border_subtle) }),
       @ui_dsl.radius_dyn(fn() { @ui_dsl.use_theme().radius_md }),

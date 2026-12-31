@@ -57,6 +57,7 @@ pub enum StyleProp {
   Cursor(@ui_protocol.CursorIcon)
   TextOverflow(@ui_protocol.TextOverflow)
   PointerEventsNone(Bool)
+  Shimmer(Bool)
   Animate(@ui_protocol.Transition)
   BgDyn(() -> @ui_protocol.Color)
   BgOptDyn(() -> @ui_protocol.Color?)
@@ -253,6 +254,7 @@ pub fn Style::static_visual(self : Style) -> @ui_protocol.VisualStyle {
       TextOverflow(mode) => visual = { ..visual, text_overflow: Some(mode), }
       PointerEventsNone(pe) =>
         visual = { ..visual, pointer_events_none: Some(pe), }
+      Shimmer(sh) => visual = { ..visual, shimmer: Some(sh), }
       _ => ()
     }
   }
@@ -358,6 +360,10 @@ fn merge_visual_override(
       Some(pe) => Some(pe)
       None => base.pointer_events_none
     },
+    shimmer: match override_v.shimmer {
+      Some(sh) => Some(sh)
+      None => base.shimmer
+    },
   }
 }
 
@@ -382,7 +388,8 @@ fn has_any_visual(v : @ui_protocol.VisualStyle) -> Bool {
   v.transition_delay_ms is Some(_) ||
   v.cursor is Some(_) ||
   v.text_overflow is Some(_) ||
-  v.pointer_events_none is Some(_)
+  v.pointer_events_none is Some(_) ||
+  v.shimmer is Some(_)
 }
 
 ///|
@@ -422,6 +429,7 @@ fn eval_style_visual(
       Cursor(icon) => vis = { ..vis, cursor: Some(icon), }
       TextOverflow(mode) => vis = { ..vis, text_overflow: Some(mode), }
       PointerEventsNone(pe) => vis = { ..vis, pointer_events_none: Some(pe), }
+      Shimmer(sh) => vis = { ..vis, shimmer: Some(sh), }
       BgDyn(f) => vis = { ..vis, bg_color: Some(f()), }
       BgOptDyn(f) => vis = { ..vis, bg_color: f(), }
       RadiusDyn(f) => vis = { ..vis, radius: Some(f()), }
@@ -1067,6 +1075,13 @@ pub fn ellipsis() -> StyleProp {
 /// Make this node (and its subtree) transparent to pointer hit-testing (CSS `pointer-events: none`).
 pub fn pointer_events_none(enabled~ : Bool = true) -> StyleProp {
   StyleProp::PointerEventsNone(enabled)
+}
+
+///|
+/// Enable a continuous 120Hz render-thread shimmer highlight sweep across this node
+/// (ideal for `skeleton` loading placeholders; zero Signal timers and does not block `HeadlessApp::settle()`).
+pub fn shimmer(enabled~ : Bool = true) -> StyleProp {
+  StyleProp::Shimmer(enabled)
 }
 
 ///|

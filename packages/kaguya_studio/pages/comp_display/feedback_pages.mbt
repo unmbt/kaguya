@@ -1,6 +1,6 @@
 ///|
-/// Page 9: Modal, AlertDialog & Drawer (`modal-drawer`)
-fn page_modal_drawer(
+/// Feedback 1/7: Modal & AlertDialog (`modal`)
+fn page_modal(
   ctx : @core.StudioContext,
 ) -> (@ui_dsl.Node, Array[(String, String)]) {
   let center_modal_open = @ui_reactive.use_signal(false)
@@ -10,16 +10,6 @@ fn page_modal_drawer(
   let alert_dialog_open = @ui_reactive.use_signal(false)
   let delete_count : @ui_reactive.Signal[Int32] = @ui_reactive.use_signal(0)
   let alert_status = @ui_reactive.use_signal("Waiting for confirmation flow")
-
-  let top_drawer_open = @ui_reactive.use_signal(false)
-  let left_drawer_open = @ui_reactive.use_signal(false)
-  let right_drawer_open = @ui_reactive.use_signal(false)
-  let bottom_drawer_open = @ui_reactive.use_signal(false)
-  let drawer_status = @ui_reactive.use_signal(
-    zh_en(
-      ctx, "选择任意方向体验双向滑入滑出与遮罩点击关闭", "Select any edge to preview bidirectional slide & mask dismissal",
-    ),
-  )
 
   let modal_code =
     #|let open = @ui_reactive.use_signal(false)
@@ -45,53 +35,45 @@ fn page_modal_drawer(
     #|  on_cancel=fn() { confirm_open.set(false) },
     #|)
 
-  let drawer_code =
-    #|let open = @ui_reactive.use_signal(false)
-    #|@ui_widgets.drawer(
-    #|  open,
-    #|  title="Top Command Drawer",
-    #|  side=@ui_widgets.DrawerSide::Top, // Top | Right | Bottom | Left
-    #|  size=240.0,
-    #|  show_mask=true,
-    #|  mask_closable=true,
-    #|  close_on_esc=true,
-    #|  on_close=fn() { open.set(false) },
-    #|  children=fn() { [@ui_dsl.text("Bidirectional slide-in/out with dimmed clickable mask.")] },
-    #|)
-
   let modal_demo = @chrome.demo_card(
     ctx,
     title=zh_en(
       ctx, "可拖拽模态框 Modal (FromCenter / FromCursor)", "Draggable Modal (FromCenter / FromCursor)",
     ),
     description=zh_en(
-      ctx, "支持从视口中心或触发光标位置展开并在关闭时沿原轨迹反向回弹；默认启用可拖拽标题栏（四边贴紧视窗边界限制，`draggable=true`）、加大尺寸可悬停关闭按钮；按下 `Esc` 可直接关闭最顶层弹窗，`Tab` / `Shift+Tab` 会将键盘焦点平滑锁定在对话框内部。",
-      "120Hz FromCenter and FromCursor spring open/reverse-close animations with a draggable title bar clamped to all 4 viewport edges (`draggable=true`) and hoverable close button; pressing `Esc` closes the topmost modal and `Tab` / `Shift+Tab` cleanly traps keyboard focus inside the dialog.",
+      ctx, "支持从视口中心或触发光标位置展开并在关闭时沿原轨迹反向回弹；默认启用可拖拽标题栏（四边贴紧视窗边界限制，`draggable=true`）；按下 `Esc` 可直接关闭最顶层弹窗，`Tab` / `Shift+Tab` 会将键盘焦点平滑锁定在对话框内部。",
+      "120Hz FromCenter and FromCursor spring open/reverse-close animations with a draggable title bar clamped to all 4 viewport edges (`draggable=true`); pressing `Esc` closes the topmost modal and `Tab` / `Shift+Tab` cleanly traps keyboard focus inside.",
     ),
     code=modal_code,
     test_id="demo-modal",
     fn() {
       @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=12.0, children=[
-        @ui_dsl.row(gap=8.0, flex_wrap=@ui_protocol.FlexWrap::Wrap, children=[
-          @ui_widgets.button(
-            "Open FromCenter Modal",
-            variant=@ui_widgets.ButtonVariant::Primary,
-            test_id="open-modal-center-btn",
-            on_click=fn() {
-              center_modal_open.set(true)
-              modal_status.set("Opened FromCenter modal")
-            },
-          ),
-          @ui_widgets.button(
-            "Open FromCursor Modal",
-            variant=@ui_widgets.ButtonVariant::Secondary,
-            test_id="open-modal-cursor-btn",
-            on_click=fn() {
-              cursor_modal_open.set(true)
-              modal_status.set("Opened FromCursor modal")
-            },
-          ),
-        ]),
+        @ui_dsl.row(
+          width=@ui_protocol.Size::Fill,
+          gap=8.0,
+          cross_gap=6.0,
+          flex_wrap=@ui_protocol.FlexWrap::Wrap,
+          children=[
+            @ui_widgets.button(
+              "Open FromCenter Modal",
+              variant=@ui_widgets.ButtonVariant::Primary,
+              test_id="open-modal-center-btn",
+              on_click=fn() {
+                center_modal_open.set(true)
+                modal_status.set("Opened FromCenter modal")
+              },
+            ),
+            @ui_widgets.button(
+              "Open FromCursor Modal",
+              variant=@ui_widgets.ButtonVariant::Secondary,
+              test_id="open-modal-cursor-btn",
+              on_click=fn() {
+                cursor_modal_open.set(true)
+                modal_status.set("Opened FromCursor modal")
+              },
+            ),
+          ],
+        ),
         readout_pill(
           fn() { modal_status.get() },
           test_id="modal-status-readout",
@@ -172,9 +154,11 @@ fn page_modal_drawer(
 
   let alert_dialog_demo = @chrome.demo_card(
     ctx,
-    title=zh_en(ctx, "确认弹窗 AlertDialog", "Destructive AlertDialog"),
+    title=zh_en(
+      ctx, "破坏性确认框 AlertDialog", "Destructive AlertDialog",
+    ),
     description=zh_en(
-      ctx, "用于不可逆破坏性操作前的二次确认流程（带语义 `destructive=true`）。",
+      ctx, "用于不可逆破坏性操作前的二次确认流程（带语义 `destructive=true` 样式与明确确认/取消回调）。",
       "Confirmation gate for irreversible destructive operations with semantic destructive styling.",
     ),
     code=alert_dialog_code,
@@ -220,74 +204,180 @@ fn page_modal_drawer(
     },
   )
 
-  let drawer_demo = @chrome.demo_card(
+  let api = @chrome.api_table(ctx, title="Modal & AlertDialog API", [
+    (
+      "modal(open, title?, width?, animation?, draggable?)",
+      "(Signal[Bool], String, Float, ModalAnimation, Bool)",
+      "FromCursor / true",
+      zh_en(
+        ctx, "全视口居中模态框，支持 FromCursor / FromCenter 弹簧动效与可拖拽标题栏",
+        "Viewport modal with FromCursor / FromCenter spring motion and draggable title bar",
+      ),
+    ),
+    (
+      "draggable / close_on_backdrop",
+      "Bool / Bool",
+      "true / true",
+      zh_en(
+        ctx, "标题栏四边边界限位拖拽及点击遮罩关闭控制", "Enables 4-edge viewport-clamped dragging and backdrop-click dismissal",
+      ),
+    ),
+    (
+      "alert_dialog(open, title~, description~, destructive?)",
+      "(Signal[Bool], String, String, Bool)",
+      "false",
+      zh_en(
+        ctx, "带确认/取消回调的语义确认对话框", "Confirmation dialog with confirm/cancel callbacks",
+      ),
+    ),
+  ])
+
+  let node = @chrome.page_animated_shell(
+    [
+      @chrome.page_header(
+        title=zh_en(ctx, "模态框 Modal", "Modal & AlertDialog"),
+        subtitle=zh_en(
+          ctx, "120Hz 弹簧模态对话框与破坏性操作二次确认框，原生支持可拖拽标题栏、Esc 关闭与 Tab 焦点陷阱。",
+          "120Hz spring Modals and destructive AlertDialogs with draggable title bars, Esc dismissal, and Tab focus trapping.",
+        ),
+        badge="Overlays",
+        test_id="page-header-modal",
+      ),
+      @chrome.demo_grid([modal_demo, alert_dialog_demo]),
+      api,
+    ],
+    test_id="page-modal",
+  )
+
+  let toc = [
+    ("modal", zh_en(ctx, "可拖拽模态框 Modal", "Draggable Modal")),
+    (
+      "alert-dialog",
+      zh_en(ctx, "破坏性确认框 AlertDialog", "AlertDialog"),
+    ),
+    ("api", "API"),
+  ]
+  (node, toc)
+}
+
+///|
+/// Feedback 2/7: Drawer (`drawer`)
+fn page_drawer(
+  ctx : @core.StudioContext,
+) -> (@ui_dsl.Node, Array[(String, String)]) {
+  let top_drawer_open = @ui_reactive.use_signal(false)
+  let left_drawer_open = @ui_reactive.use_signal(false)
+  let right_drawer_open = @ui_reactive.use_signal(false)
+  let bottom_drawer_open = @ui_reactive.use_signal(false)
+  let maskless_open = @ui_reactive.use_signal(false)
+  let maskless_pings : @ui_reactive.Signal[Int32] = @ui_reactive.use_signal(0)
+  let drawer_status = @ui_reactive.use_signal(
+    zh_en(
+      ctx, "选择任意方向体验双向滑入滑出与遮罩点击关闭", "Select any edge to preview bidirectional slide & mask dismissal",
+    ),
+  )
+
+  let drawer_code =
+    #|let open = @ui_reactive.use_signal(false)
+    #|@ui_widgets.drawer(
+    #|  open,
+    #|  title="Top Command Drawer",
+    #|  side=@ui_widgets.DrawerSide::Top, // Top | Right | Bottom | Left
+    #|  size=240.0,
+    #|  show_mask=true,
+    #|  mask_closable=true,
+    #|  close_on_esc=true,
+    #|  on_close=fn() { open.set(false) },
+    #|  children=fn() { [@ui_dsl.text("Bidirectional slide-in/out with dimmed clickable mask.")] },
+    #|)
+
+  let maskless_code =
+    #|let open = @ui_reactive.use_signal(false)
+    #|@ui_widgets.drawer(
+    #|  open,
+    #|  title="Floating Inspector",
+    #|  side=@ui_widgets.DrawerSide::Right,
+    #|  size=300.0,
+    #|  show_mask=false,
+    #|  mask_closable=false,
+    #|  on_close=fn() { open.set(false) },
+    #|  children=fn() { [@ui_dsl.text("Keep interacting with the page while open!")] },
+    #|)
+
+  let directional_demo = @chrome.demo_card(
     ctx,
     title=zh_en(
       ctx, "四向滑出抽屉 Drawer (Top / Right / Bottom / Left)", "Directional Slide-Over Drawer (4 Edges)",
     ),
     description=zh_en(
-      ctx, "支持顶部、右侧、底部、左侧四个方向双向 120Hz 滑入/滑出，默认附带半透明可点击关闭遮罩（show_mask=true, mask_closable=true）；按下 `Esc` 可关闭最顶层抽屉，且 `Tab` / `Shift+Tab` 自动将焦点约束在当前抽屉内。",
-      "Slide-over sheets anchoring to Top, Right, Bottom, or Left edges with bidirectional 120Hz enter/exit motion and clickable mask (`show_mask=true, mask_closable=true`); pressing `Esc` closes the topmost drawer while `Tab` / `Shift+Tab` traps keyboard focus cleanly inside.",
+      ctx, "支持顶部、右侧、底部、左侧四个方向双向 120Hz 滑入/滑出，默认附带半透明可点击关闭遮罩（`show_mask=true, mask_closable=true`）；按下 `Esc` 可关闭最顶层抽屉，且 `Tab` / `Shift+Tab` 自动将焦点约束在当前抽屉内。",
+      "Slide-over sheets anchoring to Top, Right, Bottom, or Left edges with bidirectional 120Hz enter/exit motion and clickable mask (`show_mask=true, mask_closable=true`); pressing `Esc` closes the topmost drawer while `Tab` / `Shift+Tab` traps focus cleanly inside.",
     ),
     code=drawer_code,
     test_id="demo-drawer",
     fn() {
       @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=12.0, children=[
-        @ui_dsl.row(gap=8.0, flex_wrap=@ui_protocol.FlexWrap::Wrap, children=[
-          @ui_widgets.button(
-            zh_en(ctx, "顶部滑出", "Slide Top"),
-            variant=@ui_widgets.ButtonVariant::Secondary,
-            test_id="open-drawer-top-btn",
-            on_click=fn() {
-              top_drawer_open.set(true)
-              drawer_status.set(
-                zh_en(
-                  ctx, "已打开顶部抽屉 (DrawerSide::Top · 点击遮罩或 Esc 关闭)",
-                  "Opened Top drawer (DrawerSide::Top · click mask or press Esc)",
-                ),
-              )
-            },
-          ),
-          @ui_widgets.button(
-            zh_en(ctx, "右侧滑出", "Slide Right"),
-            variant=@ui_widgets.ButtonVariant::Primary,
-            test_id="open-drawer-right-btn",
-            on_click=fn() {
-              right_drawer_open.set(true)
-              drawer_status.set(
-                zh_en(
-                  ctx, "已打开右侧抽屉 (DrawerSide::Right)", "Opened Right drawer (DrawerSide::Right)",
-                ),
-              )
-            },
-          ),
-          @ui_widgets.button(
-            zh_en(ctx, "底部滑出", "Slide Bottom"),
-            variant=@ui_widgets.ButtonVariant::Secondary,
-            test_id="open-drawer-bottom-btn",
-            on_click=fn() {
-              bottom_drawer_open.set(true)
-              drawer_status.set(
-                zh_en(
-                  ctx, "已打开底部抽屉 (DrawerSide::Bottom)", "Opened Bottom drawer (DrawerSide::Bottom)",
-                ),
-              )
-            },
-          ),
-          @ui_widgets.button(
-            zh_en(ctx, "左侧滑出", "Slide Left"),
-            variant=@ui_widgets.ButtonVariant::Secondary,
-            test_id="open-drawer-left-btn",
-            on_click=fn() {
-              left_drawer_open.set(true)
-              drawer_status.set(
-                zh_en(
-                  ctx, "已打开左侧抽屉 (DrawerSide::Left)", "Opened Left drawer (DrawerSide::Left)",
-                ),
-              )
-            },
-          ),
-        ]),
+        @ui_dsl.row(
+          width=@ui_protocol.Size::Fill,
+          gap=8.0,
+          cross_gap=6.0,
+          flex_wrap=@ui_protocol.FlexWrap::Wrap,
+          children=[
+            @ui_widgets.button(
+              zh_en(ctx, "顶部滑出", "Slide Top"),
+              variant=@ui_widgets.ButtonVariant::Secondary,
+              test_id="open-drawer-top-btn",
+              on_click=fn() {
+                top_drawer_open.set(true)
+                drawer_status.set(
+                  zh_en(
+                    ctx, "已打开顶部抽屉 (DrawerSide::Top · 点击遮罩或 Esc 关闭)",
+                    "Opened Top drawer (DrawerSide::Top · click mask or press Esc)",
+                  ),
+                )
+              },
+            ),
+            @ui_widgets.button(
+              zh_en(ctx, "右侧滑出", "Slide Right"),
+              variant=@ui_widgets.ButtonVariant::Primary,
+              test_id="open-drawer-right-btn",
+              on_click=fn() {
+                right_drawer_open.set(true)
+                drawer_status.set(
+                  zh_en(
+                    ctx, "已打开右侧抽屉 (DrawerSide::Right)", "Opened Right drawer (DrawerSide::Right)",
+                  ),
+                )
+              },
+            ),
+            @ui_widgets.button(
+              zh_en(ctx, "底部滑出", "Slide Bottom"),
+              variant=@ui_widgets.ButtonVariant::Secondary,
+              test_id="open-drawer-bottom-btn",
+              on_click=fn() {
+                bottom_drawer_open.set(true)
+                drawer_status.set(
+                  zh_en(
+                    ctx, "已打开底部抽屉 (DrawerSide::Bottom)", "Opened Bottom drawer (DrawerSide::Bottom)",
+                  ),
+                )
+              },
+            ),
+            @ui_widgets.button(
+              zh_en(ctx, "左侧滑出", "Slide Left"),
+              variant=@ui_widgets.ButtonVariant::Secondary,
+              test_id="open-drawer-left-btn",
+              on_click=fn() {
+                left_drawer_open.set(true)
+                drawer_status.set(
+                  zh_en(
+                    ctx, "已打开左侧抽屉 (DrawerSide::Left)", "Opened Left drawer (DrawerSide::Left)",
+                  ),
+                )
+              },
+            ),
+          ],
+        ),
         readout_pill(
           fn() { drawer_status.get() },
           test_id="drawer-status-readout",
@@ -426,36 +516,85 @@ fn page_modal_drawer(
     },
   )
 
-  let api = @chrome.api_table(ctx, title="Modal, AlertDialog & Drawer API", [
-    (
-      "modal(open, title?, animation?, draggable?)",
-      "(Signal[Bool], String, ModalAnimation, Bool)",
-      "FromCursor / true",
-      zh_en(
-        ctx, "全视口居中模态框，支持 FromCursor / FromCenter 弹簧动效、可拖拽标题栏与加大悬停高亮关闭按钮",
-        "Viewport modal with FromCursor / FromCenter spring motion, draggable title bar, and larger hoverable close button",
-      ),
+  let maskless_demo = @chrome.demo_card(
+    ctx,
+    title=zh_en(
+      ctx, "无遮罩非阻塞抽屉 Non-Blocking Inspector Drawer", "Maskless Inspector Drawer",
     ),
-    (
-      "draggable",
-      "Bool",
-      "true",
-      zh_en(
-        ctx, "启用可拖拽标题栏，拖动时自动四边贴紧视窗边界限制不移出视口",
-        "Enables title-bar dragging with strict 4-edge viewport boundary clamping",
-      ),
+    description=zh_en(
+      ctx, "关闭 `show_mask=false` 后，打开右侧检查器抽屉的同时仍可直接操作主页面按钮。",
+      "With `show_mask=false`, users can continue interacting with the main workspace while the inspector remains open.",
     ),
+    code=maskless_code,
+    test_id="demo-drawer-maskless",
+    fn() {
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=12.0, children=[
+        @ui_dsl.row(
+          width=@ui_protocol.Size::Fill,
+          gap=8.0,
+          cross_gap=6.0,
+          flex_wrap=@ui_protocol.FlexWrap::Wrap,
+          children=[
+            @ui_widgets.button(
+              zh_en(
+                ctx, "切换无遮罩检查器", "Toggle Maskless Inspector",
+              ),
+              variant=@ui_widgets.ButtonVariant::Secondary,
+              test_id="open-drawer-maskless-btn",
+              on_click=fn() { maskless_open.update(fn(v) { !v }) },
+            ),
+            @ui_widgets.button(
+              zh_en(ctx, "主页面交互 +1", "Page Action +1"),
+              variant=@ui_widgets.ButtonVariant::Ghost,
+              test_id="drawer-maskless-ping-btn",
+              on_click=fn() { maskless_pings.update(fn(c) { c + 1 }) },
+            ),
+          ],
+        ),
+        readout_pill(
+          fn() {
+            let state = if maskless_open.get() { "Open" } else { "Closed" }
+            "Maskless drawer: \{state} · Main page clicks: \{maskless_pings.get()}"
+          },
+          test_id="drawer-maskless-readout",
+        ),
+        @ui_widgets.drawer(
+          maskless_open,
+          title=zh_en(ctx, "无遮罩属性面板", "Floating Inspector"),
+          side=@ui_widgets.DrawerSide::Right,
+          size=300.0,
+          show_mask=false,
+          mask_closable=false,
+          close_on_esc=true,
+          test_id="demo-drawer-maskless-overlay",
+          on_close=fn() { maskless_open.set(false) },
+          children=fn() {
+            [
+              themed_text(
+                zh_en(
+                  ctx, "此时可以继续点击左侧页面上的“主页面交互 +1”按钮，实时观察同步计数。",
+                  "Click 'Page Action +1' on the main page while this drawer stays docked.",
+                ),
+                size=13.0,
+                muted=true,
+              ),
+              readout_pill(fn() { "Synced counter: \{maskless_pings.get()}" }),
+              @ui_widgets.button(
+                zh_en(ctx, "关闭", "Close"),
+                variant=@ui_widgets.ButtonVariant::Primary,
+                on_click=fn() { maskless_open.set(false) },
+              ),
+            ]
+          },
+        ),
+      ])
+    },
+  )
+
+  let api = @chrome.api_table(ctx, title="Drawer API", [
     (
-      "alert_dialog(open, title~, description~, destructive?)",
-      "(Signal[Bool], String, String, Bool)",
-      "false",
-      zh_en(
-        ctx, "带确认/取消回调的语义确认对话框", "Confirmation dialog with confirm/cancel callbacks",
-      ),
-    ),
-    (
-      "drawer(open, side?, size?)",
-      "(Signal[Bool], DrawerSide, Float)",
+      "drawer(open, title?, side?, size?)",
+      "(Signal[Bool], String, DrawerSide, Float)",
       "Right / 360.0",
       zh_en(
         ctx, "支持 Top | Right | Bottom | Left 四向双向滑入/滑出抽屉",
@@ -463,12 +602,27 @@ fn page_modal_drawer(
       ),
     ),
     (
-      "show_mask / mask_closable / close_on_esc",
-      "Bool / Bool / Bool",
-      "true / true / true",
+      "show_mask / mask_closable",
+      "Bool / Bool",
+      "true / true",
       zh_en(
-        ctx, "抽屉暗色遮罩显示、点击遮罩关闭与按下 Esc 键关闭控制",
-        "Drawer dimmed backdrop visibility, click-mask dismissal, and Escape key dismissal",
+        ctx, "控制暗色遮罩显示及点击遮罩区域自动关闭", "Controls dimmed backdrop rendering and click-mask dismissal",
+      ),
+    ),
+    (
+      "close_on_esc",
+      "Bool",
+      "true",
+      zh_en(
+        ctx, "按下 Escape 键关闭最顶层抽屉", "Dismisses the topmost drawer when pressing Escape",
+      ),
+    ),
+    (
+      "on_close / children",
+      "(() -> Unit)? / (() -> Array[Node])?",
+      "—",
+      zh_en(
+        ctx, "抽屉关闭回调与懒挂载内容区构建闭包", "Dismiss callback and lazy body builder",
       ),
     ),
   ])
@@ -476,37 +630,39 @@ fn page_modal_drawer(
   let node = @chrome.page_animated_shell(
     [
       @chrome.page_header(
-        title=zh_en(ctx, "弹窗与抽屉 Modal & Drawer", "Modal & Drawer"),
+        title=zh_en(ctx, "抽屉 Drawer", "Drawer"),
         subtitle=zh_en(
-          ctx, "120Hz 弹簧模态框、破坏性操作确认框与四方向滑出抽屉，原生支持 Esc 关闭最顶层浮层与 Tab 焦点陷阱。",
-          "120Hz spring Modals, destructive AlertDialogs, and 4-edge Drawers with topmost Esc dismissal and Tab focus trapping.",
+          ctx, "从屏幕四条边缘滑出的辅助工作区面板，支持双向 120Hz 动画、可配置遮罩与 Esc / Tab 焦点管理。",
+          "Edge-anchored slide-over panels with 120Hz bidirectional motion, optional backdrop mask, and Esc/Tab focus handling.",
         ),
         badge="Overlays",
-        test_id="page-header-modal-drawer",
+        test_id="page-header-drawer",
       ),
-      @chrome.demo_grid([modal_demo, alert_dialog_demo]),
-      @chrome.demo_grid([drawer_demo], single_col=true),
+      @chrome.demo_grid([directional_demo, maskless_demo], single_col=true),
       api,
     ],
-    test_id="page-modal-drawer",
+    test_id="page-drawer",
   )
 
   let toc = [
-    ("modal", zh_en(ctx, "模态框 Modal", "Modal")),
-    ("alert-dialog", zh_en(ctx, "确认框 AlertDialog", "AlertDialog")),
-    ("drawer", zh_en(ctx, "抽屉 Drawer", "Drawer")),
+    (
+      "directional-drawer",
+      zh_en(ctx, "四向滑出抽屉", "Directional Drawer"),
+    ),
+    (
+      "maskless-drawer",
+      zh_en(ctx, "无遮罩非阻塞抽屉", "Maskless Inspector"),
+    ),
     ("api", "API"),
   ]
   (node, toc)
 }
 
 ///|
-/// Page 10: Message, Notification & Alert (`toast-alert`)
-fn page_toast_alert(
+/// Feedback 3/7: Toast & Message (`toast`)
+fn page_toast(
   ctx : @core.StudioContext,
 ) -> (@ui_dsl.Node, Array[(String, String)]) {
-  let closable_visible = @ui_reactive.use_signal(true)
-
   let message_code =
     #|// Lightweight top-center Message pill (Naive UI default 3000ms auto-dismiss)
     #|@ui_widgets.message_host(ctx.messages, top_offset=72.0)
@@ -525,24 +681,14 @@ fn page_toast_alert(
     #|  variant=@ui_widgets.ToastVariant::Success,
     #|)
 
-  let alert_code =
-    #|let visible = @ui_reactive.use_signal(true)
-    #|@ui_widgets.alert(
-    #|  "HMR Connected",
-    #|  description="Component hot swap is active on local dev host.",
-    #|  variant=@ui_widgets.AlertVariant::Success,
-    #|  closable=true,
-    #|  visible~,
-    #|)
-
   let message_demo = @chrome.demo_card(
     ctx,
     title=zh_en(
       ctx, "全局轻提示 Message (顶部居中 · 3000ms 自动关闭)", "Top-Center Message Pills (3000ms Auto-Dismiss)",
     ),
     description=zh_en(
-      ctx, "Naive UI 风格的顶部居中轻量提示胶囊（ctx.message / message_host），默认停留 3000ms 后自动平滑滑出消失，适合复制反馈与即时状态提示。",
-      "Naive UI-style top-center message pills via ctx.message and message_host with 3000ms default auto-dismiss for concise action feedback.",
+      ctx, "Naive UI 风格的顶部居中轻量提示胶囊（`ctx.message` / `message_host`），默认停留 3000ms 后自动平滑滑出消失，适合复制反馈与即时状态提示。",
+      "Naive UI-style top-center message pills via `ctx.message` and `message_host` with 3000ms default auto-dismiss for concise feedback.",
     ),
     code=message_code,
     test_id="demo-message",
@@ -630,8 +776,8 @@ fn page_toast_alert(
       ctx, "富文本通知 Notification (右上角)", "Top-Right Rich Notifications",
     ),
     description=zh_en(
-      ctx, "带标题、详细描述与语义强调色的右上角通知卡片（ctx.notify / toast_host），自动倒计时关闭且不遮挡右下角主题 FAB。",
-      "Rich top-right notification cards with title, description, and semantic variants via ctx.notify & toast_host.",
+      ctx, "带标题、详细描述与语义强调色的右上角通知卡片（`ctx.notify` / `toast_host`），自动倒计时关闭且不遮挡右下角主题 FAB。",
+      "Rich top-right notification cards with title, description, and semantic variants via `ctx.notify` & `toast_host`.",
     ),
     code=toast_code,
     test_id="demo-toast",
@@ -709,15 +855,107 @@ fn page_toast_alert(
     },
   )
 
-  let alert_demo = @chrome.demo_card(
-    ctx,
-    title=zh_en(ctx, "内联警告 Alert", "Inline Semantic Alerts"),
-    description=zh_en(
-      ctx, "四种语义色板（Info / Success / Warning / Danger）及带折叠退场动效的可关闭警告。",
-      "Four semantic variants plus a closable alert with restore control.",
+  let api = @chrome.api_table(ctx, title="Toast & Message API", [
+    (
+      "message_host(store, top_offset?)",
+      "(ToastStore, Float)",
+      "top_offset=72.0",
+      zh_en(
+        ctx, "顶部居中轻量提示胶囊宿主层（Naive UI Message 风格）",
+        "Top-center pill overlay host for lightweight messages",
+      ),
     ),
-    code=alert_code,
-    test_id="demo-alert",
+    (
+      "toast_host(store, placement?, top_offset?)",
+      "(ToastStore, ToastPlacement, Float)",
+      "TopRight / 72.0",
+      zh_en(
+        ctx, "支持 TopCenter / TopRight / BottomRight 的富文本通知宿主层",
+        "Notification card overlay host supporting TopCenter, TopRight, and BottomRight",
+      ),
+    ),
+    (
+      "ToastStore::push(title, description?, variant?, duration_ms?, closable?)",
+      "(String, String, ToastVariant, Double, Bool) -> Int32",
+      "Info / 3000.0 / true",
+      zh_en(
+        ctx, "压入一条默认 3000ms 自动关闭的消息或通知并返回其 ID（duration_ms=0.0 表示常驻）",
+        "Enqueue an auto-dismissing message or notification (3000ms default; 0.0 persists) and return its ID",
+      ),
+    ),
+    (
+      "ToastStore::dismiss(id) / clear()",
+      "(Int32) / () -> Unit",
+      "—",
+      zh_en(
+        ctx, "关闭单条或清空所有活跃通知", "Dismiss a single toast or clear all",
+      ),
+    ),
+  ])
+
+  let node = @chrome.page_animated_shell(
+    [
+      @chrome.page_header(
+        title=zh_en(ctx, "通知与消息 Toast & Message", "Toast & Message"),
+        subtitle=zh_en(
+          ctx, "顶部居中轻提示胶囊（Message）与右上角富文本通知卡片（Notification），统一由响应式 ToastStore 驱动。",
+          "Top-center lightweight Message pills and top-right rich Notification cards powered by reactive ToastStore hosts.",
+        ),
+        badge="Feedback",
+        test_id="page-header-toast",
+      ),
+      @chrome.demo_grid([message_demo, toast_demo]),
+      api,
+    ],
+    test_id="page-toast",
+  )
+
+  let toc = [
+    ("message", zh_en(ctx, "全局轻提示 Message", "Message Pills")),
+    ("toast", zh_en(ctx, "富文本通知 Notification", "Rich Notifications")),
+    ("api", "API"),
+  ]
+  (node, toc)
+}
+
+///|
+/// Feedback 4/7: Alert (`alert`)
+fn page_alert(
+  ctx : @core.StudioContext,
+) -> (@ui_dsl.Node, Array[(String, String)]) {
+  let closable_visible = @ui_reactive.use_signal(true)
+  let dismiss_count : @ui_reactive.Signal[Int32] = @ui_reactive.use_signal(0)
+
+  let semantic_code =
+    #|@ui_dsl.column(gap=10.0, children=[
+    #|  @ui_widgets.alert("Info", description="Dual-target check clean.", variant=@ui_widgets.AlertVariant::Info),
+    #|  @ui_widgets.alert("Success", description="Visual diff verified.", variant=@ui_widgets.AlertVariant::Success),
+    #|  @ui_widgets.alert("Warning", description="High DPI scaling active.", variant=@ui_widgets.AlertVariant::Warning),
+    #|  @ui_widgets.alert("Danger", description="Untracked read detected.", variant=@ui_widgets.AlertVariant::Danger),
+    #|])
+
+  let closable_code =
+    #|let visible = @ui_reactive.use_signal(true)
+    #|@ui_widgets.alert(
+    #|  "HMR Connected",
+    #|  description="Component hot swap is active on local dev host.",
+    #|  variant=@ui_widgets.AlertVariant::Info,
+    #|  closable=true,
+    #|  visible~,
+    #|  on_close=fn() { ... },
+    #|)
+
+  let variants_demo = @chrome.demo_card(
+    ctx,
+    title=zh_en(
+      ctx, "四种语义警告信息 Semantic Alert Variants", "Four Semantic Alert Variants",
+    ),
+    description=zh_en(
+      ctx, "覆盖 `Info / Success / Warning / Danger` 四种标准语义配色，自动适配明暗主题切换。",
+      "Covers Info, Success, Warning, and Danger semantic palettes with automatic light/dark theme adaptation.",
+    ),
+    code=semantic_code,
+    test_id="demo-alert-variants",
     fn() {
       @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=10.0, children=[
         @ui_widgets.alert(
@@ -744,13 +982,30 @@ fn page_toast_alert(
           variant=@ui_widgets.AlertVariant::Danger,
           test_id="alert-danger",
         ),
-        @ui_widgets.divider(),
+      ])
+    },
+  )
+
+  let closable_demo = @chrome.demo_card(
+    ctx,
+    title=zh_en(
+      ctx, "可关闭与退场动效 Closable Alert", "Closable Alert with Exit Motion",
+    ),
+    description=zh_en(
+      ctx, "开启 `closable=true` 并绑定 `visible` 信号，关闭时播放 120Hz 退场动画，支持随时恢复显示。",
+      "Enable `closable=true` with a controlled `visible` signal for smooth 120Hz dismissal and restoration.",
+    ),
+    code=closable_code,
+    test_id="demo-alert",
+    fn() {
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=12.0, children=[
         @ui_widgets.alert(
           "Closable Banner",
           description="Click close to play the 120Hz exit animation, then restore it below.",
           variant=@ui_widgets.AlertVariant::Info,
           closable=true,
           visible=closable_visible,
+          on_close=fn() { dismiss_count.update(fn(c) { c + 1 }) },
           test_id="alert-closable",
         ),
         @ui_dsl.row(
@@ -768,11 +1023,12 @@ fn page_toast_alert(
             ),
             themed_text_dyn(
               fn() {
-                if closable_visible.get() {
-                  "Banner state: Visible"
+                let st = if closable_visible.get() {
+                  "Visible"
                 } else {
-                  "Banner state: Dismissed"
+                  "Dismissed"
                 }
+                "Banner state: \{st} · Dismissed \{dismiss_count.get()} time(s)"
               },
               size=12.5,
               muted=true,
@@ -783,48 +1039,33 @@ fn page_toast_alert(
     },
   )
 
-  let api = @chrome.api_table(ctx, title="Message, Notification & Alert API", [
+  let api = @chrome.api_table(ctx, title="Alert API", [
     (
-      "message_host(store, top_offset?)",
-      "(ToastStore, Float)",
-      "top_offset=72.0",
-      zh_en(
-        ctx, "顶部居中轻量提示胶囊宿主层（Naive UI Message 风格）",
-        "Top-center pill overlay host for lightweight messages",
-      ),
-    ),
-    (
-      "toast_host(store, placement?, top_offset?)",
-      "(ToastStore, ToastPlacement, Float)",
-      "TopRight / 72.0",
-      zh_en(
-        ctx, "支持 TopCenter / TopRight / BottomRight 的富文本通知宿主层",
-        "Notification card overlay host supporting TopCenter, TopRight, and BottomRight",
-      ),
-    ),
-    (
-      "ToastStore::push(title, description?, variant?, duration_ms?, closable?)",
-      "(String, String, ToastVariant, Double, Bool) -> Int32",
-      "Info / 3000.0 / true",
-      zh_en(
-        ctx, "压入一条默认 3000ms 自动关闭的消息或通知并返回其 ID（duration_ms=0.0 表示常驻）",
-        "Enqueue an auto-dismissing message or notification (Naive UI 3000ms default; 0.0 persists) and return its ID",
-      ),
-    ),
-    (
-      "ToastStore::dismiss(id) / clear()",
-      "(Int32) / () -> Unit",
+      "title",
+      "String",
       "—",
+      zh_en(ctx, "警告条主标题", "Primary alert heading"),
+    ),
+    (
+      "description",
+      "String",
+      "\"\"",
+      zh_en(ctx, "可选辅助说明内容", "Optional detailed body message"),
+    ),
+    (
+      "variant",
+      "AlertVariant (Info | Success | Warning | Danger)",
+      "Info",
       zh_en(
-        ctx, "关闭单条或清空所有活跃通知", "Dismiss a single toast or clear all",
+        ctx, "语义色调与左侧状态强调样式", "Semantic color palette and icon styling",
       ),
     ),
     (
-      "alert(title, description?, variant?, closable?, visible?)",
-      "(String, String?, AlertVariant, Bool, Signal[Bool]?)",
-      "Info / false",
+      "closable / visible / on_close",
+      "Bool / Signal[Bool]? / (() -> Unit)?",
+      "false / None",
       zh_en(
-        ctx, "内联语义提示条，支持关闭退场动效", "Inline alert banner with exit motion",
+        ctx, "显示关闭按钮、绑定受控可见信号与关闭回调", "Enables close button with controlled visibility and close callback",
       ),
     ),
   ])
@@ -832,57 +1073,35 @@ fn page_toast_alert(
   let node = @chrome.page_animated_shell(
     [
       @chrome.page_header(
-        title=zh_en(
-          ctx, "消息、通知与警告 Message, Notification & Alert", "Message, Notification & Alert",
-        ),
+        title=zh_en(ctx, "警告信息 Alert", "Alert"),
         subtitle=zh_en(
-          ctx, "Naive UI 风格的顶部居中 Message 轻提示、右上角富文本 Notification 与内联语义 Alert。",
-          "Naive UI-style top-center Message pills, top-right rich Notifications, and inline semantic Alerts.",
+          ctx, "页面内联展示的关键状态提示与异常警告条，支持四种语义色板及 120Hz 关闭退场动效。",
+          "Inline status and diagnostic banners with four semantic variants and smooth 120Hz dismissal.",
         ),
         badge="Feedback",
-        test_id="page-header-toast-alert",
+        test_id="page-header-alert",
       ),
-      @chrome.demo_grid([message_demo, toast_demo]),
-      @chrome.demo_grid([alert_demo], single_col=true),
+      @chrome.demo_grid([variants_demo, closable_demo], single_col=true),
       api,
     ],
-    test_id="page-toast-alert",
+    test_id="page-alert",
   )
 
   let toc = [
-    ("message", zh_en(ctx, "轻提示 Message", "Message Pills")),
-    ("toast", zh_en(ctx, "富通知 Notification", "Rich Notifications")),
-    ("alert", zh_en(ctx, "内联警告 Alert", "Inline Alert")),
+    ("variants", zh_en(ctx, "四种语义警告信息", "Semantic Variants")),
+    ("closable", zh_en(ctx, "可关闭与退场动效", "Closable Alert")),
     ("api", "API"),
   ]
   (node, toc)
 }
 
 ///|
-/// Page 11: Tooltip, Popconfirm, DropdownMenu & ContextMenu (`menus-tooltip`)
-fn page_menus_tooltip(
+/// Feedback 5/7: Popconfirm (`popconfirm`)
+fn page_popconfirm(
   ctx : @core.StudioContext,
 ) -> (@ui_dsl.Node, Array[(String, String)]) {
   let popconfirm_count : @ui_reactive.Signal[Int32] = @ui_reactive.use_signal(0)
-  let dropdown_open = @ui_reactive.use_signal(false)
-  let dropdown_action = @ui_reactive.use_signal("None selected yet")
-  let area_ctx_open = @ui_reactive.use_signal(false)
-  let ctx_menu_open = @ui_reactive.use_signal(false)
-  let ctx_action = @ui_reactive.use_signal(
-    zh_en(
-      ctx, "在下方虚线区域任意位置右键点击以呼出菜单", "Right-click anywhere inside the interactive surface below",
-    ),
-  )
-
-  let tooltip_code =
-    #|@ui_widgets.tooltip(
-    #|  "Compile pure Native AOT release binary",
-    #|  @ui_widgets.button(
-    #|    "Build Release",
-    #|    variant=@ui_widgets.ButtonVariant::Primary,
-    #|    on_click=fn() { ctx.message("Build triggered!", variant=@ui_widgets.ToastVariant::Success) },
-    #|  ),
-    #|)
+  let last_confirmed = @ui_reactive.use_signal("None yet")
 
   let popconfirm_code =
     #|// Floating PositionMode::Fixed overlay (zero layout shift) + Naive UI symmetric zoom/fade
@@ -894,39 +1113,212 @@ fn page_menus_tooltip(
     #|  on_confirm=fn() { ... },
     #|)
 
-  let dropdown_code =
-    #|@ui_widgets.dropdown_menu(
-    #|  "Actions",
-    #|  [
-    #|    @ui_widgets.MenuActionItem::new(id="dup", label="Duplicate", shortcut="Ctrl+D", fn() { ... }),
-    #|    @ui_widgets.MenuActionItem::new(id="del", label="Delete", destructive=true, fn() { ... }),
-    #|  ],
-    #|)
+  let group_code =
+    #|@ui_dsl.row(gap=10.0, flex_wrap=@ui_protocol.FlexWrap::Wrap, children=[
+    #|  @ui_widgets.popconfirm("Reset Tokens", "Restore default theme?", confirm_label="Reset", on_confirm=fn() { ... }),
+    #|  @ui_widgets.popconfirm("Purge Logs", "Clear all diagnostic logs?", confirm_label="Purge", on_confirm=fn() { ... }),
+    #|])
 
-  let context_code =
-    #|let items = [
-    #|  @ui_widgets.MenuActionItem::new(id="inspect", label="Inspect Layout Box", shortcut="F12", fn() { ... }),
-    #|  @ui_widgets.MenuActionItem::new(id="copy", label="Copy test_id", shortcut="Ctrl+C", fn() { ... }),
-    #|  @ui_widgets.MenuActionItem::new(id="reset", label="Reset Surface", destructive=true, fn() { ... }),
-    #|]
-    #|@ui_widgets.context_menu_area(
-    #|  @ui_dsl.column(children=[@ui_dsl.text("Right-click anywhere in this area")]),
-    #|  items,
-    #|  test_id="demo-context-menu-area",
-    #|)
-
-  let tooltip_demo = @chrome.demo_card(
+  let basic_demo = @chrome.demo_card(
     ctx,
-    title=zh_en(ctx, "悬浮提示 Tooltip", "Hover Tooltips"),
+    title=zh_en(
+      ctx, "零位移悬浮确认气泡 Floating Popconfirm", "Floating Zero-Shift Popconfirm",
+    ),
     description=zh_en(
-      ctx, "将鼠标悬停在任意按钮上方查看自适应定位浮层（pointer_events_none 不拦截事件），直接点击按钮同样立即响应。",
-      "Hover over any button for a viewport-clamped floating tooltip (pointer_events_none); clicking each trigger fires its real on_click handler cleanly.",
+      ctx, "基于 `PositionMode::Fixed` 的悬浮覆盖确认气泡，完全不占原界面布局空间，搭配 Naive UI 风格双向缩放渐入渐出动画。",
+      "Floating `PositionMode::Fixed` confirmation overlay that never shifts surrounding layout, paired with Naive UI symmetric zoom/fade transitions.",
+    ),
+    code=popconfirm_code,
+    test_id="demo-popconfirm",
+    fn() {
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=12.0, children=[
+        @ui_widgets.popconfirm(
+          "Delete Artifact",
+          "Remove cached build outputs permanently?",
+          confirm_label="Delete",
+          cancel_label="Keep",
+          test_id="demo-popconfirm-widget",
+          on_confirm=fn() {
+            popconfirm_count.update(fn(c) { c + 1 })
+            last_confirmed.set("Delete Artifact")
+            ctx.notify(
+              "Artifact removed via Popconfirm",
+              variant=@ui_widgets.ToastVariant::Warning,
+            )
+          },
+        ),
+        readout_pill(
+          fn() { "Inline deletions confirmed: \{popconfirm_count.get()}" },
+          test_id="popconfirm-readout",
+        ),
+      ])
+    },
+  )
+
+  let multi_demo = @chrome.demo_card(
+    ctx,
+    title=zh_en(
+      ctx, "多操作行内确认 Multi-Action Confirmations", "Multiple Inline Confirmations",
+    ),
+    description=zh_en(
+      ctx, "在工具栏或卡片底部并排放置多个气泡确认按钮，自定义确认与取消文案，无需弹出重型全屏模态框。",
+      "Place lightweight confirmations side by side in toolbars with custom action labels instead of heavyweight modals.",
+    ),
+    code=group_code,
+    test_id="demo-popconfirm-group",
+    fn() {
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=12.0, children=[
+        @ui_dsl.row(
+          width=@ui_protocol.Size::Fill,
+          gap=10.0,
+          cross_gap=8.0,
+          flex_wrap=@ui_protocol.FlexWrap::Wrap,
+          children=[
+            @ui_widgets.popconfirm(
+              zh_en(ctx, "重置主题令牌", "Reset Theme Tokens"),
+              zh_en(
+                ctx, "确认恢复默认主题配色？", "Restore default theme tokens?",
+              ),
+              confirm_label=zh_en(ctx, "确认重置", "Reset"),
+              cancel_label=zh_en(ctx, "取消", "Cancel"),
+              test_id="popconfirm-reset-tokens",
+              on_confirm=fn() {
+                last_confirmed.set("Reset Theme Tokens")
+                ctx.message(
+                  zh_en(
+                    ctx, "已确认重置主题令牌", "Theme tokens reset confirmed",
+                  ),
+                  variant=@ui_widgets.ToastVariant::Info,
+                )
+              },
+            ),
+            @ui_widgets.popconfirm(
+              zh_en(ctx, "清空诊断日志", "Purge Logs"),
+              zh_en(
+                ctx, "此操作将清空当前会话日志。", "This clears all logs in the current session.",
+              ),
+              confirm_label=zh_en(ctx, "清空", "Purge"),
+              cancel_label=zh_en(ctx, "保留", "Keep"),
+              test_id="popconfirm-purge-logs",
+              on_confirm=fn() {
+                last_confirmed.set("Purge Logs")
+                ctx.message(
+                  zh_en(ctx, "已清空诊断日志", "Diagnostic logs purged"),
+                  variant=@ui_widgets.ToastVariant::Warning,
+                )
+              },
+            ),
+          ],
+        ),
+        readout_pill(
+          fn() { "Last confirmed action: \{last_confirmed.get()}" },
+          test_id="popconfirm-group-readout",
+        ),
+      ])
+    },
+  )
+
+  let api = @chrome.api_table(ctx, title="Popconfirm API", [
+    (
+      "trigger_label",
+      "String",
+      "—",
+      zh_en(ctx, "触发确认气泡的按钮文本", "Trigger button label"),
+    ),
+    (
+      "message",
+      "String",
+      "—",
+      zh_en(
+        ctx, "气泡内显示的二次确认提示文案", "Confirmation prompt text displayed inside the floating popover",
+      ),
+    ),
+    (
+      "confirm_label / cancel_label",
+      "String / String",
+      "\"Confirm\" / \"Cancel\"",
+      zh_en(
+        ctx, "确认按钮与取消按钮文案", "Labels for the confirm and cancel buttons",
+      ),
+    ),
+    (
+      "on_confirm",
+      "() -> Unit",
+      "—",
+      zh_en(
+        ctx, "点击确认按钮时执行的回调", "Callback invoked when the user confirms",
+      ),
+    ),
+  ])
+
+  let node = @chrome.page_animated_shell(
+    [
+      @chrome.page_header(
+        title=zh_en(ctx, "气泡确认框 Popconfirm", "Popconfirm"),
+        subtitle=zh_en(
+          ctx, "轻量级就地二次确认浮层，基于 PositionMode::Fixed 零布局位移渲染并配备双向缩放淡入淡出动画。",
+          "Lightweight in-place confirmation overlays using PositionMode::Fixed (zero layout shift) with symmetric zoom/fade transitions.",
+        ),
+        badge="Overlays",
+        test_id="page-header-popconfirm",
+      ),
+      @chrome.demo_grid([basic_demo, multi_demo]),
+      api,
+    ],
+    test_id="page-popconfirm",
+  )
+
+  let toc = [
+    (
+      "floating-popconfirm",
+      zh_en(ctx, "零位移悬浮确认气泡", "Floating Popconfirm"),
+    ),
+    (
+      "multi-popconfirm",
+      zh_en(ctx, "多操作行内确认", "Multi-Action Confirmations"),
+    ),
+    ("api", "API"),
+  ]
+  (node, toc)
+}
+
+///|
+/// Feedback 6/7: Tooltip (`tooltip`)
+fn page_tooltip(
+  ctx : @core.StudioContext,
+) -> (@ui_dsl.Node, Array[(String, String)]) {
+  let tooltip_code =
+    #|@ui_widgets.tooltip(
+    #|  "Compile pure Native AOT release binary",
+    #|  @ui_widgets.button(
+    #|    "Build Release",
+    #|    variant=@ui_widgets.ButtonVariant::Primary,
+    #|    on_click=fn() { ctx.message("Build triggered!", variant=@ui_widgets.ToastVariant::Success) },
+    #|  ),
+    #|)
+
+  let badge_tooltip_code =
+    #|@ui_dsl.row(gap=10.0, children=[
+    #|  @ui_widgets.tooltip("Zero release bloat verified", @ui_widgets.badge("0B Delta", variant=@ui_widgets.BadgeVariant::Success)),
+    #|  @ui_widgets.tooltip("Open Command Palette", @ui_widgets.kbd(["Ctrl", "K"])),
+    #|])
+
+  let button_demo = @chrome.demo_card(
+    ctx,
+    title=zh_en(
+      ctx, "按钮悬浮提示与点击穿透 Button Tooltips", "Hover Tooltips with Click Pass-Through",
+    ),
+    description=zh_en(
+      ctx, "将鼠标悬停在任意按钮上方查看自适应定位浮层（`pointer_events_none` 不拦截事件），直接点击按钮同样立即触发 `on_click`。",
+      "Hover over any button for a viewport-clamped floating tooltip (`pointer_events_none`); clicking each trigger fires its real `on_click` handler cleanly.",
     ),
     code=tooltip_code,
     test_id="demo-tooltip",
     fn() {
       @ui_dsl.row(
+        width=@ui_protocol.Size::Fill,
         gap=12.0,
+        cross_gap=8.0,
         align=@ui_protocol.Align::Center,
         flex_wrap=@ui_protocol.FlexWrap::Wrap,
         children=[
@@ -992,38 +1384,161 @@ fn page_menus_tooltip(
     },
   )
 
-  let popconfirm_demo = @chrome.demo_card(
+  let inline_demo = @chrome.demo_card(
     ctx,
-    title=zh_en(ctx, "气泡确认 Popconfirm", "Floating Popconfirm"),
-    description=zh_en(
-      ctx, "基于 `PositionMode::Fixed` 的悬浮覆盖确认气泡，完全不占原界面布局空间，搭配 Naive UI 风格双向缩放渐入渐出动画。",
-      "Floating `PositionMode::Fixed` confirmation overlay that never shifts surrounding layout, paired with Naive UI symmetric zoom/fade enter & exit transitions.",
+    title=zh_en(
+      ctx, "徽标与快捷键提示 Badge & Kbd Tooltips", "Badge & Shortcut Tooltips",
     ),
-    code=popconfirm_code,
-    test_id="demo-popconfirm",
+    description=zh_en(
+      ctx, "`tooltip` 可包裹任意 `@ui_dsl.Node` 触发器，包括状态徽标、快捷键胶囊或图标容器。",
+      "`tooltip` wraps any `@ui_dsl.Node` trigger including status badges, keyboard shortcuts, and icons.",
+    ),
+    code=badge_tooltip_code,
+    test_id="demo-tooltip-inline",
     fn() {
-      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=12.0, children=[
-        @ui_widgets.popconfirm(
-          "Delete Artifact",
-          "Remove cached build outputs permanently?",
-          confirm_label="Delete",
-          cancel_label="Keep",
-          test_id="demo-popconfirm-widget",
-          on_confirm=fn() {
-            popconfirm_count.update(fn(c) { c + 1 })
-            ctx.notify(
-              "Artifact removed via Popconfirm",
-              variant=@ui_widgets.ToastVariant::Warning,
-            )
-          },
-        ),
-        readout_pill(
-          fn() { "Inline deletions confirmed: \{popconfirm_count.get()}" },
-          test_id="popconfirm-readout",
-        ),
-      ])
+      @ui_dsl.row(
+        width=@ui_protocol.Size::Fill,
+        gap=12.0,
+        cross_gap=8.0,
+        align=@ui_protocol.Align::Center,
+        flex_wrap=@ui_protocol.FlexWrap::Wrap,
+        children=[
+          @ui_widgets.tooltip(
+            zh_en(
+              ctx, "未使用可选包在 Release 构建中产生 0B 体积增量",
+              "0B Release binary delta for unused optional packages",
+            ),
+            @ui_widgets.badge(
+              "0B Release Delta",
+              variant=@ui_widgets.BadgeVariant::Success,
+            ),
+            test_id="tooltip-badge-delta",
+          ),
+          @ui_widgets.tooltip(
+            zh_en(
+              ctx, "渲染线程独立 120Hz 弹簧动画插值", "Render-thread 120Hz spring interpolation",
+            ),
+            @ui_widgets.badge(
+              "120Hz Motion",
+              variant=@ui_widgets.BadgeVariant::Accent,
+            ),
+            test_id="tooltip-badge-hz",
+          ),
+          @ui_widgets.tooltip(
+            zh_en(
+              ctx, "全局打开命令面板", "Open global Command Palette",
+            ),
+            @ui_widgets.kbd(["Ctrl", "K"]),
+            test_id="tooltip-kbd-cmd",
+          ),
+        ],
+      )
     },
   )
+
+  let api = @chrome.api_table(ctx, title="Tooltip API", [
+    (
+      "text",
+      "String",
+      "—",
+      zh_en(
+        ctx, "悬停时在自适应浮层中显示的提示文案", "Tooltip text displayed inside the floating overlay on hover",
+      ),
+    ),
+    (
+      "trigger",
+      "@ui_dsl.Node",
+      "—",
+      zh_en(
+        ctx, "被包裹的触发元素，原有点击与焦点事件不受阻挡",
+        "Wrapped trigger node whose click and focus interactions pass through unimpeded",
+      ),
+    ),
+    (
+      "test_id",
+      "String?",
+      "None",
+      zh_en(
+        ctx, "用于自动化悬停测试的标识符", "Optional test identifier for hover inspection",
+      ),
+    ),
+  ])
+
+  let node = @chrome.page_animated_shell(
+    [
+      @chrome.page_header(
+        title=zh_en(ctx, "弹出信息 Tooltip", "Tooltip"),
+        subtitle=zh_en(
+          ctx, "简洁的鼠标悬停辅助说明浮层，自动防视口裁切并保持触发器点击零阻挡。",
+          "Viewport-clamped hover hints that keep underlying trigger clicks completely unobstructed.",
+        ),
+        badge="Overlays",
+        test_id="page-header-tooltip",
+      ),
+      @chrome.demo_grid([button_demo, inline_demo]),
+      api,
+    ],
+    test_id="page-tooltip",
+  )
+
+  let toc = [
+    ("button-tooltips", zh_en(ctx, "按钮悬浮提示", "Button Tooltips")),
+    (
+      "inline-tooltips",
+      zh_en(ctx, "徽标与快捷键提示", "Badge & Shortcut Tooltips"),
+    ),
+    ("api", "API"),
+  ]
+  (node, toc)
+}
+
+///|
+/// Feedback 7/7: Menu (`menu` — menubar, dropdown_menu, context_menu_area, context_menu)
+fn page_menu(
+  ctx : @core.StudioContext,
+) -> (@ui_dsl.Node, Array[(String, String)]) {
+  let dropdown_open = @ui_reactive.use_signal(false)
+  let dropdown_action = @ui_reactive.use_signal("None selected yet")
+  let area_ctx_open = @ui_reactive.use_signal(false)
+  let ctx_menu_open = @ui_reactive.use_signal(false)
+  let ctx_action = @ui_reactive.use_signal(
+    zh_en(
+      ctx, "在下方虚线区域任意位置右键点击以呼出菜单", "Right-click anywhere inside the interactive surface below",
+    ),
+  )
+  let active_menubar = @ui_reactive.use_signal("")
+  let menubar_action = @ui_reactive.use_signal(
+    "Click File or Edit in the menubar above",
+  )
+
+  let dropdown_code =
+    #|@ui_widgets.dropdown_menu(
+    #|  "Actions",
+    #|  [
+    #|    @ui_widgets.MenuActionItem::new(id="dup", label="Duplicate", shortcut="Ctrl+D", fn() { ... }),
+    #|    @ui_widgets.MenuActionItem::new(id="del", label="Delete", destructive=true, fn() { ... }),
+    #|  ],
+    #|)
+
+  let context_code =
+    #|let items = [
+    #|  @ui_widgets.MenuActionItem::new(id="inspect", label="Inspect Layout Box", shortcut="F12", fn() { ... }),
+    #|  @ui_widgets.MenuActionItem::new(id="copy", label="Copy test_id", shortcut="Ctrl+C", fn() { ... }),
+    #|  @ui_widgets.MenuActionItem::new(id="reset", label="Reset Surface", destructive=true, fn() { ... }),
+    #|]
+    #|@ui_widgets.context_menu_area(
+    #|  @ui_dsl.column(children=[@ui_dsl.text("Right-click anywhere in this area")]),
+    #|  items,
+    #|  test_id="demo-context-menu-area",
+    #|)
+
+  let menubar_code =
+    #|@ui_widgets.menubar([
+    #|  @ui_widgets.MenubarMenu::new(id="file", label="File", [
+    #|    @ui_widgets.MenuActionItem::new(id="new", label="New File", shortcut="Ctrl+N", fn() { ... }),
+    #|    @ui_widgets.MenuActionItem::new(id="save", label="Save", shortcut="Ctrl+S", fn() { ... }),
+    #|  ]),
+    #|])
 
   let dropdown_items = [
     @ui_widgets.MenuActionItem::new(
@@ -1240,7 +1755,9 @@ fn page_menus_tooltip(
           test_id="demo-context-menu-area",
         ),
         @ui_dsl.row(
+          width=@ui_protocol.Size::Fill,
           gap=8.0,
+          cross_gap=6.0,
           align=@ui_protocol.Align::Center,
           flex_wrap=@ui_protocol.FlexWrap::Wrap,
           children=[
@@ -1273,23 +1790,93 @@ fn page_menus_tooltip(
     },
   )
 
-  let api = @chrome.api_table(ctx, title="Menus & Tooltip API", [
-    (
-      "tooltip(text, trigger)",
-      "(String, @ui_dsl.Node)",
-      "—",
-      zh_en(
-        ctx, "为任意触发节点附加自适应定位且不阻挡点击的悬停提示浮层",
-        "Wraps any trigger node with a viewport-clamped pointer-events-none hover tooltip",
-      ),
+  let menubar_demo = @chrome.demo_card(
+    ctx,
+    title=zh_en(
+      ctx, "桌面顶部菜单栏 Menubar", "Desktop Application Menubar",
     ),
+    description=zh_en(
+      ctx, "适合桌面应用顶部命令栏的多分组下拉菜单（File / Edit / View），共享统一的 `MenuActionItem` 描述结构。",
+      "Multi-menu desktop top bar (File / Edit / View) sharing the unified `MenuActionItem` model.",
+    ),
+    code=menubar_code,
+    test_id="demo-menubar",
+    fn() {
+      let menus = [
+        @ui_widgets.MenubarMenu::new(id="m-file", label="File", [
+          @ui_widgets.MenuActionItem::new(
+            id="mb-new",
+            label="New Workspace",
+            shortcut="Ctrl+N",
+            fn() {
+              active_menubar.set("")
+              menubar_action.set("Menubar: File -> New Workspace")
+            },
+          ),
+          @ui_widgets.MenuActionItem::new(
+            id="mb-save",
+            label="Save Snapshot",
+            shortcut="Ctrl+S",
+            fn() {
+              active_menubar.set("")
+              menubar_action.set("Menubar: File -> Save Snapshot")
+            },
+          ),
+        ]),
+        @ui_widgets.MenubarMenu::new(id="m-edit", label="Edit", [
+          @ui_widgets.MenuActionItem::new(
+            id="mb-undo",
+            label="Undo",
+            shortcut="Ctrl+Z",
+            fn() {
+              active_menubar.set("")
+              menubar_action.set("Menubar: Edit -> Undo")
+            },
+          ),
+          @ui_widgets.MenuActionItem::new(
+            id="mb-redo",
+            label="Redo",
+            shortcut="Ctrl+Y",
+            fn() {
+              active_menubar.set("")
+              menubar_action.set("Menubar: Edit -> Redo")
+            },
+          ),
+        ]),
+        @ui_widgets.MenubarMenu::new(id="m-view", label="View", [
+          @ui_widgets.MenuActionItem::new(
+            id="mb-theme",
+            label="Cycle Theme",
+            shortcut="Ctrl+T",
+            fn() {
+              active_menubar.set("")
+              ctx.cycle_theme_pref()
+              menubar_action.set("Menubar: View -> Cycle Theme")
+            },
+          ),
+        ]),
+      ]
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=12.0, children=[
+        @ui_widgets.menubar(
+          menus,
+          active_menu=active_menubar,
+          test_id="demo-menubar-widget",
+        ),
+        readout_pill(
+          fn() { menubar_action.get() },
+          test_id="menubar-action-readout",
+        ),
+      ])
+    },
+  )
+
+  let api = @chrome.api_table(ctx, title="Menu API", [
     (
-      "popconfirm(trigger_label, message, on_confirm~)",
-      "(String, String, () -> Unit)",
+      "menubar(menus, active_menu?)",
+      "(Array[MenubarMenu], Signal[String]?)",
       "—",
       zh_en(
-        ctx, "基于 PositionMode::Fixed 的悬浮确认气泡（零布局位移），配备 Naive UI 双向缩放渐入渐出动画",
-        "Floating PositionMode::Fixed confirmation overlay (zero layout shift) with Naive UI symmetric zoom/fade animation",
+        ctx, "桌面顶部多分组下拉菜单栏", "Top-level desktop multi-menu application bar",
       ),
     ),
     (
@@ -1305,17 +1892,17 @@ fn page_menus_tooltip(
       "(@ui_dsl.Node, Array[MenuActionItem], Signal[Bool]?, Float, (String) -> Unit)",
       "width=204.0",
       zh_en(
-        ctx, "右键交互区域包装器，在鼠标指针 (x, y) 处自动弹出、防视口溢出，并附带打开/关闭对称缩放渐入渐出动画",
+        ctx, "右键交互区域包装器，在鼠标指针 (x, y) 处自动弹出、防视口溢出，并附带对称缩放渐入渐出动画",
         "Right-click area wrapper opening a viewport-clamped context menu at cursor (x, y) with symmetric open/close zoom/fade animation",
       ),
     ),
     (
-      "context_menu(open, items, anchor_x?, anchor_y?, anchor_x_sig?, anchor_y_sig?, width?)",
+      "context_menu(open, items, anchor_x?, anchor_y?, width?)",
       "(Signal[Bool], Array[MenuActionItem], ...)",
       "width=204.0",
       zh_en(
-        ctx, "受控固定定位上下文菜单（支持静态/响应式锚点、对称缩放淡入淡出动效与 Esc/外部点击关闭）",
-        "Controlled context menu with static/reactive coordinates, symmetric open/close zoom/fade animation, click-outside, and Esc dismissal",
+        ctx, "受控固定定位上下文菜单，支持点击外部与 Esc 自动关闭",
+        "Controlled coordinate-anchored context menu with click-outside and Esc dismissal",
       ),
     ),
     (
@@ -1323,7 +1910,7 @@ fn page_menus_tooltip(
       "MenuActionItem",
       "—",
       zh_en(
-        ctx, "统一菜单动作描述结构体", "Shared action item descriptor across menus",
+        ctx, "跨菜单共享的统一动作描述结构体", "Shared action item descriptor across menubar, dropdown, and context menus",
       ),
     ),
   ])
@@ -1331,27 +1918,425 @@ fn page_menus_tooltip(
   let node = @chrome.page_animated_shell(
     [
       @chrome.page_header(
-        title=zh_en(ctx, "菜单与提示 Menus & Tooltip", "Menus & Tooltip"),
+        title=zh_en(
+          ctx, "菜单 Menu", "Menu (Menubar / Dropdown / ContextMenu)",
+        ),
         subtitle=zh_en(
-          ctx, "悬浮提示、内联气泡确认、下拉菜单与坐标锚定上下文菜单。",
-          "Tooltip, Popconfirm, DropdownMenu, and coordinate-anchored ContextMenu.",
+          ctx, "涵盖顶部菜单栏、下拉动作菜单与鼠标指针右键上下文菜单的完整桌面级菜单家族。",
+          "Complete desktop menu family covering Menubar, DropdownMenu, and pointer-anchored ContextMenu.",
         ),
         badge="Overlays",
-        test_id="page-header-menus-tooltip",
+        test_id="page-header-menu",
       ),
-      @chrome.demo_grid([
-        tooltip_demo, popconfirm_demo, dropdown_demo, context_demo,
-      ]),
+      @chrome.demo_grid([dropdown_demo, context_demo]),
+      @chrome.demo_grid([menubar_demo], single_col=true),
       api,
     ],
-    test_id="page-menus-tooltip",
+    test_id="page-menu",
   )
 
   let toc = [
-    ("tooltip", zh_en(ctx, "悬浮提示 Tooltip", "Tooltip")),
-    ("popconfirm", zh_en(ctx, "气泡确认 Popconfirm", "Popconfirm")),
     ("dropdown-menu", zh_en(ctx, "下拉菜单 DropdownMenu", "DropdownMenu")),
-    ("context-menu", zh_en(ctx, "上下文菜单 ContextMenu", "ContextMenu")),
+    (
+      "context-menu",
+      zh_en(ctx, "右键上下文菜单 ContextMenu", "ContextMenu"),
+    ),
+    ("menubar", zh_en(ctx, "桌面顶部菜单栏 Menubar", "Menubar")),
+    ("api", "API"),
+  ]
+  (node, toc)
+}
+
+///|
+fn loading_bar_status_label(
+  st : @ui_widgets.LoadingBarStatus,
+  is_zh : Bool,
+) -> String {
+  match st {
+    @ui_widgets.LoadingBarStatus::Idle =>
+      if is_zh {
+        "空闲 Idle"
+      } else {
+        "Idle"
+      }
+    @ui_widgets.LoadingBarStatus::Loading =>
+      if is_zh {
+        "加载中 Loading"
+      } else {
+        "Loading"
+      }
+    @ui_widgets.LoadingBarStatus::Finishing =>
+      if is_zh {
+        "完成 Finishing"
+      } else {
+        "Finishing"
+      }
+    @ui_widgets.LoadingBarStatus::Error =>
+      if is_zh {
+        "报错 Error"
+      } else {
+        "Error"
+      }
+  }
+}
+
+///|
+fn loading_bar_status_pill(
+  ctx : @core.StudioContext,
+  ctrl : @ui_widgets.LoadingBarController,
+  test_id~ : String,
+) -> @ui_dsl.Node {
+  let pill_text = @ui_dsl.text_dyn(
+    fn() {
+      let st = ctrl.status()
+      let pct = (ctrl.progress() * (100.0 : Float) + (0.5 : Float)).to_int()
+      "\{loading_bar_status_label(st, ctx.is_zh())} · \{pct}%"
+    },
+    size=12.0,
+    weight=@ui_protocol.FontWeight::SemiBold,
+    color=@ui_dsl.use_theme_peek().text_primary,
+    test_id~,
+  )
+  @ui_dsl.bind_text_style(pill_text, fn() {
+    let t = @ui_dsl.use_theme()
+    let col = match ctrl.status() {
+      @ui_widgets.LoadingBarStatus::Error => t.danger
+      @ui_widgets.LoadingBarStatus::Loading => t.accent_primary
+      @ui_widgets.LoadingBarStatus::Finishing => t.success
+      @ui_widgets.LoadingBarStatus::Idle => t.text_secondary
+    }
+    {
+      font_size: 12.0,
+      weight: @ui_protocol.FontWeight::SemiBold,
+      color: col,
+      align: @ui_protocol.TextAlign::Left,
+      monospace: false,
+    }
+  })
+  @ui_dsl.row(
+    style=@ui_dsl.Style::of([
+      @ui_dsl.pad_xy(10.0, 4.0),
+      @ui_dsl.radius(999.0),
+      @ui_dsl.align(@ui_protocol.Align::Center),
+      @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface_secondary }),
+      @ui_dsl.border_dyn(fn() {
+        let t = @ui_dsl.use_theme()
+        let col = match ctrl.status() {
+          @ui_widgets.LoadingBarStatus::Error => t.danger
+          @ui_widgets.LoadingBarStatus::Loading => t.accent_primary
+          @ui_widgets.LoadingBarStatus::Finishing => t.success
+          @ui_widgets.LoadingBarStatus::Idle => t.border_subtle
+        }
+        ((1.0 : Float), col)
+      }),
+      @ui_dsl.animate(@ui_dsl.theme_transition()),
+    ]),
+    children=[pill_text],
+  )
+}
+
+///|
+/// Feedback 8/8: LoadingBar (`loading-bar` — global & container-scoped 120Hz progress bar)
+fn page_loading_bar(
+  ctx : @core.StudioContext,
+) -> (@ui_dsl.Node, Array[(String, String)]) {
+  let global_bar = match @ui_widgets.use_loading_bar() {
+    Some(ctrl) => ctrl
+    None => @ui_widgets.LoadingBarController::new()
+  }
+  let local_bar = @ui_widgets.LoadingBarController::new()
+
+  let global_code =
+    #|// Provided at app root via @ui_widgets.provide_loading_bar(ctrl, ...)
+    #|// and rendered via @ui_widgets.loading_bar_host(ctrl, fixed=true)
+    #|let bar = @ui_widgets.use_loading_bar().unwrap()
+    #|bar.start()       // Smooth 120Hz glide 0% -> 80%
+    #|bar.update(55.0)  // Jump/glide to explicit percentage
+    #|bar.finish()      // Swiftly complete to 100% and fade out
+    #|bar.error()       // Switch to danger color, complete & fade out
+
+  let local_code =
+    #|let local_bar = @ui_widgets.LoadingBarController::new()
+    #|@ui_widgets.loading_bar_container(
+    #|  local_bar,
+    #|  height=3.0,
+    #|  style=@ui_dsl.Style::of([@ui_dsl.w_fill(), @ui_dsl.pad(16.0), @ui_dsl.radius(10.0)]),
+    #|  [
+    #|    @ui_dsl.text("Scoped Panel with Local Top LoadingBar"),
+    #|    @ui_widgets.button("Start", on_click=fn() { local_bar.start() }),
+    #|    @ui_widgets.button("Finish", on_click=fn() { local_bar.finish() }),
+    #|    @ui_widgets.button("Error", on_click=fn() { local_bar.error() }),
+    #|  ],
+    #|)
+
+  let global_demo = @chrome.demo_card(
+    ctx,
+    title=zh_en(
+      ctx, "全局顶部加载条 Global LoadingBar（视口顶部 120Hz 进度条）",
+      "Global Viewport Top LoadingBar (120Hz)",
+    ),
+    description=zh_en(
+      ctx, "通过 `@ui_widgets.use_loading_bar()` 获取根上下文共享控制器，控制窗口最顶部悬浮进度条的开始（0%→80% 缓动）、定点推进、绿色完成与红色报错状态，全程由渲染线程动画驱动（零定时器）。",
+      "Uses `@ui_widgets.use_loading_bar()` from the root provider to drive the viewport-top 120Hz loading bar across Start (0%→80% ease), manual Update, Finish, and Error states with zero Signal timers.",
+    ),
+    code=global_code,
+    test_id="demo-loading-bar-global",
+    fn() {
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=12.0, children=[
+        @ui_dsl.row(
+          width=@ui_protocol.Size::Fill,
+          gap=8.0,
+          cross_gap=8.0,
+          align=@ui_protocol.Align::Center,
+          flex_wrap=@ui_protocol.FlexWrap::Wrap,
+          children=[
+            @ui_widgets.button(
+              zh_en(ctx, "开始 Start", "Start"),
+              variant=@ui_widgets.ButtonVariant::Primary,
+              test_id="loading-bar-global-start-btn",
+              on_click=fn() { global_bar.start() },
+            ),
+            @ui_widgets.button(
+              zh_en(ctx, "推进到 55%", "Update 55%"),
+              variant=@ui_widgets.ButtonVariant::Secondary,
+              test_id="loading-bar-global-55-btn",
+              on_click=fn() { global_bar.update(55.0) },
+            ),
+            @ui_widgets.button(
+              zh_en(ctx, "完成 Finish", "Finish"),
+              variant=@ui_widgets.ButtonVariant::Secondary,
+              test_id="loading-bar-global-finish-btn",
+              on_click=fn() { global_bar.finish() },
+            ),
+            @ui_widgets.button(
+              zh_en(ctx, "报错 Error", "Error"),
+              variant=@ui_widgets.ButtonVariant::Danger,
+              test_id="loading-bar-global-error-btn",
+              on_click=fn() { global_bar.error() },
+            ),
+            @ui_widgets.button(
+              zh_en(ctx, "重置 Reset", "Reset"),
+              variant=@ui_widgets.ButtonVariant::Ghost,
+              test_id="loading-bar-global-reset-btn",
+              on_click=fn() { global_bar.reset() },
+            ),
+            loading_bar_status_pill(
+              ctx,
+              global_bar,
+              test_id="loading-bar-global-status-pill",
+            ),
+          ],
+        ),
+        readout_pill(
+          fn() {
+            let st = loading_bar_status_label(global_bar.status(), ctx.is_zh())
+            let pct = (global_bar.progress() * (100.0 : Float) + (0.5 : Float)).to_int()
+            let vis = if global_bar.is_visible() {
+              "Visible"
+            } else {
+              "Hidden/Fading"
+            }
+            "Global LoadingBar: \{st} · Target: \{pct}% · \{vis}"
+          },
+          test_id="loading-bar-global-readout",
+        ),
+      ])
+    },
+  )
+
+  let local_demo = @chrome.demo_card(
+    ctx,
+    title=zh_en(
+      ctx, "局部容器加载条 Scoped Container LoadingBar（等价 Naive UI :to）",
+      "Local Container-Scoped LoadingBar (`loading_bar_container`)",
+    ),
+    description=zh_en(
+      ctx, "使用 `@ui_widgets.loading_bar_container(local_ctrl, ...)` 将加载条限定在任意卡片、抽屉或子工作区顶部，自动裁切圆角并与全局加载条完全独立运行。",
+      "Wrap any card, drawer, or sub-panel in `@ui_widgets.loading_bar_container(local_ctrl, ...)` to pin an independent, corner-clipped top loading bar directly inside that container.",
+    ),
+    code=local_code,
+    test_id="demo-loading-bar-local",
+    fn() {
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=12.0, children=[
+        @ui_widgets.loading_bar_container(
+          local_bar,
+          height=3.0,
+          style=@ui_dsl.Style::of([
+            @ui_dsl.w_fill(),
+            @ui_dsl.pad(16.0),
+            @ui_dsl.gap(12.0),
+            @ui_dsl.radius_dyn(fn() { @ui_dsl.use_theme().radius_md }),
+            @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface_secondary }),
+            @ui_dsl.border_dyn(fn() { (1.0, @ui_dsl.use_theme().border_strong) }),
+            @ui_dsl.animate(@ui_dsl.theme_transition()),
+          ]),
+          test_id="demo-loading-bar-local-container",
+          [
+            @ui_dsl.row(
+              width=@ui_protocol.Size::Fill,
+              justify=@ui_protocol.Justify::SpaceBetween,
+              align=@ui_protocol.Align::Center,
+              flex_wrap=@ui_protocol.FlexWrap::Wrap,
+              gap=8.0,
+              children=[
+                themed_text(
+                  zh_en(
+                    ctx, "局部数据同步面板（观察卡片顶部边缘加载条）",
+                    "Scoped Data Sync Panel (Watch Top Edge)",
+                  ),
+                  size=13.5,
+                  weight=@ui_protocol.FontWeight::SemiBold,
+                ),
+                loading_bar_status_pill(
+                  ctx,
+                  local_bar,
+                  test_id="loading-bar-local-status-pill",
+                ),
+              ],
+            ),
+            themed_text(
+              zh_en(
+                ctx, "此容器拥有独立的 LoadingBarController，点击下方操作按钮仅在本卡片顶部显示加载进度与错误态，不会影响窗口全局顶部加载栏。",
+                "This panel owns an independent LoadingBarController — clicking actions below drives only this card's top bar without affecting the global viewport bar.",
+              ),
+              size=12.5,
+              muted=true,
+            ),
+            @ui_dsl.row(
+              width=@ui_protocol.Size::Fill,
+              gap=8.0,
+              cross_gap=8.0,
+              align=@ui_protocol.Align::Center,
+              flex_wrap=@ui_protocol.FlexWrap::Wrap,
+              children=[
+                @ui_widgets.button(
+                  zh_en(ctx, "开始 Start", "Start"),
+                  variant=@ui_widgets.ButtonVariant::Primary,
+                  test_id="loading-bar-local-start-btn",
+                  on_click=fn() { local_bar.start() },
+                ),
+                @ui_widgets.button(
+                  zh_en(ctx, "推进到 65%", "Update 65%"),
+                  variant=@ui_widgets.ButtonVariant::Secondary,
+                  test_id="loading-bar-local-65-btn",
+                  on_click=fn() { local_bar.update(65.0) },
+                ),
+                @ui_widgets.button(
+                  zh_en(ctx, "完成 Finish", "Finish"),
+                  variant=@ui_widgets.ButtonVariant::Secondary,
+                  test_id="loading-bar-local-finish-btn",
+                  on_click=fn() { local_bar.finish() },
+                ),
+                @ui_widgets.button(
+                  zh_en(ctx, "报错 Error", "Error"),
+                  variant=@ui_widgets.ButtonVariant::Danger,
+                  test_id="loading-bar-local-error-btn",
+                  on_click=fn() { local_bar.error() },
+                ),
+                @ui_widgets.button(
+                  zh_en(ctx, "重置 Reset", "Reset"),
+                  variant=@ui_widgets.ButtonVariant::Ghost,
+                  test_id="loading-bar-local-reset-btn",
+                  on_click=fn() { local_bar.reset() },
+                ),
+              ],
+            ),
+          ],
+        ),
+        readout_pill(
+          fn() {
+            let st = loading_bar_status_label(local_bar.status(), ctx.is_zh())
+            let pct = (local_bar.progress() * (100.0 : Float) + (0.5 : Float)).to_int()
+            "Local LoadingBar: \{st} · Target: \{pct}%"
+          },
+          test_id="loading-bar-local-readout",
+        ),
+      ])
+    },
+  )
+
+  let api = @chrome.api_table(ctx, title="LoadingBar API", [
+    (
+      "LoadingBarController::new()",
+      "() -> LoadingBarController",
+      "—",
+      zh_en(
+        ctx, "创建响应式顶部加载条控制器，包含 start / update / finish / error / reset 方法",
+        "Creates a reactive loading bar controller with start / update / finish / error / reset",
+      ),
+    ),
+    (
+      "provide_loading_bar(ctrl, render)",
+      "(LoadingBarController, () -> T) -> T",
+      "—",
+      zh_en(
+        ctx, "在应用根部注入全局 LoadingBarController 上下文", "Provides a global LoadingBarController to descendant components",
+      ),
+    ),
+    (
+      "use_loading_bar()",
+      "() -> LoadingBarController?",
+      "None",
+      zh_en(
+        ctx, "读取最近的全局 LoadingBarController（常用于路由守卫或请求封装）",
+        "Reads the nearest provided LoadingBarController from context",
+      ),
+    ),
+    (
+      "loading_bar_host(ctrl, fixed?, height?, top_offset?, color_loading?, color_error?, z_index?)",
+      "(LoadingBarController, Bool, Float, Float, Color?, Color?, Int32)",
+      "fixed=true / 2.5px",
+      zh_en(
+        ctx, "挂载全局顶部（PositionMode::Fixed）或局部绝对定位加载条视图层",
+        "Mounts a global fixed or local absolute 120Hz top loading bar overlay",
+      ),
+    ),
+    (
+      "loading_bar_container(ctrl, height?, style?, children)",
+      "(LoadingBarController, Float, Style?, Array[Node])",
+      "height=2.5",
+      zh_en(
+        ctx, "带圆角裁切的局部容器包装器，将加载条固定于容器顶部边缘（等价 Naive UI :to）",
+        "Corner-clipped container pinning a scoped loading bar to its own top edge",
+      ),
+    ),
+    (
+      "LoadingBarStatus",
+      "Idle | Loading | Finishing | Error",
+      "Idle",
+      zh_en(
+        ctx, "加载条生命周期状态枚举，可通过 status() 响应式订阅",
+        "Lifecycle status enum readable reactively via ctrl.status()",
+      ),
+    ),
+  ])
+
+  let node = @chrome.page_animated_shell(
+    [
+      @chrome.page_header(
+        title=zh_en(ctx, "加载条 LoadingBar", "LoadingBar"),
+        subtitle=zh_en(
+          ctx, "Naive UI 风格 120Hz 顶部加载进度条（n-loading-bar / n-loading-progress），支持开始、定点推进、完成与报错，并提供全局与局部容器双模式。",
+          "Naive UI-style 120Hz top loading bar supporting start, update, finish, and error in both global viewport and container-scoped modes.",
+        ),
+        badge="120Hz",
+        test_id="page-header-loading-bar",
+      ),
+      @chrome.demo_grid([global_demo, local_demo], single_col=true),
+      api,
+    ],
+    test_id="page-loading-bar",
+  )
+
+  let toc = [
+    (
+      "global-loading-bar",
+      zh_en(ctx, "全局顶部加载条", "Global LoadingBar"),
+    ),
+    (
+      "local-loading-bar",
+      zh_en(ctx, "局部容器加载条", "Local Container LoadingBar"),
+    ),
     ("api", "API"),
   ]
   (node, toc)

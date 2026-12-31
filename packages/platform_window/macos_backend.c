@@ -2030,6 +2030,119 @@ static void kgy_mac_view_appearance_changed(KgyObjcId self, KgyObjcSel cmd) {
 }
 
 /* ========================================================================= */
+/* macOS Cocoa NSDraggingDestination File Drag-and-Drop                      */
+/* ========================================================================= */
+
+static int kgy_mac_drag_has_file_urls(KgyObjcId sender) {
+  if (!sender) return 0;
+  KgyObjcId pb = kgy_msg_id0(sender, kgy_sel("draggingPasteboard"));
+  if (!pb) return 0;
+  KgyObjcId items = kgy_msg_id0(pb, kgy_sel("pasteboardItems"));
+  if (!items) return 0;
+  uintptr_t count = kgy_msg_u64_0(items, kgy_sel("count"));
+  KgyObjcId file_type = kgy_nsstring_from_utf8("public.file-url", 15);
+  if (!file_type) return 0;
+  for (uintptr_t i = 0; i < count; i++) {
+    KgyObjcId item = kgy_msg_id1_u64(items, kgy_sel("objectAtIndex:"), i);
+    if (item && kgy_msg_id1_id(item, kgy_sel("stringForType:"), file_type)) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static KgyMacPoint kgy_mac_drag_location_in_view(KgyObjcId view, KgyObjcId sender) {
+  KgyMacPoint pt = { 0.0, 0.0 };
+  if (!view || !sender) return pt;
+  KgyMacPoint loc_win = kgy_msg_point0(sender, kgy_sel("draggingLocation"));
+  return kgy_msg_point_pt_id(view, kgy_sel("convertPoint:fromView:"), loc_win, NULL);
+}
+
+static uintptr_t kgy_mac_dragging_entered(KgyObjcId self, KgyObjcSel cmd, KgyObjcId sender) {
+  (void)cmd;
+  if (!kgy_mac_drag_has_file_urls(sender)) return 0; /* NSDragOperationNone */
+  KgyNativeWindow *win = kgy_mac_get_win_ivar(self);
+  if (win) {
+    KgyMacPoint pt = kgy_mac_drag_location_in_view(self, sender);
+    kgy_queue_push(win, KGY_EVT_FILE_DRAG_OVER, (float)pt.x, (float)pt.y, 0U, 0, NULL, 0);
+  }
+  return 1; /* NSDragOperationCopy */
+}
+
+static uintptr_t kgy_mac_dragging_updated(KgyObjcId self, KgyObjcSel cmd, KgyObjcId sender) {
+  (void)cmd;
+  if (!kgy_mac_drag_has_file_urls(sender)) return 0;
+  KgyNativeWindow *win = kgy_mac_get_win_ivar(self);
+  if (win) {
+    KgyMacPoint pt = kgy_mac_drag_location_in_view(self, sender);
+    kgy_queue_push(win, KGY_EVT_FILE_DRAG_OVER, (float)pt.x, (float)pt.y, 0U, 0, NULL, 0);
+  }
+  return 1; /* NSDragOperationCopy */
+}
+
+static void kgy_mac_dragging_exited(KgyObjcId self, KgyObjcSel cmd, KgyObjcId sender) {
+  (void)cmd; (void)sender;
+  KgyNativeWindow *win = kgy_mac_get_win_ivar(self);
+  if (win) {
+    kgy_queue_push(win, KGY_EVT_FILE_DRAG_LEAVE, 0.0f, 0.0f, 0U, 0, NULL, 0);
+  }
+}
+
+static KgyObjcBool kgy_mac_perform_drag_operation(KgyObjcId self, KgyObjcSel cmd, KgyObjcId sender) {
+  (void)cmd;
+  KgyNativeWindow *win = kgy_mac_get_win_ivar(self);
+  if (!win || !sender) return 0;
+  KgyObjcId pb = kgy_msg_id0(sender, kgy_sel("draggingPasteboard"));
+  KgyObjcId items = pb ? kgy_msg_id0(pb, kgy_sel("pasteboardItems")) : NULL;
+  KgyObjcClass url_cls = kgy_cls("NSURL");
+  KgyObjcId file_type = kgy_nsstring_from_utf8("public.file-url", 15);
+  if (!items || !url_cls || !file_type) return 0;
+
+  uintptr_t count = kgy_msg_u64_0(items, kgy_sel("count"));
+  size_t cap = 256;
+  size_t len = 0;
+  char *joined = (char *)malloc(cap);
+  if (!joined) return 0;
+  uint32_t added = 0;
+
+  for (uintptr_t i = 0; i < count; i++) {
+    KgyObjcId item = kgy_msg_id1_u64(items, kgy_sel("objectAtIndex:"), i);
+    KgyObjcId url_str = item ? kgy_msg_id1_id(item, kgy_sel("stringForType:"), file_type) : NULL;
+    KgyObjcId url = url_str ? kgy_msg_id1_id((KgyObjcId)url_cls, kgy_sel("URLWithString:"), url_str) : NULL;
+    KgyObjcId path_ns = url ? kgy_msg_id0(url, kgy_sel("path")) : NULL;
+    const char *path_c = path_ns ? kgy_msg_cstr0(path_ns, kgy_sel("UTF8String")) : NULL;
+    if (path_c && path_c[0] != '\0') {
+      size_t plen = strlen(path_c);
+      size_t need = len + (added > 0 ? 1 : 0) + plen + 1;
+      if (need > cap) {
+        size_t next_cap = cap * 2;
+        while (next_cap < need) next_cap *= 2;
+        char *grown = (char *)realloc(joined, next_cap);
+        if (!grown) {
+          free(joined);
+          return 0;
+        }
+        joined = grown;
+        cap = next_cap;
+      }
+      if (added > 0) joined[len++] = '\n';
+      memcpy(joined + len, path_c, plen);
+      len += plen;
+      joined[len] = '\0';
+      added++;
+    }
+  }
+  if (added > 0 && len > 0) {
+    KgyMacPoint pt = kgy_mac_drag_location_in_view(self, sender);
+    kgy_queue_push(win, KGY_EVT_FILE_DROP, (float)pt.x, (float)pt.y, added, 0, joined, (int32_t)len);
+    free(joined);
+    return 1;
+  }
+  free(joined);
+  return 0;
+}
+
+/* ========================================================================= */
 /* macOS Native NSAccessibilityElement Bridge (pure C objc_msgSend)          */
 /* ========================================================================= */
 
@@ -2325,6 +2438,11 @@ static int kgy_mac_load_cocoa(void) {
           g_objc.classAddMethod(vc, kgy_sel("keyDown:"), (void *)kgy_mac_key_down, "v@:@");
           g_objc.classAddMethod(vc, kgy_sel("keyUp:"), (void *)kgy_mac_key_up, "v@:@");
           g_objc.classAddMethod(vc, kgy_sel("viewDidChangeEffectiveAppearance"), (void *)kgy_mac_view_appearance_changed, "v@:");
+          /* NSDraggingDestination methods for native file drag-and-drop */
+          g_objc.classAddMethod(vc, kgy_sel("draggingEntered:"), (void *)kgy_mac_dragging_entered, "Q@:@");
+          g_objc.classAddMethod(vc, kgy_sel("draggingUpdated:"), (void *)kgy_mac_dragging_updated, "Q@:@");
+          g_objc.classAddMethod(vc, kgy_sel("draggingExited:"), (void *)kgy_mac_dragging_exited, "v@:@");
+          g_objc.classAddMethod(vc, kgy_sel("performDragOperation:"), (void *)kgy_mac_perform_drag_operation, "c@:@");
           /* NSTextInputClient methods for full CJK IME support */
           g_objc.classAddMethod(vc, kgy_sel("insertText:replacementRange:"), (void *)kgy_mac_insert_text, "v@:@{_NSRange=QQ}");
           g_objc.classAddMethod(vc, kgy_sel("setMarkedText:selectedRange:replacementRange:"), (void *)kgy_mac_set_marked_text, "v@:@{_NSRange=QQ}{_NSRange=QQ}");
@@ -2478,6 +2596,14 @@ int kgy_macos_win_create(KgyNativeWindow *win, const char *title_utf8, int32_t t
   kgy_mac_set_win_ivar(view, win);
   kgy_mac_set_win_ivar(del, win);
   kgy_msg_void1_bool(view, kgy_sel("setWantsLayer:"), 1);
+  KgyObjcClass arr_cls = kgy_cls("NSArray");
+  KgyObjcId file_url_type = kgy_nsstring_from_utf8("public.file-url", 15);
+  if (arr_cls && file_url_type) {
+    KgyObjcId drag_types = kgy_msg_id1_id((KgyObjcId)arr_cls, kgy_sel("arrayWithObject:"), file_url_type);
+    if (drag_types) {
+      kgy_msg_void1_id(view, kgy_sel("registerForDraggedTypes:"), drag_types);
+    }
+  }
   kgy_msg_void1_id(ns_win, kgy_sel("setContentView:"), view);
   kgy_msg_void1_id(ns_win, kgy_sel("setDelegate:"), del);
   kgy_msg_void1_bool(ns_win, kgy_sel("setAcceptsMouseMovedEvents:"), 1);

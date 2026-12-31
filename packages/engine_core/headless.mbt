@@ -206,6 +206,33 @@ pub fn HeadlessApp::new(
 }
 
 ///|
+fn HeadlessApp::dispatch_focus_handlers(
+  self : HeadlessApp,
+  slot : Int32,
+  focused : Bool,
+) -> Unit {
+  if slot < 0 || slot >= self.arena.alive.length() || !self.arena.alive[slot] {
+    return
+  }
+  let evt = @ui_protocol.EventFrame::Focus(focused~)
+  match self.arena.focus_listeners.get(slot) {
+    Some(list) if list.length() > 0 => {
+      let snapshot = list.copy()
+      for hid in snapshot {
+        (self.event_dispatcher)(@ui_protocol.HandlerId::new(hid), evt)
+      }
+    }
+    _ =>
+      if self.arena.event_handlers[slot].get(
+          @ui_protocol.EventKind::FocusChange.to_byte(),
+        )
+        is Some(hid) {
+        (self.event_dispatcher)(@ui_protocol.HandlerId::new(hid), evt)
+      }
+  }
+}
+
+///|
 fn HeadlessApp::dispatch_focus_transition(
   self : HeadlessApp,
   prev_slot : Int32,
@@ -214,32 +241,8 @@ fn HeadlessApp::dispatch_focus_transition(
   if prev_slot == next_slot {
     return
   }
-  if prev_slot >= 0 &&
-    prev_slot < self.arena.alive.length() &&
-    self.arena.alive[prev_slot] {
-    if self.arena.event_handlers[prev_slot].get(
-        @ui_protocol.EventKind::FocusChange.to_byte(),
-      )
-      is Some(hid) {
-      (self.event_dispatcher)(
-        @ui_protocol.HandlerId::new(hid),
-        @ui_protocol.EventFrame::Focus(focused=false),
-      )
-    }
-  }
-  if next_slot >= 0 &&
-    next_slot < self.arena.alive.length() &&
-    self.arena.alive[next_slot] {
-    if self.arena.event_handlers[next_slot].get(
-        @ui_protocol.EventKind::FocusChange.to_byte(),
-      )
-      is Some(hid) {
-      (self.event_dispatcher)(
-        @ui_protocol.HandlerId::new(hid),
-        @ui_protocol.EventFrame::Focus(focused=true),
-      )
-    }
-  }
+  self.dispatch_focus_handlers(prev_slot, false)
+  self.dispatch_focus_handlers(next_slot, true)
 }
 
 ///|
@@ -284,6 +287,42 @@ pub fn HeadlessApp::drop_files(
         None => false
       }
     None => false
+  }
+}
+
+///|
+/// Hit-test logical viewport point `(x, y)` (respecting overlays, z-index, transforms, and clips),
+/// walk up ancestors from the topmost hit node to find the nearest `EventKind::FileDrop` handler,
+/// and dispatch `EventFrame::FileDrop(paths~, x~, y~)`.
+pub fn HeadlessApp::drop_files_at(
+  self : HeadlessApp,
+  x : Float,
+  y : Float,
+  paths : Array[String],
+) -> Bool {
+  if paths.length() == 0 {
+    return false
+  }
+  match self.arena.hit_test_top_slot(x, y) {
+    None => false
+    Some(top_slot) => {
+      let drop_byte = @ui_protocol.EventKind::FileDrop.to_byte()
+      let mut cur = top_slot
+      let mut depth = 0
+      while cur >= 0 &&
+            cur < self.arena.alive.length() &&
+            self.arena.alive[cur] &&
+            depth < 256 {
+        if self.arena.event_handlers[cur].get(drop_byte) is Some(hid) {
+          let evt = @ui_protocol.EventFrame::FileDrop(paths~, x~, y~)
+          (self.event_dispatcher)(@ui_protocol.HandlerId::new(hid), evt)
+          return true
+        }
+        cur = self.arena.parent[cur]
+        depth = depth + 1
+      }
+      false
+    }
   }
 }
 
@@ -407,6 +446,60 @@ pub fn HeadlessApp::text_cache_stats(self : HeadlessApp) -> TextCacheStats {
 /// Return the currently active IME composition state (including OS candidate box anchor rect).
 pub fn HeadlessApp::ime_composition(self : HeadlessApp) -> ImeComposition? {
   self.arena.ime_composition()
+}
+
+///|
+/// Return true when an editable, non-read-only, visible text node currently holds keyboard focus.
+pub fn HeadlessApp::has_focused_editable_text(self : HeadlessApp) -> Bool {
+  self.arena.has_focused_editable_text()
+}
+
+///|
+/// Advance the text caret blink phase by `dt_ms` when an editable text input is focused.
+/// Returns `true` only when the caret visibility phase (`< 530ms` on / `530..1060ms` off) flips,
+/// marking the focused text node paint-dirty without affecting `is_idle()` or `settle()`.
+pub fn HeadlessApp::step_caret_blink(
+  self : HeadlessApp,
+  dt_ms : Double,
+) -> Bool {
+  if dt_ms <= 0.0 || !self.arena.has_focused_editable_text() {
+    return false
+  }
+  let was_visible = self.arena.is_caret_blink_visible()
+  self.arena.caret_blink_elapsed_ms = self.arena.caret_blink_elapsed_ms + dt_ms
+  let now_visible = self.arena.is_caret_blink_visible()
+  if now_visible != was_visible {
+    let tslot = self.arena.find_focused_editable_text_slot(
+      self.arena.focused_slot,
+      0,
+    )
+    if tslot >= 0 {
+      self.arena.mark_dirty(tslot, DIRTY_PAINT)
+    } else if self.arena.focused_slot >= 0 {
+      self.arena.mark_dirty(self.arena.focused_slot, DIRTY_PAINT)
+    }
+    true
+  } else {
+    false
+  }
+}
+
+///|
+/// Return true when at least one visible node has an active ambient animation
+/// (such as a `VisualStyle.shimmer` skeleton wave or an ambient custom animator).
+/// Does NOT affect `is_idle()` or `settle()`.
+pub fn HeadlessApp::has_active_ambient_animations(self : HeadlessApp) -> Bool {
+  self.arena.has_active_ambient_animations()
+}
+
+///|
+/// Advance ambient visual animations by `dt_ms` (used by `NativeWindow::run_loop` at 120Hz
+/// without interfering with deterministic `HeadlessApp::settle()`).
+pub fn HeadlessApp::step_ambient_animations(
+  self : HeadlessApp,
+  dt_ms : Double,
+) -> Int32 {
+  self.arena.step_ambient_animations(dt_ms)
 }
 
 ///|
@@ -2312,7 +2405,9 @@ pub fn HeadlessApp::click_by_id(
 /// Dispatch a `TextInput` event to the currently focused node's handler.
 pub fn HeadlessApp::type_text(self : HeadlessApp, content : String) -> Bool {
   let slot = self.arena.focused_slot
-  if slot < 0 || !self.arena.alive[slot] {
+  if slot < 0 ||
+    !self.arena.alive[slot] ||
+    self.arena.is_slot_effectively_hidden(slot) {
     return false
   }
   match
@@ -2454,7 +2549,9 @@ pub fn HeadlessApp::ime_preedit(
 pub fn HeadlessApp::ime_commit(self : HeadlessApp, content : String) -> Bool {
   self.arena.clear_ime_composition()
   let slot = self.arena.focused_slot
-  if slot < 0 || !self.arena.alive[slot] {
+  if slot < 0 ||
+    !self.arena.alive[slot] ||
+    self.arena.is_slot_effectively_hidden(slot) {
     return false
   }
   match
@@ -2493,16 +2590,24 @@ pub fn HeadlessApp::press_key(
     let mods_i = modifiers.to_int()
     let has_ctrl_or_alt = (mods_i & @ui_protocol.KEY_MOD_CTRL.to_int()) != 0 ||
       (mods_i & @ui_protocol.KEY_MOD_ALT.to_int()) != 0
+    let has_shift = (mods_i & @ui_protocol.KEY_MOD_SHIFT.to_int()) != 0
     let slot = self.arena.focused_slot
     if !has_ctrl_or_alt &&
+      !has_shift &&
       slot >= 0 &&
       slot < self.arena.alive.length() &&
-      self.arena.alive[slot] {
+      self.arena.alive[slot] &&
+      !self.arena.is_slot_effectively_hidden(slot) {
+      let is_read_only = (
+          self.arena.slot_a11y_state_bits(slot) &
+          @ui_protocol.A11Y_STATE_READ_ONLY
+        ) !=
+        0U
       let role = self.arena.resolve_slot_a11y_role(
         slot,
         slot == self.arena.root_slot,
       )
-      if role == @ui_protocol.A11yRole::MultilineTextInput {
+      if !is_read_only && role == @ui_protocol.A11yRole::MultilineTextInput {
         if self.arena.event_handlers[slot].get(key_down_byte) is Some(hid) {
           let evt = @ui_protocol.EventFrame::Key(
             kind=@ui_protocol.EventKind::KeyDown,
@@ -2515,11 +2620,7 @@ pub fn HeadlessApp::press_key(
         }
       }
     }
-    let moved = if (mods_i & @ui_protocol.KEY_MOD_SHIFT.to_int()) != 0 {
-      self.focus_prev()
-    } else {
-      self.focus_next()
-    }
+    let moved = if has_shift { self.focus_prev() } else { self.focus_next() }
     return moved is Some(_)
   }
   if key_code == @ui_protocol.KEY_ESCAPE {
@@ -2593,6 +2694,9 @@ pub fn HeadlessApp::press_key(
         return dispatched
       }
       None => {
+        if fslot < 0 || self.arena.is_slot_effectively_hidden(fslot) {
+          return false
+        }
         let mut dispatched = false
         let mut cur = fslot
         let mut depth = 0
@@ -2624,7 +2728,11 @@ pub fn HeadlessApp::press_key(
       }
     }
   }
-  let mut cur = self.arena.focused_slot
+  let fslot = self.arena.focused_slot
+  if fslot < 0 || self.arena.is_slot_effectively_hidden(fslot) {
+    return false
+  }
+  let mut cur = fslot
   let mut depth = 0
   while cur >= 0 &&
         cur < self.arena.alive.length() &&

@@ -70,6 +70,8 @@ pub const ANIM_PROP_EFFECT_TINT_R : Byte = b'\x18'
 
 pub const ANIM_PROP_HEIGHT : Byte = b'\x14'
 
+pub const ANIM_PROP_MAX_HEIGHT : Byte = b'\x22'
+
 pub const ANIM_PROP_OPACITY : Byte = b'\x05'
 
 pub const ANIM_PROP_RADIUS : Byte = b'\x06'
@@ -291,6 +293,8 @@ pub fn native_glyph_rasterizer_epoch() -> Int32
 pub fn rasterize_deterministic_glyph(String, Float, @ui_protocol.FontWeight, monospace? : Bool) -> RasterizedGlyph?
 
 pub fn rasterize_display_list(Int32, Int32, Array[DisplayOp], bg? : @ui_protocol.Color, scale_factor? : Double, effect_quality? : @ui_protocol.EffectQuality) -> Framebuffer
+
+pub fn register_ambient_animator(@ui_protocol.NodeId, (Double, Int32, Int32) -> CustomFrameOutput?) -> Unit
 
 pub fn register_custom_animator(@ui_protocol.NodeId, (Double, Int32, Int32) -> CustomFrameOutput?) -> Unit
 
@@ -965,6 +969,7 @@ pub fn HeadlessApp::desktop_mocks(Self) -> HeadlessDesktopMocks
 pub fn HeadlessApp::dirty_heatmap_entries(Self) -> Array[DirtyHeatmapEntry]
 pub fn HeadlessApp::dispatch_a11y_action(Self, @ui_protocol.NodeId, @ui_protocol.A11yAction) -> Bool
 pub fn HeadlessApp::drop_files(Self, @ui_protocol.NodeId, Array[String], x? : Float, y? : Float) -> Bool
+pub fn HeadlessApp::drop_files_at(Self, Float, Float, Array[String]) -> Bool
 pub fn HeadlessApp::dump_tree(Self) -> String
 pub fn HeadlessApp::effect_quality(Self) -> @ui_protocol.EffectQuality
 pub fn HeadlessApp::end_async_task(Self) -> Unit
@@ -974,6 +979,8 @@ pub fn HeadlessApp::focus_next(Self) -> @ui_protocol.NodeId?
 pub fn HeadlessApp::focus_prev(Self) -> @ui_protocol.NodeId?
 pub fn HeadlessApp::frame_count(Self) -> Int32
 pub fn HeadlessApp::handle_error_overlay_key(Self, UInt32) -> ErrorOverlayAction?
+pub fn HeadlessApp::has_active_ambient_animations(Self) -> Bool
+pub fn HeadlessApp::has_focused_editable_text(Self) -> Bool
 pub fn HeadlessApp::hit_test_error_overlay(Self, Float, Float) -> ErrorOverlayAction?
 pub fn HeadlessApp::ime_cancel(Self) -> Unit
 pub fn HeadlessApp::ime_commit(Self, String) -> Bool
@@ -1023,6 +1030,8 @@ pub fn HeadlessApp::set_scale_factor(Self, Double) -> Unit
 pub fn HeadlessApp::settle(Self, max_frames? : Int32, step_ms? : Double) -> Int32
 pub fn HeadlessApp::smooth_scroll(Self, Float, Float, Float, Float) -> Bool
 pub fn HeadlessApp::stats(Self) -> FrameStats
+pub fn HeadlessApp::step_ambient_animations(Self, Double) -> Int32
+pub fn HeadlessApp::step_caret_blink(Self, Double) -> Bool
 pub fn HeadlessApp::text_cache_stats(Self) -> TextCacheStats
 pub fn HeadlessApp::toggle_inspector(Self) -> Bool
 pub fn HeadlessApp::type_text(Self, String) -> Bool
@@ -1186,6 +1195,7 @@ pub struct NodeArena {
   custom_animator_active : Map[Int32, Bool]
   a11y_props : Map[Int32, @ui_protocol.A11yProps]
   animate_layout_slots : Map[Int32, Bool]
+  shimmer_slots : Map[Int32, Bool]
   shared_ids : Map[Int32, String]
   shared_element_registry : Map[String, SharedElementRecord]
   effect_params : Map[Int32, Array[Float]]
@@ -1218,6 +1228,7 @@ pub struct NodeArena {
   instance_path : Array[String]
   test_id : Array[String]
   event_handlers : Array[Map[Byte, UInt32]]
+  focus_listeners : Map[Int32, Array[UInt32]]
   layout_observer_slots : Map[Int32, UInt32]
   last_reported_layout : Map[Int32, Rect]
   scroll_x : Array[Double]
@@ -1240,6 +1251,8 @@ pub struct NodeArena {
   free_list : Array[Int32]
   mut root_slot : Int32
   mut focused_slot : Int32
+  mut caret_blink_elapsed_ms : Double
+  mut ambient_anim_elapsed_ms : Double
   mut keyboard_focus_visible : Bool
   mut hovered_slot : Int32
   mut hovered_scrollbar_slot : Int32
@@ -1252,6 +1265,7 @@ pub struct NodeArena {
   mut live_count : Int32
   mut last_layout_count : Int32
   mut layout_epoch : Int32
+  mut hit_region_epoch : Int32
   mut last_viewport_w : Float
   mut last_viewport_h : Float
 }
@@ -1283,6 +1297,9 @@ pub fn NodeArena::flush_dirty_tree(Self, mask? : UInt32) -> FrameStats
 pub fn NodeArena::flush_retired(Self) -> Int32
 pub fn NodeArena::focusable_node_ids(Self) -> Array[@ui_protocol.NodeId]
 pub fn NodeArena::focused_node_id(Self) -> @ui_protocol.NodeId?
+pub fn NodeArena::has_active_ambient_animations(Self) -> Bool
+pub fn NodeArena::has_focused_editable_text(Self) -> Bool
+pub fn NodeArena::hit_region_epoch(Self) -> Int32
 pub fn NodeArena::hit_test(Self, Float, Float, @ui_protocol.EventKind) -> HitResult?
 pub fn NodeArena::hit_test_scroll_slot(Self, Float, Float) -> Int32?
 pub fn NodeArena::hit_test_top_slot(Self, Float, Float) -> Int32?
@@ -1325,6 +1342,7 @@ pub fn NodeArena::slot_by_test_id(Self, String) -> Int32?
 pub fn NodeArena::slot_capacity(Self) -> Int32
 pub fn NodeArena::slot_generation(Self, Int32) -> UInt32
 pub fn NodeArena::slot_of(Self, @ui_protocol.NodeId) -> Int32?
+pub fn NodeArena::step_ambient_animations(Self, Double) -> Int32
 pub fn NodeArena::step_animations(Self, Double) -> Int32
 pub fn NodeArena::text_cache_stats(Self) -> TextCacheStats
 pub fn NodeArena::text_selection_of(Self, @ui_protocol.NodeId) -> (Int32, Int32, Int32)?

@@ -1907,3 +1907,134 @@ test "WindowFrameStyle, system_accent_color, FocusChanged, and render_frameless_
   assert_true(png_custom != png_none)
   win.close()
 }
+
+///|
+test "NativeWindow routes OS FileDragOver, FileDragLeave, and FileDrop events to dropzone handlers" {
+  let app = @engine_core.HeadlessApp::new(width=320, height=200)
+  let root = @ui_protocol.NodeId::new(1U)
+  let dropzone = @ui_protocol.NodeId::new(2U)
+
+  for id in [root, dropzone] {
+    app.apply_command(
+      @ui_protocol.Command::CreateNode(
+        id~,
+        kind=@ui_protocol.NodeKind::Box,
+        flags=b'\x00',
+        component_slot_id=0U,
+      ),
+    )
+  }
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=root, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Fill),
+      height: Some(@ui_protocol.Size::Fill),
+      padding: Some(@ui_protocol.Edge::all(16.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=dropzone, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Px(200.0)),
+      height: Some(@ui_protocol.Size::Px(100.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=dropzone, index=-1),
+  )
+  app.apply_command(
+    @ui_protocol.Command::BindEvent(
+      id=dropzone,
+      kind=@ui_protocol.EventKind::PointerEnter,
+      handler_id=@ui_protocol.HandlerId::new(10U),
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::BindEvent(
+      id=dropzone,
+      kind=@ui_protocol.EventKind::PointerLeave,
+      handler_id=@ui_protocol.HandlerId::new(11U),
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::BindEvent(
+      id=dropzone,
+      kind=@ui_protocol.EventKind::FileDrop,
+      handler_id=@ui_protocol.HandlerId::new(12U),
+    ),
+  )
+
+  let hover_state : Ref[Bool] = Ref(false)
+  let dropped_files : Array[String] = []
+  app.set_event_dispatcher(fn(hid, evt) {
+    if hid.value == 10U {
+      hover_state.val = true
+    } else if hid.value == 11U {
+      hover_state.val = false
+    } else if hid.value == 12U {
+      match evt {
+        @ui_protocol.EventFrame::FileDrop(paths~, ..) =>
+          for p in paths {
+            dropped_files.push(p)
+          }
+        _ => ()
+      }
+    }
+  })
+
+  let win = @platform_window.NativeWindow::create(
+    config=@platform_window.WindowConfig::default(
+      title="DnD Test",
+      width=320,
+      height=200,
+      headless=true,
+    ),
+  )
+  assert_true(win.pump_frame(app))
+
+  // Verify inject/poll round-trip for all 3 OS drag-and-drop events.
+  win.inject_event(@platform_window.WindowEvent::FileDragOver(x=60.0, y=50.0))
+  assert_eq(
+    win.poll_event(),
+    Some(@platform_window.WindowEvent::FileDragOver(x=60.0, y=50.0)),
+  )
+  win.inject_event(@platform_window.WindowEvent::FileDragLeave)
+  assert_eq(win.poll_event(), Some(@platform_window.WindowEvent::FileDragLeave))
+  win.inject_event(
+    @platform_window.WindowEvent::FileDrop(
+      paths=["C:\\temp\\report.pdf", "C:\\temp\\封面.png"],
+      x=60.0,
+      y=50.0,
+    ),
+  )
+  assert_eq(
+    win.poll_event(),
+    Some(
+      @platform_window.WindowEvent::FileDrop(
+        paths=["C:\\temp\\report.pdf", "C:\\temp\\封面.png"],
+        x=60.0,
+        y=50.0,
+      ),
+    ),
+  )
+
+  // Verify end-to-end pump_frame hover feedback + hit-tested FileDrop dispatch.
+  win.inject_event(@platform_window.WindowEvent::FileDragOver(x=60.0, y=50.0))
+  assert_true(win.pump_frame(app))
+  assert_eq(hover_state.val, true)
+
+  win.inject_event(@platform_window.WindowEvent::FileDragLeave)
+  assert_true(win.pump_frame(app))
+  assert_eq(hover_state.val, false)
+
+  win.inject_event(
+    @platform_window.WindowEvent::FileDrop(
+      paths=["C:\\docs\\spec.md", "C:\\docs\\diagram.svg"],
+      x=60.0,
+      y=50.0,
+    ),
+  )
+  assert_true(win.pump_frame(app))
+  assert_eq(dropped_files, ["C:\\docs\\spec.md", "C:\\docs\\diagram.svg"])
+  win.close()
+}

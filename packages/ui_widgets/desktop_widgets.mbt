@@ -1946,7 +1946,11 @@ pub fn context_menu(
         card_hid,
       )
       @ui_reactive.on_cleanup(fn() { @ui_protocol.unregister_handler(card_hid) })
-      @ui_dsl.on_mounted(fn() { @ui_protocol.request_focus(menu_card.id()) })
+      @ui_dsl.on_mounted(fn() {
+        if open.peek() {
+          @ui_protocol.request_focus(menu_card.id())
+        }
+      })
       animate_enter_zoom(
         menu_card,
         from_opacity=0.0,
@@ -2565,7 +2569,11 @@ pub fn popconfirm(
         card_hid,
       )
       @ui_reactive.on_cleanup(fn() { @ui_protocol.unregister_handler(card_hid) })
-      @ui_dsl.on_mounted(fn() { @ui_protocol.request_focus(card.id()) })
+      @ui_dsl.on_mounted(fn() {
+        if open.peek() {
+          @ui_protocol.request_focus(card.id())
+        }
+      })
       animate_enter_zoom(
         card,
         from_opacity=0.0,
@@ -2747,123 +2755,1158 @@ pub fn tag_input(
 }
 
 ///|
-/// Numeric stepper input with min/max clamping.
+/// Button placement layout for `number_input` (matching Naive UI `n-input-number`).
+#derive(Eq, Debug)
+pub(all) enum NumberInputButtonPlacement {
+  Right
+  Both
+}
+
+///|
+/// Size preset for `number_input` (`Small` 28px, `Medium` 34px, `Large` 40px).
+#derive(Eq, Debug)
+pub(all) enum NumberInputSize {
+  Small
+  Medium
+  Large
+}
+
+///|
+/// Validation status visual state for `number_input`.
+#derive(Eq, Debug)
+pub(all) enum NumberInputStatus {
+  Default
+  Warning
+  Error
+}
+
+///|
+fn num_pow10(p : Int32) -> Double {
+  let clamped = if p < 0 { 0 } else if p > 12 { 12 } else { p }
+  let mut acc = 1.0
+  for _ in 0..<clamped {
+    acc = acc * 10.0
+  }
+  acc
+}
+
+///|
+fn num_round_precision(v : Double, p : Int32) -> Double {
+  let clamped = if p < 0 { 0 } else if p > 12 { 12 } else { p }
+  let factor = num_pow10(clamped)
+  let scaled = v * factor
+  let rounded_scaled = if scaled >= 0.0 {
+    (scaled + 0.5).floor()
+  } else {
+    (scaled - 0.5).ceil()
+  }
+  let res = rounded_scaled / factor
+  if res == 0.0 {
+    0.0
+  } else {
+    res
+  }
+}
+
+///|
+fn num_clean_float(v : Double) -> Double {
+  if v == 0.0 {
+    return 0.0
+  }
+  if v.abs() < 1.0e12 {
+    num_round_precision(v, 10)
+  } else {
+    v
+  }
+}
+
+///|
+fn num_format_fixed(v : Double, precision : Int32) -> String {
+  let cp = if precision < 0 {
+    0
+  } else if precision > 10 {
+    10
+  } else {
+    precision
+  }
+  let rounded = num_round_precision(v, cp)
+  let neg = rounded < 0.0
+  let mag = if neg { -rounded } else { rounded }
+  if mag > 1.0e14 {
+    return "\{rounded}"
+  }
+  let factor = num_pow10(cp)
+  let scaled_i = (mag * factor + 0.5).floor().to_int64()
+  let factor_i = factor.to_int64()
+  let int_part = scaled_i / factor_i
+  let frac_part = scaled_i % factor_i
+  let sign = if neg && scaled_i > 0L { "-" } else { "" }
+  if cp == 0 {
+    "\{sign}\{int_part}"
+  } else {
+    let raw_frac = "\{frac_part}"
+    let sb = StringBuilder(capacity=sign.length() + 24)
+    sb.write_string(sign)
+    sb.write_string("\{int_part}.")
+    let pad_zeros = cp - raw_frac.length()
+    for _ in 0..<pad_zeros {
+      sb.write_char('0')
+    }
+    sb.write_string(raw_frac)
+    sb.to_string()
+  }
+}
+
+///|
+fn num_format_default(v : Double) -> String {
+  let clean = num_clean_float(v)
+  if clean == clean.trunc() && clean.abs() < 1.0e15 {
+    let i = clean.to_int64()
+    "\{i}"
+  } else {
+    "\{clean}"
+  }
+}
+
+///|
+fn num_parse_strict(raw : String) -> Double? {
+  let chars : Array[Char] = []
+  for ch in raw {
+    chars.push(ch)
+  }
+  let mut lo = 0
+  let mut hi = chars.length()
+  while lo < hi &&
+        (
+          chars[lo] == ' ' ||
+          chars[lo] == '\t' ||
+          chars[lo] == '\n' ||
+          chars[lo] == '\r'
+        ) {
+    lo = lo + 1
+  }
+  while hi > lo &&
+        (
+          chars[hi - 1] == ' ' ||
+          chars[hi - 1] == '\t' ||
+          chars[hi - 1] == '\n' ||
+          chars[hi - 1] == '\r'
+        ) {
+    hi = hi - 1
+  }
+  if lo >= hi {
+    return None
+  }
+  let mut i = lo
+  let mut neg = false
+  if chars[i] == '-' {
+    neg = true
+    i = i + 1
+  } else if chars[i] == '+' {
+    i = i + 1
+  }
+  let mut int_part = 0.0
+  let mut frac_part = 0.0
+  let mut frac_div = 10.0
+  let mut seen_dot = false
+  let mut has_digit = false
+  while i < hi {
+    let c = chars[i]
+    if c >= '0' && c <= '9' {
+      has_digit = true
+      let d = (c.to_int() - '0'.to_int()).to_double()
+      if !seen_dot {
+        int_part = int_part * 10.0 + d
+      } else {
+        frac_part = frac_part + d / frac_div
+        frac_div = frac_div * 10.0
+      }
+      i = i + 1
+    } else if c == '.' && !seen_dot {
+      seen_dot = true
+      i = i + 1
+    } else if (c == 'e' || c == 'E') && has_digit {
+      i = i + 1
+      let mut exp_neg = false
+      if i < hi && chars[i] == '-' {
+        exp_neg = true
+        i = i + 1
+      } else if i < hi && chars[i] == '+' {
+        i = i + 1
+      }
+      let mut exp_val = 0
+      let mut exp_digits = false
+      while i < hi && chars[i] >= '0' && chars[i] <= '9' {
+        exp_digits = true
+        if exp_val < 300 {
+          exp_val = exp_val * 10 + (chars[i].to_int() - '0'.to_int())
+        }
+        i = i + 1
+      }
+      if !exp_digits || i != hi {
+        return None
+      }
+      let mut base = int_part + frac_part
+      let mut pow = 1.0
+      for _ in 0..<exp_val {
+        pow = pow * 10.0
+      }
+      base = if exp_neg { base / pow } else { base * pow }
+      let signed = if neg { -base } else { base }
+      return Some(if signed == 0.0 { 0.0 } else { signed })
+    } else {
+      return None
+    }
+  }
+  if !has_digit {
+    return None
+  }
+  let res = int_part + frac_part
+  let signed = if neg { -res } else { res }
+  Some(if signed == 0.0 { 0.0 } else { signed })
+}
+
+///|
+/// Naive UI-inspired numeric input (`n-input-number`) with editable text input,
+/// keyboard `ArrowUp`/`ArrowDown` stepping, `Right`/`Both` inline button placements,
+/// `Small`/`Medium`/`Large` sizes, `Default`/`Warning`/`Error` validation status,
+/// fixed decimal `precision`, `clearable`, `disabled`, `read_only`, `loading`,
+/// `prefix`/`suffix` slots, custom `validator`, and custom `parse`/`format` hooks.
 pub fn number_input(
   value : @ui_reactive.Signal[Double],
   min~ : Double = -1000000.0,
   max~ : Double = 1000000.0,
   step~ : Double = 1.0,
+  size~ : NumberInputSize = NumberInputSize::Medium,
+  status~ : NumberInputStatus = NumberInputStatus::Default,
+  button_placement~ : NumberInputButtonPlacement = NumberInputButtonPlacement::Right,
+  show_button~ : Bool = true,
+  placeholder~ : String = "",
+  precision? : Int32,
+  clearable~ : Bool = false,
+  disabled~ : Bool = false,
+  read_only~ : Bool = false,
+  loading~ : Bool = false,
+  width~ : @ui_protocol.Size = @ui_protocol.Size::Px(180.0),
+  prefix? : () -> @ui_dsl.Node,
+  suffix? : () -> @ui_dsl.Node,
+  validator? : (Double) -> Bool,
+  parse? : (String) -> Double?,
+  format? : (Double) -> String,
   test_id? : String,
   on_change~ : (Double) -> Unit = fn(_) {  },
 ) -> @ui_dsl.Node {
-  let set_clamped = fn(next : Double) {
-    let clamped = if next < min { min } else if next > max { max } else { next }
-    value.set(clamped)
-    on_change(clamped)
-  }
   let base_id = match test_id {
     Some(tid) => tid
     None => "number-input"
   }
+  let (box_h, font_size, pad_x, btn_w, icon_sz) : (
+    Float,
+    Float,
+    Float,
+    Float,
+    Float,
+  ) = match size {
+    Small => (28.0, 12.5, 8.0, 22.0, 13.0)
+    Medium => (34.0, 14.0, 10.0, 26.0, 14.0)
+    Large => (40.0, 15.0, 12.0, 30.0, 15.5)
+  }
+  let text_align = match button_placement {
+    Both => @ui_protocol.TextAlign::Center
+    Right => @ui_protocol.TextAlign::Left
+  }
+  let round_for_cfg = fn(v : Double) -> Double {
+    match precision {
+      Some(p) => num_round_precision(v, p)
+      None => num_clean_float(v)
+    }
+  }
+  let clamp_and_round = fn(v : Double) -> Double {
+    let clamped = if v < min { min } else if v > max { max } else { v }
+    round_for_cfg(clamped)
+  }
+  let format_val = fn(v : Double) -> String {
+    let rounded = round_for_cfg(v)
+    match format {
+      Some(f) => f(rounded)
+      None =>
+        match precision {
+          Some(p) => num_format_fixed(rounded, p)
+          None => num_format_default(rounded)
+        }
+    }
+  }
+  let parse_raw = fn(s : String) -> Double? {
+    match parse {
+      Some(p) => p(s)
+      None => num_parse_strict(s)
+    }
+  }
+  let passes_validator = fn(v : Double) -> Bool {
+    if v < min || v > max {
+      return false
+    }
+    match validator {
+      Some(vf) => vf(v)
+      None => true
+    }
+  }
+
+  let init_str = format_val(value.peek())
+  let editor = TextEditState::new(initial=init_str, multiline=false)
+  let editing = @ui_reactive.use_signal(false)
+  let draft = @ui_reactive.use_signal(init_str)
+  let invalid_draft = @ui_reactive.use_signal(false)
+  let focused = @ui_reactive.use_signal(false)
+  let hovered = @ui_reactive.use_signal(false)
+  let container_id : Ref[@ui_protocol.NodeId?] = Ref(None)
   let t0 = @ui_dsl.use_theme_peek()
+  let input_cursor = if disabled {
+    @ui_protocol.CursorIcon::NotAllowed
+  } else {
+    @ui_protocol.CursorIcon::Text
+  }
+  let input_transition = @ui_protocol.Transition::Tween(
+    duration_ms=200.0,
+    easing=@ui_protocol.Easing::EaseInOut,
+  )
+
+  let update_draft_validity = fn(text_s : String) -> Unit {
+    if text_s.length() == 0 {
+      invalid_draft.set(false)
+      return
+    }
+    match parse_raw(text_s) {
+      Some(parsed) => {
+        let rounded = round_for_cfg(parsed)
+        invalid_draft.set(!passes_validator(rounded))
+      }
+      None => invalid_draft.set(true)
+    }
+  }
+
+  let commit_value = fn(candidate : Double, do_clamp : Bool) -> Bool {
+    let target = if do_clamp {
+      clamp_and_round(candidate)
+    } else {
+      round_for_cfg(candidate)
+    }
+    if !passes_validator(target) {
+      return false
+    }
+    let prev = value.peek()
+    let formatted = format_val(target)
+    value.set(target)
+    editing.set(false)
+    draft.set(formatted)
+    invalid_draft.set(false)
+    editor.sync_external(formatted)
+    if target != prev {
+      on_change(target)
+    }
+    true
+  }
+
+  let revert_draft = fn() -> Unit {
+    let formatted = format_val(value.peek())
+    editing.set(false)
+    draft.set(formatted)
+    invalid_draft.set(false)
+    editor.sync_external(formatted)
+  }
+
+  let commit_draft = fn() -> Unit {
+    if !editing.peek() {
+      let formatted = format_val(value.peek())
+      draft.set(formatted)
+      invalid_draft.set(false)
+      editor.sync_external(formatted)
+      return
+    }
+    let raw_s = draft.peek()
+    match parse_raw(raw_s) {
+      Some(parsed) => if !commit_value(parsed, true) { revert_draft() }
+      None => revert_draft()
+    }
+  }
+
+  let step_by = fn(delta : Double) -> Unit {
+    if disabled || read_only {
+      return
+    }
+    let base = if editing.peek() {
+      match parse_raw(draft.peek()) {
+        Some(p) => p
+        None => value.peek()
+      }
+    } else {
+      value.peek()
+    }
+    let candidate = clamp_and_round(base + delta)
+    if !commit_value(candidate, true) {
+      // Validator rejected the target value; keep existing valid value intact.
+      ()
+    }
+  }
+
+  let clear_value = fn() -> Unit {
+    if disabled || read_only {
+      return
+    }
+    let reset_target = if 0.0 >= min && 0.0 <= max {
+      clamp_and_round(0.0)
+    } else {
+      clamp_and_round(min)
+    }
+    if passes_validator(reset_target) {
+      let _ = commit_value(reset_target, true)
+    } else {
+      revert_draft()
+    }
+  }
+
+  let text_node = @ui_dsl.text_dyn(
+    fn() {
+      let is_ed = editing.get()
+      let cur_text = if is_ed {
+        draft.get()
+      } else {
+        let f = format_val(value.get())
+        editor.sync_external(f)
+        f
+      }
+      if container_id.val is Some(cid) {
+        let is_inv = status == NumberInputStatus::Error || invalid_draft.get()
+        let mut st = @ui_protocol.A11Y_STATE_FOCUSABLE
+        if disabled {
+          st = st | @ui_protocol.A11Y_STATE_DISABLED
+        }
+        if read_only {
+          st = st | @ui_protocol.A11Y_STATE_READ_ONLY
+        }
+        if is_inv {
+          st = st | @ui_protocol.A11Y_STATE_INVALID
+        }
+        @ui_protocol.emit_set_semantics(cid, {
+          ..@ui_protocol.A11yProps::empty(),
+          value: Some(cur_text),
+          state_bits: Some(st),
+        })
+      }
+      if cur_text.length() == 0 {
+        placeholder
+      } else {
+        cur_text
+      }
+    },
+    size=font_size,
+    color=if init_str.length() == 0 { t0.text_muted } else { t0.text_primary },
+    align=text_align,
+    overflow=@ui_protocol.TextOverflow::Clip,
+    cursor=input_cursor,
+    animate=@ui_dsl.theme_transition(),
+  )
+  @ui_dsl.bind_text_style(text_node, fn() {
+    let t = @ui_dsl.use_theme()
+    let is_empty = if editing.get() {
+      draft.get().length() == 0
+    } else {
+      format_val(value.get()).length() == 0
+    }
+    {
+      font_size,
+      weight: @ui_protocol.FontWeight::Regular,
+      color: if disabled {
+        t.text_muted
+      } else if is_empty {
+        t.text_muted
+      } else {
+        t.text_primary
+      },
+      align: text_align,
+      monospace: false,
+    }
+  })
+
+  let sync_selection = fn() {
+    let (sel_lo, sel_hi) = editor.selection_range()
+    @ui_protocol.emit_set_text_selection(
+      text_node.id(),
+      editor.caret(),
+      sel_lo,
+      sel_hi,
+    )
+  }
+  sync_selection()
+
+  let text_viewport = @ui_dsl.row(
+    style=@ui_dsl.Style::of([@ui_dsl.clip_overflow()]),
+    flex_grow=1.0,
+    min_width=@ui_protocol.Size::Px(0.0),
+    height=@ui_protocol.Size::Fill,
+    align=@ui_protocol.Align::Center,
+    justify=match button_placement {
+      Both => @ui_protocol.Justify::Center
+      Right => @ui_protocol.Justify::Start
+    },
+    children=[text_node],
+  )
+
   let make_step_btn = fn(
     glyph_str : String,
     a11y_label : String,
     tid : String,
+    is_at_limit : () -> Bool,
     on_press : () -> Unit,
   ) -> @ui_dsl.Node {
+    let btn_hov = @ui_reactive.use_signal(false)
+    let is_btn_disabled = fn() -> Bool {
+      disabled || read_only || is_at_limit()
+    }
     let glyph = @ui_dsl.text(
       glyph_str,
-      size=14.0,
+      size=icon_sz,
       weight=@ui_protocol.FontWeight::Medium,
       color=t0.text_secondary,
       align=@ui_protocol.TextAlign::Center,
-      animate=@ui_dsl.theme_transition(),
+      animate=input_transition,
     )
     @ui_dsl.bind_text_style(glyph, fn() {
       let t = @ui_dsl.use_theme()
+      let dis = is_btn_disabled()
+      let col = if dis {
+        t.text_muted
+      } else if btn_hov.get() {
+        t.accent_primary
+      } else {
+        t.text_secondary
+      }
       {
-        font_size: 14.0,
+        font_size: icon_sz,
         weight: @ui_protocol.FontWeight::Medium,
-        color: t.text_secondary,
+        color: col,
         align: @ui_protocol.TextAlign::Center,
         monospace: false,
       }
     })
     let btn_box = @ui_dsl.row(
       style=@ui_dsl.Style::of([
-        @ui_dsl.w(28.0),
-        @ui_dsl.h(32.0),
+        @ui_dsl.w(btn_w),
+        @ui_dsl.h(box_h - (6.0 : Float)),
         @ui_dsl.flex_shrink(0.0),
+        @ui_dsl.radius(4.0),
         @ui_dsl.align(@ui_protocol.Align::Center),
         @ui_dsl.justify(@ui_protocol.Justify::Center),
-        @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface_secondary }),
-        @ui_dsl.animate(@ui_dsl.theme_transition()),
+        @ui_dsl.bg_dyn(fn() {
+          let t = @ui_dsl.use_theme()
+          if !is_btn_disabled() && btn_hov.get() {
+            widget_color_alpha(t.accent_primary, 0.10)
+          } else {
+            @ui_protocol.Color::rgba(0, 0, 0, 0.0)
+          }
+        }),
+        @ui_dsl.opacity_dyn(fn() {
+          if is_btn_disabled() {
+            (0.38 : Float)
+          } else {
+            (1.0 : Float)
+          }
+        }),
+        @ui_dsl.animate(input_transition),
       ]),
       test_id=tid,
       children=[glyph],
     )
-    @ui_base.headless_button(btn_box, a11y_label, on_press~)
+    let btn = @ui_base.headless_button(btn_box, a11y_label, disabled~, on_press=fn() {
+      if !@ui_reactive.untracked(is_btn_disabled) {
+        on_press()
+      }
+    })
+    let _ = @ui_reactive.use_effect(fn() {
+      let dis = is_btn_disabled()
+      @ui_protocol.emit_set_visual(btn_box.id(), {
+        ..@ui_protocol.VisualStyle::empty(),
+        cursor: Some(
+          if dis {
+            @ui_protocol.CursorIcon::NotAllowed
+          } else {
+            @ui_protocol.CursorIcon::Pointer
+          },
+        ),
+      })
+      let mut bits = @ui_protocol.A11Y_STATE_FOCUSABLE
+      if dis {
+        bits = bits | @ui_protocol.A11Y_STATE_DISABLED
+      }
+      @ui_protocol.emit_set_semantics(btn_box.id(), {
+        role: Some(@ui_protocol.A11yRole::Button),
+        label: Some(a11y_label),
+        value: None,
+        description: None,
+        state_bits: Some(bits),
+      })
+    })
+    let hov_hid = @ui_protocol.register_handler(fn(evt) {
+      match evt {
+        @ui_protocol.EventFrame::Pointer(
+          kind=@ui_protocol.EventKind::PointerEnter,
+          ..
+        ) => btn_hov.set(true)
+        @ui_protocol.EventFrame::Pointer(
+          kind=@ui_protocol.EventKind::PointerLeave,
+          ..
+        ) => btn_hov.set(false)
+        _ => ()
+      }
+    })
+    @ui_protocol.emit_bind_event(
+      btn_box.id(),
+      @ui_protocol.EventKind::PointerEnter,
+      hov_hid,
+    )
+    @ui_protocol.emit_bind_event(
+      btn_box.id(),
+      @ui_protocol.EventKind::PointerLeave,
+      hov_hid,
+    )
+    @ui_reactive.on_cleanup(fn() { @ui_protocol.unregister_handler(hov_hid) })
+    btn
   }
-  let make_divider = fn() -> @ui_dsl.Node {
-    @ui_dsl.row(
-      width=@ui_protocol.Size::Px(1.0),
-      height=@ui_protocol.Size::Fill,
-      flex_shrink=0.0,
-      style=@ui_dsl.Style::of([
-        @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().border_subtle }),
-        @ui_dsl.animate(@ui_dsl.theme_transition()),
+
+  let children : Array[@ui_dsl.Node] = []
+
+  // Left decrement button in `Both` placement
+  if show_button && button_placement == NumberInputButtonPlacement::Both {
+    let dec_btn = make_step_btn(
+      "−",
+      "Decrease",
+      "\{base_id}-dec",
+      fn() { value.get() <= min },
+      fn() { step_by(-step) },
+    )
+    children.push(dec_btn)
+  }
+
+  // Optional prefix slot
+  if prefix is Some(render_prefix) {
+    children.push(
+      @ui_dsl.row(align=@ui_protocol.Align::Center, flex_shrink=0.0, children=[
+        render_prefix(),
       ]),
-      children=[],
     )
   }
-  let val_text = @ui_dsl.text_dyn(
-    fn() { "\{value.get()}" },
-    size=13.5,
-    weight=@ui_protocol.FontWeight::Medium,
-    color=t0.text_primary,
-    align=@ui_protocol.TextAlign::Center,
-    animate=@ui_dsl.theme_transition(),
+
+  // Main editable input viewport
+  children.push(text_viewport)
+
+  // Optional clearable inline × button
+  if clearable && !disabled && !read_only {
+    let clear_node = @ui_dsl.show(fn() { hovered.get() || focused.get() }, fn() {
+      let clr_hov = @ui_reactive.use_signal(false)
+      let clr_glyph = @ui_dsl.text(
+        "×",
+        size=12.0,
+        weight=@ui_protocol.FontWeight::Medium,
+        color=t0.text_muted,
+        align=@ui_protocol.TextAlign::Center,
+      )
+      @ui_dsl.bind_text_style(clr_glyph, fn() {
+        let t = @ui_dsl.use_theme()
+        {
+          font_size: 12.0,
+          weight: @ui_protocol.FontWeight::Medium,
+          color: if clr_hov.get() {
+            t.text_primary
+          } else {
+            t.text_muted
+          },
+          align: @ui_protocol.TextAlign::Center,
+          monospace: false,
+        }
+      })
+      let clr_box = @ui_dsl.row(
+        style=@ui_dsl.Style::of([
+          @ui_dsl.w(16.0),
+          @ui_dsl.h(16.0),
+          @ui_dsl.flex_shrink(0.0),
+          @ui_dsl.radius(999.0),
+          @ui_dsl.align(@ui_protocol.Align::Center),
+          @ui_dsl.justify(@ui_protocol.Justify::Center),
+          @ui_dsl.cursor(@ui_protocol.CursorIcon::Pointer),
+          @ui_dsl.bg_dyn(fn() {
+            let t = @ui_dsl.use_theme()
+            if clr_hov.get() {
+              widget_color_alpha(t.text_primary, 0.14)
+            } else {
+              widget_color_alpha(t.text_primary, 0.07)
+            }
+          }),
+          @ui_dsl.animate(input_transition),
+        ]),
+        test_id="\{base_id}-clear",
+        children=[clr_glyph],
+      )
+      let clr_hid = @ui_protocol.register_handler(fn(evt) {
+        match evt {
+          @ui_protocol.EventFrame::Pointer(
+            kind=@ui_protocol.EventKind::PointerEnter,
+            ..
+          ) => clr_hov.set(true)
+          @ui_protocol.EventFrame::Pointer(
+            kind=@ui_protocol.EventKind::PointerLeave,
+            ..
+          ) => clr_hov.set(false)
+          _ => ()
+        }
+      })
+      @ui_protocol.emit_bind_event(
+        clr_box.id(),
+        @ui_protocol.EventKind::PointerEnter,
+        clr_hid,
+      )
+      @ui_protocol.emit_bind_event(
+        clr_box.id(),
+        @ui_protocol.EventKind::PointerLeave,
+        clr_hid,
+      )
+      @ui_reactive.on_cleanup(fn() { @ui_protocol.unregister_handler(clr_hid) })
+      @ui_base.headless_button(clr_box, "Clear", on_press=clear_value)
+    })
+    children.push(clear_node)
+  }
+
+  // Optional inline loading indicator
+  if loading {
+    let dot_alphas : Array[Byte] = [b'\xFF', b'\x99', b'\x4D']
+    let dots : Array[@ui_dsl.Node] = []
+    for i in 0..<3 {
+      let da = dot_alphas[i]
+      let dot = @ui_dsl.column(
+        style=@ui_dsl.Style::of([
+          @ui_dsl.w(4.0),
+          @ui_dsl.h(4.0),
+          @ui_dsl.radius(999.0),
+          @ui_dsl.bg_dyn(fn() {
+            color_with_alpha(@ui_dsl.use_theme().accent_primary, da)
+          }),
+        ]),
+      )
+      @ui_dsl.animate_enter(
+        dot,
+        from_opacity=0.2,
+        from_ty=-2.5,
+        delay_ms=Float::from_int(i) * 80.0,
+        transition=motion_spring_pop(),
+      )
+      dots.push(dot)
+    }
+    children.push(
+      @ui_dsl.row(
+        gap=2.5,
+        align=@ui_protocol.Align::Center,
+        flex_shrink=0.0,
+        test_id="\{base_id}-loading",
+        children=dots,
+      ),
+    )
+  }
+
+  // Optional suffix slot
+  if suffix is Some(render_suffix) {
+    children.push(
+      @ui_dsl.row(align=@ui_protocol.Align::Center, flex_shrink=0.0, children=[
+        render_suffix(),
+      ]),
+    )
+  }
+
+  // Right-side buttons
+  if show_button {
+    match button_placement {
+      Right => {
+        let dec_btn = make_step_btn(
+          "−",
+          "Decrease",
+          "\{base_id}-dec",
+          fn() { value.get() <= min },
+          fn() { step_by(-step) },
+        )
+        let inc_btn = make_step_btn(
+          "+",
+          "Increase",
+          "\{base_id}-inc",
+          fn() { value.get() >= max },
+          fn() { step_by(step) },
+        )
+        children.push(
+          @ui_dsl.row(
+            gap=1.0,
+            align=@ui_protocol.Align::Center,
+            flex_shrink=0.0,
+            children=[dec_btn, inc_btn],
+          ),
+        )
+      }
+      Both => {
+        let inc_btn = make_step_btn(
+          "+",
+          "Increase",
+          "\{base_id}-inc",
+          fn() { value.get() >= max },
+          fn() { step_by(step) },
+        )
+        children.push(inc_btn)
+      }
+    }
+  }
+
+  let pad_left : Float = match button_placement {
+    Both if show_button => 3.0
+    _ => pad_x
+  }
+  let pad_right : Float = if show_button { 3.0 } else { pad_x }
+
+  let node = @ui_dsl.row(
+    style=@ui_dsl.Style::of([
+      @ui_dsl.clip_overflow(),
+      @ui_dsl.cursor(input_cursor),
+    ]),
+    padding=@ui_protocol.Edge::only(
+      top=0.0,
+      bottom=0.0,
+      left=pad_left,
+      right=pad_right,
+    ),
+    gap=6.0,
+    align=@ui_protocol.Align::Center,
+    width~,
+    height=@ui_protocol.Size::Px(box_h),
+    bg=if disabled { t0.bg_surface_secondary } else { t0.bg_surface },
+    radius=t0.radius_sm,
+    border_width=1.0,
+    border_color=match status {
+      Error => t0.danger
+      Warning => t0.warning
+      Default => t0.border
+    },
+    opacity?=if disabled { Some((0.6 : Float)) } else { None },
+    animate=input_transition,
+    test_id?,
+    children~,
   )
-  @ui_dsl.bind_text_style(val_text, fn() {
+
+  @ui_dsl.bind_visual_style(node, fn() {
     let t = @ui_dsl.use_theme()
+    let is_focused = !disabled && focused.get()
+    let is_hovered = !disabled && hovered.get()
+    let eff_status = if invalid_draft.get() {
+      NumberInputStatus::Error
+    } else {
+      status
+    }
+    let border_col = if disabled {
+      t.border
+    } else {
+      match eff_status {
+        Error => t.danger
+        Warning => t.warning
+        Default =>
+          if is_focused {
+            t.border_focus
+          } else if is_hovered {
+            t.accent_hover
+          } else {
+            t.border
+          }
+      }
+    }
+    let glow_base = match eff_status {
+      Error => t.danger
+      Warning => t.warning
+      Default => t.border_focus
+    }
+    let focus_shadow = if is_focused {
+      @ui_protocol.BoxShadow::new(
+        offset_x=0.0,
+        offset_y=0.0,
+        blur=4.0,
+        spread=2.0,
+        color=widget_color_alpha(glow_base, 0.22),
+      )
+    } else {
+      @ui_protocol.BoxShadow::new(
+        offset_x=0.0,
+        offset_y=0.0,
+        blur=0.0,
+        spread=0.0,
+        color=@ui_protocol.Color::rgba(0, 0, 0, 0.0),
+      )
+    }
     {
-      font_size: 13.5,
-      weight: @ui_protocol.FontWeight::Medium,
-      color: t.text_primary,
-      align: @ui_protocol.TextAlign::Center,
-      monospace: false,
+      ..@ui_protocol.VisualStyle::empty(),
+      bg_color: Some(
+        if disabled {
+          t.bg_surface_secondary
+        } else {
+          t.bg_surface
+        },
+      ),
+      radius: Some(t.radius_sm),
+      border_width: Some((1.0 : Float)),
+      border_color: Some(border_col),
+      shadow: Some(focus_shadow),
+      opacity: Some(if disabled { (0.6 : Float) } else { (1.0 : Float) }),
+      cursor: Some(input_cursor),
+      clip_overflow: Some(true),
     }
   })
-  let val_box = @ui_dsl.row(
-    style=@ui_dsl.Style::of([
-      @ui_dsl.min_width(@ui_protocol.Size::Px(48.0)),
-      @ui_dsl.h_fill(),
-      @ui_dsl.pad_xy(10.0, 0.0),
-      @ui_dsl.align(@ui_protocol.Align::Center),
-      @ui_dsl.justify(@ui_protocol.Justify::Center),
-    ]),
-    children=[val_text],
-  )
-  let dec_btn = make_step_btn("−", "Decrease", "\{base_id}-dec", fn() {
-    set_clamped(value.peek() - step)
+
+  container_id.val = Some(node.id())
+  let mut init_state = @ui_protocol.A11Y_STATE_FOCUSABLE
+  if disabled {
+    init_state = init_state | @ui_protocol.A11Y_STATE_DISABLED
+  }
+  if read_only {
+    init_state = init_state | @ui_protocol.A11Y_STATE_READ_ONLY
+  }
+  if status == NumberInputStatus::Error {
+    init_state = init_state | @ui_protocol.A11Y_STATE_INVALID
+  }
+  @ui_protocol.emit_set_semantics(node.id(), {
+    role: Some(@ui_protocol.A11yRole::TextInput),
+    label: Some(
+      if placeholder.length() > 0 {
+        placeholder
+      } else {
+        "Number input"
+      },
+    ),
+    value: Some(init_str),
+    description: None,
+    state_bits: Some(init_state),
   })
-  let inc_btn = make_step_btn("+", "Increase", "\{base_id}-inc", fn() {
-    set_clamped(value.peek() + step)
-  })
-  @ui_dsl.row(
-    style=@ui_dsl.Style::of([
-      @ui_dsl.height(@ui_protocol.Size::Px(34.0)),
-      @ui_dsl.align(@ui_protocol.Align::Center),
-      @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface }),
-      @ui_dsl.border_dyn(fn() { ((1.0 : Float), @ui_dsl.use_theme().border) }),
-      @ui_dsl.radius_dyn(fn() { @ui_dsl.use_theme().radius_sm }),
-      @ui_dsl.clip_overflow(),
-      @ui_dsl.animate(@ui_dsl.theme_transition()),
-    ]),
-    test_id?,
-    children=[dec_btn, make_divider(), val_box, make_divider(), inc_btn],
-  )
+
+  if !disabled {
+    let owner_id = text_node.id().value
+    let dragging : Ref[Bool] = Ref(false)
+    let dragged : Ref[Bool] = Ref(false)
+    let clear_selection = fn() {
+      dragging.val = false
+      dragged.val = false
+      editor.set_caret(editor.caret(), select=false)
+      sync_selection()
+    }
+    let sync_editor_from_state = fn() {
+      let cur = if editing.peek() {
+        draft.peek()
+      } else {
+        format_val(value.peek())
+      }
+      editor.sync_external(cur)
+    }
+    let hit_pos = fn(local_x : Float, local_y : Float) -> Int32 {
+      if editor.text().length() == 0 {
+        return 0
+      }
+      let offset_x = match button_placement {
+        Both if show_button => pad_left + btn_w + (6.0 : Float)
+        _ => pad_left
+      }
+      match
+        @ui_protocol.hit_test_text(
+          text_node.id(),
+          local_x - offset_x,
+          local_y - (box_h - font_size) * (0.5 : Float),
+        ) {
+        Some(idx) => idx
+        None =>
+          editor.hit_test_approx(
+            local_x,
+            local_y,
+            font_size,
+            offset_x,
+            (box_h - font_size) * (0.5 : Float),
+          )
+      }
+    }
+    let input_handler = @ui_protocol.register_handler(fn(evt) {
+      sync_editor_from_state()
+      match evt {
+        @ui_protocol.EventFrame::Focus(focused=is_f) => {
+          focused.set(is_f)
+          if !is_f {
+            commit_draft()
+            clear_selection()
+            release_active_text_selection(owner_id)
+          }
+        }
+        @ui_protocol.EventFrame::Pointer(
+          kind=@ui_protocol.EventKind::PointerEnter,
+          ..
+        ) => hovered.set(true)
+        @ui_protocol.EventFrame::Pointer(
+          kind=@ui_protocol.EventKind::PointerLeave,
+          ..
+        ) => hovered.set(false)
+        @ui_protocol.EventFrame::Text(content~, ..) =>
+          if !read_only && editor.insert_text(content) {
+            let next_s = editor.text()
+            editing.set(true)
+            draft.set(next_s)
+            update_draft_validity(next_s)
+            sync_selection()
+          }
+        @ui_protocol.EventFrame::Key(
+          kind=@ui_protocol.EventKind::KeyDown,
+          key_code~,
+          modifiers~,
+          ..
+        ) =>
+          if key_code == @ui_protocol.KEY_UP {
+            step_by(step)
+            sync_selection()
+          } else if key_code == @ui_protocol.KEY_DOWN {
+            step_by(-step)
+            sync_selection()
+          } else if key_code == @ui_protocol.KEY_ESCAPE {
+            revert_draft()
+            clear_selection()
+          } else {
+            match editor.handle_key(key_code, modifiers, read_only~) {
+              TextKeyAction::TextChanged => {
+                let next_s = editor.text()
+                editing.set(true)
+                draft.set(next_s)
+                update_draft_validity(next_s)
+                sync_selection()
+              }
+              TextKeyAction::CursorMoved => {
+                if editor.has_selection() {
+                  claim_active_text_selection(owner_id, clear_selection)
+                }
+                sync_selection()
+              }
+              TextKeyAction::Submit => {
+                commit_draft()
+                sync_selection()
+              }
+              TextKeyAction::Ignored => ()
+            }
+          }
+        @ui_protocol.EventFrame::Pointer(
+          kind=@ui_protocol.EventKind::PointerDown,
+          local_x~,
+          local_y~,
+          modifiers~,
+          ..
+        ) => {
+          @ui_protocol.request_focus(node.id())
+          claim_active_text_selection(owner_id, clear_selection)
+          let shift = (modifiers.to_int() & @ui_protocol.KEY_MOD_SHIFT.to_int()) !=
+            0
+          let pos = hit_pos(local_x, local_y)
+          editor.set_caret(pos, select=shift)
+          dragging.val = true
+          dragged.val = false
+          sync_selection()
+        }
+        @ui_protocol.EventFrame::Pointer(
+          kind=@ui_protocol.EventKind::PointerMove,
+          local_x~,
+          local_y~,
+          ..
+        ) =>
+          if dragging.val {
+            let pos = hit_pos(local_x, local_y)
+            if pos != editor.caret() {
+              dragged.val = true
+            }
+            editor.set_caret(pos, select=true)
+            sync_selection()
+          }
+        @ui_protocol.EventFrame::Pointer(
+          kind=@ui_protocol.EventKind::PointerUp,
+          ..
+        ) => dragging.val = false
+        @ui_protocol.EventFrame::Pointer(
+          kind=@ui_protocol.EventKind::Click,
+          local_x~,
+          local_y~,
+          modifiers~,
+          ..
+        ) =>
+          if dragged.val {
+            dragged.val = false
+          } else {
+            @ui_protocol.request_focus(node.id())
+            claim_active_text_selection(owner_id, clear_selection)
+            let shift = (
+                modifiers.to_int() & @ui_protocol.KEY_MOD_SHIFT.to_int()
+              ) !=
+              0
+            let pos = hit_pos(local_x, local_y)
+            editor.set_caret(pos, select=shift)
+            sync_selection()
+          }
+        _ => ()
+      }
+    })
+    @ui_protocol.emit_bind_event(
+      node.id(),
+      @ui_protocol.EventKind::FocusChange,
+      input_handler,
+    )
+    @ui_protocol.emit_bind_event(
+      node.id(),
+      @ui_protocol.EventKind::PointerEnter,
+      input_handler,
+    )
+    @ui_protocol.emit_bind_event(
+      node.id(),
+      @ui_protocol.EventKind::PointerLeave,
+      input_handler,
+    )
+    @ui_protocol.emit_bind_event(
+      node.id(),
+      @ui_protocol.EventKind::PointerDown,
+      input_handler,
+    )
+    @ui_protocol.emit_bind_event(
+      node.id(),
+      @ui_protocol.EventKind::PointerMove,
+      input_handler,
+    )
+    @ui_protocol.emit_bind_event(
+      node.id(),
+      @ui_protocol.EventKind::PointerUp,
+      input_handler,
+    )
+    @ui_protocol.emit_bind_event(
+      node.id(),
+      @ui_protocol.EventKind::TextInput,
+      input_handler,
+    )
+    @ui_protocol.emit_bind_event(
+      node.id(),
+      @ui_protocol.EventKind::ImeCommit,
+      input_handler,
+    )
+    @ui_protocol.emit_bind_event(
+      node.id(),
+      @ui_protocol.EventKind::KeyDown,
+      input_handler,
+    )
+    @ui_protocol.emit_bind_event(
+      node.id(),
+      @ui_protocol.EventKind::Click,
+      input_handler,
+    )
+    @ui_reactive.on_cleanup(fn() {
+      release_active_text_selection(owner_id)
+      @ui_protocol.unregister_handler(input_handler)
+    })
+  }
+  node
 }
 
 ///|
@@ -3127,21 +4170,214 @@ pub fn pagination(
 }
 
 ///|
-/// Skeleton loading placeholder block.
+fn skeleton_blend_channel(a : Byte, b : Byte, ratio : Double) -> Byte {
+  let av = a.to_int().to_double()
+  let bv = b.to_int().to_double()
+  let v = (av + (bv - av) * ratio + 0.5).floor().to_int()
+  if v <= 0 {
+    b'\x00'
+  } else if v >= 255 {
+    b'\xFF'
+  } else {
+    v.to_byte()
+  }
+}
+
+///|
+fn skeleton_blend_color(
+  a : @ui_protocol.Color,
+  b : @ui_protocol.Color,
+  ratio : Double,
+) -> @ui_protocol.Color {
+  {
+    r: skeleton_blend_channel(a.r, b.r, ratio),
+    g: skeleton_blend_channel(a.g, b.g, ratio),
+    b: skeleton_blend_channel(a.b, b.b, ratio),
+    a: skeleton_blend_channel(a.a, b.a, ratio),
+  }
+}
+
+///|
+fn skeleton_pulse_colors(
+  t : @ui_dsl.ThemeTokens,
+) -> (@ui_protocol.Color, @ui_protocol.Color) {
+  let is_dark = t.bg_canvas.r.to_int() +
+    t.bg_canvas.g.to_int() +
+    t.bg_canvas.b.to_int() <
+    384
+  if is_dark {
+    (
+      skeleton_blend_color(t.bg_surface_secondary, t.bg_canvas, 0.22),
+      skeleton_blend_color(t.bg_surface_secondary, t.text_primary, 0.16),
+    )
+  } else {
+    (
+      skeleton_blend_color(t.bg_surface_secondary, t.border, 0.15),
+      skeleton_blend_color(t.bg_surface_secondary, t.text_primary, 0.14),
+    )
+  }
+}
+
+///|
+/// Naive UI-inspired skeleton loading placeholder (`n-skeleton`) with smooth 120Hz
+/// render-thread pulse animation (zero Signal timers), `circle` / `round` / `sharp`
+/// shape presets, `text` line mode, and `repeat` stacked rows.
 pub fn skeleton(
-  width~ : @ui_protocol.Size = @ui_protocol.Size::Px(160.0),
-  height~ : @ui_protocol.Size = @ui_protocol.Size::Px(16.0),
+  width? : @ui_protocol.Size,
+  height? : @ui_protocol.Size,
   radius~ : Float = 6.0,
+  animated~ : Bool = true,
+  circle~ : Bool = false,
+  round~ : Bool = false,
+  sharp~ : Bool = false,
+  repeat~ : Int32 = 1,
+  text~ : Bool = false,
   test_id? : String,
 ) -> @ui_dsl.Node {
-  @ui_dsl.column(
-    width~,
-    height~,
-    radius~,
-    style=@ui_dsl.Style::of([
-      @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface_secondary }),
-    ]),
-    test_id?,
-    children=[],
+  let eff_radius : Float = if circle || round {
+    9999.0
+  } else if sharp {
+    0.0
+  } else {
+    radius
+  }
+  let eff_height : @ui_protocol.Size = match height {
+    Some(h) => h
+    None =>
+      if circle {
+        match width {
+          Some(@ui_protocol.Size::Px(w)) => @ui_protocol.Size::Px(w)
+          _ => @ui_protocol.Size::Px(36.0)
+        }
+      } else {
+        @ui_protocol.Size::Px(16.0)
+      }
+  }
+  let eff_width : @ui_protocol.Size = match width {
+    Some(w) => w
+    None =>
+      if circle {
+        match eff_height {
+          @ui_protocol.Size::Px(h) => @ui_protocol.Size::Px(h)
+          _ => @ui_protocol.Size::Px(36.0)
+        }
+      } else if text {
+        @ui_protocol.Size::Fill
+      } else {
+        @ui_protocol.Size::Px(160.0)
+      }
+  }
+  let t0 = @ui_dsl.use_theme_peek()
+  let theme_sig_opt = @ui_dsl.use_theme_signal()
+  let pulse_half_ms = 750.0
+  let pulse_tr = @ui_protocol.Transition::Tween(
+    duration_ms=750.0,
+    easing=@ui_protocol.Easing::EaseInOut,
   )
+  let make_bar = fn(
+    bar_w : @ui_protocol.Size,
+    stagger_ms : Double,
+    bar_tid : String?,
+  ) -> @ui_dsl.Node {
+    let (init_lo, _) = skeleton_pulse_colors(t0)
+    let bar_props : Array[@ui_dsl.StyleProp] = [
+      @ui_dsl.pointer_events_none(),
+      @ui_dsl.clip_overflow(),
+    ]
+    if circle {
+      bar_props.push(@ui_dsl.flex_shrink(0.0))
+    }
+    if animated {
+      bar_props.push(@ui_dsl.shimmer())
+      bar_props.push(@ui_dsl.animate(pulse_tr))
+    } else {
+      bar_props.push(
+        @ui_dsl.bg_dyn(fn() { skeleton_pulse_colors(@ui_dsl.use_theme()).0 }),
+      )
+      bar_props.push(@ui_dsl.animate(@ui_dsl.theme_transition()))
+    }
+    let bar = @ui_dsl.column(
+      width=bar_w,
+      height=eff_height,
+      bg=init_lo,
+      radius=eff_radius,
+      style=@ui_dsl.Style::of(bar_props),
+      test_id?=bar_tid,
+      children=[],
+    )
+    if animated {
+      let bright : Ref[Bool] = Ref(false)
+      let elapsed : Ref[Double] = Ref(pulse_half_ms - stagger_ms)
+      let _ = @ui_reactive.use_effect(fn() {
+        let t = @ui_dsl.use_theme()
+        let (lo, hi) = skeleton_pulse_colors(t)
+        @ui_protocol.emit_set_visual(bar.id(), {
+          ..@ui_protocol.VisualStyle::empty(),
+          bg_color: Some(if bright.val { hi } else { lo }),
+        })
+      })
+      @ui_protocol.begin_frame_timer()
+      @ui_reactive.on_cleanup(fn() { @ui_protocol.end_frame_timer() })
+      @ui_dsl.on_frame_step(fn(dt_ms) {
+        if dt_ms <= 0.0 {
+          return
+        }
+        elapsed.val = elapsed.val + dt_ms
+        if elapsed.val >= pulse_half_ms {
+          let cycles = (elapsed.val / pulse_half_ms).floor()
+          elapsed.val = elapsed.val - cycles * pulse_half_ms
+          bright.val = !bright.val
+          let t = match theme_sig_opt {
+            Some(sig) => sig.peek()
+            None => t0
+          }
+          let (lo, hi) = skeleton_pulse_colors(t)
+          @ui_protocol.emit_set_visual(bar.id(), {
+            ..@ui_protocol.VisualStyle::empty(),
+            bg_color: Some(if bright.val { hi } else { lo }),
+          })
+        }
+      })
+    }
+    bar
+  }
+  let count = if repeat < 1 { 1 } else { repeat }
+  if count == 1 {
+    return make_bar(eff_width, 0.0, test_id)
+  }
+  let rows : Array[@ui_dsl.Node] = []
+  for i in 0..<count {
+    let is_last_text = text && i == count - 1
+    let line_tid = match test_id {
+      Some(prefix) => Some("\{prefix}-line-\{i}")
+      None => None
+    }
+    let stagger = Float::from_int(i % 4).to_double() * 120.0
+    if is_last_text {
+      match eff_width {
+        @ui_protocol.Size::Px(px_w) =>
+          rows.push(
+            make_bar(
+              @ui_protocol.Size::Px(px_w * (0.65 : Float)),
+              stagger,
+              line_tid,
+            ),
+          )
+        _ => {
+          let bar = make_bar(@ui_protocol.Size::Fill, stagger, line_tid)
+          rows.push(
+            @ui_dsl.row(width=@ui_protocol.Size::Fill, children=[
+              @ui_dsl.row(flex_grow=6.0, min_width=@ui_protocol.Size::Px(0.0), children=[
+                bar,
+              ]),
+              @ui_dsl.row(flex_grow=4.0, min_width=@ui_protocol.Size::Px(0.0), children=[]),
+            ]),
+          )
+        }
+      }
+    } else {
+      rows.push(make_bar(eff_width, stagger, line_tid))
+    }
+  }
+  @ui_dsl.column(width=eff_width, gap=8.0, test_id?, children=rows)
 }

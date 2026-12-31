@@ -173,6 +173,7 @@ fn Framebuffer::fill_gradient_rect_ex(
   gradient : @ui_protocol.Gradient,
   opacity : Float,
   clip : Rect,
+  rclip : Rect,
   clip_radius : Float,
   rot_cx : Float,
   rot_cy : Float,
@@ -208,7 +209,7 @@ fn Framebuffer::fill_gradient_rect_ex(
     let py = Float::from_int(y) + (0.5 : Float)
     for x in x0..<x1 {
       let px = Float::from_int(x) + (0.5 : Float)
-      let cm = clip_mask_at(px, py, clip, clip_radius)
+      let cm = clip_mask_at(px, py, rclip, clip_radius)
       if cm <= (0.001 : Float) {
         continue
       }
@@ -242,6 +243,7 @@ fn Framebuffer::stroke_gradient_rect_ex(
   gradient : @ui_protocol.Gradient,
   opacity : Float,
   clip : Rect,
+  rclip : Rect,
   clip_radius : Float,
   rot_cx : Float,
   rot_cy : Float,
@@ -279,7 +281,7 @@ fn Framebuffer::stroke_gradient_rect_ex(
     let py = Float::from_int(y) + (0.5 : Float)
     for x in x0..<x1 {
       let px = Float::from_int(x) + (0.5 : Float)
-      let cm = clip_mask_at(px, py, clip, clip_radius)
+      let cm = clip_mask_at(px, py, rclip, clip_radius)
       if cm <= (0.001 : Float) {
         continue
       }
@@ -318,6 +320,7 @@ fn Framebuffer::draw_inset_shadow_ex(
   color : @ui_protocol.Color,
   opacity : Float,
   clip : Rect,
+  rclip : Rect,
   clip_radius : Float,
   rot_cx : Float,
   rot_cy : Float,
@@ -371,7 +374,7 @@ fn Framebuffer::draw_inset_shadow_ex(
     let py = Float::from_int(y) + (0.5 : Float)
     for x in x0..<x1 {
       let px = Float::from_int(x) + (0.5 : Float)
-      let cm = clip_mask_at(px, py, clip, clip_radius)
+      let cm = clip_mask_at(px, py, rclip, clip_radius)
       if cm <= (0.001 : Float) {
         continue
       }
@@ -406,6 +409,7 @@ fn Framebuffer::draw_outer_glow_ex(
   color : @ui_protocol.Color,
   opacity : Float,
   clip : Rect,
+  rclip : Rect,
   clip_radius : Float,
   rot_cx : Float,
   rot_cy : Float,
@@ -460,7 +464,7 @@ fn Framebuffer::draw_outer_glow_ex(
     let py = Float::from_int(y) + (0.5 : Float)
     for x in x0..<x1 {
       let px = Float::from_int(x) + (0.5 : Float)
-      let cm = clip_mask_at(px, py, clip, clip_radius)
+      let cm = clip_mask_at(px, py, rclip, clip_radius)
       if cm <= (0.001 : Float) {
         continue
       }
@@ -498,6 +502,7 @@ fn Framebuffer::draw_backdrop_effect_ex(
   effect : @ui_protocol.VisualEffect,
   opacity : Float,
   clip : Rect,
+  rclip : Rect,
   clip_radius : Float,
   quality_tier : Int32,
   scale : Float,
@@ -556,7 +561,7 @@ fn Framebuffer::draw_backdrop_effect_ex(
       let py = Float::from_int(y) + (0.5 : Float)
       for x in x0..<x1 {
         let px = Float::from_int(x) + (0.5 : Float)
-        let cm = clip_mask_at(px, py, clip, clip_radius)
+        let cm = clip_mask_at(px, py, rclip, clip_radius)
         if cm <= (0.001 : Float) {
           continue
         }
@@ -683,7 +688,7 @@ fn Framebuffer::draw_backdrop_effect_ex(
     let py = Float::from_int(y) + (0.5 : Float)
     for x in x0..<x1 {
       let px = Float::from_int(x) + (0.5 : Float)
-      let cm = clip_mask_at(px, py, clip, clip_radius)
+      let cm = clip_mask_at(px, py, rclip, clip_radius)
       if cm <= (0.001 : Float) {
         continue
       }
@@ -810,6 +815,7 @@ fn Framebuffer::composite_crt_content(
   vignette : Float,
   opacity : Float,
   clip : Rect,
+  rclip : Rect,
   clip_radius : Float,
   quality_tier : Int32,
 ) -> Unit {
@@ -853,7 +859,7 @@ fn Framebuffer::composite_crt_content(
     let py = Float::from_int(y) + (0.5 : Float)
     for x in x0..<x1 {
       let px = Float::from_int(x) + (0.5 : Float)
-      let cm = clip_mask_at(px, py, clip, clip_radius)
+      let cm = clip_mask_at(px, py, rclip, clip_radius)
       if cm <= (0.001 : Float) {
         continue
       }

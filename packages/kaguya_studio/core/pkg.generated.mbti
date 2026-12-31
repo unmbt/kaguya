@@ -83,6 +83,7 @@ pub struct StudioContext {
   splash_done : @ui_reactive.Signal[Bool]
   toast : @ui_widgets.ToastStore
   messages : @ui_widgets.ToastStore
+  loading_bar : @ui_widgets.LoadingBarController
   mcp : StudioMcpState
   theme_sig : @ui_reactive.Signal[@ui_dsl.ThemeTokens]
   nav_transition_seq : @ui_reactive.Signal[Int32]

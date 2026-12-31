@@ -232,6 +232,8 @@ pub fn shadow(@ui_protocol.BoxShadow) -> StyleProp
 
 pub fn shared_id(String) -> StyleProp
 
+pub fn shimmer(enabled? : Bool) -> StyleProp
+
 pub fn show(() -> Bool, fallback? : () -> Node, exit_transition? : @ui_protocol.Transition, exit_opacity? : Float, exit_tx? : Float, exit_ty? : Float, exit_sx? : Float, exit_sy? : Float, () -> Node) -> Node
 
 pub fn shrinkable() -> StyleProp
@@ -424,6 +426,7 @@ pub enum StyleProp {
   Cursor(@ui_protocol.CursorIcon)
   TextOverflow(@ui_protocol.TextOverflow)
   PointerEventsNone(Bool)
+  Shimmer(Bool)
   Animate(@ui_protocol.Transition)
   BgDyn(() -> @ui_protocol.Color)
   BgOptDyn(() -> @ui_protocol.Color?)

@@ -3929,3 +3929,742 @@ test "apply_window_frame_rgba rounds outer corners and draws 1px border" {
   assert_eq(png_framed[3], b'G')
   assert_true(png_framed != png_default)
 }
+
+///|
+test "HeadlessApp::drop_files_at bubbles from child to nearest FileDrop ancestor and respects z-index overlays" {
+  let app = @engine_core.HeadlessApp::new(width=400, height=300)
+  let root = @ui_protocol.NodeId::new(1U)
+  let dropzone = @ui_protocol.NodeId::new(2U)
+  let inner_label = @ui_protocol.NodeId::new(3U)
+  let modal = @ui_protocol.NodeId::new(4U)
+
+  for id in [root, dropzone, modal] {
+    app.apply_command(
+      @ui_protocol.Command::CreateNode(
+        id~,
+        kind=@ui_protocol.NodeKind::Box,
+        flags=b'\x00',
+        component_slot_id=0U,
+      ),
+    )
+  }
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=inner_label,
+      kind=@ui_protocol.NodeKind::Text,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=root, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Fill),
+      height: Some(@ui_protocol.Size::Fill),
+      padding: Some(@ui_protocol.Edge::all(20.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=dropzone, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Px(200.0)),
+      height: Some(@ui_protocol.Size::Px(120.0)),
+      padding: Some(@ui_protocol.Edge::all(12.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetText(id=inner_label, content="Drop files here"),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(
+      parent=dropzone,
+      child=inner_label,
+      index=-1,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=dropzone, index=-1),
+  )
+  app.apply_command(
+    @ui_protocol.Command::BindEvent(
+      id=dropzone,
+      kind=@ui_protocol.EventKind::FileDrop,
+      handler_id=@ui_protocol.HandlerId::new(91U),
+    ),
+  )
+
+  let dropped : Array[(Array[String], Float, Float)] = []
+  app.set_event_dispatcher(fn(hid, evt) {
+    if hid.value == 91U {
+      match evt {
+        @ui_protocol.EventFrame::FileDrop(paths~, x~, y~) =>
+          dropped.push((paths, x, y))
+        _ => ()
+      }
+    }
+  })
+  app.advance()
+
+  // Dropping on the inner Text child bubbles up to the dropzone FileDrop handler.
+  assert_eq(app.drop_files_at(45.0, 40.0, ["/tmp/a.png", "/tmp/b.pdf"]), true)
+  assert_eq(dropped.length(), 1)
+  assert_eq(dropped[0].0, ["/tmp/a.png", "/tmp/b.pdf"])
+  assert_eq(dropped[0].1, (45.0 : Float))
+  assert_eq(dropped[0].2, (40.0 : Float))
+
+  // Dropping outside the dropzone or with empty paths returns false.
+  assert_eq(app.drop_files_at(350.0, 260.0, ["/tmp/c.txt"]), false)
+  assert_eq(app.drop_files_at(45.0, 40.0, []), false)
+
+  // A visible z-index overlay covering the dropzone blocks drops onto elements behind it.
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=modal, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      position: Some(@ui_protocol.PositionMode::Fixed),
+      top: Some(0.0),
+      left: Some(0.0),
+      width: Some(@ui_protocol.Size::Px(400.0)),
+      height: Some(@ui_protocol.Size::Px(300.0)),
+      z_index: Some(100),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=modal, index=-1),
+  )
+  app.advance()
+  assert_eq(app.drop_files_at(45.0, 40.0, ["/tmp/blocked.txt"]), false)
+  assert_eq(dropped.length(), 1)
+}
+
+///|
+test "TextInput end-of-text click hit_test_index and caret visibility past TextOverflow::Clip boundary" {
+  let app = @engine_core.HeadlessApp::new(width=320, height=120)
+  let root = @ui_protocol.NodeId::new(1U)
+  let input_box = @ui_protocol.NodeId::new(2U)
+  let viewport = @ui_protocol.NodeId::new(3U)
+  let text_id = @ui_protocol.NodeId::new(4U)
+
+  for id in [root, input_box, viewport] {
+    app.apply_command(
+      @ui_protocol.Command::CreateNode(
+        id~,
+        kind=@ui_protocol.NodeKind::Box,
+        flags=b'\x00',
+        component_slot_id=0U,
+      ),
+    )
+  }
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=text_id,
+      kind=@ui_protocol.NodeKind::Text,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=root, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Fill),
+      height: Some(@ui_protocol.Size::Fill),
+      padding: Some(@ui_protocol.Edge::all(12.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=input_box, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      direction: Some(@ui_protocol.Direction::Row),
+      width: Some(@ui_protocol.Size::Px(240.0)),
+      height: Some(@ui_protocol.Size::Px(36.0)),
+      padding: Some(@ui_protocol.Edge::symmetric(vertical=8.0, horizontal=12.0)),
+      align: Some(@ui_protocol.Align::Center),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetVisualStyle(id=input_box, style={
+      ..@ui_protocol.VisualStyle::empty(),
+      clip_overflow: Some(true),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=viewport, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      direction: Some(@ui_protocol.Direction::Row),
+      flex_grow: Some(1.0),
+      min_width: Some(@ui_protocol.Size::Px(0.0)),
+      height: Some(@ui_protocol.Size::Px(20.0)),
+      align: Some(@ui_protocol.Align::Center),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetVisualStyle(id=viewport, style={
+      ..@ui_protocol.VisualStyle::empty(),
+      clip_overflow: Some(true),
+    }),
+  )
+  let sample = "Hello"
+  app.apply_command(@ui_protocol.Command::SetText(id=text_id, content=sample))
+  app.apply_command(
+    @ui_protocol.Command::SetTextStyle(id=text_id, style={
+      ..@ui_protocol.TextStyle::default(),
+      font_size: 14.0,
+      color: @ui_protocol.Color::hex(0x111827U),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetVisualStyle(id=text_id, style={
+      ..@ui_protocol.VisualStyle::empty(),
+      text_overflow: Some(@ui_protocol.TextOverflow::Clip),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=viewport, child=text_id, index=-1),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(
+      parent=input_box,
+      child=viewport,
+      index=-1,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=input_box, index=-1),
+  )
+  app.arena().set_focus(input_box)
+  app
+  .arena()
+  .set_text_selection(
+    text_id,
+    sample.length(),
+    sample.length(),
+    sample.length(),
+  )
+  app.advance()
+
+  // Clicking far past text end must resolve to sample.length().
+  assert_eq(
+    @ui_protocol.hit_test_text(text_id, 500.0, 8.0),
+    Some(sample.length()),
+  )
+
+  let text_rect = app.arena().layout_rect_of(text_id).unwrap()
+  let ops = app.build_display_list()
+  let mut text_clip_depth = 0
+  let mut inside_text_clip = false
+  let mut saw_caret_outside_text_clip = false
+  for op in ops {
+    match op {
+      @engine_core.DisplayOp::PushClip(rect~) =>
+        if rect == text_rect {
+          inside_text_clip = true
+          text_clip_depth = 1
+        } else if inside_text_clip {
+          text_clip_depth = text_clip_depth + 1
+        }
+      @engine_core.DisplayOp::PopClip =>
+        if inside_text_clip {
+          text_clip_depth = text_clip_depth - 1
+          if text_clip_depth == 0 {
+            inside_text_clip = false
+          }
+        }
+      @engine_core.DisplayOp::FillRoundedRect(rect~, color~, ..) if rect.width ==
+        (1.0 : Float) &&
+        color == @ui_protocol.Color::hex(0x111827U) =>
+        if !inside_text_clip &&
+          rect.x >= text_rect.x + text_rect.width - (0.5 : Float) {
+          saw_caret_outside_text_clip = true
+        }
+      _ => ()
+    }
+  }
+  assert_true(saw_caret_outside_text_clip)
+}
+
+///|
+test "Rounded clipped container draws border after PopClip so opaque child rows never erase rounded borders" {
+  let app = @engine_core.HeadlessApp::new(width=240, height=160)
+  let root = @ui_protocol.NodeId::new(1U)
+  let table_card = @ui_protocol.NodeId::new(2U)
+  let header_row = @ui_protocol.NodeId::new(3U)
+  let body_row = @ui_protocol.NodeId::new(4U)
+
+  for id in [root, table_card, header_row, body_row] {
+    app.apply_command(
+      @ui_protocol.Command::CreateNode(
+        id~,
+        kind=@ui_protocol.NodeKind::Box,
+        flags=b'\x00',
+        component_slot_id=0U,
+      ),
+    )
+  }
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=root, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Fill),
+      height: Some(@ui_protocol.Size::Fill),
+      padding: Some(@ui_protocol.Edge::all(20.0)),
+    }),
+  )
+  let border_col = @ui_protocol.Color::hex(0xEF4444U)
+  let header_bg = @ui_protocol.Color::hex(0x1E293BU)
+  let body_bg = @ui_protocol.Color::hex(0x334155U)
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=table_card, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      direction: Some(@ui_protocol.Direction::Column),
+      width: Some(@ui_protocol.Size::Px(180.0)),
+      height: Some(@ui_protocol.Size::Px(80.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetVisualStyle(id=table_card, style={
+      ..@ui_protocol.VisualStyle::empty(),
+      bg_color: Some(@ui_protocol.Color::hex(0x0F172AU)),
+      radius: Some(8.0),
+      border_width: Some(1.0),
+      border_color: Some(border_col),
+      clip_overflow: Some(true),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=header_row, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Fill),
+      height: Some(@ui_protocol.Size::Px(40.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetVisualStyle(id=header_row, style={
+      ..@ui_protocol.VisualStyle::empty(),
+      bg_color: Some(header_bg),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=body_row, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Fill),
+      height: Some(@ui_protocol.Size::Px(40.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetVisualStyle(id=body_row, style={
+      ..@ui_protocol.VisualStyle::empty(),
+      bg_color: Some(body_bg),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(
+      parent=table_card,
+      child=header_row,
+      index=-1,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(
+      parent=table_card,
+      child=body_row,
+      index=-1,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=table_card, index=-1),
+  )
+  app.advance()
+
+  let ops = app.build_display_list()
+  let mut clip_idx = -1
+  let mut pop_idx = -1
+  let mut border_idx = -1
+  let mut header_idx = -1
+  for i in 0..<ops.length() {
+    match ops[i] {
+      @engine_core.DisplayOp::PushRoundedClip(radius~, ..) if radius ==
+        (7.5 : Float) => clip_idx = i
+      @engine_core.DisplayOp::PopClip => pop_idx = i
+      @engine_core.DisplayOp::StrokeRoundedRect(color~, ..) if color ==
+        border_col => border_idx = i
+      @engine_core.DisplayOp::FillRoundedRect(color~, ..) if color == header_bg =>
+        header_idx = i
+      _ => ()
+    }
+  }
+  assert_true(clip_idx >= 0)
+  assert_true(header_idx > clip_idx)
+  assert_true(pop_idx > header_idx)
+  assert_true(border_idx > pop_idx)
+
+  // Rasterized top-center and bottom-center border pixels must preserve the red border color.
+  let fb = app.render_framebuffer(bg=@ui_protocol.Color::hex(0xFFFFFFU))
+  let top_px = fb.pixel_at(110, 20)
+  let bot_px = fb.pixel_at(110, 99)
+  assert_true(top_px.r.to_int() > 200 && top_px.b.to_int() < 100)
+  assert_true(bot_px.r.to_int() > 200 && bot_px.b.to_int() < 100)
+}
+
+///|
+test "Layout height and max_height transitions smoothly resize child and parent column over intermediate frames" {
+  let app = @engine_core.HeadlessApp::new(width=400, height=400)
+  let root = @ui_protocol.NodeId::new(1U)
+  let parent_col = @ui_protocol.NodeId::new(2U)
+  let panel = @ui_protocol.NodeId::new(3U)
+  let max_panel = @ui_protocol.NodeId::new(4U)
+  let inner_content = @ui_protocol.NodeId::new(5U)
+
+  for id in [root, parent_col, panel, max_panel, inner_content] {
+    app.apply_command(
+      @ui_protocol.Command::CreateNode(
+        id~,
+        kind=@ui_protocol.NodeKind::Box,
+        flags=b'\x00',
+        component_slot_id=0U,
+      ),
+    )
+  }
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=root, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      direction: Some(@ui_protocol.Direction::Column),
+      width: Some(@ui_protocol.Size::Fill),
+      height: Some(@ui_protocol.Size::Fill),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=parent_col, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      direction: Some(@ui_protocol.Direction::Column),
+      width: Some(@ui_protocol.Size::Px(300.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=panel, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Fill),
+      height: Some(@ui_protocol.Size::Px(0.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetTransition(
+      id=panel,
+      prop_bits=@engine_core.ANIM_BIT_ALL,
+      transition=@ui_protocol.Transition::Tween(
+        duration_ms=200.0,
+        easing=@ui_protocol.Easing::EaseInOut,
+      ),
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=max_panel, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Fill),
+      max_height: Some(@ui_protocol.Size::Px(0.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=inner_content, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Fill),
+      height: Some(@ui_protocol.Size::Px(80.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetTransition(
+      id=max_panel,
+      prop_bits=@engine_core.ANIM_BIT_ALL,
+      transition=@ui_protocol.Transition::Tween(
+        duration_ms=200.0,
+        easing=@ui_protocol.Easing::Linear,
+      ),
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(
+      parent=max_panel,
+      child=inner_content,
+      index=-1,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=parent_col, child=panel, index=-1),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(
+      parent=parent_col,
+      child=max_panel,
+      index=-1,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=parent_col, index=-1),
+  )
+  app.advance()
+  assert_eq(app.arena().layout_rect_of(panel).unwrap().height, (0.0 : Float))
+  assert_eq(
+    app.arena().layout_rect_of(max_panel).unwrap().height,
+    (0.0 : Float),
+  )
+  assert_eq(
+    app.arena().layout_rect_of(parent_col).unwrap().height,
+    (0.0 : Float),
+  )
+
+  // Trigger smooth expand of both height (0 -> 100) and max_height (0 -> 80).
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=panel, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      height: Some(@ui_protocol.Size::Px(100.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=max_panel, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      max_height: Some(@ui_protocol.Size::Px(80.0)),
+    }),
+  )
+  assert_true(app.active_animation_count() >= 2)
+
+  // Mid-transition at 100ms: both panels and parent column are strictly between 0 and target!
+  app.advance(ms=50.0)
+  let h_50 = app.arena().layout_rect_of(panel).unwrap().height
+  let p_50 = app.arena().layout_rect_of(parent_col).unwrap().height
+  assert_true(h_50 > (5.0 : Float) && h_50 < (95.0 : Float))
+  assert_true(p_50 > h_50)
+
+  app.advance(ms=50.0)
+  let h_100 = app.arena().layout_rect_of(panel).unwrap().height
+  let mh_100 = app.arena().layout_rect_of(max_panel).unwrap().height
+  let p_100 = app.arena().layout_rect_of(parent_col).unwrap().height
+  assert_true(h_100 > h_50 && h_100 < (95.0 : Float))
+  assert_true(mh_100 > (35.0 : Float) && mh_100 < (45.0 : Float))
+  assert_true(p_100 > p_50)
+
+  // Settle to completion.
+  let _ = app.settle()
+  assert_true(app.is_idle())
+  assert_eq(app.arena().layout_rect_of(panel).unwrap().height, (100.0 : Float))
+  assert_eq(
+    app.arena().layout_rect_of(max_panel).unwrap().height,
+    (80.0 : Float),
+  )
+  assert_eq(
+    app.arena().layout_rect_of(parent_col).unwrap().height,
+    (180.0 : Float),
+  )
+}
+
+///|
+test "VisualStyle.shimmer runs continuous ambient animation without blocking HeadlessApp::settle()" {
+  let app = @engine_core.HeadlessApp::new(width=300, height=100)
+  let root = @ui_protocol.NodeId::new(1U)
+  let skel = @ui_protocol.NodeId::new(2U)
+
+  for id in [root, skel] {
+    app.apply_command(
+      @ui_protocol.Command::CreateNode(
+        id~,
+        kind=@ui_protocol.NodeKind::Box,
+        flags=b'\x00',
+        component_slot_id=0U,
+      ),
+    )
+  }
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=root, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Fill),
+      height: Some(@ui_protocol.Size::Fill),
+      padding: Some(@ui_protocol.Edge::all(10.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=skel, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Px(200.0)),
+      height: Some(@ui_protocol.Size::Px(24.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetVisualStyle(id=skel, style={
+      ..@ui_protocol.VisualStyle::empty(),
+      bg_color: Some(@ui_protocol.Color::hex(0x334155U)),
+      radius: Some(6.0),
+      shimmer: Some(true),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=skel, index=-1),
+  )
+  app.advance()
+
+  // Shimmer does NOT block settle() or keep is_idle() false!
+  assert_eq(app.active_animation_count(), 0)
+  assert_eq(app.is_idle(), true)
+  assert_eq(app.settle(), 0)
+  assert_eq(app.has_active_ambient_animations(), true)
+
+  let first_shimmer_x = fn() -> Float? {
+    for op in app.build_display_list() {
+      match op {
+        @engine_core.DisplayOp::FillGradientRect(rect~, ..) =>
+          return Some(rect.x)
+        _ => ()
+      }
+    }
+    None
+  }
+  let x0 = first_shimmer_x().unwrap()
+  assert_eq(app.step_ambient_animations(400.0), 1)
+  let x1 = first_shimmer_x().unwrap()
+  assert_true(x1 > x0)
+  // Still zero blocking animations after stepping ambient shimmer.
+  assert_eq(app.active_animation_count(), 0)
+
+  // Hiding the shimmer node stops ambient polling (0% idle CPU).
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=skel, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      display: Some(@ui_protocol.DisplayMode::None),
+    }),
+  )
+  app.advance()
+  assert_eq(app.has_active_ambient_animations(), false)
+}
+
+///|
+test "Nested square PushClip inside rounded PushRoundedClip preserves outer rounded corners on CPU and GPU" {
+  let app = @engine_core.HeadlessApp::new(width=240, height=180)
+  let root = @ui_protocol.NodeId::new(1U)
+  let card = @ui_protocol.NodeId::new(2U)
+  let header = @ui_protocol.NodeId::new(3U)
+  let loading_bar = @ui_protocol.NodeId::new(4U)
+
+  for id in [root, card, header, loading_bar] {
+    app.apply_command(
+      @ui_protocol.Command::CreateNode(
+        id~,
+        kind=@ui_protocol.NodeKind::Box,
+        flags=b'\x00',
+        component_slot_id=0U,
+      ),
+    )
+  }
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=root, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Fill),
+      height: Some(@ui_protocol.Size::Fill),
+    }),
+  )
+  let page_bg = @ui_protocol.Color::hex(0x0F172AU)
+  let card_bg = @ui_protocol.Color::hex(0x1E293BU)
+  let header_bg = @ui_protocol.Color::hex(0xEF4444U)
+  let bar_bg = @ui_protocol.Color::hex(0x22C55EU)
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=card, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      direction: Some(@ui_protocol.Direction::Column),
+      width: Some(@ui_protocol.Size::Px(200.0)),
+      height: Some(@ui_protocol.Size::Px(140.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetVisualStyle(id=card, style={
+      ..@ui_protocol.VisualStyle::empty(),
+      bg_color: Some(card_bg),
+      radius: Some(10.0),
+      clip_overflow: Some(true),
+    }),
+  )
+  // Clipped square top header (height=32, radius=0, clip_overflow=true) inside radius=10 card!
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=header, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      direction: Some(@ui_protocol.Direction::Column),
+      width: Some(@ui_protocol.Size::Fill),
+      height: Some(@ui_protocol.Size::Px(32.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetVisualStyle(id=header, style={
+      ..@ui_protocol.VisualStyle::empty(),
+      bg_color: Some(header_bg),
+      clip_overflow: Some(true),
+    }),
+  )
+  // Inner bright green 4px loading bar at top=0 inside the clipped square header!
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=loading_bar, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Fill),
+      height: Some(@ui_protocol.Size::Px(4.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetVisualStyle(id=loading_bar, style={
+      ..@ui_protocol.VisualStyle::empty(),
+      bg_color: Some(bar_bg),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(
+      parent=header,
+      child=loading_bar,
+      index=-1,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=card, child=header, index=-1),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=card, index=-1),
+  )
+  app.advance()
+
+  // 1. CPU rasterizer: top-left corner pixel (1, 1) lies outside the radius=10 arc
+  //    and MUST remain page_bg (not overwritten by header_bg or bar_bg!).
+  let fb = app.render_framebuffer(bg=page_bg)
+  let corner_px = fb.pixel_at(1, 1)
+  assert_eq(corner_px.r, page_bg.r)
+  assert_eq(corner_px.g, page_bg.g)
+  assert_eq(corner_px.b, page_bg.b)
+  // Top-center of the 4px loading bar (100, 2) IS green bar_bg.
+  let bar_mid = fb.pixel_at(100, 2)
+  assert_eq(bar_mid.r, bar_bg.r)
+  assert_eq(bar_mid.g, bar_bg.g)
+  assert_eq(bar_mid.b, bar_bg.b)
+  // Bottom-left of the 32px header (1, 30) MUST be sharp 90-degree header_bg (NOT falsely rounded!).
+  let header_bot_left = fb.pixel_at(1, 30)
+  assert_eq(header_bot_left.r, header_bg.r)
+  assert_eq(header_bot_left.g, header_bg.g)
+  assert_eq(header_bot_left.b, header_bg.b)
+
+  // 2. GPU batch compiler: verify the loading_bar quad emitted inside nested PushClip
+  //    retains GPU_QUAD_FLAG_ROUNDED_CLIP, outer card clip height=140.0, and clip_r=10.0!
+  let ops = app.build_display_list()
+  let compiler = @engine_core.GpuSceneCompiler::new()
+  let batch = compiler.compile(240, 180, ops, bg=page_bg)
+  let read_f32 = fn(off : Int32) -> Float {
+    let b = batch.quad_bytes
+    let u = b[off].to_uint() |
+      (b[off + 1].to_uint() << 8) |
+      (b[off + 2].to_uint() << 16) |
+      (b[off + 3].to_uint() << 24)
+    Float::reinterpret_from_uint(u)
+  }
+  let mut found_rounded_bar_quad = false
+  for qi in 0..<batch.quad_count {
+    let base = qi * 96
+    let qh = read_f32(base + 12)
+    let clip_h = read_f32(base + 28)
+    let clip_r = read_f32(base + 52)
+    let flags = read_f32(base + 76)
+    if qh == (4.0 : Float) {
+      assert_eq(clip_h, (140.0 : Float))
+      assert_eq(clip_r, (10.0 : Float))
+      assert_true((flags.to_int() & 2) != 0)
+      found_rounded_bar_quad = true
+    }
+  }
+  assert_true(found_rounded_bar_quad)
+}
