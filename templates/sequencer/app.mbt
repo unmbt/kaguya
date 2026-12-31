@@ -141,6 +141,7 @@ fn build_hardware_key(
         @ui_protocol.Color::hex(0xA69C91U)
       },
       align: @ui_protocol.TextAlign::Center,
+      monospace: false,
     }
   })
   let box = @ui_dsl.row(
@@ -193,6 +194,7 @@ fn build_top_header(state : SequencerState) -> @ui_dsl.Node {
         @ui_protocol.Color::hex(0xB8AEA3U)
       },
       align: @ui_protocol.TextAlign::Center,
+      monospace: false,
     }
   })
   let play_pad = @ui_shader.shader_box(
@@ -384,6 +386,7 @@ fn build_pattern_slot(state : SequencerState, idx : Int32) -> @ui_dsl.Node {
         @ui_protocol.Color::hex(0x8D857BU)
       },
       align: @ui_protocol.TextAlign::Center,
+      monospace: false,
     }
   })
   let pad = @ui_shader.shader_box(
@@ -791,6 +794,7 @@ fn build_step_ruler(state : SequencerState) -> @ui_dsl.Node {
             @ui_protocol.Color::hex(0x5D554EU)
           },
           align: @ui_protocol.TextAlign::Center,
+          monospace: false,
         }
       })
       let bar_line = @ui_dsl.row(
@@ -880,6 +884,7 @@ fn build_voice_row(state : SequencerState, v : Int32) -> @ui_dsl.Node {
         @ui_protocol.Color::hex(0xF0EAE2U)
       },
       align: @ui_protocol.TextAlign::Left,
+      monospace: false,
     }
   })
   let mute_pill = @ui_dsl.row(

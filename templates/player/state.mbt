@@ -16,6 +16,9 @@ pub struct PlayerState {
   recent_ids : @ui_reactive.Signal[Array[String]]
   beat_time : @ui_reactive.Signal[Float]
   kick_time : @ui_reactive.Signal[Float]
+  hearts_born : @ui_reactive.Signal[Float]
+  hearts_origin_x : @ui_reactive.Signal[Float]
+  hearts_origin_bottom : @ui_reactive.Signal[Float]
   mut bass_avg : Float
   fft_bins : @ui_reactive.Signal[Array[Float]]
 }
@@ -99,6 +102,9 @@ pub fn PlayerState::new(
     recent_ids: @ui_reactive.use_signal(init_recent),
     beat_time: @ui_reactive.use_signal((0.0 : Float)),
     kick_time: @ui_reactive.use_signal((-1000.0 : Float)),
+    hearts_born: @ui_reactive.use_signal((-10000.0 : Float)),
+    hearts_origin_x: @ui_reactive.use_signal((263.0 : Float)),
+    hearts_origin_bottom: @ui_reactive.use_signal((38.0 : Float)),
     bass_avg: bass_energy(init_bins),
     fft_bins: @ui_reactive.use_signal(init_bins),
   }
@@ -267,7 +273,28 @@ pub fn PlayerState::prev_track(self : PlayerState) -> Unit {
 }
 
 ///|
+/// Trigger a 2.6-second candy hearts particle burst rising from `(origin_x, height - origin_from_bottom)`.
+pub fn PlayerState::trigger_heart_burst(
+  self : PlayerState,
+  origin_x~ : Float = 263.0,
+  origin_from_bottom~ : Float = 38.0,
+) -> Unit {
+  let prev = self.hearts_born.peek()
+  let next : Float = if prev < (0.0 : Float) {
+    (10.0 : Float)
+  } else {
+    prev + (10.0 : Float)
+  }
+  @ui_reactive.batch(fn() {
+    self.hearts_origin_x.set(origin_x)
+    self.hearts_origin_bottom.set(origin_from_bottom)
+    self.hearts_born.set(next)
+  })
+}
+
+///|
 /// Toggle favorite status for `track_id` (defaults to the active track).
+/// Fires a candy hearts burst whenever a track transitions to liked.
 pub fn PlayerState::toggle_favorite(
   self : PlayerState,
   track_id? : String,
@@ -290,6 +317,9 @@ pub fn PlayerState::toggle_favorite(
     next.push(id)
   }
   self.favorites.set(next)
+  if !found {
+    self.trigger_heart_burst()
+  }
 }
 
 ///|

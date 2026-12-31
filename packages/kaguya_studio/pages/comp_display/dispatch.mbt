@@ -35,6 +35,7 @@ fn themed_text(
         t.text_primary
       },
       align: @ui_protocol.TextAlign::Left,
+      monospace: false,
     }
   })
   node
@@ -78,6 +79,7 @@ fn themed_text_dyn(
         t.text_primary
       },
       align: @ui_protocol.TextAlign::Left,
+      monospace: false,
     }
   })
   node

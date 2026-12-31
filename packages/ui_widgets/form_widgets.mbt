@@ -300,6 +300,7 @@ pub fn textarea(
         t.text_primary
       },
       align: @ui_protocol.TextAlign::Left,
+      monospace: false,
     }
   })
 
@@ -371,6 +372,7 @@ pub fn textarea(
           t.text_muted
         },
         align: @ui_protocol.TextAlign::Right,
+        monospace: false,
       }
     })
     let count_row = @ui_dsl.row(
@@ -718,6 +720,7 @@ pub fn rate(
           t.text_muted
         },
         align: @ui_protocol.TextAlign::Center,
+        monospace: false,
       }
     })
 
@@ -1226,6 +1229,7 @@ pub fn hex_color_picker(
         t.text_primary
       },
       align: @ui_protocol.TextAlign::Left,
+      monospace: false,
     }
   })
 
@@ -1909,6 +1913,7 @@ pub fn hex_color_picker(
           weight: @ui_protocol.FontWeight::Medium,
           color: t.text_secondary,
           align: @ui_protocol.TextAlign::Left,
+          monospace: false,
         }
       })
       body_children.push(
@@ -1954,6 +1959,7 @@ pub fn hex_color_picker(
               t.text_primary
             },
             align: @ui_protocol.TextAlign::Center,
+            monospace: false,
           }
         })
         let btn = @ui_dsl.row(
@@ -2145,6 +2151,7 @@ pub fn upload_dropzone(
       weight: @ui_protocol.FontWeight::Bold,
       color: t.accent_primary,
       align: @ui_protocol.TextAlign::Center,
+      monospace: false,
     }
   })
   let icon_circle = @ui_dsl.row(
@@ -2182,6 +2189,7 @@ pub fn upload_dropzone(
       weight: @ui_protocol.FontWeight::SemiBold,
       color: t.text_primary,
       align: @ui_protocol.TextAlign::Center,
+      monospace: false,
     }
   })
   let sub_node = @ui_dsl.text(
@@ -2197,6 +2205,7 @@ pub fn upload_dropzone(
       weight: @ui_protocol.FontWeight::Regular,
       color: t.text_secondary,
       align: @ui_protocol.TextAlign::Center,
+      monospace: false,
     }
   })
 
@@ -2226,6 +2235,7 @@ pub fn upload_dropzone(
         weight: @ui_protocol.FontWeight::Regular,
         color: t.text_muted,
         align: @ui_protocol.TextAlign::Center,
+        monospace: false,
       }
     })
     drop_children.push(meta_txt)
@@ -2379,6 +2389,7 @@ pub fn upload_dropzone(
             t.text_primary
           },
           align: @ui_protocol.TextAlign::Left,
+          monospace: false,
         }
       })
       let size_txt = @ui_dsl.text_dyn(
@@ -2393,6 +2404,7 @@ pub fn upload_dropzone(
           weight: @ui_protocol.FontWeight::Regular,
           color: t.text_muted,
           align: @ui_protocol.TextAlign::Left,
+          monospace: false,
         }
       })
       let status_txt = @ui_dsl.text_dyn(
@@ -2428,6 +2440,7 @@ pub fn upload_dropzone(
           weight: @ui_protocol.FontWeight::SemiBold,
           color: c,
           align: @ui_protocol.TextAlign::Center,
+          monospace: false,
         }
       })
       let status_pill = @ui_dsl.row(
@@ -2466,6 +2479,7 @@ pub fn upload_dropzone(
             t.text_muted
           },
           align: @ui_protocol.TextAlign::Center,
+          monospace: false,
         }
       })
       let rm_btn = @ui_dsl.row(
@@ -2719,6 +2733,7 @@ pub fn multi_select(
         weight: @ui_protocol.FontWeight::Regular,
         color: t.text_muted,
         align: @ui_protocol.TextAlign::Left,
+        monospace: false,
       }
     })
     ph
@@ -2749,6 +2764,7 @@ pub fn multi_select(
           weight: @ui_protocol.FontWeight::Medium,
           color: t.text_primary,
           align: @ui_protocol.TextAlign::Left,
+          monospace: false,
         }
       })
       let pill_children : Array[@ui_dsl.Node] = [lbl]
@@ -2819,6 +2835,7 @@ pub fn multi_select(
           weight: @ui_protocol.FontWeight::SemiBold,
           color: t.accent_primary,
           align: @ui_protocol.TextAlign::Center,
+          monospace: false,
         }
       })
       @ui_dsl.row(
@@ -2891,6 +2908,7 @@ pub fn multi_select(
       weight: @ui_protocol.FontWeight::Regular,
       color: t.text_muted,
       align: @ui_protocol.TextAlign::Center,
+      monospace: false,
     }
   })
 
@@ -3139,6 +3157,7 @@ pub fn multi_select(
                 t.text_primary
               },
               align: @ui_protocol.TextAlign::Left,
+              monospace: false,
             }
           })
           let chk = @ui_dsl.text_dyn(
@@ -3155,6 +3174,7 @@ pub fn multi_select(
               weight: @ui_protocol.FontWeight::Bold,
               color: t.accent_primary,
               align: @ui_protocol.TextAlign::Right,
+              monospace: false,
             }
           })
           let row_node = @ui_dsl.row(
@@ -3466,6 +3486,7 @@ pub fn cascader(
         t.text_primary
       },
       align: @ui_protocol.TextAlign::Left,
+      monospace: false,
     }
   })
 
@@ -3526,6 +3547,7 @@ pub fn cascader(
       weight: @ui_protocol.FontWeight::Regular,
       color: t.text_muted,
       align: @ui_protocol.TextAlign::Center,
+      monospace: false,
     }
   })
 
@@ -3762,6 +3784,7 @@ pub fn cascader(
                     t.text_primary
                   },
                   align: @ui_protocol.TextAlign::Left,
+                  monospace: false,
                 }
               })
               let suffix = @ui_dsl.text_dyn(
@@ -3790,6 +3813,7 @@ pub fn cascader(
                     t.text_muted
                   },
                   align: @ui_protocol.TextAlign::Right,
+                  monospace: false,
                 }
               })
               let item_row = @ui_dsl.row(
@@ -4366,6 +4390,7 @@ pub fn back_top(
             theme.text_primary
           },
           align: @ui_protocol.TextAlign::Center,
+          monospace: false,
         }
       })
       let elev_shadow = @ui_protocol.BoxShadow::new(

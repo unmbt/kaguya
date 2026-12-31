@@ -238,9 +238,9 @@ pub fn shrinkable() -> StyleProp
 
 pub fn streaming_surface(surface_id~ : UInt32, source_width~ : Int32, source_height~ : Int32, filter? : @ui_protocol.FilterMode, style? : Style, width? : @ui_protocol.Size, height? : @ui_protocol.Size, radius? : Float, effect? : @ui_protocol.VisualEffect, label? : String, test_id? : String, children? : Array[Node]) -> Node
 
-pub fn text(String, size? : Float, weight? : @ui_protocol.FontWeight, color? : @ui_protocol.Color, align? : @ui_protocol.TextAlign, overflow? : @ui_protocol.TextOverflow, cursor? : @ui_protocol.CursorIcon, animate? : @ui_protocol.Transition, test_id? : String) -> Node
+pub fn text(String, size? : Float, weight? : @ui_protocol.FontWeight, color? : @ui_protocol.Color, align? : @ui_protocol.TextAlign, overflow? : @ui_protocol.TextOverflow, cursor? : @ui_protocol.CursorIcon, monospace? : Bool, animate? : @ui_protocol.Transition, test_id? : String) -> Node
 
-pub fn text_dyn(() -> String, size? : Float, weight? : @ui_protocol.FontWeight, color? : @ui_protocol.Color, align? : @ui_protocol.TextAlign, overflow? : @ui_protocol.TextOverflow, cursor? : @ui_protocol.CursorIcon, animate? : @ui_protocol.Transition, test_id? : String) -> Node
+pub fn text_dyn(() -> String, size? : Float, weight? : @ui_protocol.FontWeight, color? : @ui_protocol.Color, align? : @ui_protocol.TextAlign, overflow? : @ui_protocol.TextOverflow, cursor? : @ui_protocol.CursorIcon, monospace? : Bool, animate? : @ui_protocol.Transition, test_id? : String) -> Node
 
 pub fn text_overflow(@ui_protocol.TextOverflow) -> StyleProp
 

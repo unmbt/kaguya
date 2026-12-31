@@ -1,0 +1,242 @@
+// Generated file, DON'T EDIT IT
+package "unmbt/kaguya/templates/rv32"
+
+import {
+  "moonbitlang/core/debug",
+  "unmbt/kaguya/packages/ui_dsl",
+  "unmbt/kaguya/packages/ui_reactive",
+}
+
+// Values
+pub const DEMO_ARGS_ADDR : Int32 = 0x0007c000
+
+pub const DEMO_OFF_AMMO : Int32 = 16
+
+pub const DEMO_OFF_ARMOR : Int32 = 24
+
+pub const DEMO_OFF_BOB : Int32 = 12
+
+pub const DEMO_OFF_CHECKSUM : Int32 = 56
+
+pub const DEMO_OFF_DOOR : Int32 = 52
+
+pub const DEMO_OFF_FRAMES : Int32 = 44
+
+pub const DEMO_OFF_HEALTH : Int32 = 20
+
+pub const DEMO_OFF_KEYS : Int32 = 40
+
+pub const DEMO_OFF_MUZZLE : Int32 = 36
+
+pub const DEMO_OFF_PX : Int32 = 0
+
+pub const DEMO_OFF_PY : Int32 = 4
+
+pub const DEMO_OFF_RECOIL : Int32 = 32
+
+pub const DEMO_OFF_TIMEDEMO : Int32 = 48
+
+pub const DEMO_OFF_WEAPON : Int32 = 28
+
+pub const DEMO_OFF_YAW : Int32 = 8
+
+pub const DEMO_PALETTE_ADDR : Int32 = 0x0007bf28
+
+pub const DEMO_STATE_ADDR : Int32 = 0x00076000
+
+pub const FB_HEIGHT : Int32 = 200
+
+pub const FB_WIDTH : Int32 = 320
+
+pub const LOAD_ADDRESS : Int32 = 0x10000
+
+pub const MEMORY_SIZE : Int32 = 16777216
+
+pub const TIMED_DEMO : String = "demo1"
+
+pub fn build_demo_rv32_image() -> Bytes
+
+pub fn build_rv32_app(state~ : WorkbenchState, frameless? : Bool) -> @ui_dsl.Node
+
+pub fn disassemble(Int32, Int32) -> String
+
+pub fn enc_add(Int32, Int32, Int32) -> Int32
+
+pub fn enc_addi(Int32, Int32, Int32) -> Int32
+
+pub fn enc_and(Int32, Int32, Int32) -> Int32
+
+pub fn enc_andi(Int32, Int32, Int32) -> Int32
+
+pub fn enc_b(Int32, Int32, Int32, Int32) -> Int32
+
+pub fn enc_ecall() -> Int32
+
+pub fn enc_i(Int32, Int32, Int32, Int32, Int32) -> Int32
+
+pub fn enc_j(Int32, Int32) -> Int32
+
+pub fn enc_li(Int32, Int32) -> Int32
+
+pub fn enc_lui(Int32, Int32) -> Int32
+
+pub fn enc_lw(Int32, Int32, Int32) -> Int32
+
+pub fn enc_mul(Int32, Int32, Int32) -> Int32
+
+pub fn enc_mv(Int32, Int32) -> Int32
+
+pub fn enc_nop() -> Int32
+
+pub fn enc_or(Int32, Int32, Int32) -> Int32
+
+pub fn enc_ori(Int32, Int32, Int32) -> Int32
+
+pub fn enc_r(Int32, Int32, Int32, Int32, Int32, Int32) -> Int32
+
+pub fn enc_ret() -> Int32
+
+pub fn enc_s(Int32, Int32, Int32, Int32, Int32) -> Int32
+
+pub fn enc_slli(Int32, Int32, Int32) -> Int32
+
+pub fn enc_srai(Int32, Int32, Int32) -> Int32
+
+pub fn enc_srli(Int32, Int32, Int32) -> Int32
+
+pub fn enc_sub(Int32, Int32, Int32) -> Int32
+
+pub fn enc_sw(Int32, Int32, Int32) -> Int32
+
+pub fn enc_u(Int32, Int32, Int32) -> Int32
+
+pub fn enc_xor(Int32, Int32, Int32) -> Int32
+
+pub fn enc_xori(Int32, Int32, Int32) -> Int32
+
+pub fn format_commas(Int64) -> String
+
+pub fn format_size(Int32) -> String
+
+pub fn hex_u32(Int32, digits? : Int32) -> String
+
+pub fn map_platform_key_to_doom(UInt32) -> Int32?
+
+pub let register_names : FixedArray[String]
+
+pub fn render_demo_frame_from_guest(Rv32, FixedArray[Byte]) -> Unit
+
+// Errors
+
+// Types and methods
+pub struct Machine {
+  cpu : Rv32
+  rgba : FixedArray[Byte]
+  mut frames : Int32
+  mut keys_read : Int32
+  mut sleep_ms : Int32
+  mut exit_code : Int32?
+  log : Array[String]
+  keys : Array[Int32]
+  mut key_head : Int32
+  palette_r : FixedArray[Byte]
+  palette_g : FixedArray[Byte]
+  palette_b : FixedArray[Byte]
+  files : Array[MachineFile]
+  args : Array[String]
+  now_fn : () -> Int32
+  demo_frame_hook : ((Rv32, FixedArray[Byte]) -> Unit)?
+}
+pub fn Machine::console_tail(Self, Int32) -> Array[String]
+pub fn Machine::framebuffer_bytes(Self) -> Bytes
+pub fn Machine::new(image~ : Bytes, wad~ : Bytes, wad_name~ : String, args? : Array[String], memory_size? : Int32, now_fn? : () -> Int32, demo_frame_hook? : ((Rv32, FixedArray[Byte]) -> Unit)?) -> Self
+pub fn Machine::push_key(Self, Int32, Bool) -> Unit
+pub fn Machine::run(Self, Int32) -> Int32
+
+pub struct MachineFile {
+  name : String
+  data : Bytes
+}
+
+pub struct Rv32 {
+  mem : FixedArray[Byte]
+  x : FixedArray[Int32]
+  mut pc : Int32
+  mut cycles : Int64
+  mut halted : Bool
+  mut yielded : Bool
+  mut fault : String?
+  code : FixedArray[Int32]
+  host_call : (Rv32) -> Unit
+}
+pub fn Rv32::load_bytes(Self, Int32, Bytes) -> Unit
+pub fn Rv32::new(Int32, Int32, (Self) -> Unit) -> Self
+pub fn Rv32::read_i16(Self, Int32) -> Int32
+pub fn Rv32::read_i32(Self, Int32) -> Int32
+pub fn Rv32::read_i8(Self, Int32) -> Int32
+pub fn Rv32::read_u16(Self, Int32) -> Int32
+pub fn Rv32::read_u8(Self, Int32) -> Int32
+pub fn Rv32::reset(Self, Int32) -> Unit
+pub fn Rv32::run(Self, Int32) -> Int32
+pub fn Rv32::write_i32(Self, Int32, Int32) -> Unit
+pub fn Rv32::write_u16(Self, Int32, Int32) -> Unit
+pub fn Rv32::write_u8(Self, Int32, Int32) -> Unit
+
+#derive(Eq, @debug.Debug)
+pub(all) struct TimingResult {
+  frames : Int32
+  fps : Double
+  mips : Double
+}
+
+pub struct WorkbenchState {
+  image : Bytes
+  image_name : String
+  wad : Bytes
+  wad_name : String
+  wad_subtitle : String
+  demo_mode : Bool
+  memory_size : Int32
+  surface_id : UInt32
+  mut machine : Machine
+  before_x : FixedArray[Int32]
+  mut shown_frames : Int32
+  mut clock_ms : Double
+  mut resumed_ms : Double
+  mut rate_since_ms : Double
+  mut panel_since_ms : Double
+  mut rate_frames : Int32
+  mut rate_insns : Int64
+  mut rate_emulated_ms : Double
+  mut timed_insns : Int64
+  mut timed_ms : Double
+  running : @ui_reactive.Signal[Bool]
+  glass : @ui_reactive.Signal[Bool]
+  timing : @ui_reactive.Signal[Bool]
+  stepped : @ui_reactive.Signal[Bool]
+  frame_rev : @ui_reactive.Signal[Int32]
+  fps : @ui_reactive.Signal[Double]
+  mips : @ui_reactive.Signal[Double]
+  timed_result : @ui_reactive.Signal[TimingResult?]
+  error_msg : @ui_reactive.Signal[String]
+}
+pub fn WorkbenchState::is_halted_banner(Self) -> Bool
+pub fn WorkbenchState::listing_row(Self, Int32) -> (String, String, Bool)
+pub fn WorkbenchState::new(image? : Bytes?, image_name? : String, wad? : Bytes?, wad_name? : String, memory_size? : Int32, initial_running? : Bool, initial_glass? : Bool) -> Self
+pub fn WorkbenchState::pause(Self, now_ms? : Double) -> Unit
+pub fn WorkbenchState::push_key(Self, Int32, Bool) -> Unit
+pub fn WorkbenchState::register_changed(Self, Int32) -> Bool
+pub fn WorkbenchState::reset(Self) -> Unit
+pub fn WorkbenchState::run(Self, now_ms? : Double) -> Unit
+pub fn WorkbenchState::seed_capture_telemetry(Self, Double, Double) -> Unit
+pub fn WorkbenchState::status_text(Self) -> String
+pub fn WorkbenchState::step(Self) -> Unit
+pub fn WorkbenchState::step_frame(Self) -> Unit
+pub fn WorkbenchState::tick(Self, () -> Double, budget_ms? : Double) -> Bool
+pub fn WorkbenchState::toggle_glass(Self) -> Unit
+pub fn WorkbenchState::toggle_run(Self) -> Unit
+pub fn WorkbenchState::toggle_timing(Self) -> Unit
+
+// Type aliases
+
+// Traits

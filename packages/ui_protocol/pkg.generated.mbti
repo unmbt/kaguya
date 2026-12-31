@@ -817,6 +817,7 @@ pub(all) struct TextStyle {
   weight : FontWeight
   color : Color
   align : TextAlign
+  monospace : Bool
 }
 pub fn TextStyle::default() -> Self
 

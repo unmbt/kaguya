@@ -1,0 +1,7 @@
+pkgtype(kind: "library")
+
+supported_targets = "native"
+
+options(
+  "native-stub": [ "gui_subsystem.c" ],
+)

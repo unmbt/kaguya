@@ -1,0 +1,13 @@
+// Generated file, DON'T EDIT IT
+package "unmbt/kaguya/packages/platform_window/gui_app"
+
+// Values
+pub fn enable_windows_gui_subsystem() -> Unit
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

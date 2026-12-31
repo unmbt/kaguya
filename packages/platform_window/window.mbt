@@ -132,6 +132,29 @@ fn WindowBackdrop::to_c_tag(self : WindowBackdrop) -> Int32 {
 }
 
 ///|
+/// Frameless window outer corner and focus-aware border chrome style.
+/// Enabled by default (`System`) for frameless windows to match Windows 11 rounded corners
+/// (~8px) and focus-aware accent border; set `None` to opt out or `Custom(...)` to customize.
+#derive(Eq, Debug)
+pub(all) enum WindowFrameStyle {
+  /// OS-native Win11 rounded corners (~8px) and system accent focus border (muted gray when unfocused).
+  System
+  /// Disable rounded corners and focus border (square borderless window).
+  None
+  /// Custom corner radius and explicit focused/unfocused border colors.
+  Custom(
+    radius~ : Float,
+    focused_border~ : @ui_protocol.Color,
+    unfocused_border~ : @ui_protocol.Color,
+  )
+}
+
+///|
+fn color_to_rgb24(c : @ui_protocol.Color) -> UInt32 {
+  (c.r.to_uint() << 16) | (c.g.to_uint() << 8) | c.b.to_uint()
+}
+
+///|
 /// Configuration for creating a cross-platform native interactive window shell.
 #derive(Eq, Debug)
 pub(all) struct WindowConfig {
@@ -149,6 +172,8 @@ pub(all) struct WindowConfig {
   transparent : Bool
   /// Optional OS compositor backdrop material (`None` by default).
   window_backdrop : WindowBackdrop
+  /// Outer corner rounding & focus-aware border style for frameless windows (`System` by default).
+  window_frame : WindowFrameStyle
 }
 
 ///|
@@ -162,6 +187,7 @@ pub fn WindowConfig::default(
   title_bar_style~ : TitleBarStyle = TitleBarStyle::Native,
   transparent~ : Bool = false,
   window_backdrop~ : WindowBackdrop = WindowBackdrop::None,
+  window_frame~ : WindowFrameStyle = WindowFrameStyle::System,
 ) -> WindowConfig {
   {
     title,
@@ -172,6 +198,7 @@ pub fn WindowConfig::default(
     title_bar_style,
     transparent,
     window_backdrop,
+    window_frame,
   }
 }
 
@@ -181,8 +208,8 @@ pub fn WindowConfig::default(
 pub(all) enum WindowEvent {
   Close
   Resize(width~ : Int32, height~ : Int32)
-  PointerDown(x~ : Float, y~ : Float, modifiers~ : Byte, button~ : Byte)
-  PointerUp(x~ : Float, y~ : Float, modifiers~ : Byte, button~ : Byte)
+  PointerDown(x~ : Float, y~ : Float, button~ : Byte, modifiers~ : Byte)
+  PointerUp(x~ : Float, y~ : Float, button~ : Byte, modifiers~ : Byte)
   PointerMove(x~ : Float, y~ : Float, modifiers~ : Byte)
   Scroll(dx~ : Float, dy~ : Float, modifiers~ : Byte)
   KeyDown(key_code~ : UInt32, modifiers~ : Byte)
@@ -192,10 +219,28 @@ pub(all) enum WindowEvent {
   ImeCommit(content~ : String)
   ImeEnd
   ThemeChanged(dark~ : Bool)
+  FocusChanged(focused~ : Bool)
 }
 
 ///|
 extern "c" fn c_sys_prefers_dark_theme() -> Int32 = "kaguya_sys_prefers_dark_theme"
+
+///|
+extern "c" fn c_sys_accent_color() -> UInt32 = "kaguya_sys_accent_color"
+
+///|
+#borrow(win)
+extern "c" fn c_win_is_focused(win : RawWindow) -> Int32 = "kaguya_win_is_focused"
+
+///|
+#borrow(win)
+extern "c" fn c_win_set_frame_style(
+  win : RawWindow,
+  mode : Int32,
+  radius : Float,
+  focused_rgb : UInt32,
+  unfocused_rgb : UInt32,
+) -> Unit = "kaguya_win_set_frame_style"
 
 ///|
 #borrow(win)
@@ -558,6 +603,7 @@ extern "c" fn c_measure_cluster_native(
   cluster_utf8 : Bytes,
   font_size : Float,
   weight : Int32,
+  monospace : Int32,
 ) -> Float = "kaguya_text_measure_cluster_native"
 
 ///|
@@ -566,6 +612,7 @@ extern "c" fn c_rasterize_glyph_native(
   cluster_utf8 : Bytes,
   font_size : Float,
   weight : Int32,
+  monospace : Int32,
 ) -> Bytes = "kaguya_text_rasterize_glyph_native"
 
 ///|
@@ -681,11 +728,17 @@ pub fn measure_cluster_native(
   cluster : String,
   font_size : Float,
   weight : @ui_protocol.FontWeight,
+  monospace~ : Bool = false,
 ) -> Float {
   c_measure_cluster_native(
     @utf8.encode(cluster),
     font_size,
     weight.to_u16().to_int(),
+    if monospace {
+      1
+    } else {
+      0
+    },
   )
 }
 
@@ -696,11 +749,17 @@ pub fn rasterize_glyph_native(
   cluster : String,
   font_size : Float,
   weight : @ui_protocol.FontWeight,
+  monospace~ : Bool = false,
 ) -> @engine_core.RasterizedGlyph? {
   let raw = c_rasterize_glyph_native(
     @utf8.encode(cluster),
     font_size,
     weight.to_u16().to_int(),
+    if monospace {
+      1
+    } else {
+      0
+    },
   )
   if raw.length() < 20 {
     return None
@@ -735,10 +794,10 @@ pub fn rasterize_glyph_native(
 /// Install the OS native anti-aliased glyph rasterizer (with unified glyph-cache advances)
 /// into `@engine_core` for crisp vector Chinese/English rendering in desktop windows.
 pub fn install_native_text_renderer() -> Unit {
-  @engine_core.set_native_cluster_measurer(None)
-  @engine_core.set_native_glyph_rasterizer(
-    Some(fn(cluster, font_size, weight) {
-      rasterize_glyph_native(cluster, font_size, weight)
+  @engine_core.set_native_cluster_measurer_ex(None)
+  @engine_core.set_native_glyph_rasterizer_ex(
+    Some(fn(cluster, font_size, weight, monospace) {
+      rasterize_glyph_native(cluster, font_size, weight, monospace~)
     }),
   )
 }
@@ -746,17 +805,17 @@ pub fn install_native_text_renderer() -> Unit {
 ///|
 /// Restore `@engine_core`'s built-in deterministic bitmap text renderer (for Headless tests).
 pub fn clear_native_text_renderer() -> Unit {
-  @engine_core.set_native_glyph_rasterizer(None)
-  @engine_core.set_native_cluster_measurer(None)
+  @engine_core.set_native_glyph_rasterizer_ex(None)
+  @engine_core.set_native_cluster_measurer_ex(None)
   @engine_core.set_native_glyph_scale(1.0)
 }
 
 ///|
 /// Install the OS native text cluster measurer into `@engine_core`.
 pub fn install_native_text_measurer() -> Unit {
-  @engine_core.set_native_cluster_measurer(
-    Some(fn(cluster, font_size, weight) {
-      measure_cluster_native(cluster, font_size, weight)
+  @engine_core.set_native_cluster_measurer_ex(
+    Some(fn(cluster, font_size, weight, monospace) {
+      measure_cluster_native(cluster, font_size, weight, monospace~)
     }),
   )
 }
@@ -764,7 +823,7 @@ pub fn install_native_text_measurer() -> Unit {
 ///|
 /// Restore the deterministic cross-platform text measurer inside `@engine_core`.
 pub fn clear_native_text_measurer() -> Unit {
-  @engine_core.set_native_cluster_measurer(None)
+  @engine_core.set_native_cluster_measurer_ex(None)
 }
 
 ///|
@@ -882,6 +941,9 @@ fn cursor_icon_from_int(v : Int32) -> @ui_protocol.CursorIcon {
 pub struct NativeWindow {
   raw : RawWindow
   gpu_compiler : @engine_core.GpuSceneCompiler
+  headless : Bool
+  title_bar_style : TitleBarStyle
+  mut window_frame : WindowFrameStyle
   mut last_pointer_x : Float
   mut last_pointer_y : Float
   mut last_cursor : @ui_protocol.CursorIcon
@@ -905,17 +967,23 @@ pub fn NativeWindow::create(
     config.transparent,
     config.window_backdrop.to_c_tag(),
   )
-  if c_win_render_backend_id(raw) == 1 {
+  let bid = c_win_render_backend_id(raw)
+  if bid == 1 || bid == 2 || bid == 3 || bid == 4 {
     @engine_core.set_gpu_custom_effects_active(true)
   }
-  {
+  let win : NativeWindow = {
     raw,
     gpu_compiler: @engine_core.GpuSceneCompiler::new(),
+    headless: config.headless,
+    title_bar_style: config.title_bar_style,
+    window_frame: config.window_frame,
     last_pointer_x: 0.0,
     last_pointer_y: 0.0,
     last_cursor: @ui_protocol.CursorIcon::Default,
     last_hit_region_epoch: -1,
   }
+  win.set_window_frame(config.window_frame)
+  win
 }
 
 ///|
@@ -946,6 +1014,34 @@ pub fn NativeWindow::current_cursor(
   } else {
     cursor_icon_from_int(raw_code)
   }
+}
+
+///|
+/// Update the frameless window corner rounding & focus-aware border chrome style.
+pub fn NativeWindow::set_window_frame(
+  self : NativeWindow,
+  style : WindowFrameStyle,
+) -> Unit {
+  self.window_frame = style
+  match style {
+    WindowFrameStyle::System =>
+      c_win_set_frame_style(self.raw, 0, 8.0, 0x007C7CF8U, 0x004B4B52U)
+    WindowFrameStyle::None => c_win_set_frame_style(self.raw, 1, 0.0, 0U, 0U)
+    WindowFrameStyle::Custom(radius~, focused_border~, unfocused_border~) =>
+      c_win_set_frame_style(
+        self.raw,
+        2,
+        radius,
+        color_to_rgb24(focused_border),
+        color_to_rgb24(unfocused_border),
+      )
+  }
+}
+
+///|
+/// Return true when this native window currently holds OS focus/activation.
+pub fn NativeWindow::is_focused(self : NativeWindow) -> Bool {
+  c_win_is_focused(self.raw) != 0
 }
 
 ///|
@@ -1083,7 +1179,8 @@ pub fn NativeWindow::force_cpu_fallback(
   self : NativeWindow,
   reason~ : String = "manually switched to CPU software rasterizer",
 ) -> Unit {
-  if c_win_render_backend_id(self.raw) == 1 {
+  let bid = c_win_render_backend_id(self.raw)
+  if bid == 1 || bid == 2 || bid == 3 || bid == 4 {
     @engine_core.set_gpu_custom_effects_active(false)
   }
   record_crash_breadcrumb("renderer:cpu_fallback \{reason}")
@@ -1149,6 +1246,49 @@ pub fn NativeWindow::render_and_present(
   }
   c_win_set_effect_quality(self.raw, app.resolved_effect_quality_tier())
   let ops = app.build_display_list()
+  if !self.headless &&
+    self.title_bar_style != TitleBarStyle::Native &&
+    c_win_is_maximized(self.raw) == 0 &&
+    self.window_frame != WindowFrameStyle::None &&
+    platform_backend_name().has_prefix("linux-") {
+    let (frame_radius, frame_color) : (Float, @ui_protocol.Color) = match
+      self.window_frame {
+      WindowFrameStyle::System =>
+        (
+          (8.0 : Float),
+          if self.is_focused() {
+            system_accent_color()
+          } else {
+            @ui_protocol.Color::hex(0x4B4B52U)
+          },
+        )
+      WindowFrameStyle::Custom(radius~, focused_border~, unfocused_border~) =>
+        (
+          radius,
+          if self.is_focused() {
+            focused_border
+          } else {
+            unfocused_border
+          },
+        )
+      WindowFrameStyle::None =>
+        ((0.0 : Float), @ui_protocol.Color::rgba(0, 0, 0, 0))
+    }
+    ops.push(
+      @engine_core.DisplayOp::StrokeRoundedRect(
+        rect={
+          x: 0.0,
+          y: 0.0,
+          width: Float::from_int(app.viewport_width()),
+          height: Float::from_int(app.viewport_height()),
+        },
+        radius=frame_radius,
+        width=1.0,
+        color=frame_color,
+        opacity=1.0,
+      ),
+    )
+  }
   if self.is_gpu_accelerated() {
     let batch = self.gpu_compiler.compile(
       app.viewport_width(),
@@ -1218,12 +1358,20 @@ pub fn NativeWindow::render_and_present(
       }
     }
     if gpu_ok {
+      let bid = c_win_render_backend_id(self.raw)
+      let use_glsl = bid == 2 || bid == 3 || bid == 4
       for def in batch.custom_effect_defs {
+        let ps_src = if use_glsl { def.glsl_ps } else { def.hlsl_ps }
+        let upd_src = if use_glsl {
+          def.glsl_update_ps
+        } else {
+          def.hlsl_update_ps
+        }
         let _ = c_win_gpu_register_effect(
           self.raw,
           def.effect_id,
-          @utf8.encode(def.hlsl_ps),
-          @utf8.encode(def.hlsl_update_ps),
+          @utf8.encode(ps_src),
+          @utf8.encode(upd_src),
         )
       }
       for tex in batch.custom_effect_textures {
@@ -1367,7 +1515,8 @@ pub fn NativeWindow::render_and_present(
 ///|
 /// Explicitly close the OS window and release its native resources immediately.
 pub fn NativeWindow::close(self : NativeWindow) -> Unit {
-  if c_win_render_backend_id(self.raw) == 1 {
+  let bid = c_win_render_backend_id(self.raw)
+  if bid == 1 || bid == 2 || bid == 3 || bid == 4 {
     @engine_core.set_gpu_custom_effects_active(false)
   }
   c_win_close(self.raw)
@@ -1721,23 +1870,23 @@ pub fn NativeWindow::inject_event(
         0,
         empty,
       )
-    PointerDown(x~, y~, modifiers~, button~) =>
+    PointerDown(x~, y~, button~, modifiers~) =>
       c_win_inject_event(
         self.raw,
         3,
         x,
         y,
-        button.to_int().reinterpret_as_uint(),
+        button.to_uint(),
         modifiers.to_int(),
         empty,
       )
-    PointerUp(x~, y~, modifiers~, button~) =>
+    PointerUp(x~, y~, button~, modifiers~) =>
       c_win_inject_event(
         self.raw,
         4,
         x,
         y,
-        button.to_int().reinterpret_as_uint(),
+        button.to_uint(),
         modifiers.to_int(),
         empty,
       )
@@ -1786,6 +1935,20 @@ pub fn NativeWindow::inject_event(
         0,
         empty,
       )
+    FocusChanged(focused~) =>
+      c_win_inject_event(
+        self.raw,
+        14,
+        0.0,
+        0.0,
+        if focused {
+          1U
+        } else {
+          0U
+        },
+        0,
+        empty,
+      )
   }
 }
 
@@ -1823,18 +1986,13 @@ pub fn NativeWindow::poll_event(self : NativeWindow) -> WindowEvent? {
         WindowEvent::PointerDown(
           x=a,
           y=b,
+          button=code.to_byte(),
           modifiers=mods,
-          button=code.reinterpret_as_int().to_byte(),
         ),
       )
     4 =>
       Some(
-        WindowEvent::PointerUp(
-          x=a,
-          y=b,
-          modifiers=mods,
-          button=code.reinterpret_as_int().to_byte(),
-        ),
+        WindowEvent::PointerUp(x=a, y=b, button=code.to_byte(), modifiers=mods),
       )
     5 => Some(WindowEvent::PointerMove(x=a, y=b, modifiers=mods))
     6 => Some(WindowEvent::Scroll(dx=a, dy=b, modifiers=mods))
@@ -1845,6 +2003,7 @@ pub fn NativeWindow::poll_event(self : NativeWindow) -> WindowEvent? {
     11 => Some(WindowEvent::ImeCommit(content=text))
     12 => Some(WindowEvent::ImeEnd)
     13 => Some(WindowEvent::ThemeChanged(dark=code != 0U))
+    14 => Some(WindowEvent::FocusChanged(focused=code != 0U))
     _ => None
   }
 }
@@ -1856,6 +2015,13 @@ pub fn NativeWindow::poll_event(self : NativeWindow) -> WindowEvent? {
 /// Returns `true` when the OS prefers dark mode, `false` for light mode.
 pub fn system_prefers_dark_theme() -> Bool {
   c_sys_prefers_dark_theme() != 0
+}
+
+///|
+/// Query the host operating system's UI accent color (e.g. Windows DWM `AccentColor` /
+/// `ColorizationColor`, Linux KDE `kdeglobals` `AccentColor`, or default `#7C7CF8`).
+pub fn system_accent_color() -> @ui_protocol.Color {
+  @ui_protocol.Color::hex(c_sys_accent_color())
 }
 
 ///|
@@ -1987,6 +2153,7 @@ pub fn NativeWindow::run_loop(
   on_external_tasks~ : () -> Bool = fn() { false },
   on_theme_change~ : (Bool) -> Unit = fn(_) {  },
   on_resize~ : (Int32, Int32) -> Unit = fn(_, _) {  },
+  on_key~ : (UInt32, Byte, Bool) -> Bool = fn(_, _, _) { false },
 ) -> Unit {
   let resolve_bg = fn() -> @ui_protocol.Color {
     match bg_provider {
@@ -2033,13 +2200,14 @@ pub fn NativeWindow::run_loop(
       app.set_scale_factor(cur_scale)
       had_event = true
     }
-    let mut pending_move : (Float, Float)? = None
+    let mut pending_move : (Float, Float, Byte)? = None
     let flush_pending_move = fn() {
-      if pending_move is Some((mx, my)) {
+      if pending_move is Some((mx, my, mmods)) {
         pending_move = None
         self.last_pointer_x = mx
         self.last_pointer_y = my
-        if app.pointer_move(mx, my) || app.active_animation_count() > 0 {
+        if app.pointer_move(mx, my, modifiers=mmods) ||
+          app.active_animation_count() > 0 {
           had_event = true
         }
         self.set_cursor(app.resolved_cursor())
@@ -2052,9 +2220,9 @@ pub fn NativeWindow::run_loop(
     while true {
       match self.poll_event() {
         None => break
-        Some(WindowEvent::PointerMove(x~, y~, ..)) =>
+        Some(WindowEvent::PointerMove(x~, y~, modifiers~)) =>
           // Coalesce consecutive PointerMove events into a single dispatch per frame.
-          pending_move = Some((x, y))
+          pending_move = Some((x, y, modifiers))
         Some(WindowEvent::Close) => {
           flush_pending_move()
           self.close()
@@ -2070,7 +2238,7 @@ pub fn NativeWindow::run_loop(
             app.cursor_at(self.last_pointer_x, self.last_pointer_y),
           )
         }
-        Some(WindowEvent::PointerDown(x~, y~, modifiers~, button~)) => {
+        Some(WindowEvent::PointerDown(x~, y~, button~, modifiers~)) => {
           flush_pending_move()
           had_event = true
           self.last_pointer_x = x
@@ -2091,14 +2259,14 @@ pub fn NativeWindow::run_loop(
             let (wreg, wctrl) = app.window_hit_at(x, y)
             if button == b'\x00' && wctrl != @ui_protocol.WindowControl::None {
               pressed_window_control = wctrl
-              let _ = app.pointer_down(x, y, button~)
+              let _ = app.pointer_down(x, y, button~, modifiers~)
             } else if button == b'\x00' &&
               wreg == @ui_protocol.WindowRegion::Drag {
               pressed_window_control = @ui_protocol.WindowControl::None
               self.start_drag()
             } else {
               pressed_window_control = @ui_protocol.WindowControl::None
-              let captured = app.pointer_down(x, y, button~)
+              let captured = app.pointer_down(x, y, button~, modifiers~)
               if !captured && button == b'\x00' {
                 let _ = app.click(x, y)
               }
@@ -2106,11 +2274,11 @@ pub fn NativeWindow::run_loop(
           }
           self.set_cursor(app.resolved_cursor())
         }
-        Some(WindowEvent::PointerUp(x~, y~, button~, ..)) => {
+        Some(WindowEvent::PointerUp(x~, y~, button~, modifiers~)) => {
           flush_pending_move()
           self.last_pointer_x = x
           self.last_pointer_y = y
-          if app.pointer_up(x, y, button~) {
+          if app.pointer_up(x, y, button~, modifiers~) {
             had_event = true
           }
           if button == b'\x00' &&
@@ -2169,6 +2337,8 @@ pub fn NativeWindow::run_loop(
             let _ = app.toggle_inspector()
           } else if handle_inspector_tweak_key(app, key_code, modifiers) {
             ()
+          } else if on_key(key_code, modifiers, true) {
+            ()
           } else {
             let _ = app.press_key(key_code, modifiers~)
           }
@@ -2200,7 +2370,13 @@ pub fn NativeWindow::run_loop(
           had_event = true
           on_theme_change(dark)
         }
-        Some(WindowEvent::KeyUp(..)) => ()
+        Some(WindowEvent::FocusChanged(..)) => had_event = true
+        Some(WindowEvent::KeyUp(key_code~, modifiers~)) =>
+          if on_key(key_code, modifiers, false) {
+            had_event = true
+          } else if app.release_key(key_code, modifiers~) {
+            had_event = true
+          }
       }
     }
     flush_pending_move()
@@ -2270,30 +2446,30 @@ pub fn NativeWindow::pump_frame(
         app.resize(width, height)
         self.set_cursor(app.cursor_at(self.last_pointer_x, self.last_pointer_y))
       }
-      Some(WindowEvent::PointerDown(x~, y~, modifiers~, button~)) => {
+      Some(WindowEvent::PointerDown(x~, y~, button~, modifiers~)) => {
         self.last_pointer_x = x
         self.last_pointer_y = y
         if app.inspector_config().enabled &&
           (modifiers.to_int() & @ui_protocol.KEY_MOD_ALT.to_int()) != 0 {
           let _ = app.inspect_pick(x, y)
         } else {
-          let captured = app.pointer_down(x, y, button~)
+          let captured = app.pointer_down(x, y, button~, modifiers~)
           if !captured && button == b'\x00' {
             let _ = app.click(x, y)
           }
         }
         self.set_cursor(app.resolved_cursor())
       }
-      Some(WindowEvent::PointerUp(x~, y~, button~, ..)) => {
+      Some(WindowEvent::PointerUp(x~, y~, button~, modifiers~)) => {
         self.last_pointer_x = x
         self.last_pointer_y = y
-        let _ = app.pointer_up(x, y, button~)
+        let _ = app.pointer_up(x, y, button~, modifiers~)
         self.set_cursor(app.resolved_cursor())
       }
-      Some(WindowEvent::PointerMove(x~, y~, ..)) => {
+      Some(WindowEvent::PointerMove(x~, y~, modifiers~)) => {
         self.last_pointer_x = x
         self.last_pointer_y = y
-        let _ = app.pointer_move(x, y)
+        let _ = app.pointer_move(x, y, modifiers~)
         self.set_cursor(app.resolved_cursor())
         if app.inspector_config().enabled {
           let _ = app.inspect_hover(x, y)
@@ -2322,7 +2498,11 @@ pub fn NativeWindow::pump_frame(
         let _ = app.ime_commit(content)
       }
       Some(WindowEvent::ImeEnd) => app.ime_cancel()
-      Some(WindowEvent::ThemeChanged(..)) | Some(WindowEvent::KeyUp(..)) => ()
+      Some(WindowEvent::KeyUp(key_code~, modifiers~)) => {
+        let _ = app.release_key(key_code, modifiers~)
+      }
+      Some(WindowEvent::ThemeChanged(..)) => ()
+      Some(WindowEvent::FocusChanged(..)) => ()
     }
   }
   if !keep_running {
@@ -2352,6 +2532,7 @@ pub fn run_window(
   title_bar_style~ : TitleBarStyle = TitleBarStyle::Native,
   transparent~ : Bool = false,
   window_backdrop~ : WindowBackdrop = WindowBackdrop::None,
+  window_frame~ : WindowFrameStyle = WindowFrameStyle::System,
   bg~ : @ui_protocol.Color = @ui_protocol.Color::hex(0xF8FAFCU),
   bg_provider~ : (() -> @ui_protocol.Color)? = None,
   idle_wait_ms~ : Int32 = -1,
@@ -2365,6 +2546,7 @@ pub fn run_window(
     false
   },
   on_theme_change~ : (Bool) -> Unit = fn(_) {  },
+  on_key~ : (UInt32, Byte, Bool) -> Bool = fn(_, _, _) { false },
   on_close~ : () -> Unit = fn() { () },
 ) -> Unit {
   if !is_crash_handler_installed() {
@@ -2387,11 +2569,13 @@ pub fn run_window(
       title_bar_style~,
       transparent~,
       window_backdrop~,
+      window_frame~,
     ),
   )
   record_crash_breadcrumb(
     "window:created renderer=\{win.renderer_info().backend_name} \{width}x\{height}",
   )
+  win.set_window_frame(window_frame)
   let metrics_sig = @ui_reactive.use_signal(win.window_metrics())
   let viewport_sig = @ui_reactive.use_signal(
     (Float::from_int(width), Float::from_int(height)),
@@ -2432,6 +2616,7 @@ pub fn run_window(
         viewport_sig.set(vp)
       }
     },
+    on_key~,
   )
   on_close()
   win.close()
@@ -2762,5 +2947,42 @@ pub fn validate_hlsl_pixel_shader(
       "D3DCompile failed"
     }
     Err(msg)
+  }
+}
+
+///|
+/// Render an offscreen RGBA PNG with Windows 11-style frameless window chrome
+/// (rounded corners + focus-aware 1px border), ideal for `--capture-png` CLI captures.
+/// Pass `frame=WindowFrameStyle::None` for an unframed square image.
+pub fn render_frameless_png_bytes(
+  app : @engine_core.HeadlessApp,
+  bg~ : @ui_protocol.Color = @ui_protocol.Color::hex(0x0F172AU),
+  frame~ : WindowFrameStyle = WindowFrameStyle::System,
+  focused~ : Bool = true,
+) -> Bytes {
+  match frame {
+    WindowFrameStyle::None => app.render_png_bytes(bg~)
+    WindowFrameStyle::System => {
+      let border_color = if focused {
+        system_accent_color()
+      } else {
+        @ui_protocol.Color::hex(0x4B4B52U)
+      }
+      app.render_png_bytes(
+        bg~,
+        frame_radius=8.0,
+        frame_border_color=border_color,
+        frame_border_width=1.0,
+      )
+    }
+    WindowFrameStyle::Custom(radius~, focused_border~, unfocused_border~) => {
+      let border_color = if focused { focused_border } else { unfocused_border }
+      app.render_png_bytes(
+        bg~,
+        frame_radius=radius,
+        frame_border_color=border_color,
+        frame_border_width=1.0,
+      )
+    }
   }
 }

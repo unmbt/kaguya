@@ -1299,6 +1299,7 @@ fn page_virtual_list_table(
                   t.text_primary
                 },
                 align: @ui_protocol.TextAlign::Left,
+                monospace: false,
               }
             })
             let row_node = @ui_dsl.row(

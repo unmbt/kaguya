@@ -140,6 +140,7 @@ pub fn measure_deterministic_cluster(
   cluster : String,
   font_size : Float,
   weight : @ui_protocol.FontWeight,
+  monospace~ : Bool = false,
 ) -> Float {
   let effective = if font_size < (6.0 : Float) {
     (6.0 : Float)
@@ -154,7 +155,12 @@ pub fn measure_deterministic_cluster(
   match first_ch {
     None => 0.0
     Some(ch) => {
-      let upm = Float::from_int(deterministic_ascii_advance_upm(ch))
+      let cp = ch.to_int()
+      let upm = if monospace && cp >= 0x20 && cp <= 0x7E {
+        (600.0 : Float)
+      } else {
+        Float::from_int(deterministic_ascii_advance_upm(ch))
+      }
       effective * (upm / (1000.0 : Float)) * weight_advance_scale(weight)
     }
   }
@@ -210,8 +216,14 @@ pub fn rasterize_deterministic_glyph(
   cluster : String,
   font_size : Float,
   weight : @ui_protocol.FontWeight,
+  monospace~ : Bool = false,
 ) -> RasterizedGlyph? {
-  let adv = measure_deterministic_cluster(cluster, font_size, weight)
+  let adv = measure_deterministic_cluster(
+    cluster,
+    font_size,
+    weight,
+    monospace~,
+  )
   let mut first_ch : Char? = None
   for ch in cluster {
     first_ch = Some(ch)
@@ -295,8 +307,16 @@ pub fn rasterize_deterministic_glyph(
 /// so `HeadlessApp` layout, text wrapping, `audit_layout`, and PNG snapshots produce 100%
 /// identical results across Windows, Linux, macOS, Wasm, and JS.
 pub fn install_deterministic_headless_font() -> Unit {
-  set_native_cluster_measurer(Some(measure_deterministic_cluster))
-  set_native_glyph_rasterizer(Some(rasterize_deterministic_glyph))
+  set_native_cluster_measurer_ex(
+    Some(fn(cluster, font_size, weight, monospace) {
+      measure_deterministic_cluster(cluster, font_size, weight, monospace~)
+    }),
+  )
+  set_native_glyph_rasterizer_ex(
+    Some(fn(cluster, font_size, weight, monospace) {
+      rasterize_deterministic_glyph(cluster, font_size, weight, monospace~)
+    }),
+  )
 }
 
 ///|

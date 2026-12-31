@@ -362,6 +362,7 @@ fn dp_nav_button(
         t.text_secondary
       },
       align: @ui_protocol.TextAlign::Center,
+      monospace: false,
     }
   })
   let btn = @ui_dsl.row(
@@ -441,6 +442,7 @@ fn dp_footer_button(
         t.text_primary
       },
       align: @ui_protocol.TextAlign::Center,
+      monospace: false,
     }
   })
   let box = @ui_dsl.row(
@@ -530,6 +532,7 @@ fn dp_calendar_panel(
       weight: @ui_protocol.FontWeight::SemiBold,
       color: t.text_primary,
       align: @ui_protocol.TextAlign::Center,
+      monospace: false,
     }
   })
   let header = @ui_dsl.row(
@@ -607,6 +610,7 @@ fn dp_calendar_panel(
         weight: @ui_protocol.FontWeight::Medium,
         color: t.text_muted,
         align: @ui_protocol.TextAlign::Center,
+        monospace: false,
       }
     })
     weekday_nodes.push(
@@ -673,6 +677,7 @@ fn dp_calendar_panel(
           t.text_primary
         },
         align: @ui_protocol.TextAlign::Center,
+        monospace: false,
       }
     })
     let cell_node = @ui_dsl.row(
@@ -778,6 +783,7 @@ fn dp_time_column(
       weight: @ui_protocol.FontWeight::Medium,
       color: t.text_muted,
       align: @ui_protocol.TextAlign::Center,
+      monospace: false,
     }
   })
   let rows : Array[@ui_dsl.Node] = []
@@ -809,6 +815,7 @@ fn dp_time_column(
           t.text_primary
         },
         align: @ui_protocol.TextAlign::Center,
+        monospace: false,
       }
     })
     let row_node = @ui_dsl.row(
@@ -1095,6 +1102,7 @@ pub fn date_picker(
         t.text_primary
       },
       align: @ui_protocol.TextAlign::Left,
+      monospace: false,
     }
   })
 
@@ -1116,6 +1124,7 @@ pub fn date_picker(
           weight: @ui_protocol.FontWeight::Medium,
           color: t.text_muted,
           align: @ui_protocol.TextAlign::Center,
+          monospace: false,
         }
       })
       let clear_box = @ui_dsl.row(
@@ -1477,6 +1486,7 @@ pub fn date_picker(
               weight: @ui_protocol.FontWeight::SemiBold,
               color: t.text_primary,
               align: @ui_protocol.TextAlign::Left,
+              monospace: false,
             }
           })
           let preview_bar = @ui_dsl.row(

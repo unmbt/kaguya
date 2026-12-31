@@ -315,6 +315,7 @@ fn build_sidebar(state : PlayerState) -> @ui_dsl.Node {
             @ui_protocol.Color::hex(0xD6D0E4U)
           },
           align: @ui_protocol.TextAlign::Left,
+          monospace: false,
         }
       })
       let row_node = @ui_dsl.row(
@@ -658,6 +659,7 @@ fn build_playlist_panel(state : PlayerState) -> @ui_dsl.Node {
             @ui_protocol.Color::hex(0xEDEAF3U)
           },
           align: @ui_protocol.TextAlign::Left,
+          monospace: false,
         }
       })
 
@@ -1396,7 +1398,45 @@ pub fn build_player_app(
             ),
           ],
         ),
+        // Non-interactive full-window candy hearts burst overlay (pointer-events: none via A11Y_STATE_HIDDEN)
+        build_hearts_overlay(st),
       ],
     )
   })
+}
+
+///|
+fn build_hearts_overlay(st : PlayerState) -> @ui_dsl.Node {
+  let hearts_box = @ui_shader.shader_box(
+    effect=player_hearts_effect(),
+    width=@ui_protocol.Size::Fill,
+    height=@ui_protocol.Size::Fill,
+    render_scale=0.35,
+    test_id="player-hearts-fx",
+    params=fn(u) {
+      u.set_float(0, st.hearts_origin_x.get())
+      u.set_float(1, st.hearts_origin_bottom.get())
+      u.set_float(2, st.hearts_born.get())
+    },
+  )
+  @ui_protocol.emit_set_semantics(hearts_box.id(), {
+    ..@ui_protocol.A11yProps::empty(),
+    state_bits: Some(@ui_protocol.A11Y_STATE_HIDDEN),
+  })
+  let overlay = @ui_dsl.overlay(
+    position=@ui_protocol.PositionMode::Absolute,
+    top=0.0,
+    right=0.0,
+    bottom=0.0,
+    left=0.0,
+    z_index=50,
+    width=@ui_protocol.Size::Fill,
+    height=@ui_protocol.Size::Fill,
+    children=[hearts_box],
+  )
+  @ui_protocol.emit_set_semantics(overlay.id(), {
+    ..@ui_protocol.A11yProps::empty(),
+    state_bits: Some(@ui_protocol.A11Y_STATE_HIDDEN),
+  })
+  overlay
 }

@@ -45,6 +45,7 @@ fn themed_text(
         weight,
         color: resolve_tone_color(@ui_dsl.use_theme(), tone),
         align,
+        monospace: false,
       }
     })
   }
@@ -77,6 +78,7 @@ fn themed_text_dyn(
         weight,
         color: resolve_tone_color(@ui_dsl.use_theme(), tone),
         align,
+        monospace: false,
       }
     })
   }
@@ -257,6 +259,7 @@ fn home_action_button(
         weight: @ui_protocol.FontWeight::Medium,
         color: resolve_fg(@ui_dsl.use_theme()),
         align: @ui_protocol.TextAlign::Center,
+        monospace: false,
       }
     })
   }

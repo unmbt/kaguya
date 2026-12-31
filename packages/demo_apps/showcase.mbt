@@ -39,6 +39,7 @@ pub fn showcase_app() -> @ui_dsl.Node {
         weight: Bold,
         color: @ui_dsl.use_theme().text_primary,
         align: Left,
+        monospace: false,
       }
     })
     let header = @ui_dsl.row(width=Fill, align=Center, justify=SpaceBetween, children=[

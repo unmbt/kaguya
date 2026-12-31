@@ -614,6 +614,7 @@ test "Layout auditor detects text clipping, zero-size collapse, overlay occlusio
       weight: @ui_protocol.FontWeight::Regular,
       color: @ui_protocol.Color::hex(0x0F172AU),
       align: @ui_protocol.TextAlign::Left,
+      monospace: false,
     }),
   )
   app.apply_command(
@@ -649,6 +650,7 @@ test "Layout auditor detects text clipping, zero-size collapse, overlay occlusio
       weight: @ui_protocol.FontWeight::Regular,
       color: @ui_protocol.Color::hex(0xE2E8F0U),
       align: @ui_protocol.TextAlign::Left,
+      monospace: false,
     }),
   )
 

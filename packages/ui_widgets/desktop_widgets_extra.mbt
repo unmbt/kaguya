@@ -219,6 +219,7 @@ pub fn sidebar(
                 t.text_primary
               },
               align: @ui_protocol.TextAlign::Left,
+              monospace: false,
             }
           })
           lbl
@@ -418,6 +419,7 @@ fn render_status_bar_item(item : StatusBarItem) -> @ui_dsl.Node {
         t.text_secondary
       },
       align: @ui_protocol.TextAlign::Left,
+      monospace: false,
     }
   })
   let item_node = @ui_dsl.row(
@@ -1072,6 +1074,7 @@ pub fn empty_state(
         weight: @ui_protocol.FontWeight::Regular,
         color: t.text_muted,
         align: @ui_protocol.TextAlign::Center,
+        monospace: false,
       }
     })
     icon_node
@@ -1088,6 +1091,7 @@ pub fn empty_state(
       weight: @ui_protocol.FontWeight::SemiBold,
       color: t.text_primary,
       align: @ui_protocol.TextAlign::Center,
+      monospace: false,
     }
   })
   let children : Array[@ui_dsl.Node] = [
@@ -1122,6 +1126,7 @@ pub fn empty_state(
         weight: @ui_protocol.FontWeight::Regular,
         color: t.text_secondary,
         align: @ui_protocol.TextAlign::Center,
+        monospace: false,
       }
     })
     children.push(desc_node)
@@ -1757,6 +1762,7 @@ pub fn tree_view(
             t.text_muted
           },
           align: @ui_protocol.TextAlign::Center,
+          monospace: false,
         }
       })
       @ui_dsl.row(
@@ -1809,6 +1815,7 @@ pub fn tree_view(
           t.text_primary
         },
         align: @ui_protocol.TextAlign::Left,
+        monospace: false,
       }
     })
     let row_children : Array[@ui_dsl.Node] = [chevron]
@@ -1835,6 +1842,7 @@ pub fn tree_view(
           weight: @ui_protocol.FontWeight::Bold,
           color: t.text_on_accent,
           align: @ui_protocol.TextAlign::Center,
+          monospace: false,
         }
       })
       let chk_box = @ui_dsl.row(
@@ -2382,6 +2390,7 @@ pub fn spinner(
         weight: @ui_protocol.FontWeight::Regular,
         color: t.text_secondary,
         align: @ui_protocol.TextAlign::Left,
+        monospace: false,
       }
     })
     children.push(lbl_node)
@@ -2572,6 +2581,7 @@ pub fn file_dropzone(
       weight: @ui_protocol.FontWeight::SemiBold,
       color: t.accent_primary,
       align: @ui_protocol.TextAlign::Center,
+      monospace: false,
     }
   })
   let upload_badge = @ui_dsl.row(
@@ -2601,6 +2611,7 @@ pub fn file_dropzone(
       weight: @ui_protocol.FontWeight::SemiBold,
       color: t.text_primary,
       align: @ui_protocol.TextAlign::Center,
+      monospace: false,
     }
   })
   let hint_node = @ui_dsl.text(
@@ -2615,6 +2626,7 @@ pub fn file_dropzone(
       weight: @ui_protocol.FontWeight::Regular,
       color: t.text_secondary,
       align: @ui_protocol.TextAlign::Center,
+      monospace: false,
     }
   })
   let zone = @ui_dsl.column(
@@ -2675,6 +2687,7 @@ pub fn file_dropzone(
                   weight: @ui_protocol.FontWeight::Regular,
                   color: t.text_primary,
                   align: @ui_protocol.TextAlign::Left,
+                  monospace: false,
                 }
               })
               let dismiss_glyph = @ui_dsl.text(
@@ -2691,6 +2704,7 @@ pub fn file_dropzone(
                   weight: @ui_protocol.FontWeight::Medium,
                   color: t.text_muted,
                   align: @ui_protocol.TextAlign::Center,
+                  monospace: false,
                 }
               })
               let dismiss_btn = @ui_dsl.row(
@@ -3653,6 +3667,7 @@ pub fn collapse(
         weight: @ui_protocol.FontWeight::SemiBold,
         color: t.text_primary,
         align: @ui_protocol.TextAlign::Left,
+        monospace: false,
       }
     })
     let hdr_tid = match test_id {
@@ -3780,6 +3795,7 @@ pub fn watermark(
           weight: @ui_protocol.FontWeight::Medium,
           color: t.text_muted,
           align: @ui_protocol.TextAlign::Center,
+          monospace: false,
         }
       })
       row_cells.push(mark)

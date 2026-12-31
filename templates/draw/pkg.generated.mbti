@@ -1,0 +1,441 @@
+// Generated file, DON'T EDIT IT
+package "unmbt/kaguya/templates/draw"
+
+import {
+  "moonbitlang/core/debug",
+  "unmbt/kaguya/packages/ui_dsl",
+  "unmbt/kaguya/packages/ui_protocol",
+  "unmbt/kaguya/packages/ui_reactive",
+}
+
+// Values
+pub const DOC_H : Int32 = 1200
+
+pub const DOC_W : Int32 = 1600
+
+pub const NAV_H : Int32 = 144
+
+pub const NAV_W : Int32 = 216
+
+pub const VIEW_H : Int32 = 800
+
+pub const VIEW_W : Int32 = 1280
+
+pub fn all_blend_modes() -> Array[LayerBlendMode]
+
+pub fn all_draw_tools() -> Array[DrawTool]
+
+pub fn all_papers() -> Array[PaperStyle]
+
+pub fn all_shapes() -> Array[ShapeKind]
+
+pub fn blend_mode_name(LayerBlendMode) -> String
+
+pub fn build_draw_app(state? : DrawState, frameless? : Bool) -> @ui_dsl.Node
+
+pub fn clamp_d(Double, Double, Double) -> Double
+
+pub fn clamp_i32(Int32, Int32, Int32) -> Int32
+
+pub fn default_tool_settings(DrawTool) -> ToolSettings
+
+pub fn format_brush_size(Double) -> String
+
+pub fn format_hex_rgb(Int32, Int32, Int32) -> String
+
+pub fn format_record_time(Int32) -> String
+
+pub fn hsv_to_rgb(Double, Double, Double) -> (Int32, Int32, Int32)
+
+pub fn is_ink_tool(DrawTool) -> Bool
+
+pub fn is_primary_swatch(String) -> Bool
+
+pub fn next_blend_mode(LayerBlendMode) -> LayerBlendMode
+
+pub fn next_paper_style(PaperStyle) -> PaperStyle
+
+pub fn next_shape_kind(ShapeKind) -> ShapeKind
+
+pub fn paper_id(PaperStyle) -> String
+
+pub fn paper_name(PaperStyle) -> String
+
+pub fn parse_hex_rgb(String) -> (Int32, Int32, Int32)
+
+pub fn popover_color_grid() -> Array[String]
+
+pub fn primary_swatches() -> Array[(String, String)]
+
+pub fn render_color_wheel_rgba(@ui_protocol.Color?, Bool) -> Bytes
+
+pub fn render_tool_glyph_rgba(DrawTool, @ui_protocol.Color, @ui_protocol.Color?) -> Bytes
+
+pub fn resolve_color_hex(String, Bool) -> String
+
+pub fn resolve_ui_color(String, Bool) -> @ui_protocol.Color
+
+pub fn seed_poppy_study(DrawEngine) -> Unit
+
+pub fn seed_reference_artwork(DrawEngine) -> Unit
+
+pub fn shape_id(ShapeKind) -> String
+
+pub fn shape_name(ShapeKind) -> String
+
+pub fn svg_check() -> String
+
+pub fn svg_copy() -> String
+
+pub fn svg_export() -> String
+
+pub fn svg_eye() -> String
+
+pub fn svg_eyedropper() -> String
+
+pub fn svg_flower() -> String
+
+pub fn svg_hand() -> String
+
+pub fn svg_hidden() -> String
+
+pub fn svg_keyboard() -> String
+
+pub fn svg_lasso() -> String
+
+pub fn svg_layers() -> String
+
+pub fn svg_map() -> String
+
+pub fn svg_merge() -> String
+
+pub fn svg_minus() -> String
+
+pub fn svg_mirror() -> String
+
+pub fn svg_more() -> String
+
+pub fn svg_paper_icon(PaperStyle) -> String
+
+pub fn svg_plus() -> String
+
+pub fn svg_radial() -> String
+
+pub fn svg_redo() -> String
+
+pub fn svg_shape_arrow() -> String
+
+pub fn svg_shape_ellipse() -> String
+
+pub fn svg_shape_for(ShapeKind) -> String
+
+pub fn svg_shape_line() -> String
+
+pub fn svg_shape_rect() -> String
+
+pub fn svg_trash() -> String
+
+pub fn svg_undo() -> String
+
+pub fn svg_win_close() -> String
+
+pub fn svg_win_max() -> String
+
+pub fn svg_win_min() -> String
+
+pub fn tool_spec(DrawTool) -> ToolSpec
+
+// Errors
+
+// Types and methods
+pub struct Camera {
+  mut pan_x : Double
+  mut pan_y : Double
+  mut zoom : Double
+}
+pub fn Camera::new(zoom? : Double) -> Self
+pub fn Camera::screen_to_world(Self, Double, Double, Double, Double) -> (Double, Double)
+pub fn Camera::world_to_screen(Self, Double, Double, Double, Double) -> (Double, Double)
+pub fn Camera::zoom_at(Self, Double, Double, Double, Double, Double) -> Unit
+pub fn Camera::zoom_percent(Self) -> Int32
+
+pub struct DrawEngine {
+  layers : Array[PaintLayer]
+  mut active_layer_id : String
+  mut next_layer_seq : Int32
+  camera : Camera
+  mut dark : Bool
+  mut paper : PaperStyle
+  mut symmetry : SymmetryMode
+  mut sym_cx : Double
+  mut sym_cy : Double
+  view_w : Int32
+  view_h : Int32
+  bg_cache : FixedArray[Byte]
+  view_buf : FixedArray[Byte]
+  mut bg_dirty : Bool
+  mut full_dirty : Bool
+  mut stroke_before_copy : FixedArray[Byte]?
+  mut stroke_layer_id : String
+  mut stroke_dirty_x0 : Int32
+  mut stroke_dirty_y0 : Int32
+  mut stroke_dirty_x1 : Int32
+  mut stroke_dirty_y1 : Int32
+  mut has_stroke_dirty : Bool
+  mut preview : OverlayPreview
+  mut selection_bounds : (Double, Double, Double, Double)?
+  mut prng_state : UInt32
+  mut smudge_r : Double
+  mut smudge_g : Double
+  mut smudge_b : Double
+  mut smudge_a : Double
+  mut smudge_primed : Bool
+  mut total_events : Int32
+  // private fields
+}
+pub fn DrawEngine::active_layer(Self) -> PaintLayer?
+pub fn DrawEngine::active_layer_index(Self) -> Int32
+pub fn DrawEngine::add_layer(Self, name? : String) -> String
+pub fn DrawEngine::begin_stroke_tx(Self) -> Unit
+pub fn DrawEngine::can_redo(Self) -> Bool
+pub fn DrawEngine::can_undo(Self) -> Bool
+pub fn DrawEngine::clear_active_layer(Self) -> Unit
+pub fn DrawEngine::clear_all_layers(Self) -> Unit
+pub fn DrawEngine::commit_lasso_fill(Self, Array[(Double, Double)], (Int32, Int32, Int32), Double) -> Bool
+pub fn DrawEngine::commit_shape_world(Self, ShapeKind, Double, Double, Double, Double, DrawTool, (Int32, Int32, Int32), ToolSettings) -> Bool
+pub fn DrawEngine::commit_stroke_tx(Self) -> Bool
+pub fn DrawEngine::composite_doc_rect(Self, Int32, Int32, Int32, Int32) -> Unit
+pub fn DrawEngine::composite_full(Self) -> Unit
+pub fn DrawEngine::composite_region(Self, Int32, Int32, Int32, Int32) -> Unit
+pub fn DrawEngine::delete_active_layer(Self) -> Bool
+pub fn DrawEngine::duplicate_active_layer(Self) -> String?
+pub fn DrawEngine::export_png_bytes(Self, transparent? : Bool) -> Bytes
+pub fn DrawEngine::fill_polygon_layer(Self, PaintLayer, Array[(Double, Double)], (Int32, Int32, Int32), Double) -> (Int32, Int32, Int32, Int32)
+pub fn DrawEngine::flood_fill_world(Self, Double, Double, (Int32, Int32, Int32), Double, Int32) -> Bool
+pub fn DrawEngine::layer_by_id(Self, String) -> PaintLayer?
+pub fn DrawEngine::merge_active_down(Self) -> Bool
+pub fn DrawEngine::new(view_w? : Int32, view_h? : Int32, dark? : Bool, paper? : PaperStyle) -> Self
+pub fn DrawEngine::pick_color_screen(Self, Double, Double) -> (Int32, Int32, Int32)
+pub fn DrawEngine::rebuild_bg_cache(Self) -> Unit
+pub fn DrawEngine::redo(Self) -> Bool
+pub fn DrawEngine::render_navigator_rgba(Self) -> Bytes
+pub fn DrawEngine::set_layer_blend_mode(Self, String, LayerBlendMode) -> Unit
+pub fn DrawEngine::set_layer_opacity(Self, String, Double) -> Unit
+pub fn DrawEngine::stamp_dab_layer(Self, PaintLayer, DrawTool, Double, Double, (Int32, Int32, Int32), Double, Double, Double, Double, Double) -> (Int32, Int32, Int32, Int32)
+pub fn DrawEngine::stroke_segment_world(Self, DrawTool, Double, Double, Double, Double, (Int32, Int32, Int32), ToolSettings) -> Unit
+pub fn DrawEngine::symmetry_points(Self, Double, Double) -> Array[(Double, Double)]
+pub fn DrawEngine::toggle_layer_visibility(Self, String) -> Unit
+pub fn DrawEngine::undo(Self) -> Bool
+pub fn DrawEngine::viewport_rgba_bytes(Self) -> Bytes
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum DrawMode {
+  Tool(DrawTool)
+  Select
+  Shape
+  Eyedropper
+  Hand
+}
+
+pub struct DrawState {
+  engine : DrawEngine
+  surface_id : UInt32
+  nav_surface_id : UInt32
+  settings : Map[DrawTool, ToolSettings]
+  mode : @ui_reactive.Signal[DrawMode]
+  last_tool : @ui_reactive.Signal[DrawTool]
+  ink_tool : @ui_reactive.Signal[DrawTool]
+  color : @ui_reactive.Signal[String]
+  recents : @ui_reactive.Signal[Array[String]]
+  shape : @ui_reactive.Signal[ShapeKind]
+  dark : @ui_reactive.Signal[Bool]
+  paper : @ui_reactive.Signal[PaperStyle]
+  symmetry : @ui_reactive.Signal[SymmetryMode]
+  mut last_symmetry : SymmetryMode
+  open_popover : @ui_reactive.Signal[PopoverKind]
+  navigator_open : @ui_reactive.Signal[Bool]
+  recording : @ui_reactive.Signal[Bool]
+  recording_secs : @ui_reactive.Signal[Int32]
+  recording_events : @ui_reactive.Signal[Int32]
+  export_transparent : @ui_reactive.Signal[Bool]
+  zoom_pct : @ui_reactive.Signal[Int32]
+  can_undo : @ui_reactive.Signal[Bool]
+  can_redo : @ui_reactive.Signal[Bool]
+  active_layer_id : @ui_reactive.Signal[String]
+  layers_rev : @ui_reactive.Signal[Int32]
+  brush_size : @ui_reactive.Signal[Double]
+  brush_opacity : @ui_reactive.Signal[Double]
+  brush_hardness : @ui_reactive.Signal[Double]
+  notice : @ui_reactive.Signal[String]
+  selected_count : @ui_reactive.Signal[Int32]
+  render_rev : @ui_reactive.Signal[Int32]
+  nav_rev : @ui_reactive.Signal[Int32]
+  mut space_held : Bool
+  mut alt_held : Bool
+  mut last_pointer_x : Double
+  mut last_pointer_y : Double
+  mut on_export_png : ((Bytes, String) -> Bool)?
+  mut rec_accum_ms : Double
+  // private fields
+}
+pub fn DrawState::active_brush_tool(Self) -> DrawTool
+pub fn DrawState::active_brush_tool_peek(Self) -> DrawTool
+pub fn DrawState::add_layer(Self) -> Unit
+pub fn DrawState::center_camera_on_world(Self, Double, Double) -> Unit
+pub fn DrawState::center_symmetry_on_view(Self) -> Unit
+pub fn DrawState::clear_active_layer(Self) -> Unit
+pub fn DrawState::clear_canvas(Self) -> Unit
+pub fn DrawState::clear_notice(Self) -> Unit
+pub fn DrawState::close_popover(Self) -> Unit
+pub fn DrawState::current_rgb_peek(Self) -> (Int32, Int32, Int32)
+pub fn DrawState::cycle_paper(Self) -> Unit
+pub fn DrawState::delete_active_layer(Self) -> Unit
+pub fn DrawState::duplicate_active_layer(Self) -> Unit
+pub fn DrawState::handle_key(Self, UInt32, Byte, Bool) -> Bool
+pub fn DrawState::load_poppy_study(Self) -> Unit
+pub fn DrawState::merge_active_down(Self) -> Unit
+pub fn DrawState::new(blank? : Bool, initial_popover? : PopoverKind, initial_navigator? : Bool) -> Self
+pub fn DrawState::notify(Self, String) -> Unit
+pub fn DrawState::on_canvas_pointer_down(Self, Float, Float, Byte, Byte) -> Unit
+pub fn DrawState::on_canvas_pointer_move(Self, Float, Float) -> Unit
+pub fn DrawState::on_canvas_pointer_up(Self, Float, Float) -> Unit
+pub fn DrawState::on_canvas_scroll(Self, Float, Float) -> Unit
+pub fn DrawState::redo(Self) -> Unit
+pub fn DrawState::reset_brush_settings(Self) -> Unit
+pub fn DrawState::select_color(Self, String) -> Unit
+pub fn DrawState::select_layer(Self, String) -> Unit
+pub fn DrawState::select_shape(Self, ShapeKind) -> Unit
+pub fn DrawState::select_tool(Self, DrawTool) -> Unit
+pub fn DrawState::set_brush_hardness(Self, Double) -> Unit
+pub fn DrawState::set_brush_opacity(Self, Double) -> Unit
+pub fn DrawState::set_brush_size(Self, Double) -> Unit
+pub fn DrawState::set_dark(Self, Bool) -> Unit
+pub fn DrawState::set_export_handler(Self, (Bytes, String) -> Bool) -> Unit
+pub fn DrawState::set_layer_blend_mode(Self, String, LayerBlendMode) -> Unit
+pub fn DrawState::set_layer_opacity(Self, String, Double) -> Unit
+pub fn DrawState::set_mode(Self, DrawMode) -> Unit
+pub fn DrawState::set_paper(Self, PaperStyle) -> Unit
+pub fn DrawState::set_symmetry(Self, SymmetryMode) -> Unit
+pub fn DrawState::settings_for(Self, DrawTool) -> ToolSettings
+pub fn DrawState::step_brush_size(Self, Double) -> Unit
+pub fn DrawState::sync_navigator_surface(Self) -> Unit
+pub fn DrawState::sync_surface(Self) -> Unit
+pub fn DrawState::tick(Self, Double) -> Bool
+pub fn DrawState::toggle_dark(Self) -> Unit
+pub fn DrawState::toggle_layer_visibility(Self, String) -> Unit
+pub fn DrawState::toggle_navigator(Self) -> Unit
+pub fn DrawState::toggle_popover(Self, PopoverKind) -> Unit
+pub fn DrawState::toggle_recording(Self) -> Unit
+pub fn DrawState::toggle_symmetry(Self) -> Unit
+pub fn DrawState::trigger_export_png(Self) -> Bytes
+pub fn DrawState::undo(Self) -> Unit
+pub fn DrawState::zoom_at(Self, Double, Double, Double) -> Unit
+pub fn DrawState::zoom_in(Self) -> Unit
+pub fn DrawState::zoom_out(Self) -> Unit
+pub fn DrawState::zoom_reset_100(Self) -> Unit
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum DrawTool {
+  Pen
+  Brush
+  Marker
+  Pencil
+  Eraser
+  Spray
+  Airbrush
+  Bucket
+  LassoFill
+  Smudge
+}
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum LayerBlendMode {
+  Normal
+  Multiply
+  Screen
+  Overlay
+}
+
+pub(all) enum OverlayPreview {
+  None
+  ShapeDrag(kind~ : ShapeKind, x0~ : Double, y0~ : Double, x1~ : Double, y1~ : Double, color~ : (Int32, Int32, Int32), size~ : Double)
+  LassoPath(points~ : Array[(Double, Double)], is_fill~ : Bool)
+}
+
+pub struct PaintLayer {
+  id : String
+  name : String
+  mut visible : Bool
+  mut opacity : Double
+  mut blend_mode : LayerBlendMode
+  pixels : FixedArray[Byte]
+  mut stroke_count : Int32
+}
+pub fn PaintLayer::new(String, String) -> Self
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum PaperStyle {
+  Plain
+  Dots
+  Lines
+  Squares
+}
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum PopoverKind {
+  None
+  Layers
+  Brush
+  Color
+  Symmetry
+  Shape
+  More
+  Recording
+  Export
+  Shortcuts
+}
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum ShapeKind {
+  Line
+  Arrow
+  Rect
+  Ellipse
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum SymmetryMode {
+  Off
+  Mirror
+  Radial(segments~ : Int32, mirror_each~ : Bool)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ToolSettings {
+  mut size : Double
+  mut opacity : Double
+  mut hardness : Double
+  mut streamline : Double
+  mut density : Double
+  mut scatter : Double
+  mut tolerance : Int32
+}
+
+pub(all) struct ToolSpec {
+  tool : DrawTool
+  id : String
+  name : String
+  shortcut : String
+  min_size : Double
+  max_size : Double
+  default_size : Double
+  default_opacity : Double
+  default_hardness : Double
+  default_streamline : Double
+  default_density : Double
+  default_scatter : Double
+}
+
+// Type aliases
+
+// Traits

@@ -273,6 +273,7 @@ typedef struct {
   int32_t phys_w;
   int32_t phys_h;
   uint32_t bg_bgra;
+  int32_t clear_bg;
   const KgyCpuQuad *quads;
   const int32_t *band_offsets;
   const int32_t *band_quads;
@@ -303,6 +304,9 @@ struct KgyCpuRasterState {
     int32_t h;
     uint8_t *rgba;
   } streams[KGY_MAX_STREAM_SURFACES];
+
+  uint8_t *content_buf;
+  int32_t content_buf_cap;
 
   KgyCpuQuad *quads;
   int32_t quads_cap;
@@ -1421,6 +1425,7 @@ static void kgy_rasterize_tile(const KgyCpuRenderJob *job, int32_t tile_id) {
 
   /* Opaque occlusion culling: find the topmost opaque flat FillRect covering this entire tile. */
   int32_t start_idx = b_start;
+  int32_t do_clear = job->clear_bg;
   uint32_t clear_bgra = job->bg_bgra;
   for (int32_t bi = b_end - 1; bi >= b_start; bi--) {
     const KgyCpuQuad *q = &job->quads[job->band_quads[bi]];
@@ -1429,14 +1434,17 @@ static void kgy_rasterize_tile(const KgyCpuRenderJob *job, int32_t tile_id) {
         q->flat_y0 <= ty0 && q->flat_y1 >= ty1) {
       clear_bgra = kgy_pack_bgra(q->r8, q->g8, q->b8, 255U);
       start_idx = bi + 1;
+      do_clear = 1;
       break;
     }
   }
 
   /* Clear tile with background or topmost occluding opaque fill color */
-  int32_t tw = tx1 - tx0;
-  for (int32_t py = ty0; py < ty1; py++) {
-    kgy_fill_span_opaque_bgra(fb + py * stride + tx0, tw, clear_bgra);
+  if (do_clear) {
+    int32_t tw = tx1 - tx0;
+    for (int32_t py = ty0; py < ty1; py++) {
+      kgy_fill_span_opaque_bgra(fb + py * stride + tx0, tw, clear_bgra);
+    }
   }
 
   for (int32_t bi = start_idx; bi < b_end; bi++) {
@@ -1500,6 +1508,7 @@ void kgy_cpu_raster_destroy(KgyNativeWindow *win) {
   for (int32_t s = 0; s < KGY_MAX_STREAM_SURFACES; s++) {
     if (c->streams[s].rgba) free(c->streams[s].rgba);
   }
+  if (c->content_buf) free(c->content_buf);
   if (c->quads) free(c->quads);
   if (c->band_counts) free(c->band_counts);
   if (c->band_offsets) free(c->band_offsets);
@@ -1644,6 +1653,672 @@ static inline float kgy_read_f32_le(const uint8_t *p) {
   return f;
 }
 
+static int32_t kgy_cpu_dispatch_normal_run(
+  KgyCpuRasterState *c,
+  uint8_t *target_buf,
+  int32_t phys_w,
+  int32_t phys_h,
+  uint32_t bg_bgra,
+  int32_t clear_bg,
+  int32_t tiles_x,
+  int32_t tiles_y,
+  int32_t dirty_count,
+  const uint8_t *quad_bytes,
+  int32_t run_start,
+  int32_t run_end
+) {
+  memset(c->band_counts, 0, (size_t)tiles_y * sizeof(int32_t));
+  int32_t vis_count = 0;
+  int32_t total_band_refs = 0;
+
+  for (int32_t i = run_start; i < run_end; i++) {
+    const uint8_t *p = quad_bytes + (size_t)i * KGY_GPU_QUAD_STRIDE;
+    float rx = kgy_read_f32_le(p + 0);
+    float ry = kgy_read_f32_le(p + 4);
+    float rw = kgy_read_f32_le(p + 8);
+    float rh = kgy_read_f32_le(p + 12);
+    if (rw <= 0.0f || rh <= 0.0f) continue;
+
+    float clx = kgy_read_f32_le(p + 16);
+    float cly = kgy_read_f32_le(p + 20);
+    float clw = kgy_read_f32_le(p + 24);
+    float clh = kgy_read_f32_le(p + 28);
+    if (clw <= 0.0f || clh <= 0.0f) continue;
+
+    float cr = kgy_clamp_f32(kgy_read_f32_le(p + 32), 0.0f, 1.0f);
+    float cg = kgy_clamp_f32(kgy_read_f32_le(p + 36), 0.0f, 1.0f);
+    float cb = kgy_clamp_f32(kgy_read_f32_le(p + 40), 0.0f, 1.0f);
+    float ca = kgy_clamp_f32(kgy_read_f32_le(p + 44), 0.0f, 1.0f);
+    float ea255 = ca * 255.0f;
+
+    float u0 = kgy_read_f32_le(p + 48);
+    float v0 = kgy_read_f32_le(p + 52);
+    float u1 = kgy_read_f32_le(p + 56);
+    float v1 = kgy_read_f32_le(p + 60);
+    float radius = kgy_read_f32_le(p + 64);
+    float param1 = kgy_read_f32_le(p + 68);
+    float kind_f = kgy_read_f32_le(p + 72);
+    int32_t raw_flags = (int32_t)(kgy_read_f32_le(p + 76) + 0.5f);
+    float aux0 = kgy_read_f32_le(p + 80);
+    float aux1 = kgy_read_f32_le(p + 84);
+    float aux2 = kgy_read_f32_le(p + 88);
+    float aux3 = kgy_read_f32_le(p + 92);
+
+    if (kind_f >= 6.5f) {
+      continue;
+    }
+
+    uint8_t kind = 0;
+    if (kind_f >= 5.5f) kind = 6;
+    else if (kind_f >= 4.5f) kind = 5;
+    else if (kind_f >= 3.5f) kind = 4;
+    else if (kind_f >= 2.5f) kind = 3;
+    else if (kind_f >= 1.5f) kind = 2;
+    else if (kind_f >= 0.5f) kind = 1;
+
+    if (kind <= 1 && v1 > 0.5f) {
+      /* Allow gradient quad whose start alpha is 0 if end alpha is visible */
+    } else if (ea255 < 0.5f) {
+      continue;
+    }
+
+    uint8_t qflags = (uint8_t)(raw_flags & 7);
+    if (kind <= 1 && v1 > 0.5f) qflags |= 8;
+    float rot_rad = (kind == 2 || kind == 4) ? aux0 : u0;
+    float clip_r = (kind == 2 || kind == 4) ? aux1 : v0;
+
+    float bx0 = rx, by0 = ry, bx1 = rx + rw, by1 = ry + rh;
+    if (kind == 3) {
+      float sigma = kgy_max_f32(0.0f, param1);
+      float pad = (float)(int32_t)(3.0f * sigma + 1.999f);
+      bx0 -= pad;
+      by0 -= pad;
+      bx1 += pad;
+      by1 += pad;
+    } else if (kind == 6) {
+      float pad = kgy_max_f32(0.0f, v1) + 2.0f;
+      bx0 -= pad;
+      by0 -= pad;
+      bx1 += pad;
+      by1 += pad;
+    }
+    if ((qflags & 4) != 0) {
+      float rpad = (rw + rh) * 0.5f + 2.0f;
+      bx0 -= rpad;
+      by0 -= rpad;
+      bx1 += rpad;
+      by1 += rpad;
+    }
+
+    /* Intersect with clip rect */
+    float ix0 = kgy_max_f32(bx0, clx);
+    float iy0 = kgy_max_f32(by0, cly);
+    float ix1 = kgy_min_f32(bx1, clx + clw);
+    float iy1 = kgy_min_f32(by1, cly + clh);
+    if (ix1 <= ix0 || iy1 <= iy0) continue;
+
+    int32_t x0 = kgy_clamp_i32((int32_t)ix0, 0, phys_w);
+    int32_t y0 = kgy_clamp_i32((int32_t)iy0, 0, phys_h);
+    int32_t x1 = kgy_clamp_i32((int32_t)(ix1 + 0.999f), 0, phys_w);
+    int32_t y1 = kgy_clamp_i32((int32_t)(iy1 + 0.999f), 0, phys_h);
+    if (x0 >= x1 || y0 >= y1) continue;
+
+    /* Tighten clip bounds to exact pixel-center clip test (p.x >= clx && p.x <= clx + clw) */
+    int32_t c_x0 = kgy_clamp_i32(kgy_ceil_f32(clx - 0.5f), 0, phys_w);
+    int32_t c_y0 = kgy_clamp_i32(kgy_ceil_f32(cly - 0.5f), 0, phys_h);
+    int32_t c_x1 = kgy_clamp_i32(kgy_floor_f32(clx + clw + 0.5f), 0, phys_w);
+    int32_t c_y1 = kgy_clamp_i32(kgy_floor_f32(cly + clh + 0.5f), 0, phys_h);
+    if (x0 < c_x0) x0 = c_x0;
+    if (y0 < c_y0) y0 = c_y0;
+    if (x1 > c_x1) x1 = c_x1;
+    if (y1 > c_y1) y1 = c_y1;
+    if (x0 >= x1 || y0 >= y1) continue;
+
+    KgyCpuQuad *q = &c->quads[vis_count++];
+    q->x0 = x0;
+    q->y0 = y0;
+    q->x1 = x1;
+    q->y1 = y1;
+    q->rx = rx;
+    q->ry = ry;
+    q->rw = rw;
+    q->rh = rh;
+    q->clx = clx;
+    q->cly = cly;
+    q->clw = clw;
+    q->clh = clh;
+    q->half_w = rw * 0.5f;
+    q->half_h = rh * 0.5f;
+    q->cx = rx + q->half_w;
+    q->cy = ry + q->half_h;
+    q->u0 = u0;
+    q->v0 = v0;
+    q->u1 = u1;
+    q->v1 = v1;
+    q->radius = kgy_clamp_f32(radius, 0.0f, kgy_min_f32(q->half_w, q->half_h));
+    q->param1 = param1;
+    q->eff_alpha = ca;
+    q->eff_alpha_255 = ea255;
+    q->color_r = cr;
+    q->color_g = cg;
+    q->color_b = cb;
+    q->aux0 = aux0;
+    q->aux1 = aux1;
+    q->aux2 = aux2;
+    q->aux3 = aux3;
+    q->rot_rad = rot_rad;
+    q->rot_cos = (qflags & 4) ? cosf(rot_rad) : 1.0f;
+    q->rot_sin = (qflags & 4) ? sinf(rot_rad) : 0.0f;
+    q->clip_radius = clip_r;
+    q->r8 = (uint8_t)kgy_clamp_i32((int32_t)(cr * 255.0f + 0.5f), 0, 255);
+    q->g8 = (uint8_t)kgy_clamp_i32((int32_t)(cg * 255.0f + 0.5f), 0, 255);
+    q->b8 = (uint8_t)kgy_clamp_i32((int32_t)(cb * 255.0f + 0.5f), 0, 255);
+    q->a8 = (uint8_t)kgy_clamp_i32((int32_t)(ea255 + 0.5f), 0, 255);
+    q->kind = kind;
+    q->fast_1to1 = 0;
+    q->opaque_flat_cover = 0;
+    q->flags = qflags;
+    q->flat_x0 = 0;
+    q->flat_y0 = 0;
+    q->flat_x1 = 0;
+    q->flat_y1 = 0;
+
+    if (kind == 0 && q->flags == 0 && q->a8 == 255U) {
+      if (q->radius <= 0.01f) {
+        q->flat_x0 = x0;
+        q->flat_y0 = y0;
+        q->flat_x1 = x1;
+        q->flat_y1 = y1;
+        q->opaque_flat_cover = 1;
+      } else {
+        int32_t fx0 = kgy_clamp_i32(kgy_ceil_f32(rx + q->radius - 0.5f), x0, x1);
+        int32_t fx1 = kgy_clamp_i32(kgy_floor_f32(rx + rw - q->radius + 0.5f), fx0, x1);
+        int32_t fy0 = kgy_clamp_i32(kgy_ceil_f32(ry + q->radius - 0.5f), y0, y1);
+        int32_t fy1 = kgy_clamp_i32(kgy_floor_f32(ry + rh - q->radius + 0.5f), fy0, y1);
+        if (fx1 - fx0 >= KGY_TILE_SIZE && fy1 - fy0 >= KGY_TILE_SIZE) {
+          q->flat_x0 = fx0;
+          q->flat_y0 = fy0;
+          q->flat_x1 = fx1;
+          q->flat_y1 = fy1;
+          q->opaque_flat_cover = 1;
+        }
+      }
+    } else if (kind == 2 && c->r8_w > 0 && c->r8_h > 0) {
+      int32_t ax = (int32_t)(u0 * (float)c->r8_w + 0.5f);
+      int32_t ay = (int32_t)(v0 * (float)c->r8_h + 0.5f);
+      int32_t gw = (int32_t)((u1 - u0) * (float)c->r8_w + 0.5f);
+      int32_t gh = (int32_t)((v1 - v0) * (float)c->r8_h + 0.5f);
+      int32_t rx_i = kgy_floor_f32(rx + 0.5f);
+      int32_t ry_i = kgy_floor_f32(ry + 0.5f);
+      if (fabsf(rw - (float)gw) < 0.01f && fabsf(rh - (float)gh) < 0.01f &&
+          fabsf(rx - (float)rx_i) < 0.01f && fabsf(ry - (float)ry_i) < 0.01f) {
+        q->fast_1to1 = 1;
+        q->atlas_x = ax;
+        q->atlas_y = ay;
+        q->atlas_w_px = gw;
+        q->atlas_h_px = gh;
+        q->rx_i = rx_i;
+        q->ry_i = ry_i;
+      }
+    } else if (kind == 4 && c->rgba_w > 0 && c->rgba_h > 0) {
+      if (q->radius <= 0.01f && q->r8 == 255U && q->g8 == 255U && q->b8 == 255U) {
+        int32_t ax = kgy_floor_f32(u0 * (float)c->rgba_w);
+        int32_t ay = kgy_floor_f32(v0 * (float)c->rgba_h);
+        int32_t iw = kgy_floor_f32(u1 * (float)c->rgba_w + 0.5f) - ax;
+        int32_t ih = kgy_floor_f32(v1 * (float)c->rgba_h + 0.5f) - ay;
+        int32_t rx_i = kgy_floor_f32(rx + 0.5f);
+        int32_t ry_i = kgy_floor_f32(ry + 0.5f);
+        if (iw > 0 && ih > 0 &&
+            fabsf(rw - (float)iw) < 0.01f && fabsf(rh - (float)ih) < 0.01f &&
+            fabsf(rx - (float)rx_i) < 0.01f && fabsf(ry - (float)ry_i) < 0.01f) {
+          q->fast_1to1 = 1;
+          q->atlas_x = ax;
+          q->atlas_y = ay;
+          q->atlas_w_px = iw;
+          q->atlas_h_px = ih;
+          q->rx_i = rx_i;
+          q->ry_i = ry_i;
+        }
+      }
+    }
+
+    int32_t by_lo = y0 / KGY_TILE_SIZE;
+    int32_t by_hi = (y1 - 1) / KGY_TILE_SIZE;
+    for (int32_t by = by_lo; by <= by_hi; by++) {
+      c->band_counts[by]++;
+    }
+    total_band_refs += (by_hi - by_lo + 1);
+  }
+
+  if (vis_count == 0 && !clear_bg) {
+    return 1;
+  }
+
+  if (total_band_refs > c->band_quads_cap) {
+    int32_t next_cap = c->band_quads_cap > 0 ? c->band_quads_cap * 2 : 1024;
+    while (next_cap < total_band_refs) next_cap *= 2;
+    int32_t *nbq = (int32_t *)realloc(c->band_quads, (size_t)next_cap * sizeof(int32_t));
+    if (!nbq) return 0;
+    c->band_quads = nbq;
+    c->band_quads_cap = next_cap;
+  }
+
+  int32_t acc = 0;
+  for (int32_t by = 0; by < tiles_y; by++) {
+    c->band_offsets[by] = acc;
+    acc += c->band_counts[by];
+    c->band_counts[by] = c->band_offsets[by]; /* reuse as write cursor */
+  }
+  c->band_offsets[tiles_y] = acc;
+
+  for (int32_t qi = 0; qi < vis_count; qi++) {
+    int32_t by_lo = c->quads[qi].y0 / KGY_TILE_SIZE;
+    int32_t by_hi = (c->quads[qi].y1 - 1) / KGY_TILE_SIZE;
+    for (int32_t by = by_lo; by <= by_hi; by++) {
+      c->band_quads[c->band_counts[by]++] = qi;
+    }
+  }
+
+  KgyCpuRenderJob job;
+  job.bgra_buf = target_buf;
+  job.phys_w = phys_w;
+  job.phys_h = phys_h;
+  job.bg_bgra = bg_bgra;
+  job.clear_bg = clear_bg;
+  job.quads = c->quads;
+  job.band_offsets = c->band_offsets;
+  job.band_quads = c->band_quads;
+  job.r8_atlas = c->r8_atlas;
+  job.r8_w = c->r8_w;
+  job.r8_h = c->r8_h;
+  job.rgba_atlas = c->rgba_atlas;
+  job.rgba_w = c->rgba_w;
+  job.rgba_h = c->rgba_h;
+  job.tiles_x = tiles_x;
+  job.tiles_y = tiles_y;
+  job.dirty_tiles = c->dirty_tiles;
+  job.dirty_count = dirty_count;
+  job.next_tile = 0;
+
+  kgy_pool_dispatch(&job);
+  return 1;
+}
+
+static void kgy_cpu_draw_streaming_surface(
+  const KgyCpuRasterState *c,
+  uint8_t *dst_buf,
+  int32_t phys_w,
+  int32_t phys_h,
+  const uint8_t *p
+) {
+  float rx = kgy_read_f32_le(p + 0), ry = kgy_read_f32_le(p + 4);
+  float rw = kgy_read_f32_le(p + 8), rh = kgy_read_f32_le(p + 12);
+  float clx = kgy_read_f32_le(p + 16), cly = kgy_read_f32_le(p + 20);
+  float clw = kgy_read_f32_le(p + 24), clh = kgy_read_f32_le(p + 28);
+  float op = kgy_clamp_f32(kgy_read_f32_le(p + 44), 0.0f, 1.0f);
+  float radius = kgy_read_f32_le(p + 64);
+  float filter_tag = kgy_read_f32_le(p + 68);
+  float clip_r = kgy_read_f32_le(p + 84);
+  uint32_t sid = 0U;
+  memcpy(&sid, p + 88, 4);
+  const uint8_t *sbuf = NULL;
+  int32_t sw = 0, sh = 0;
+  for (int32_t s = 0; s < KGY_MAX_STREAM_SURFACES; s++) {
+    if (c->streams[s].id == sid && c->streams[s].rgba) {
+      sbuf = c->streams[s].rgba; sw = c->streams[s].w; sh = c->streams[s].h;
+      break;
+    }
+  }
+  if (!sbuf || sw <= 0 || sh <= 0 || rw <= 0.0f || rh <= 0.0f || op <= 0.001f) {
+    return;
+  }
+  int32_t x0 = kgy_clamp_i32((int32_t)kgy_max_f32(rx, clx), 0, phys_w);
+  int32_t y0 = kgy_clamp_i32((int32_t)kgy_max_f32(ry, cly), 0, phys_h);
+  int32_t x1 = kgy_clamp_i32((int32_t)(kgy_min_f32(rx + rw, clx + clw) + 0.999f), 0, phys_w);
+  int32_t y1 = kgy_clamp_i32((int32_t)(kgy_min_f32(ry + rh, cly + clh) + 0.999f), 0, phys_h);
+  if (x0 >= x1 || y0 >= y1) return;
+
+  float hw = rw * 0.5f, hh = rh * 0.5f, cx = rx + hw, cy = ry + hh;
+  float rr = kgy_clamp_f32(radius, 0.0f, kgy_min_f32(hw, hh));
+  int is_nearest = filter_tag > 0.5f;
+  float inv_rw = 1.0f / rw;
+  float inv_rh = 1.0f / rh;
+  int32_t max_sx = sw - 1;
+  int32_t max_sy = sh - 1;
+
+  for (int32_t py = y0; py < y1; py++) {
+    float fy = (float)py + 0.5f;
+    float v = kgy_clamp_f32((fy - ry) * inv_rh, 0.0f, 1.0f);
+    int32_t sy_near = kgy_clamp_i32((int32_t)(v * (float)sh), 0, max_sy);
+    float sy_lin = v * (float)sh - 0.5f;
+    int32_t ty0 = kgy_floor_f32(sy_lin);
+    uint32_t fy_w = (uint32_t)kgy_clamp_i32((int32_t)((sy_lin - (float)ty0) * 256.0f + 0.5f), 0, 256);
+    uint32_t ify_w = 256U - fy_w;
+    int32_t cy0 = kgy_clamp_i32(ty0, 0, max_sy);
+    int32_t cy1 = kgy_clamp_i32(ty0 + 1, 0, max_sy);
+    const uint8_t *row0 = sbuf + (size_t)cy0 * (size_t)sw * 4;
+    const uint8_t *row1 = sbuf + (size_t)cy1 * (size_t)sw * 4;
+    const uint8_t *row_near = sbuf + (size_t)sy_near * (size_t)sw * 4;
+    uint8_t *drow = dst_buf + (size_t)py * (size_t)phys_w * 4;
+
+    for (int32_t px = x0; px < x1; px++) {
+      float fx = (float)px + 0.5f;
+      float cov = kgy_clip_mask_cpu(fx, fy, clx, cly, clw, clh, clip_r) * op;
+      if (rr > 0.01f) {
+        cov *= kgy_clamp_f32(0.5f - kgy_rounded_box_sdf(fx, fy, cx, cy, hw, hh, rr), 0.0f, 1.0f);
+      }
+      if (cov <= 0.001f) continue;
+
+      uint32_t pr, pg, pb, pa;
+      float u = kgy_clamp_f32((fx - rx) * inv_rw, 0.0f, 1.0f);
+      if (is_nearest) {
+        int32_t sx = kgy_clamp_i32((int32_t)(u * (float)sw), 0, max_sx);
+        const uint8_t *sp = row_near + (size_t)sx * 4;
+        pr = sp[0]; pg = sp[1]; pb = sp[2]; pa = sp[3];
+      } else {
+        float sx_lin = u * (float)sw - 0.5f;
+        int32_t tx0 = kgy_floor_f32(sx_lin);
+        uint32_t fx_w = (uint32_t)kgy_clamp_i32((int32_t)((sx_lin - (float)tx0) * 256.0f + 0.5f), 0, 256);
+        uint32_t ifx_w = 256U - fx_w;
+        int32_t cx0 = kgy_clamp_i32(tx0, 0, max_sx);
+        int32_t cx1 = kgy_clamp_i32(tx0 + 1, 0, max_sx);
+        const uint8_t *p00 = row0 + (size_t)cx0 * 4;
+        const uint8_t *p10 = row0 + (size_t)cx1 * 4;
+        const uint8_t *p01 = row1 + (size_t)cx0 * 4;
+        const uint8_t *p11 = row1 + (size_t)cx1 * 4;
+        uint32_t w00 = ifx_w * ify_w;
+        uint32_t w10 = fx_w * ify_w;
+        uint32_t w01 = ifx_w * fy_w;
+        uint32_t w11 = fx_w * fy_w;
+        pa = (p00[3] * w00 + p10[3] * w10 + p01[3] * w01 + p11[3] * w11 + 32768U) >> 16;
+        if (pa == 0U) continue;
+        pr = (p00[0] * w00 + p10[0] * w10 + p01[0] * w01 + p11[0] * w11 + 32768U) >> 16;
+        pg = (p00[1] * w00 + p10[1] * w10 + p01[1] * w01 + p11[1] * w11 + 32768U) >> 16;
+        pb = (p00[2] * w00 + p10[2] * w10 + p01[2] * w01 + p11[2] * w11 + 32768U) >> 16;
+      }
+      if (pa == 0U) continue;
+      uint8_t *dp = drow + (size_t)px * 4;
+      uint32_t eff_a = (uint32_t)kgy_clamp_i32((int32_t)(cov * 255.0f + 0.5f), 0, 255);
+      if (eff_a >= 255U) {
+        if (pa >= 255U) {
+          dp[0] = (uint8_t)pb;
+          dp[1] = (uint8_t)pg;
+          dp[2] = (uint8_t)pr;
+          dp[3] = 255U;
+        } else {
+          uint32_t inv = 255U - pa;
+          uint32_t ob = pb + kgy_div255_round((uint32_t)dp[0] * inv);
+          uint32_t og = pg + kgy_div255_round((uint32_t)dp[1] * inv);
+          uint32_t or_ = pr + kgy_div255_round((uint32_t)dp[2] * inv);
+          dp[0] = (uint8_t)(ob > 255U ? 255U : ob);
+          dp[1] = (uint8_t)(og > 255U ? 255U : og);
+          dp[2] = (uint8_t)(or_ > 255U ? 255U : or_);
+          dp[3] = 255U;
+        }
+      } else {
+        uint32_t a = kgy_div255_round(pa * eff_a);
+        if (a == 0U) continue;
+        uint32_t inv = 255U - a;
+        uint32_t ob = kgy_div255_round(pb * eff_a) + kgy_div255_round((uint32_t)dp[0] * inv);
+        uint32_t og = kgy_div255_round(pg * eff_a) + kgy_div255_round((uint32_t)dp[1] * inv);
+        uint32_t or_ = kgy_div255_round(pr * eff_a) + kgy_div255_round((uint32_t)dp[2] * inv);
+        dp[0] = (uint8_t)(ob > 255U ? 255U : ob);
+        dp[1] = (uint8_t)(og > 255U ? 255U : og);
+        dp[2] = (uint8_t)(or_ > 255U ? 255U : or_);
+        dp[3] = 255U;
+      }
+    }
+  }
+}
+
+static void kgy_cpu_draw_backdrop_effect(
+  const KgyNativeWindow *win,
+  uint8_t *dst_buf,
+  int32_t phys_w,
+  int32_t phys_h,
+  const uint8_t *p
+) {
+  float rx = kgy_read_f32_le(p + 0), ry = kgy_read_f32_le(p + 4);
+  float rw = kgy_read_f32_le(p + 8), rh = kgy_read_f32_le(p + 12);
+  float clx = kgy_read_f32_le(p + 16), cly = kgy_read_f32_le(p + 20);
+  float clw = kgy_read_f32_le(p + 24), clh = kgy_read_f32_le(p + 28);
+  float tr = kgy_read_f32_le(p + 32) * 255.0f;
+  float tg = kgy_read_f32_le(p + 36) * 255.0f;
+  float tb = kgy_read_f32_le(p + 40) * 255.0f;
+  float ta = kgy_read_f32_le(p + 44);
+  int mode = (int)(kgy_read_f32_le(p + 48) + 0.5f);
+  float p1 = kgy_read_f32_le(p + 52);
+  float p2 = kgy_read_f32_le(p + 56);
+  float clip_r = kgy_read_f32_le(p + 60);
+  float radius = kgy_read_f32_le(p + 64);
+  float blur_px = kgy_read_f32_le(p + 68);
+  float scale = kgy_read_f32_le(p + 80);
+  float op = kgy_read_f32_le(p + 84);
+  if (scale < 0.5f) scale = 1.0f;
+  if (op <= 0.001f) op = 1.0f;
+  float ix0 = kgy_max_f32(rx, clx), iy0 = kgy_max_f32(ry, cly);
+  float ix1 = kgy_min_f32(rx + rw, clx + clw), iy1 = kgy_min_f32(ry + rh, cly + clh);
+  int32_t x0 = kgy_clamp_i32((int32_t)ix0, 0, phys_w);
+  int32_t y0 = kgy_clamp_i32((int32_t)iy0, 0, phys_h);
+  int32_t x1 = kgy_clamp_i32((int32_t)(ix1 + 0.999f), 0, phys_w);
+  int32_t y1 = kgy_clamp_i32((int32_t)(iy1 + 0.999f), 0, phys_h);
+  if (x0 >= x1 || y0 >= y1) return;
+  float hw = rw * 0.5f, hh = rh * 0.5f, cx = rx + hw, cy = ry + hh;
+  float r = kgy_clamp_f32(radius, 0.0f, kgy_min_f32(hw, hh));
+  int qual = win->effect_quality;
+  if (qual >= 2) {
+    uint32_t a8 = (uint32_t)kgy_clamp_i32((int32_t)(ta * 255.0f + 0.5f), 0, 255);
+    for (int32_t py = y0; py < y1; py++) {
+      float fy = (float)py + 0.5f;
+      for (int32_t px = x0; px < x1; px++) {
+        float fx = (float)px + 0.5f;
+        float cm = kgy_clip_mask_cpu(fx, fy, clx, cly, clw, clh, clip_r);
+        float d = kgy_rounded_box_sdf(fx, fy, cx, cy, hw, hh, r);
+        float cov = kgy_clamp_f32(0.5f - d, 0.0f, 1.0f) * cm;
+        if (cov > 0.001f) {
+          uint32_t pa = (uint32_t)(a8 * cov + 0.5f);
+          kgy_blend_pixel_bgra_u8(dst_buf + ((size_t)py * (size_t)phys_w + (size_t)px) * 4, (uint32_t)tr, (uint32_t)tg, (uint32_t)tb, pa);
+        }
+      }
+    }
+    return;
+  }
+  int32_t rad = kgy_clamp_i32((int32_t)(qual == 1 ? blur_px * 0.5f : blur_px), 1, 24);
+  int32_t sx0 = kgy_clamp_i32(x0 - rad, 0, phys_w);
+  int32_t sy0 = kgy_clamp_i32(y0 - rad, 0, phys_h);
+  int32_t sx1 = kgy_clamp_i32(x1 + rad, 0, phys_w);
+  int32_t sy1 = kgy_clamp_i32(y1 + rad, 0, phys_h);
+  int32_t sw = sx1 - sx0, sh = sy1 - sy0;
+  if (sw <= 0 || sh <= 0) return;
+  float *tmp = (float *)malloc((size_t)sw * (size_t)sh * 3 * sizeof(float));
+  float *blr = (float *)malloc((size_t)sw * (size_t)sh * 3 * sizeof(float));
+  if (!tmp || !blr) { free(tmp); free(blr); return; }
+  for (int32_t ly = 0; ly < sh; ly++) {
+    int32_t gy = sy0 + ly;
+    float sr = 0.0f, sg = 0.0f, sb = 0.0f;
+    int32_t cnt = 0;
+    int32_t hi = rad < sw - 1 ? rad : sw - 1;
+    for (int32_t k = 0; k <= hi; k++) {
+      const uint8_t *sp = dst_buf + ((size_t)gy * (size_t)phys_w + (size_t)(sx0 + k)) * 4;
+      sb += (float)sp[0]; sg += (float)sp[1]; sr += (float)sp[2]; cnt++;
+    }
+    for (int32_t lx = 0; lx < sw; lx++) {
+      float inv = 1.0f / (float)(cnt > 0 ? cnt : 1);
+      float *o = tmp + ((size_t)ly * (size_t)sw + (size_t)lx) * 3;
+      o[0] = sr * inv; o[1] = sg * inv; o[2] = sb * inv;
+      if (lx + rad + 1 < sw) {
+        const uint8_t *sp = dst_buf + ((size_t)gy * (size_t)phys_w + (size_t)(sx0 + lx + rad + 1)) * 4;
+        sb += (float)sp[0]; sg += (float)sp[1]; sr += (float)sp[2]; cnt++;
+      }
+      if (lx - rad >= 0) {
+        const uint8_t *sp = dst_buf + ((size_t)gy * (size_t)phys_w + (size_t)(sx0 + lx - rad)) * 4;
+        sb -= (float)sp[0]; sg -= (float)sp[1]; sr -= (float)sp[2]; cnt--;
+      }
+    }
+  }
+  for (int32_t lx = 0; lx < sw; lx++) {
+    float sr = 0.0f, sg = 0.0f, sb = 0.0f;
+    int32_t cnt = 0;
+    int32_t hi = rad < sh - 1 ? rad : sh - 1;
+    for (int32_t k = 0; k <= hi; k++) {
+      const float *s0 = tmp + ((size_t)k * (size_t)sw + (size_t)lx) * 3;
+      sr += s0[0]; sg += s0[1]; sb += s0[2]; cnt++;
+    }
+    for (int32_t ly = 0; ly < sh; ly++) {
+      float inv = 1.0f / (float)(cnt > 0 ? cnt : 1);
+      float *o = blr + ((size_t)ly * (size_t)sw + (size_t)lx) * 3;
+      o[0] = sr * inv; o[1] = sg * inv; o[2] = sb * inv;
+      if (ly + rad + 1 < sh) {
+        const float *s0 = tmp + ((size_t)(ly + rad + 1) * (size_t)sw + (size_t)lx) * 3;
+        sr += s0[0]; sg += s0[1]; sb += s0[2]; cnt++;
+      }
+      if (ly - rad >= 0) {
+        const float *s0 = tmp + ((size_t)(ly - rad) * (size_t)sw + (size_t)lx) * 3;
+        sr -= s0[0]; sg -= s0[1]; sb -= s0[2]; cnt--;
+      }
+    }
+  }
+  float tint_a = kgy_clamp_f32(ta / kgy_max_f32(op, 0.001f), 0.0f, 1.0f);
+  float inv_ta = 1.0f - tint_a;
+  for (int32_t py = y0; py < y1; py++) {
+    float fy = (float)py + 0.5f;
+    int32_t ly = py - sy0;
+    for (int32_t px = x0; px < x1; px++) {
+      float fx = (float)px + 0.5f;
+      float cm = kgy_clip_mask_cpu(fx, fy, clx, cly, clw, clh, clip_r);
+      float d = kgy_rounded_box_sdf(fx, fy, cx, cy, hw, hh, r);
+      float cov = kgy_clamp_f32(0.5f - d, 0.0f, 1.0f) * cm * op;
+      if (cov <= 0.001f) continue;
+      int32_t lx = px - sx0;
+      const float *b0 = blr + ((size_t)ly * (size_t)sw + (size_t)lx) * 3;
+      float br = b0[0], bg_ = b0[1], bb = b0[2];
+      if (mode == 0 && fabsf(p1 - 1.0f) > 0.001f) {
+        float luma = br * 0.299f + bg_ * 0.587f + bb * 0.114f;
+        br = kgy_clamp_f32(luma + (br - luma) * p1, 0.0f, 255.0f);
+        bg_ = kgy_clamp_f32(luma + (bg_ - luma) * p1, 0.0f, 255.0f);
+        bb = kgy_clamp_f32(luma + (bb - luma) * p1, 0.0f, 255.0f);
+      }
+      float fr = br * inv_ta + tr * tint_a;
+      float fg = bg_ * inv_ta + tg * tint_a;
+      float fb_ = bb * inv_ta + tb * tint_a;
+      if (mode == 1) {
+        if (qual == 0) {
+          float gr = (kgy_hash12_cpu(px, py) - 0.5f) * 16.0f * p1;
+          fr += gr; fg += gr; fb_ += gr;
+        }
+        float rim = kgy_clamp_f32(1.0f - fabsf(d + 0.8f * scale) / kgy_max_f32(0.8f, 1.4f * scale), 0.0f, 1.0f) * p2 * 255.0f;
+        fr += rim; fg += rim; fb_ += rim;
+      } else if (mode == 2) {
+        float rim = kgy_clamp_f32(1.0f - fabsf(d + 0.8f * scale) / kgy_max_f32(0.8f, 1.5f * scale), 0.0f, 1.0f) * 68.0f;
+        fr += rim * 0.95f; fg += rim * 0.85f; fb_ += rim;
+      }
+      uint32_t out_r = (uint32_t)kgy_clamp_i32((int32_t)(fr + 0.5f), 0, 255);
+      uint32_t out_g = (uint32_t)kgy_clamp_i32((int32_t)(fg + 0.5f), 0, 255);
+      uint32_t out_b = (uint32_t)kgy_clamp_i32((int32_t)(fb_ + 0.5f), 0, 255);
+      uint32_t a8 = (uint32_t)kgy_clamp_i32((int32_t)(cov * 255.0f + 0.5f), 0, 255);
+      kgy_blend_pixel_bgra_u8(dst_buf + ((size_t)py * (size_t)phys_w + (size_t)px) * 4, out_r, out_g, out_b, a8);
+    }
+  }
+  free(tmp);
+  free(blr);
+}
+
+static void kgy_cpu_composite_crt_content(
+  const KgyNativeWindow *win,
+  uint8_t *dst_buf,
+  const uint8_t *content_buf,
+  int32_t phys_w,
+  int32_t phys_h,
+  const uint8_t *p
+) {
+  float rx = kgy_read_f32_le(p + 0), ry = kgy_read_f32_le(p + 4);
+  float rw = kgy_read_f32_le(p + 8), rh = kgy_read_f32_le(p + 12);
+  float clx = kgy_read_f32_le(p + 16), cly = kgy_read_f32_le(p + 20);
+  float clw = kgy_read_f32_le(p + 24), clh = kgy_read_f32_le(p + 28);
+  float op = kgy_clamp_f32(kgy_read_f32_le(p + 44), 0.0f, 1.0f);
+  float scanlines = kgy_read_f32_le(p + 48);
+  float curvature = kgy_read_f32_le(p + 52);
+  float vignette = kgy_read_f32_le(p + 56);
+  float clip_r = kgy_read_f32_le(p + 60);
+  float radius = kgy_read_f32_le(p + 64);
+  if (rw <= 0.0f || rh <= 0.0f || op <= 0.001f) return;
+
+  float ix0 = kgy_max_f32(rx, clx), iy0 = kgy_max_f32(ry, cly);
+  float ix1 = kgy_min_f32(rx + rw, clx + clw), iy1 = kgy_min_f32(ry + rh, cly + clh);
+  int32_t x0 = kgy_clamp_i32((int32_t)ix0, 0, phys_w);
+  int32_t y0 = kgy_clamp_i32((int32_t)iy0, 0, phys_h);
+  int32_t x1 = kgy_clamp_i32((int32_t)(ix1 + 0.999f), 0, phys_w);
+  int32_t y1 = kgy_clamp_i32((int32_t)(iy1 + 0.999f), 0, phys_h);
+  if (x0 >= x1 || y0 >= y1) return;
+
+  float hw = rw * 0.5f, hh = rh * 0.5f, cx = rx + hw, cy = ry + hh;
+  float rr = kgy_clamp_f32(radius, 0.0f, kgy_min_f32(hw, hh));
+  int qual = win->effect_quality;
+  float k = (qual == 0) ? (0.16f * curvature) : 0.0f;
+  float norm_k = 1.0f / (1.0f + k * 0.25f);
+  float rows = kgy_max_f32(1.0f, scanlines);
+  float vis_lines = kgy_clamp_f32(rh / rows / 1.5f - 1.0f, 0.0f, 1.0f);
+  float inv_rw = 1.0f / rw;
+  float inv_rh = 1.0f / rh;
+
+  for (int32_t py = y0; py < y1; py++) {
+    float fy = (float)py + 0.5f;
+    float uy = (fy - ry) * inv_rh;
+    float ry_c = uy - 0.5f;
+    for (int32_t px = x0; px < x1; px++) {
+      float fx = (float)px + 0.5f;
+      float cm = kgy_clip_mask_cpu(fx, fy, clx, cly, clw, clh, clip_r);
+      if (cm <= 0.001f) continue;
+      float d = kgy_rounded_box_sdf(fx, fy, cx, cy, hw, hh, rr);
+      float cov = kgy_clamp_f32(0.5f - d, 0.0f, 1.0f) * cm * op;
+      if (cov <= 0.001f) continue;
+
+      uint8_t *dp = dst_buf + ((size_t)py * (size_t)phys_w + (size_t)px) * 4;
+      float ux = (fx - rx) * inv_rw;
+      if (qual >= 2) {
+        int32_t sx = kgy_clamp_i32((int32_t)(rx + ux * rw), 0, phys_w - 1);
+        int32_t sy = kgy_clamp_i32((int32_t)(ry + uy * rh), 0, phys_h - 1);
+        const uint8_t *sp = content_buf + ((size_t)sy * (size_t)phys_w + (size_t)sx) * 4;
+        uint32_t a8 = (uint32_t)kgy_clamp_i32((int32_t)((float)sp[3] * cov + 0.5f), 0, 255);
+        kgy_blend_pixel_bgra_u8(dp, sp[2], sp[1], sp[0], a8);
+        continue;
+      }
+
+      float rx_c = ux - 0.5f;
+      float r2 = rx_c * rx_c + ry_c * ry_c;
+      float scale_bend = (1.0f + k * r2) * norm_k;
+      float bx = rx_c * scale_bend + 0.5f;
+      float by = ry_c * scale_bend + 0.5f;
+      if (bx < 0.0f || bx > 1.0f || by < 0.0f || by > 1.0f) {
+        uint32_t a8 = (uint32_t)kgy_clamp_i32((int32_t)(cov * 255.0f + 0.5f), 0, 255);
+        kgy_blend_pixel_bgra_u8(dp, 0U, 0U, 0U, a8);
+        continue;
+      }
+      int32_t sx = kgy_clamp_i32((int32_t)(rx + bx * rw), 0, phys_w - 1);
+      int32_t sy = kgy_clamp_i32((int32_t)(ry + by * rh), 0, phys_h - 1);
+      const uint8_t *sp = content_buf + ((size_t)sy * (size_t)phys_w + (size_t)sx) * 4;
+      float cr = (float)sp[2];
+      float cg = (float)sp[1];
+      float cb = (float)sp[0];
+      float gap = 0.5f - 0.5f * cosf(6.2831853f * by * rows);
+      float scan_mul = 1.0f + vignette * vis_lines * (0.1f - 0.34f * (1.0f - gap));
+      float vig_mul = kgy_max_f32(0.0f, 1.0f - vignette * 0.7f * r2);
+      float mul = scan_mul * vig_mul;
+      cr *= mul;
+      cg *= mul;
+      cb *= mul;
+      float lx = rx_c + 0.2f;
+      float ly = ry_c + 0.34f;
+      float lamp = expf(-((lx * lx + ly * ly) * 9.0f)) * 0.035f * vignette * 255.0f;
+      cr = kgy_clamp_f32(cr + lamp * 0.9f, 0.0f, 255.0f);
+      cg = kgy_clamp_f32(cg + lamp * 0.95f, 0.0f, 255.0f);
+      cb = kgy_clamp_f32(cb + lamp, 0.0f, 255.0f);
+      uint32_t a8 = (uint32_t)kgy_clamp_i32((int32_t)(cov * 255.0f + 0.5f), 0, 255);
+      kgy_blend_pixel_bgra_u8(dp, (uint32_t)(cr + 0.5f), (uint32_t)(cg + 0.5f), (uint32_t)(cb + 0.5f), a8);
+    }
+  }
+}
+
 int32_t kgy_cpu_render_quads(
   KgyNativeWindow *win,
   int32_t phys_w,
@@ -1666,6 +2341,18 @@ int32_t kgy_cpu_render_quads(
                      win->bgra_w != phys_w || win->bgra_h != phys_h);
   if (!kgy_win_ensure_bgra_buffer(win, phys_w, phys_h)) {
     return 0;
+  }
+
+  /* Scan once to see if any special quads (BackdropEffect, CrtGlass, StreamingSurface, etc.) exist. */
+  int32_t has_special = 0;
+  if (quad_count > 0 && quad_bytes) {
+    for (int32_t i = 0; i < quad_count; i++) {
+      float kf = kgy_read_f32_le(quad_bytes + (size_t)i * KGY_GPU_QUAD_STRIDE + 72);
+      if (kf >= 6.5f) {
+        has_special = 1;
+        break;
+      }
+    }
   }
 
   /* Ensure quad scratch capacity */
@@ -1710,7 +2397,7 @@ int32_t kgy_cpu_render_quads(
   }
 
   /* Determine dirty tiles */
-  int32_t use_full = (resized || win->gpu.damage_full || win->gpu.damage_count <= 0) ? 1 : 0;
+  int32_t use_full = (resized || has_special || win->gpu.damage_full || win->gpu.damage_count <= 0) ? 1 : 0;
   int32_t dirty_count = 0;
   int32_t dpx0 = 0, dpy0 = 0, dpx1 = phys_w, dpy1 = phys_h;
   if (use_full) {
@@ -1768,485 +2455,71 @@ int32_t kgy_cpu_render_quads(
   }
 
   if (dirty_count > 0) {
-    /* Decode quads and count band overlaps */
-    memset(c->band_counts, 0, (size_t)tiles_y * sizeof(int32_t));
-    int32_t vis_count = 0;
-    int32_t total_band_refs = 0;
-
-    for (int32_t i = 0; i < quad_count; i++) {
-      const uint8_t *p = quad_bytes + (size_t)i * KGY_GPU_QUAD_STRIDE;
-      float rx = kgy_read_f32_le(p + 0);
-      float ry = kgy_read_f32_le(p + 4);
-      float rw = kgy_read_f32_le(p + 8);
-      float rh = kgy_read_f32_le(p + 12);
-      if (rw <= 0.0f || rh <= 0.0f) continue;
-
-      float clx = kgy_read_f32_le(p + 16);
-      float cly = kgy_read_f32_le(p + 20);
-      float clw = kgy_read_f32_le(p + 24);
-      float clh = kgy_read_f32_le(p + 28);
-      if (clw <= 0.0f || clh <= 0.0f) continue;
-
-      float cr = kgy_clamp_f32(kgy_read_f32_le(p + 32), 0.0f, 1.0f);
-      float cg = kgy_clamp_f32(kgy_read_f32_le(p + 36), 0.0f, 1.0f);
-      float cb = kgy_clamp_f32(kgy_read_f32_le(p + 40), 0.0f, 1.0f);
-      float ca = kgy_clamp_f32(kgy_read_f32_le(p + 44), 0.0f, 1.0f);
-      float ea255 = ca * 255.0f;
-
-      float u0 = kgy_read_f32_le(p + 48);
-      float v0 = kgy_read_f32_le(p + 52);
-      float u1 = kgy_read_f32_le(p + 56);
-      float v1 = kgy_read_f32_le(p + 60);
-      float radius = kgy_read_f32_le(p + 64);
-      float param1 = kgy_read_f32_le(p + 68);
-      float kind_f = kgy_read_f32_le(p + 72);
-      int32_t raw_flags = (int32_t)(kgy_read_f32_le(p + 76) + 0.5f);
-      float aux0 = kgy_read_f32_le(p + 80);
-      float aux1 = kgy_read_f32_le(p + 84);
-      float aux2 = kgy_read_f32_le(p + 88);
-      float aux3 = kgy_read_f32_le(p + 92);
-
-      if (kind_f >= 6.5f) {
-        /* Backdrop / Content effects are handled after tile pass on CPU fallback below. */
-        continue;
-      }
-
-      uint8_t kind = 0;
-      if (kind_f >= 5.5f) kind = 6;
-      else if (kind_f >= 4.5f) kind = 5;
-      else if (kind_f >= 3.5f) kind = 4;
-      else if (kind_f >= 2.5f) kind = 3;
-      else if (kind_f >= 1.5f) kind = 2;
-      else if (kind_f >= 0.5f) kind = 1;
-
-      if (kind <= 1 && v1 > 0.5f) {
-        /* Allow gradient quad whose start alpha is 0 if end alpha is visible */
-      } else if (ea255 < 0.5f) {
-        continue;
-      }
-
-      uint8_t qflags = (uint8_t)(raw_flags & 7);
-      if (kind <= 1 && v1 > 0.5f) qflags |= 8;
-      float rot_rad = (kind == 2 || kind == 4) ? aux0 : u0;
-      float clip_r = (kind == 2 || kind == 4) ? aux1 : v0;
-
-      float bx0 = rx, by0 = ry, bx1 = rx + rw, by1 = ry + rh;
-      if (kind == 3) {
-        float sigma = kgy_max_f32(0.0f, param1);
-        float pad = (float)(int32_t)(3.0f * sigma + 1.999f);
-        bx0 -= pad;
-        by0 -= pad;
-        bx1 += pad;
-        by1 += pad;
-      } else if (kind == 6) {
-        float pad = kgy_max_f32(0.0f, v1) + 2.0f;
-        bx0 -= pad;
-        by0 -= pad;
-        bx1 += pad;
-        by1 += pad;
-      }
-      if ((qflags & 4) != 0) {
-        float rpad = (rw + rh) * 0.5f + 2.0f;
-        bx0 -= rpad;
-        by0 -= rpad;
-        bx1 += rpad;
-        by1 += rpad;
-      }
-
-      /* Intersect with clip rect */
-      float ix0 = kgy_max_f32(bx0, clx);
-      float iy0 = kgy_max_f32(by0, cly);
-      float ix1 = kgy_min_f32(bx1, clx + clw);
-      float iy1 = kgy_min_f32(by1, cly + clh);
-      if (ix1 <= ix0 || iy1 <= iy0) continue;
-
-      int32_t x0 = kgy_clamp_i32((int32_t)ix0, 0, phys_w);
-      int32_t y0 = kgy_clamp_i32((int32_t)iy0, 0, phys_h);
-      int32_t x1 = kgy_clamp_i32((int32_t)(ix1 + 0.999f), 0, phys_w);
-      int32_t y1 = kgy_clamp_i32((int32_t)(iy1 + 0.999f), 0, phys_h);
-      if (x0 >= x1 || y0 >= y1) continue;
-
-      /* Tighten clip bounds to exact pixel-center clip test (p.x >= clx && p.x <= clx + clw) */
-      int32_t c_x0 = kgy_clamp_i32(kgy_ceil_f32(clx - 0.5f), 0, phys_w);
-      int32_t c_y0 = kgy_clamp_i32(kgy_ceil_f32(cly - 0.5f), 0, phys_h);
-      int32_t c_x1 = kgy_clamp_i32(kgy_floor_f32(clx + clw + 0.5f), 0, phys_w);
-      int32_t c_y1 = kgy_clamp_i32(kgy_floor_f32(cly + clh + 0.5f), 0, phys_h);
-      if (x0 < c_x0) x0 = c_x0;
-      if (y0 < c_y0) y0 = c_y0;
-      if (x1 > c_x1) x1 = c_x1;
-      if (y1 > c_y1) y1 = c_y1;
-      if (x0 >= x1 || y0 >= y1) continue;
-
-      KgyCpuQuad *q = &c->quads[vis_count++];
-      q->x0 = x0;
-      q->y0 = y0;
-      q->x1 = x1;
-      q->y1 = y1;
-      q->rx = rx;
-      q->ry = ry;
-      q->rw = rw;
-      q->rh = rh;
-      q->clx = clx;
-      q->cly = cly;
-      q->clw = clw;
-      q->clh = clh;
-      q->half_w = rw * 0.5f;
-      q->half_h = rh * 0.5f;
-      q->cx = rx + q->half_w;
-      q->cy = ry + q->half_h;
-      q->u0 = u0;
-      q->v0 = v0;
-      q->u1 = u1;
-      q->v1 = v1;
-      q->radius = kgy_clamp_f32(radius, 0.0f, kgy_min_f32(q->half_w, q->half_h));
-      q->param1 = param1;
-      q->eff_alpha = ca;
-      q->eff_alpha_255 = ea255;
-      q->color_r = cr;
-      q->color_g = cg;
-      q->color_b = cb;
-      q->aux0 = aux0;
-      q->aux1 = aux1;
-      q->aux2 = aux2;
-      q->aux3 = aux3;
-      q->rot_rad = rot_rad;
-      q->rot_cos = (qflags & 4) ? cosf(rot_rad) : 1.0f;
-      q->rot_sin = (qflags & 4) ? sinf(rot_rad) : 0.0f;
-      q->clip_radius = clip_r;
-      q->r8 = (uint8_t)kgy_clamp_i32((int32_t)(cr * 255.0f + 0.5f), 0, 255);
-      q->g8 = (uint8_t)kgy_clamp_i32((int32_t)(cg * 255.0f + 0.5f), 0, 255);
-      q->b8 = (uint8_t)kgy_clamp_i32((int32_t)(cb * 255.0f + 0.5f), 0, 255);
-      q->a8 = (uint8_t)kgy_clamp_i32((int32_t)(ea255 + 0.5f), 0, 255);
-      q->kind = kind;
-      q->fast_1to1 = 0;
-      q->opaque_flat_cover = 0;
-      q->flags = qflags;
-      q->flat_x0 = 0;
-      q->flat_y0 = 0;
-      q->flat_x1 = 0;
-      q->flat_y1 = 0;
-
-      if (kind == 0 && q->flags == 0 && q->a8 == 255U) {
-        if (q->radius <= 0.01f) {
-          q->flat_x0 = x0;
-          q->flat_y0 = y0;
-          q->flat_x1 = x1;
-          q->flat_y1 = y1;
-          q->opaque_flat_cover = 1;
-        } else {
-          int32_t fx0 = kgy_clamp_i32(kgy_ceil_f32(rx + q->radius - 0.5f), x0, x1);
-          int32_t fx1 = kgy_clamp_i32(kgy_floor_f32(rx + rw - q->radius + 0.5f), fx0, x1);
-          int32_t fy0 = kgy_clamp_i32(kgy_ceil_f32(ry + q->radius - 0.5f), y0, y1);
-          int32_t fy1 = kgy_clamp_i32(kgy_floor_f32(ry + rh - q->radius + 0.5f), fy0, y1);
-          if (fx1 - fx0 >= KGY_TILE_SIZE && fy1 - fy0 >= KGY_TILE_SIZE) {
-            q->flat_x0 = fx0;
-            q->flat_y0 = fy0;
-            q->flat_x1 = fx1;
-            q->flat_y1 = fy1;
-            q->opaque_flat_cover = 1;
-          }
-        }
-      } else if (kind == 2 && c->r8_w > 0 && c->r8_h > 0) {
-        int32_t ax = (int32_t)(u0 * (float)c->r8_w + 0.5f);
-        int32_t ay = (int32_t)(v0 * (float)c->r8_h + 0.5f);
-        int32_t gw = (int32_t)((u1 - u0) * (float)c->r8_w + 0.5f);
-        int32_t gh = (int32_t)((v1 - v0) * (float)c->r8_h + 0.5f);
-        int32_t rx_i = kgy_floor_f32(rx + 0.5f);
-        int32_t ry_i = kgy_floor_f32(ry + 0.5f);
-        if (fabsf(rw - (float)gw) < 0.01f && fabsf(rh - (float)gh) < 0.01f &&
-            fabsf(rx - (float)rx_i) < 0.01f && fabsf(ry - (float)ry_i) < 0.01f) {
-          q->fast_1to1 = 1;
-          q->atlas_x = ax;
-          q->atlas_y = ay;
-          q->atlas_w_px = gw;
-          q->atlas_h_px = gh;
-          q->rx_i = rx_i;
-          q->ry_i = ry_i;
-        }
-      } else if (kind == 4 && c->rgba_w > 0 && c->rgba_h > 0) {
-        if (q->radius <= 0.01f && q->r8 == 255U && q->g8 == 255U && q->b8 == 255U) {
-          int32_t ax = kgy_floor_f32(u0 * (float)c->rgba_w);
-          int32_t ay = kgy_floor_f32(v0 * (float)c->rgba_h);
-          int32_t iw = kgy_floor_f32(u1 * (float)c->rgba_w + 0.5f) - ax;
-          int32_t ih = kgy_floor_f32(v1 * (float)c->rgba_h + 0.5f) - ay;
-          int32_t rx_i = kgy_floor_f32(rx + 0.5f);
-          int32_t ry_i = kgy_floor_f32(ry + 0.5f);
-          if (iw > 0 && ih > 0 &&
-              fabsf(rw - (float)iw) < 0.01f && fabsf(rh - (float)ih) < 0.01f &&
-              fabsf(rx - (float)rx_i) < 0.01f && fabsf(ry - (float)ry_i) < 0.01f) {
-            q->fast_1to1 = 1;
-            q->atlas_x = ax;
-            q->atlas_y = ay;
-            q->atlas_w_px = iw;
-            q->atlas_h_px = ih;
-            q->rx_i = rx_i;
-            q->ry_i = ry_i;
-          }
-        }
-      }
-
-      int32_t by_lo = y0 / KGY_TILE_SIZE;
-      int32_t by_hi = (y1 - 1) / KGY_TILE_SIZE;
-      for (int32_t by = by_lo; by <= by_hi; by++) {
-        c->band_counts[by]++;
-      }
-      total_band_refs += (by_hi - by_lo + 1);
-    }
-
-    if (total_band_refs > c->band_quads_cap) {
-      int32_t next_cap = c->band_quads_cap > 0 ? c->band_quads_cap * 2 : 1024;
-      while (next_cap < total_band_refs) next_cap *= 2;
-      int32_t *nbq = (int32_t *)realloc(c->band_quads, (size_t)next_cap * sizeof(int32_t));
-      if (!nbq) return 0;
-      c->band_quads = nbq;
-      c->band_quads_cap = next_cap;
-    }
-
-    int32_t acc = 0;
-    for (int32_t by = 0; by < tiles_y; by++) {
-      c->band_offsets[by] = acc;
-      acc += c->band_counts[by];
-      c->band_counts[by] = c->band_offsets[by]; /* reuse as write cursor */
-    }
-    c->band_offsets[tiles_y] = acc;
-
-    for (int32_t qi = 0; qi < vis_count; qi++) {
-      int32_t by_lo = c->quads[qi].y0 / KGY_TILE_SIZE;
-      int32_t by_hi = (c->quads[qi].y1 - 1) / KGY_TILE_SIZE;
-      for (int32_t by = by_lo; by <= by_hi; by++) {
-        c->band_quads[c->band_counts[by]++] = qi;
-      }
-    }
-
     uint8_t br8 = (uint8_t)kgy_clamp_i32((int32_t)(kgy_clamp_f32(bg_r, 0.0f, 1.0f) * 255.0f + 0.5f), 0, 255);
     uint8_t bg8 = (uint8_t)kgy_clamp_i32((int32_t)(kgy_clamp_f32(bg_g, 0.0f, 1.0f) * 255.0f + 0.5f), 0, 255);
     uint8_t bb8 = (uint8_t)kgy_clamp_i32((int32_t)(kgy_clamp_f32(bg_b, 0.0f, 1.0f) * 255.0f + 0.5f), 0, 255);
+    uint32_t bg_bgra = kgy_pack_bgra(br8, bg8, bb8, 255U);
 
-    KgyCpuRenderJob job;
-    job.bgra_buf = win->bgra_buf;
-    job.phys_w = phys_w;
-    job.phys_h = phys_h;
-    job.bg_bgra = kgy_pack_bgra(br8, bg8, bb8, 255U);
-    job.quads = c->quads;
-    job.band_offsets = c->band_offsets;
-    job.band_quads = c->band_quads;
-    job.r8_atlas = c->r8_atlas;
-    job.r8_w = c->r8_w;
-    job.r8_h = c->r8_h;
-    job.rgba_atlas = c->rgba_atlas;
-    job.rgba_w = c->rgba_w;
-    job.rgba_h = c->rgba_h;
-    job.tiles_x = tiles_x;
-    job.tiles_y = tiles_y;
-    job.dirty_tiles = c->dirty_tiles;
-    job.dirty_count = dirty_count;
-    job.next_tile = 0;
-
-    kgy_pool_dispatch(&job);
-
-    /* Apply any CPU backdrop blur / frost / jelly effects directly on win->bgra_buf. */
-    for (int32_t i = 0; i < quad_count; i++) {
-      const uint8_t *p = quad_bytes + (size_t)i * KGY_GPU_QUAD_STRIDE;
-      float kind_f = kgy_read_f32_le(p + 72);
-      if (kind_f >= 9.5f && kind_f < 10.5f) {
-        /* Kind 10: Independent StreamingSurface on CPU fallback (Nearest / Linear + rounded clip) */
-        float rx = kgy_read_f32_le(p + 0), ry = kgy_read_f32_le(p + 4);
-        float rw = kgy_read_f32_le(p + 8), rh = kgy_read_f32_le(p + 12);
-        float clx = kgy_read_f32_le(p + 16), cly = kgy_read_f32_le(p + 20);
-        float clw = kgy_read_f32_le(p + 24), clh = kgy_read_f32_le(p + 28);
-        float op = kgy_clamp_f32(kgy_read_f32_le(p + 44), 0.0f, 1.0f);
-        float radius = kgy_read_f32_le(p + 64);
-        float filter_tag = kgy_read_f32_le(p + 68);
-        float clip_r = kgy_read_f32_le(p + 84);
-        uint32_t sid = 0U;
-        memcpy(&sid, p + 88, 4);
-        const uint8_t *sbuf = NULL;
-        int32_t sw = 0, sh = 0;
-        for (int32_t s = 0; s < KGY_MAX_STREAM_SURFACES; s++) {
-          if (c->streams[s].id == sid && c->streams[s].rgba) {
-            sbuf = c->streams[s].rgba; sw = c->streams[s].w; sh = c->streams[s].h;
-            break;
+    if (!has_special) {
+      if (!kgy_cpu_dispatch_normal_run(
+            c, win->bgra_buf, phys_w, phys_h, bg_bgra, 1,
+            tiles_x, tiles_y, dirty_count, quad_bytes, 0, quad_count)) {
+        return 0;
+      }
+    } else {
+      /* Painter's-order multi-run dispatch preserving exact Z-order across Kind 0..6, 7, 8, 9, 10. */
+      kgy_fill_span_opaque_bgra((uint32_t *)win->bgra_buf, phys_w * phys_h, bg_bgra);
+      uint8_t *active_buf = win->bgra_buf;
+      int32_t in_content_capture = 0;
+      int32_t qi = 0;
+      while (qi < quad_count) {
+        const uint8_t *p = quad_bytes + (size_t)qi * KGY_GPU_QUAD_STRIDE;
+        float kind_f = kgy_read_f32_le(p + 72);
+        if (kind_f < 6.5f) {
+          int32_t run_end = qi + 1;
+          while (run_end < quad_count) {
+            float nk = kgy_read_f32_le(quad_bytes + (size_t)run_end * KGY_GPU_QUAD_STRIDE + 72);
+            if (nk >= 6.5f) break;
+            run_end++;
           }
-        }
-        if (sbuf && sw > 0 && sh > 0 && rw > 0.0f && rh > 0.0f && op > 0.001f) {
-          int32_t x0 = kgy_clamp_i32((int32_t)kgy_max_f32(rx, clx), 0, phys_w);
-          int32_t y0 = kgy_clamp_i32((int32_t)kgy_max_f32(ry, cly), 0, phys_h);
-          int32_t x1 = kgy_clamp_i32((int32_t)(kgy_min_f32(rx + rw, clx + clw) + 0.999f), 0, phys_w);
-          int32_t y1 = kgy_clamp_i32((int32_t)(kgy_min_f32(ry + rh, cly + clh) + 0.999f), 0, phys_h);
-          float hw = rw * 0.5f, hh = rh * 0.5f, cx = rx + hw, cy = ry + hh;
-          float rr = kgy_clamp_f32(radius, 0.0f, kgy_min_f32(hw, hh));
-          int is_nearest = filter_tag > 0.5f;
-          for (int32_t py = y0; py < y1; py++) {
-            float fy = (float)py + 0.5f;
-            float v = kgy_clamp_f32((fy - ry) / rh, 0.0f, 0.99999f);
-            int32_t sy = kgy_clamp_i32((int32_t)(v * (float)sh), 0, sh - 1);
-            for (int32_t px = x0; px < x1; px++) {
-              float fx = (float)px + 0.5f;
-              float cov = kgy_clip_mask_cpu(fx, fy, clx, cly, clw, clh, clip_r) * op;
-              if (rr > 0.01f) cov *= kgy_clamp_f32(0.5f - kgy_rounded_box_sdf(fx, fy, cx, cy, hw, hh, rr), 0.0f, 1.0f);
-              if (cov <= 0.001f) continue;
-              float u = kgy_clamp_f32((fx - rx) / rw, 0.0f, 0.99999f);
-              int32_t sx = kgy_clamp_i32((int32_t)(u * (float)sw), 0, sw - 1);
-              (void)is_nearest;
-              const uint8_t *sp = sbuf + ((size_t)sy * (size_t)sw + (size_t)sx) * 4;
-              /* Streaming uploads are premultiplied RGBA8: unpremul into kgy_blend_pixel_bgra_u8 */
-              uint32_t sa = sp[3];
-              if (sa == 0U) continue;
-              uint32_t pr = sp[0], pg = sp[1], pb = sp[2];
-              uint32_t sr = sa < 255U ? (uint32_t)kgy_clamp_i32((int32_t)(pr * 255U / sa), 0, 255) : pr;
-              uint32_t sg = sa < 255U ? (uint32_t)kgy_clamp_i32((int32_t)(pg * 255U / sa), 0, 255) : pg;
-              uint32_t sb = sa < 255U ? (uint32_t)kgy_clamp_i32((int32_t)(pb * 255U / sa), 0, 255) : pb;
-              uint32_t a8 = (uint32_t)kgy_clamp_i32((int32_t)((float)sa * cov + 0.5f), 0, 255);
-              kgy_blend_pixel_bgra_u8(win->bgra_buf + ((size_t)py * (size_t)phys_w + (size_t)px) * 4, sr, sg, sb, a8);
+          if (!kgy_cpu_dispatch_normal_run(
+                c, active_buf, phys_w, phys_h, bg_bgra, 0,
+                tiles_x, tiles_y, dirty_count, quad_bytes, qi, run_end)) {
+            return 0;
+          }
+          qi = run_end;
+        } else if (kind_f >= 9.5f && kind_f < 10.5f) {
+          kgy_cpu_draw_streaming_surface(c, active_buf, phys_w, phys_h, p);
+          qi++;
+        } else if (kind_f >= 6.5f && kind_f < 7.5f) {
+          kgy_cpu_draw_backdrop_effect(win, active_buf, phys_w, phys_h, p);
+          qi++;
+        } else if (kind_f >= 7.5f && kind_f < 8.5f) {
+          int32_t need_bytes = phys_w * phys_h * 4;
+          if (need_bytes > c->content_buf_cap) {
+            uint8_t *nb = (uint8_t *)realloc(c->content_buf, (size_t)need_bytes);
+            if (nb) {
+              c->content_buf = nb;
+              c->content_buf_cap = need_bytes;
             }
           }
-        }
-        continue;
-      }
-      if (kind_f < 6.5f || kind_f >= 7.5f) continue;
-      float rx = kgy_read_f32_le(p + 0), ry = kgy_read_f32_le(p + 4);
-      float rw = kgy_read_f32_le(p + 8), rh = kgy_read_f32_le(p + 12);
-      float clx = kgy_read_f32_le(p + 16), cly = kgy_read_f32_le(p + 20);
-      float clw = kgy_read_f32_le(p + 24), clh = kgy_read_f32_le(p + 28);
-      float tr = kgy_read_f32_le(p + 32) * 255.0f;
-      float tg = kgy_read_f32_le(p + 36) * 255.0f;
-      float tb = kgy_read_f32_le(p + 40) * 255.0f;
-      float ta = kgy_read_f32_le(p + 44);
-      int mode = (int)(kgy_read_f32_le(p + 48) + 0.5f);
-      float p1 = kgy_read_f32_le(p + 52);
-      float p2 = kgy_read_f32_le(p + 56);
-      float clip_r = kgy_read_f32_le(p + 60);
-      float radius = kgy_read_f32_le(p + 64);
-      float blur_px = kgy_read_f32_le(p + 68);
-      float scale = kgy_read_f32_le(p + 80);
-      float op = kgy_read_f32_le(p + 84);
-      if (scale < 0.5f) scale = 1.0f;
-      if (op <= 0.001f) op = 1.0f;
-      float ix0 = kgy_max_f32(rx, clx), iy0 = kgy_max_f32(ry, cly);
-      float ix1 = kgy_min_f32(rx + rw, clx + clw), iy1 = kgy_min_f32(ry + rh, cly + clh);
-      int32_t x0 = kgy_clamp_i32((int32_t)ix0, 0, phys_w);
-      int32_t y0 = kgy_clamp_i32((int32_t)iy0, 0, phys_h);
-      int32_t x1 = kgy_clamp_i32((int32_t)(ix1 + 0.999f), 0, phys_w);
-      int32_t y1 = kgy_clamp_i32((int32_t)(iy1 + 0.999f), 0, phys_h);
-      if (x0 >= x1 || y0 >= y1) continue;
-      float hw = rw * 0.5f, hh = rh * 0.5f, cx = rx + hw, cy = ry + hh;
-      float r = kgy_clamp_f32(radius, 0.0f, kgy_min_f32(hw, hh));
-      int qual = win->effect_quality;
-      if (qual >= 2) {
-        uint32_t a8 = (uint32_t)kgy_clamp_i32((int32_t)(ta * 255.0f + 0.5f), 0, 255);
-        for (int32_t py = y0; py < y1; py++) {
-          float fy = (float)py + 0.5f;
-          for (int32_t px = x0; px < x1; px++) {
-            float fx = (float)px + 0.5f;
-            float cm = kgy_clip_mask_cpu(fx, fy, clx, cly, clw, clh, clip_r);
-            float d = kgy_rounded_box_sdf(fx, fy, cx, cy, hw, hh, r);
-            float cov = kgy_clamp_f32(0.5f - d, 0.0f, 1.0f) * cm;
-            if (cov > 0.001f) {
-              uint32_t pa = (uint32_t)(a8 * cov + 0.5f);
-              kgy_blend_pixel_bgra_u8(win->bgra_buf + ((size_t)py * (size_t)phys_w + (size_t)px) * 4, (uint32_t)tr, (uint32_t)tg, (uint32_t)tb, pa);
-            }
+          if (c->content_buf && c->content_buf_cap >= need_bytes) {
+            memset(c->content_buf, 0, (size_t)need_bytes);
+            active_buf = c->content_buf;
+            in_content_capture = 1;
           }
-        }
-        continue;
-      }
-      int32_t rad = kgy_clamp_i32((int32_t)(qual == 1 ? blur_px * 0.5f : blur_px), 1, 24);
-      int32_t sx0 = kgy_clamp_i32(x0 - rad, 0, phys_w);
-      int32_t sy0 = kgy_clamp_i32(y0 - rad, 0, phys_h);
-      int32_t sx1 = kgy_clamp_i32(x1 + rad, 0, phys_w);
-      int32_t sy1 = kgy_clamp_i32(y1 + rad, 0, phys_h);
-      int32_t sw = sx1 - sx0, sh = sy1 - sy0;
-      if (sw <= 0 || sh <= 0) continue;
-      float *tmp = (float *)malloc((size_t)sw * (size_t)sh * 3 * sizeof(float));
-      float *blr = (float *)malloc((size_t)sw * (size_t)sh * 3 * sizeof(float));
-      if (!tmp || !blr) { free(tmp); free(blr); continue; }
-      for (int32_t ly = 0; ly < sh; ly++) {
-        int32_t gy = sy0 + ly;
-        float sr = 0.0f, sg = 0.0f, sb = 0.0f;
-        int32_t cnt = 0;
-        int32_t hi = rad < sw - 1 ? rad : sw - 1;
-        for (int32_t k = 0; k <= hi; k++) {
-          const uint8_t *sp = win->bgra_buf + ((size_t)gy * (size_t)phys_w + (size_t)(sx0 + k)) * 4;
-          sb += (float)sp[0]; sg += (float)sp[1]; sr += (float)sp[2]; cnt++;
-        }
-        for (int32_t lx = 0; lx < sw; lx++) {
-          float inv = 1.0f / (float)(cnt > 0 ? cnt : 1);
-          float *o = tmp + ((size_t)ly * (size_t)sw + (size_t)lx) * 3;
-          o[0] = sr * inv; o[1] = sg * inv; o[2] = sb * inv;
-          if (lx + rad + 1 < sw) {
-            const uint8_t *sp = win->bgra_buf + ((size_t)gy * (size_t)phys_w + (size_t)(sx0 + lx + rad + 1)) * 4;
-            sb += (float)sp[0]; sg += (float)sp[1]; sr += (float)sp[2]; cnt++;
+          qi++;
+        } else if (kind_f >= 8.5f && kind_f < 9.5f) {
+          if (in_content_capture && c->content_buf) {
+            active_buf = win->bgra_buf;
+            in_content_capture = 0;
+            kgy_cpu_composite_crt_content(win, win->bgra_buf, c->content_buf, phys_w, phys_h, p);
           }
-          if (lx - rad >= 0) {
-            const uint8_t *sp = win->bgra_buf + ((size_t)gy * (size_t)phys_w + (size_t)(sx0 + lx - rad)) * 4;
-            sb -= (float)sp[0]; sg -= (float)sp[1]; sr -= (float)sp[2]; cnt--;
-          }
+          qi++;
+        } else {
+          qi++;
         }
       }
-      for (int32_t lx = 0; lx < sw; lx++) {
-        float sr = 0.0f, sg = 0.0f, sb = 0.0f;
-        int32_t cnt = 0;
-        int32_t hi = rad < sh - 1 ? rad : sh - 1;
-        for (int32_t k = 0; k <= hi; k++) {
-          const float *s0 = tmp + ((size_t)k * (size_t)sw + (size_t)lx) * 3;
-          sr += s0[0]; sg += s0[1]; sb += s0[2]; cnt++;
-        }
-        for (int32_t ly = 0; ly < sh; ly++) {
-          float inv = 1.0f / (float)(cnt > 0 ? cnt : 1);
-          float *o = blr + ((size_t)ly * (size_t)sw + (size_t)lx) * 3;
-          o[0] = sr * inv; o[1] = sg * inv; o[2] = sb * inv;
-          if (ly + rad + 1 < sh) {
-            const float *s0 = tmp + ((size_t)(ly + rad + 1) * (size_t)sw + (size_t)lx) * 3;
-            sr += s0[0]; sg += s0[1]; sb += s0[2]; cnt++;
-          }
-          if (ly - rad >= 0) {
-            const float *s0 = tmp + ((size_t)(ly - rad) * (size_t)sw + (size_t)lx) * 3;
-            sr -= s0[0]; sg -= s0[1]; sb -= s0[2]; cnt--;
-          }
-        }
-      }
-      float tint_a = kgy_clamp_f32(ta / kgy_max_f32(op, 0.001f), 0.0f, 1.0f);
-      float inv_ta = 1.0f - tint_a;
-      for (int32_t py = y0; py < y1; py++) {
-        float fy = (float)py + 0.5f;
-        int32_t ly = py - sy0;
-        for (int32_t px = x0; px < x1; px++) {
-          float fx = (float)px + 0.5f;
-          float cm = kgy_clip_mask_cpu(fx, fy, clx, cly, clw, clh, clip_r);
-          float d = kgy_rounded_box_sdf(fx, fy, cx, cy, hw, hh, r);
-          float cov = kgy_clamp_f32(0.5f - d, 0.0f, 1.0f) * cm * op;
-          if (cov <= 0.001f) continue;
-          int32_t lx = px - sx0;
-          const float *b0 = blr + ((size_t)ly * (size_t)sw + (size_t)lx) * 3;
-          float br = b0[0], bg_ = b0[1], bb = b0[2];
-          if (mode == 0 && fabsf(p1 - 1.0f) > 0.001f) {
-            float luma = br * 0.299f + bg_ * 0.587f + bb * 0.114f;
-            br = kgy_clamp_f32(luma + (br - luma) * p1, 0.0f, 255.0f);
-            bg_ = kgy_clamp_f32(luma + (bg_ - luma) * p1, 0.0f, 255.0f);
-            bb = kgy_clamp_f32(luma + (bb - luma) * p1, 0.0f, 255.0f);
-          }
-          float fr = br * inv_ta + tr * tint_a;
-          float fg = bg_ * inv_ta + tg * tint_a;
-          float fb_ = bb * inv_ta + tb * tint_a;
-          if (mode == 1) {
-            if (qual == 0) {
-              float gr = (kgy_hash12_cpu(px, py) - 0.5f) * 16.0f * p1;
-              fr += gr; fg += gr; fb_ += gr;
-            }
-            float rim = kgy_clamp_f32(1.0f - fabsf(d + 0.8f * scale) / kgy_max_f32(0.8f, 1.4f * scale), 0.0f, 1.0f) * p2 * 255.0f;
-            fr += rim; fg += rim; fb_ += rim;
-          } else if (mode == 2) {
-            float rim = kgy_clamp_f32(1.0f - fabsf(d + 0.8f * scale) / kgy_max_f32(0.8f, 1.5f * scale), 0.0f, 1.0f) * 68.0f;
-            fr += rim * 0.95f; fg += rim * 0.85f; fb_ += rim;
-          }
-          uint32_t out_r = (uint32_t)kgy_clamp_i32((int32_t)(fr + 0.5f), 0, 255);
-          uint32_t out_g = (uint32_t)kgy_clamp_i32((int32_t)(fg + 0.5f), 0, 255);
-          uint32_t out_b = (uint32_t)kgy_clamp_i32((int32_t)(fb_ + 0.5f), 0, 255);
-          uint32_t a8 = (uint32_t)kgy_clamp_i32((int32_t)(cov * 255.0f + 0.5f), 0, 255);
-          kgy_blend_pixel_bgra_u8(win->bgra_buf + ((size_t)py * (size_t)phys_w + (size_t)px) * 4, out_r, out_g, out_b, a8);
-        }
-      }
-      free(tmp);
-      free(blr);
     }
   }
 

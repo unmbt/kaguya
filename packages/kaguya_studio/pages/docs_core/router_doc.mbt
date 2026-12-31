@@ -441,6 +441,7 @@ fn render_router_doc(
                     t.text_primary
                   },
                   align: @ui_protocol.TextAlign::Center,
+                  monospace: false,
                 }
               })
               let pill = @ui_dsl.row(

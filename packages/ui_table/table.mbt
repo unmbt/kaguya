@@ -367,6 +367,7 @@ fn table_checkbox_node(
       weight: @ui_protocol.FontWeight::Bold,
       color: t.text_on_accent,
       align: @ui_protocol.TextAlign::Center,
+      monospace: false,
     }
   })
   let box_node = @ui_dsl.row(
@@ -729,6 +730,7 @@ pub fn virtual_table(
               t.text_secondary
             },
             align: @ui_protocol.TextAlign::Center,
+            monospace: false,
           }
         })
         let exp_btn = @ui_dsl.row(

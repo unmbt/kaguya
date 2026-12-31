@@ -227,7 +227,13 @@ pub fn selectable_text(
     @ui_dsl.use_theme_signal() is Some(_) {
     @ui_dsl.bind_text_style(node, fn() {
       let t = @ui_dsl.use_theme()
-      { font_size: size, weight, color: resolve_color(t), align, }
+      {
+        font_size: size,
+        weight,
+        color: resolve_color(t),
+        align,
+        monospace: false,
+      }
     })
   }
   let editor = TextEditState::new(initial=content, multiline=true)
@@ -293,7 +299,13 @@ pub fn selectable_text_dyn(
     @ui_dsl.use_theme_signal() is Some(_) {
     @ui_dsl.bind_text_style(node, fn() {
       let t = @ui_dsl.use_theme()
-      { font_size: size, weight, color: resolve_color(t), align, }
+      {
+        font_size: size,
+        weight,
+        color: resolve_color(t),
+        align,
+        monospace: false,
+      }
     })
   }
   attach_selectable_text_behavior(node, editor, size)

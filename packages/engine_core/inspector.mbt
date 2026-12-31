@@ -665,6 +665,7 @@ fn NodeArena::emit_inspector_overlay(
       weight: @ui_protocol.FontWeight::Bold,
       color: yellow,
       align: @ui_protocol.TextAlign::Left,
+      monospace: false,
     }
     let strip_size : Float = 8.0
     for slot in 0..<self.alive.length() {
@@ -1053,18 +1054,21 @@ fn NodeArena::emit_inspector_hud(
     weight: @ui_protocol.FontWeight::Bold,
     color: @ui_protocol.Color::hex(0x38BDF8U),
     align: @ui_protocol.TextAlign::Left,
+    monospace: true,
   }
   let line_style : @ui_protocol.TextStyle = {
     font_size: 10.0,
     weight: @ui_protocol.FontWeight::Regular,
     color: @ui_protocol.Color::hex(0xE2E8F0U),
     align: @ui_protocol.TextAlign::Left,
+    monospace: true,
   }
   let muted_style : @ui_protocol.TextStyle = {
     font_size: 9.5,
     weight: @ui_protocol.FontWeight::Regular,
     color: @ui_protocol.Color::hex(0x94A3B8U),
     align: @ui_protocol.TextAlign::Left,
+    monospace: true,
   }
   ops.push(
     DisplayOp::DrawText(

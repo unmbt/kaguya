@@ -52,6 +52,7 @@ fn ci_text(
       weight,
       color: ci_tone_color(@ui_dsl.use_theme(), tone),
       align: @ui_protocol.TextAlign::Left,
+      monospace: false,
     }
   })
   node
@@ -80,6 +81,7 @@ fn ci_text_dyn(
       weight,
       color: ci_tone_color(@ui_dsl.use_theme(), tone),
       align: @ui_protocol.TextAlign::Left,
+      monospace: false,
     }
   })
   node

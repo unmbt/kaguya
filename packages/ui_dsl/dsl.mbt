@@ -1056,6 +1056,7 @@ pub fn text(
   align~ : @ui_protocol.TextAlign = @ui_protocol.TextAlign::Left,
   overflow? : @ui_protocol.TextOverflow,
   cursor? : @ui_protocol.CursorIcon,
+  monospace~ : Bool = false,
   animate~ : @ui_protocol.Transition = @ui_protocol.Transition::Instant,
   test_id? : String,
 ) -> Node {
@@ -1066,6 +1067,7 @@ pub fn text(
     weight,
     color,
     align,
+    monospace,
   })
   if overflow is Some(_) || cursor is Some(_) {
     @ui_protocol.emit_set_visual(id, {
@@ -1094,6 +1096,7 @@ pub fn text_dyn(
   align~ : @ui_protocol.TextAlign = @ui_protocol.TextAlign::Left,
   overflow? : @ui_protocol.TextOverflow,
   cursor? : @ui_protocol.CursorIcon,
+  monospace~ : Bool = false,
   animate~ : @ui_protocol.Transition = @ui_protocol.Transition::Instant,
   test_id? : String,
 ) -> Node {
@@ -1104,6 +1107,7 @@ pub fn text_dyn(
     weight,
     color,
     align,
+    monospace,
   })
   if overflow is Some(_) || cursor is Some(_) {
     @ui_protocol.emit_set_visual(id, {

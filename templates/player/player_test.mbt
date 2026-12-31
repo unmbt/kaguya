@@ -182,3 +182,70 @@ test "PlayerState filtering, seek, volume, mute, repeat, and FFT helpers behave 
   assert_eq(@player.format_duration((44.6 : Float)), "0:44")
   assert_eq(@player.format_duration((65.0 : Float)), "1:05")
 }
+
+///|
+test "Kaguya Player heart burst shader validates, triggers on like, and never blocks clicks" {
+  let eff = @player.player_hearts_effect()
+  assert_true(eff.validate() is Ok(_))
+  let hlsl = @ui_shader.compile_effect(eff, @ui_shader.EffectTarget::Hlsl50)
+  let glsl = @ui_shader.compile_effect(eff, @ui_shader.EffectTarget::Glsl330)
+  assert_true(hlsl.contains("ps_effect"))
+  assert_true(glsl.contains("#version 330 core"))
+
+  // Verify the shader renders visible candy heart pixels during active burst window
+  let params = Array::make(@ui_protocol.EFFECT_PARAM_SLOTS, (0.0 : Float))
+  params[0] = (24.0 : Float)
+  params[1] = (4.0 : Float)
+  params[2] = (10.0 : Float)
+  let rgba = @ui_shader.render_effect_rgba(
+    eff,
+    48,
+    36,
+    params~,
+    time=(10.35 : Float),
+  )
+  let mut visible_px = 0
+  let mut i = 3
+  while i < rgba.length() {
+    if rgba[i].to_int() > 16 {
+      visible_px = visible_px + 1
+    }
+    i = i + 4
+  }
+  assert_true(visible_px > 5)
+
+  // Verify clicking heart button through HeadlessApp triggers burst and overlay doesn't block clicks
+  let _ = @ui_reactive.take_diagnostics()
+  let engine = @engine_core.HeadlessApp::new(width=1240, height=800)
+  let state = @player.PlayerState::new(initial_track=5, initial_playing=false)
+  let (_, scope) = @kaguya.mount_headless_direct(
+    engine,
+    fn() { @player.build_player_app(state~, frameless=true) },
+    diagnostics=true,
+  )
+  engine.advance(ms=16.667)
+  assert_true(state.hearts_born.peek() < (0.0 : Float))
+
+  // Click favorite button (demons is not initially liked -> triggers burst!)
+  engine.click_by_id("player-fav-btn")
+  let _ = engine.settle(max_frames=4, step_ms=16.667)
+  assert_true(state.is_favorite_peek("demons"))
+  assert_true(state.hearts_born.peek() > (0.0 : Float))
+
+  // Clicking play button underneath z_index=50 hearts overlay still works
+  engine.click_by_id("player-play-btn")
+  let _ = engine.settle(max_frames=4, step_ms=16.667)
+  assert_eq(state.playing.peek(), true)
+
+  // Verify fav button center aligns with default heart burst origin (263, 800-38)
+  if engine.query_rect("player-fav-btn") is Some(fr) {
+    let cx = fr.x + fr.width * (0.5 : Float)
+    let cy_bottom = (800.0 : Float) - (fr.y + fr.height * (0.5 : Float))
+    assert_true(cx > (245.0 : Float) && cx < (285.0 : Float))
+    assert_true(cy_bottom > (24.0 : Float) && cy_bottom < (52.0 : Float))
+  }
+
+  scope.dispose()
+  @ui_protocol.clear_direct_sink()
+  @ui_dsl.reset_dsl_mounts()
+}

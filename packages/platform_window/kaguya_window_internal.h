@@ -28,6 +28,7 @@
 #define KGY_EVT_IME_COMMIT  11
 #define KGY_EVT_IME_END       12
 #define KGY_EVT_THEME_CHANGED 13
+#define KGY_EVT_FOCUS_CHANGED 14
 
 #define KGY_EVT_QUEUE_CAP 128
 
@@ -217,6 +218,11 @@ typedef struct {
   int32_t window_backdrop; /* 0=None, 1=Mica, 2=Acrylic, 3=Vibrancy */
   int32_t is_maximized;
   int32_t is_fullscreen;
+  int32_t is_focused;
+  int32_t frame_style; /* 0=System, 1=None, 2=Custom */
+  float frame_radius;
+  uint32_t frame_focused_rgb;
+  uint32_t frame_unfocused_rgb;
   float titlebar_inset_left;
   float titlebar_height;
   int32_t effect_quality; /* 0=Full, 1=Reduced, 2=Minimal */
@@ -565,12 +571,19 @@ void kgy_macos_win_set_dark_titlebar(KgyNativeWindow *win, int32_t dark);
 int32_t kgy_macos_system_prefers_dark_theme(void);
 int32_t kgy_macos_clipboard_set_utf8(const char *utf8, int32_t len);
 char *kgy_macos_clipboard_get_utf8(int32_t *out_len);
-float kgy_macos_measure_cluster_utf8(const char *utf8, int32_t len, float font_size, int32_t weight);
+float kgy_macos_measure_cluster_utf8(
+  const char *utf8,
+  int32_t len,
+  float font_size,
+  int32_t weight,
+  int32_t monospace
+);
 uint8_t *kgy_macos_rasterize_glyph_utf8(
   const char *utf8,
   int32_t len,
   float font_size,
   int32_t weight,
+  int32_t monospace,
   int32_t *out_len
 );
 int kgy_macos_metal_try_init(KgyNativeWindow *win, char *err_out, size_t err_cap);

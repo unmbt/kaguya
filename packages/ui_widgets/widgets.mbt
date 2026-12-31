@@ -279,6 +279,7 @@ pub fn button(
         weight: @ui_protocol.FontWeight::Medium,
         color: resolve_fg(t),
         align: @ui_protocol.TextAlign::Left,
+        monospace: false,
       }
     })
   }
@@ -596,6 +597,7 @@ pub fn text_input(
         t.text_primary
       },
       align: @ui_protocol.TextAlign::Left,
+      monospace: false,
     }
   })
   container_id.val = Some(node.id())
@@ -949,6 +951,7 @@ pub fn text_area(
         t.text_primary
       },
       align: @ui_protocol.TextAlign::Left,
+      monospace: false,
     }
   })
   container_id.val = Some(node.id())

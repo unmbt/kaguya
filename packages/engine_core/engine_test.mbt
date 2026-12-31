@@ -1169,6 +1169,7 @@ test "gpu scene compiler packs instanced quads, caches glyph atlas with 0 steady
         weight: @ui_protocol.FontWeight::Bold,
         color: @ui_protocol.Color::hex(0x0F172AU),
         align: @ui_protocol.TextAlign::Left,
+        monospace: false,
       },
       opacity=1.0,
       scale_x=1.0,
@@ -3645,4 +3646,286 @@ test "Dialog Focus Trap keeps Tab and Shift+Tab strictly inside an open Dialog a
   assert_eq(app.arena().focusable_node_ids(), [bg_btn])
   assert_eq(app.press_key(@ui_protocol.KEY_TAB), true)
   assert_eq(app.arena().focused_node_id(), Some(bg_btn))
+}
+
+///|
+test "GpuSceneCompiler::reset_atlas clears streaming_revisions and re-uploads live surfaces" {
+  let compiler = @engine_core.GpuSceneCompiler::new()
+  let sid = @engine_core.alloc_streaming_surface_id()
+  let rgba = Bytes::make(4 * 4 * 4, b'\xFF')
+  let ops : Array[@engine_core.DisplayOp] = [
+    @engine_core.DisplayOp::DrawStreamingSurface(
+      rect={ x: 0.0, y: 0.0, width: 64.0, height: 64.0, },
+      radius=0.0,
+      surface_id=sid,
+      revision=1U,
+      img_width=4,
+      img_height=4,
+      filter=@ui_protocol.FilterMode::Nearest,
+      rgba~,
+      opacity=1.0,
+    ),
+  ]
+  let b1 = compiler.compile(128, 128, ops)
+  assert_eq(b1.streaming_uploads.length(), 1)
+  // Steady-state frame with same revision uploads nothing.
+  let b2 = compiler.compile(128, 128, ops)
+  assert_eq(b2.streaming_uploads.length(), 0)
+  // After reset_atlas (e.g. GPU->CPU fallback / device reset), same revision must re-upload!
+  compiler.reset_atlas()
+  let b3 = compiler.compile(128, 128, ops)
+  assert_eq(b3.streaming_uploads.length(), 1)
+  assert_eq(b3.streaming_uploads[0].surface_id, sid)
+}
+
+///|
+test "HeadlessApp::scroll reaches Custom streaming_surface, release_key dispatches KeyUp, and pointer carries modifiers/button" {
+  @ui_protocol.reset_bridge()
+  let app = @engine_core.HeadlessApp::new(width=400, height=300)
+  let root = @ui_protocol.NodeId::new(1U)
+  let canvas = @ui_protocol.NodeId::new(2U)
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=root,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=canvas,
+      kind=@ui_protocol.NodeKind::Custom,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=root, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Fill),
+      height: Some(@ui_protocol.Size::Fill),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=canvas, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Px(300.0)),
+      height: Some(@ui_protocol.Size::Px(200.0)),
+    }),
+  )
+  let got_scroll : Ref[(Float, Float)] = Ref((0.0, 0.0))
+  let got_down : Ref[(Byte, Byte)] = Ref((b'\x00', b'\x00'))
+  let got_move_mod : Ref[Byte] = Ref(b'\x00')
+  let got_up : Ref[(Byte, Byte)] = Ref((b'\x00', b'\x00'))
+  let got_key_up : Ref[(UInt32, Byte)] = Ref((0U, b'\x00'))
+
+  let h_scroll = @ui_protocol.register_handler(fn(ev) {
+    match ev {
+      @ui_protocol.EventFrame::Scroll(dx~, dy~, ..) => got_scroll.val = (dx, dy)
+      _ => ()
+    }
+  })
+  let h_down = @ui_protocol.register_handler(fn(ev) {
+    match ev {
+      @ui_protocol.EventFrame::Pointer(button~, modifiers~, ..) =>
+        got_down.val = (button, modifiers)
+      _ => ()
+    }
+  })
+  let h_move = @ui_protocol.register_handler(fn(ev) {
+    match ev {
+      @ui_protocol.EventFrame::Pointer(modifiers~, ..) =>
+        got_move_mod.val = modifiers
+      _ => ()
+    }
+  })
+  let h_up = @ui_protocol.register_handler(fn(ev) {
+    match ev {
+      @ui_protocol.EventFrame::Pointer(button~, modifiers~, ..) =>
+        got_up.val = (button, modifiers)
+      _ => ()
+    }
+  })
+  let h_keyup = @ui_protocol.register_handler(fn(ev) {
+    match ev {
+      @ui_protocol.EventFrame::Key(
+        kind=@ui_protocol.EventKind::KeyUp,
+        key_code~,
+        modifiers~,
+        ..
+      ) => got_key_up.val = (key_code, modifiers)
+      _ => ()
+    }
+  })
+  app.apply_command(
+    @ui_protocol.Command::BindEvent(
+      id=canvas,
+      kind=@ui_protocol.EventKind::Scroll,
+      handler_id=h_scroll,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::BindEvent(
+      id=canvas,
+      kind=@ui_protocol.EventKind::PointerDown,
+      handler_id=h_down,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::BindEvent(
+      id=canvas,
+      kind=@ui_protocol.EventKind::PointerMove,
+      handler_id=h_move,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::BindEvent(
+      id=canvas,
+      kind=@ui_protocol.EventKind::PointerUp,
+      handler_id=h_up,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::BindEvent(
+      id=canvas,
+      kind=@ui_protocol.EventKind::KeyUp,
+      handler_id=h_keyup,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=canvas, index=-1),
+  )
+  app.advance()
+
+  assert_true(app.scroll(50.0, 50.0, 4.0, -36.0))
+  assert_eq(got_scroll.val, (4.0, -36.0))
+  assert_true(
+    app.pointer_down(
+      50.0,
+      50.0,
+      button=b'\x02',
+      modifiers=@ui_protocol.KEY_MOD_ALT,
+    ),
+  )
+  assert_eq(got_down.val, (b'\x02', @ui_protocol.KEY_MOD_ALT))
+  assert_true(
+    app.pointer_move(60.0, 55.0, modifiers=@ui_protocol.KEY_MOD_SHIFT),
+  )
+  assert_eq(got_move_mod.val, @ui_protocol.KEY_MOD_SHIFT)
+  assert_true(
+    app.pointer_up(
+      60.0,
+      55.0,
+      button=b'\x02',
+      modifiers=@ui_protocol.KEY_MOD_CTRL,
+    ),
+  )
+  assert_eq(got_up.val, (b'\x02', @ui_protocol.KEY_MOD_CTRL))
+  // PointerDown focused `canvas`, so release_key dispatches KeyUp to it.
+  assert_true(app.release_key(65U, modifiers=@ui_protocol.KEY_MOD_SHIFT))
+  assert_eq(got_key_up.val, (65U, @ui_protocol.KEY_MOD_SHIFT))
+}
+
+///|
+test "TextLayoutCache uses distinct shaping keys for sans vs monospace" {
+  @engine_core.install_deterministic_headless_font()
+  let cache = @engine_core.TextLayoutCache::new()
+  let sans_style : @ui_protocol.TextStyle = {
+    ..@ui_protocol.TextStyle::default(),
+    font_size: 16.0,
+    monospace: false,
+  }
+  let mono_style : @ui_protocol.TextStyle = {
+    ..@ui_protocol.TextStyle::default(),
+    font_size: 16.0,
+    monospace: true,
+  }
+  let s_sans = cache.get_or_shape("iiii", sans_style)
+  let s_mono = cache.get_or_shape("iiii", mono_style)
+  // Both must miss independently (distinct shaping cache keys) and have distinct widths!
+  assert_eq(cache.stats().shaping_misses, 2)
+  assert_eq(cache.stats().shaping_entries, 2)
+  assert_true(s_mono.natural_width > s_sans.natural_width)
+  // Monospace 'iiii' and 'WWWW' have identical advance width.
+  let s_mono_w = cache.get_or_shape("WWWW", mono_style)
+  assert_eq(s_mono.natural_width, s_mono_w.natural_width)
+  @engine_core.uninstall_deterministic_headless_font()
+}
+
+///|
+test "apply_window_frame_rgba rounds outer corners and draws 1px border" {
+  let w = 64
+  let h = 48
+  let bg = @ui_protocol.Color::hex(0x102030U)
+  let border = @ui_protocol.Color::hex(0xE04080U)
+  let fb = @engine_core.Framebuffer::new(w, h, bg~)
+  let raw = Bytes::from_array(fb.raw_pixels())
+
+  // Disabled frame (radius=0, border_width=0) keeps corners opaque and pixels identical.
+  let unframed = @engine_core.apply_window_frame_rgba(
+    raw,
+    w,
+    h,
+    radius=0.0,
+    border_color=border,
+    border_width=0.0,
+  )
+  assert_eq(unframed[0], bg.r)
+  assert_eq(unframed[1], bg.g)
+  assert_eq(unframed[2], bg.b)
+  assert_eq(unframed[3], b'\xFF')
+
+  // Win11-style 8px rounded corners + 1px border.
+  let framed = @engine_core.apply_window_frame_rgba(
+    raw,
+    w,
+    h,
+    radius=8.0,
+    border_color=border,
+    border_width=1.0,
+  )
+  // All 4 outer corners must be fully transparent (alpha == 0).
+  let corners = [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)]
+  for c in corners {
+    let (cx, cy) = c
+    let off = (cy * w + cx) * 4
+    assert_eq(framed[off + 3], b'\x00')
+  }
+  // Top-center and left-center edge pixels must take the border color.
+  let top_mid = (0 * w + w / 2) * 4
+  assert_eq(framed[top_mid], border.r)
+  assert_eq(framed[top_mid + 1], border.g)
+  assert_eq(framed[top_mid + 2], border.b)
+  assert_eq(framed[top_mid + 3], b'\xFF')
+  let left_mid = (h / 2 * w + 0) * 4
+  assert_eq(framed[left_mid], border.r)
+  assert_eq(framed[left_mid + 1], border.g)
+  assert_eq(framed[left_mid + 2], border.b)
+  assert_eq(framed[left_mid + 3], b'\xFF')
+  // Interior center pixel must remain untouched background color.
+  let center = (h / 2 * w + w / 2) * 4
+  assert_eq(framed[center], bg.r)
+  assert_eq(framed[center + 1], bg.g)
+  assert_eq(framed[center + 2], bg.b)
+  assert_eq(framed[center + 3], b'\xFF')
+
+  // HeadlessApp::render_png_bytes supports optional frame params without changing default output.
+  let app = @engine_core.HeadlessApp::new(width=w, height=h)
+  app.advance()
+  let png_default = app.render_png_bytes(bg~)
+  let png_framed = app.render_png_bytes(
+    bg~,
+    frame_radius=8.0,
+    frame_border_color=border,
+    frame_border_width=1.0,
+  )
+  assert_true(png_default.length() > 32)
+  assert_true(png_framed.length() > 32)
+  // Valid PNG signature (\x89PNG)
+  assert_eq(png_framed[0], b'\x89')
+  assert_eq(png_framed[1], b'P')
+  assert_eq(png_framed[2], b'N')
+  assert_eq(png_framed[3], b'G')
+  assert_true(png_framed != png_default)
 }

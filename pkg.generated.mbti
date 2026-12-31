@@ -215,11 +215,11 @@ pub fn take_diagnostics() -> Array[@ui_reactive.ReactiveDiagnostic]
 
 pub fn take_trace_events() -> Array[@ui_reactive.SignalMutationEvent]
 
-pub fn text(String, size? : Float, weight? : @ui_protocol.FontWeight, color? : @ui_protocol.Color, align? : @ui_protocol.TextAlign, overflow? : @ui_protocol.TextOverflow, cursor? : @ui_protocol.CursorIcon, animate? : @ui_protocol.Transition, test_id? : String) -> @ui_dsl.Node
+pub fn text(String, size? : Float, weight? : @ui_protocol.FontWeight, color? : @ui_protocol.Color, align? : @ui_protocol.TextAlign, overflow? : @ui_protocol.TextOverflow, cursor? : @ui_protocol.CursorIcon, monospace? : Bool, animate? : @ui_protocol.Transition, test_id? : String) -> @ui_dsl.Node
 
 pub fn text_area(@ui_reactive.Signal[String], placeholder? : String, disabled? : Bool, read_only? : Bool, width? : @ui_protocol.Size, height? : @ui_protocol.Size, font_size? : Float, test_id? : String, on_submit? : (String) -> Unit) -> @ui_dsl.Node
 
-pub fn text_dyn(() -> String, size? : Float, weight? : @ui_protocol.FontWeight, color? : @ui_protocol.Color, align? : @ui_protocol.TextAlign, overflow? : @ui_protocol.TextOverflow, cursor? : @ui_protocol.CursorIcon, animate? : @ui_protocol.Transition, test_id? : String) -> @ui_dsl.Node
+pub fn text_dyn(() -> String, size? : Float, weight? : @ui_protocol.FontWeight, color? : @ui_protocol.Color, align? : @ui_protocol.TextAlign, overflow? : @ui_protocol.TextOverflow, cursor? : @ui_protocol.CursorIcon, monospace? : Bool, animate? : @ui_protocol.Transition, test_id? : String) -> @ui_dsl.Node
 
 pub fn text_input(@ui_reactive.Signal[String], placeholder? : String, disabled? : Bool, read_only? : Bool, secret? : Bool, width? : @ui_protocol.Size, test_id? : String, on_submit? : (String) -> Unit) -> @ui_dsl.Node
 

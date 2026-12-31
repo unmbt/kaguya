@@ -72,6 +72,7 @@ fn doc_text(
         on_accent,
       ),
       align,
+      monospace: false,
     }
   })
   node
@@ -109,6 +110,7 @@ fn doc_text_dyn(
         on_accent,
       ),
       align,
+      monospace: false,
     }
   })
   node
@@ -225,6 +227,7 @@ fn toggle_chip(
         t.text_primary
       },
       align: @ui_protocol.TextAlign::Center,
+      monospace: false,
     }
   })
   let box = @ui_dsl.row(

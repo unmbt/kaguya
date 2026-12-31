@@ -25,7 +25,7 @@ fn lab_text_dyn(
   )
   @ui_dsl.bind_text_style(node, fn() {
     let t = @ui_dsl.use_theme()
-    { font_size: size, weight, color: color_fn(t), align, }
+    { font_size: size, weight, color: color_fn(t), align, monospace: false, }
   })
   node
 }

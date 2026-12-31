@@ -1,12 +1,15 @@
 ///|
 priv struct WeatherCli {
   mut capture_png : String?
+  mut assets_dir : String?
   mut condition : @weather.WeatherCondition?
   mut phase : @weather.DayPhase?
   mut view : @weather.WeatherView
   mut city : Int32
   mut headless : Bool
   mut renderer : @platform_window.RenderBackendPreference
+  mut window_frame : @platform_window.WindowFrameStyle
+  mut focused : Bool
 }
 
 ///|
@@ -25,18 +28,24 @@ fn parse_city_arg(s : String) -> Int32 {
 fn parse_cli(args : Array[String]) -> WeatherCli {
   let cfg : WeatherCli = {
     capture_png: None,
+    assets_dir: None,
     condition: None,
     phase: None,
     view: @weather.WeatherView::Now,
     city: 0,
     headless: false,
     renderer: @platform_window.RenderBackendPreference::Auto,
+    window_frame: @platform_window.WindowFrameStyle::System,
+    focused: true,
   }
   let mut i = 1
   while i < args.length() {
     let a = args[i]
     if a == "--capture-png" && i + 1 < args.length() {
       cfg.capture_png = Some(args[i + 1])
+      i = i + 2
+    } else if a == "--assets" && i + 1 < args.length() {
+      cfg.assets_dir = Some(args[i + 1])
       i = i + 2
     } else if a == "--condition" && i + 1 < args.length() {
       cfg.condition = @weather.condition_from_str(args[i + 1])
@@ -57,6 +66,12 @@ fn parse_cli(args : Array[String]) -> WeatherCli {
       i = i + 1
     } else if a == "--cpu" {
       cfg.renderer = @platform_window.RenderBackendPreference::CpuSoftware
+      i = i + 1
+    } else if a == "--no-window-frame" {
+      cfg.window_frame = @platform_window.WindowFrameStyle::None
+      i = i + 1
+    } else if a == "--unfocused" {
+      cfg.focused = false
       i = i + 1
     } else {
       i = i + 1
@@ -85,43 +100,89 @@ fn load_effect_texture(
 }
 
 ///|
-fn load_skathi_textures() -> @weather.WeatherTextures {
-  let dir = "D:/project/bun/skathi-weather/assets/textures"
+fn load_effect_texture_from_dirs(
+  dirs : Array[String],
+  file : String,
+  max_w : Int32,
+  max_h : Int32,
+  repeat~ : Bool = false,
+) -> @ui_shader.EffectTexture? {
+  for dir in dirs {
+    if load_effect_texture("\{dir}/\{file}", max_w, max_h, repeat~) is Some(tex) {
+      return Some(tex)
+    }
+  }
+  None
+}
+
+///|
+fn load_skathi_textures(custom_dir : String?) -> @weather.WeatherTextures {
+  let dirs : Array[String] = []
+  if custom_dir is Some(d) {
+    dirs.push(d)
+  }
+  if @env.get_env_vars().get("KAGUYA_WEATHER_ASSETS") is Some(env_d) &&
+    env_d.length() > 0 {
+    dirs.push(env_d)
+  }
+  dirs.push("templates/weather/assets/textures")
+  dirs.push("../skathi/skathi-weather/assets/textures")
+  dirs.push("../skathi-weather/assets/textures")
+  dirs.push("E:/project/bun/skathi/skathi-weather/assets/textures")
+  dirs.push("D:/project/bun/skathi-weather/assets/textures")
   {
-    sky_day: load_effect_texture("\{dir}/sky-day.jpg", 1586, 992, repeat=false),
-    land_day: load_effect_texture(
-      "\{dir}/land-day.webp",
+    sky_day: load_effect_texture_from_dirs(
+      dirs,
+      "sky-day.jpg",
       1586,
       992,
       repeat=false,
     ),
-    sky_dusk: load_effect_texture(
-      "\{dir}/sky-dusk.jpg",
+    land_day: load_effect_texture_from_dirs(
+      dirs,
+      "land-day.webp",
       1586,
       992,
       repeat=false,
     ),
-    land_dusk: load_effect_texture(
-      "\{dir}/land-dusk.webp",
+    sky_dusk: load_effect_texture_from_dirs(
+      dirs,
+      "sky-dusk.jpg",
       1586,
       992,
       repeat=false,
     ),
-    sky_night: load_effect_texture(
-      "\{dir}/sky-night.jpg",
+    land_dusk: load_effect_texture_from_dirs(
+      dirs,
+      "land-dusk.webp",
       1586,
       992,
       repeat=false,
     ),
-    land_night: load_effect_texture(
-      "\{dir}/land-night.webp",
+    sky_night: load_effect_texture_from_dirs(
+      dirs,
+      "sky-night.jpg",
       1586,
       992,
       repeat=false,
     ),
-    frost: load_effect_texture("\{dir}/frost.jpg", 512, 512, repeat=true),
-    glass_normal: load_effect_texture(
-      "\{dir}/glass-normal.png",
+    land_night: load_effect_texture_from_dirs(
+      dirs,
+      "land-night.webp",
+      1586,
+      992,
+      repeat=false,
+    ),
+    frost: load_effect_texture_from_dirs(
+      dirs,
+      "frost.jpg",
+      512,
+      512,
+      repeat=true,
+    ),
+    glass_normal: load_effect_texture_from_dirs(
+      dirs,
+      "glass-normal.png",
       512,
       512,
       repeat=true,
@@ -131,8 +192,9 @@ fn load_skathi_textures() -> @weather.WeatherTextures {
 
 ///|
 fn main {
+  @gui_app.enable_windows_gui_subsystem()
   let cli = parse_cli(@env.args())
-  let textures = load_skathi_textures()
+  let textures = load_skathi_textures(cli.assets_dir)
   let has_day = textures.sky_day is Some(_) && textures.land_day is Some(_)
   let has_night = textures.sky_night is Some(_) &&
     textures.land_night is Some(_)
@@ -160,7 +222,12 @@ fn main {
     })
     let _ = engine.settle(max_frames=12, step_ms=16.667)
     let bg = state.blended.peek().bg_color()
-    let png = engine.render_png_bytes(bg~)
+    let png = @platform_window.render_frameless_png_bytes(
+      engine,
+      bg~,
+      frame=cli.window_frame,
+      focused=cli.focused,
+    )
     let wrote = @platform_window.write_png_file(out_path, png)
     println(
       "[kaguya weather] captured \{out_path} (\{png.length()} bytes, ok=\{wrote})",
@@ -196,6 +263,7 @@ fn main {
     headless=cli.headless,
     renderer=cli.renderer,
     title_bar_style=@platform_window.TitleBarStyle::Hidden,
+    window_frame=cli.window_frame,
     bg_provider=Some(fn() { state.blended.peek().bg_color() }),
     on_external_tasks=fn(_win, _app) {
       let now_ms = @platform_window.monotonic_ms()

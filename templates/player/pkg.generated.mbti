@@ -22,6 +22,8 @@ pub fn format_duration(Float) -> String
 
 pub fn player_aurora_effect() -> @ui_shader.EffectDef
 
+pub fn player_hearts_effect() -> @ui_shader.EffectDef
+
 pub fn player_spectrum_effect() -> @ui_shader.EffectDef
 
 // Errors
@@ -43,6 +45,9 @@ pub struct PlayerState {
   recent_ids : @ui_reactive.Signal[Array[String]]
   beat_time : @ui_reactive.Signal[Float]
   kick_time : @ui_reactive.Signal[Float]
+  hearts_born : @ui_reactive.Signal[Float]
+  hearts_origin_x : @ui_reactive.Signal[Float]
+  hearts_origin_bottom : @ui_reactive.Signal[Float]
   mut bass_avg : Float
   fft_bins : @ui_reactive.Signal[Array[Float]]
 }
@@ -66,6 +71,7 @@ pub fn PlayerState::toggle_mute(Self) -> Unit
 pub fn PlayerState::toggle_play(Self) -> Unit
 pub fn PlayerState::toggle_repeat(Self) -> Unit
 pub fn PlayerState::toggle_shuffle(Self) -> Unit
+pub fn PlayerState::trigger_heart_burst(Self, origin_x? : Float, origin_from_bottom? : Float) -> Unit
 
 #derive(Eq, @debug.Debug)
 pub(all) struct TrackInfo {

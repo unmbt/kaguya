@@ -1519,6 +1519,7 @@ pub(all) struct TextStyle {
   weight : FontWeight
   color : Color
   align : TextAlign
+  monospace : Bool
 }
 
 ///|
@@ -1529,6 +1530,7 @@ pub fn TextStyle::default() -> TextStyle {
     weight: Regular,
     color: Color::hex(0x0F172AU),
     align: Left,
+    monospace: false,
   }
 }
 

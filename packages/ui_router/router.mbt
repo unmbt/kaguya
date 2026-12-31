@@ -605,6 +605,7 @@ pub fn[R : Eq] router_link(
         t.text_primary
       },
       align: @ui_protocol.TextAlign::Left,
+      monospace: false,
     }
   })
   let link_node = @ui_dsl.row(style=final_style, test_id?, children=[label_node])

@@ -86,6 +86,7 @@ pub fn tabs(
           t.text_secondary
         },
         align: @ui_protocol.TextAlign::Center,
+        monospace: false,
       }
     })
     let indicator = @ui_dsl.row(
@@ -348,6 +349,7 @@ pub fn accordion(
       weight: @ui_protocol.FontWeight::SemiBold,
       color: t.text_secondary,
       align: @ui_protocol.TextAlign::Center,
+      monospace: false,
     }
   })
   let chevron_box = @ui_dsl.row(
@@ -372,6 +374,7 @@ pub fn accordion(
       weight: @ui_protocol.FontWeight::SemiBold,
       color: t.text_primary,
       align: @ui_protocol.TextAlign::Left,
+      monospace: false,
     }
   })
   let title_wrap = @ui_dsl.column(
@@ -567,6 +570,7 @@ pub fn select(
         t.text_muted
       },
       align: @ui_protocol.TextAlign::Left,
+      monospace: false,
     }
   })
   let chevron = @ui_dsl.text_dyn(
@@ -583,6 +587,7 @@ pub fn select(
       weight: @ui_protocol.FontWeight::Regular,
       color: t.text_muted,
       align: @ui_protocol.TextAlign::Center,
+      monospace: false,
     }
   })
   let trigger = @ui_dsl.row(
@@ -763,6 +768,7 @@ pub fn select(
               theme.text_primary
             },
             align: @ui_protocol.TextAlign::Left,
+            monospace: false,
           }
         })
         let item_children : Array[@ui_dsl.Node] = [item_txt]
@@ -782,6 +788,7 @@ pub fn select(
               weight: @ui_protocol.FontWeight::SemiBold,
               color: theme.accent_primary,
               align: @ui_protocol.TextAlign::Right,
+              monospace: false,
             }
           })
           item_children.push(check_mark)
@@ -967,6 +974,7 @@ pub fn modal(
       weight: @ui_protocol.FontWeight::Bold,
       color: t.text_primary,
       align: @ui_protocol.TextAlign::Left,
+      monospace: false,
     }
   })
   let is_dragging_sig = @ui_reactive.use_signal(false)
@@ -1011,6 +1019,7 @@ pub fn modal(
         t.text_muted
       },
       align: @ui_protocol.TextAlign::Center,
+      monospace: false,
     }
   })
   let close_row = @ui_dsl.row(

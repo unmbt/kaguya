@@ -114,6 +114,7 @@ test "command batch round-trip across all opcodes" {
       weight: @ui_protocol.FontWeight::Bold,
       color: @ui_protocol.Color::rgb(255, 251, 235),
       align: @ui_protocol.TextAlign::Center,
+      monospace: false,
     }),
     @ui_protocol.Command::BindEvent(
       id=@ui_protocol.NodeId::new(1U),
@@ -683,4 +684,27 @@ test "SetVisualStyle cursor/text_overflow and SetLayoutStyle grid_auto_fit_min r
   writer.write_command(cmd_ls)
   let (_, cmds) = @ui_protocol.decode_batch(writer.finish())
   assert_eq(cmds, [cmd_vs, cmd_ls])
+}
+
+///|
+test "TextStyle monospace flag round-trips cleanly via SetTextStyle binary codec" {
+  let writer = @ui_protocol.CommandWriter::new()
+  let n_sans = @ui_protocol.NodeId::new(201U)
+  let n_mono = @ui_protocol.NodeId::new(202U)
+  let c_sans = @ui_protocol.Command::SetTextStyle(id=n_sans, style={
+    ..@ui_protocol.TextStyle::default(),
+    font_size: 13.0,
+    monospace: false,
+  })
+  let c_mono = @ui_protocol.Command::SetTextStyle(id=n_mono, style={
+    font_size: 13.0,
+    weight: @ui_protocol.FontWeight::Medium,
+    color: @ui_protocol.Color::hex(0x22C55EU),
+    align: @ui_protocol.TextAlign::Right,
+    monospace: true,
+  })
+  writer.write_command(c_sans)
+  writer.write_command(c_mono)
+  let (_, cmds) = @ui_protocol.decode_batch(writer.finish())
+  assert_eq(cmds, [c_sans, c_mono])
 }

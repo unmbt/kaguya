@@ -108,7 +108,7 @@ fn themed_text(
   )
   @ui_dsl.bind_text_style(node, fn() {
     let t = @ui_dsl.use_theme()
-    { font_size: size, weight, color: color_fn(t), align, }
+    { font_size: size, weight, color: color_fn(t), align, monospace: false, }
   })
   node
 }
@@ -142,7 +142,13 @@ fn themed_text_dyn(
       Some(wf) => wf()
       None => weight
     }
-    { font_size: size, weight: eff_weight, color: color_fn(t), align, }
+    {
+      font_size: size,
+      weight: eff_weight,
+      color: color_fn(t),
+      align,
+      monospace: false,
+    }
   })
   node
 }

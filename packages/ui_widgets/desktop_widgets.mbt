@@ -210,6 +210,7 @@ fn toast_icon_badge(
       weight: @ui_protocol.FontWeight::Bold,
       color: t.text_on_accent,
       align: @ui_protocol.TextAlign::Center,
+      monospace: false,
     }
   })
   let badge_node = @ui_dsl.row(
@@ -252,6 +253,7 @@ fn toast_close_button(id : Int32, on_dismiss : () -> Unit) -> @ui_dsl.Node {
       weight: @ui_protocol.FontWeight::Medium,
       color: t.text_muted,
       align: @ui_protocol.TextAlign::Center,
+      monospace: false,
     }
   })
   let close_node = @ui_dsl.row(
@@ -306,6 +308,7 @@ pub fn toast_host(
           weight: @ui_protocol.FontWeight::SemiBold,
           color: t.text_primary,
           align: @ui_protocol.TextAlign::Left,
+          monospace: false,
         }
       })
       let text_children : Array[@ui_dsl.Node] = [title_node]
@@ -323,6 +326,7 @@ pub fn toast_host(
             weight: @ui_protocol.FontWeight::Regular,
             color: t.text_secondary,
             align: @ui_protocol.TextAlign::Left,
+            monospace: false,
           }
         })
         text_children.push(desc_node)
@@ -520,6 +524,7 @@ pub fn message_host(
           weight: @ui_protocol.FontWeight::Medium,
           color: t.text_primary,
           align: @ui_protocol.TextAlign::Left,
+          monospace: false,
         }
       })
       let label_wrap = @ui_dsl.column(min_width=@ui_protocol.Size::Px(0.0), children=[
@@ -804,6 +809,7 @@ fn desktop_close_icon_button(
         t.text_secondary
       },
       align: @ui_protocol.TextAlign::Center,
+      monospace: false,
     }
   })
   let close_box = @ui_dsl.row(
@@ -880,6 +886,7 @@ fn desktop_menu_item_row(
         t.text_primary
       },
       align: @ui_protocol.TextAlign::Left,
+      monospace: false,
     }
   })
   let row_children : Array[@ui_dsl.Node] = [label_node]
@@ -898,6 +905,7 @@ fn desktop_menu_item_row(
         weight: @ui_protocol.FontWeight::Regular,
         color: t.text_muted,
         align: @ui_protocol.TextAlign::Right,
+        monospace: false,
       }
     })
     row_children.push(sc_node)
@@ -1090,6 +1098,7 @@ pub fn drawer(
             weight: @ui_protocol.FontWeight::SemiBold,
             color: t.text_primary,
             align: @ui_protocol.TextAlign::Left,
+            monospace: false,
           }
         })
         let header_row = @ui_dsl.row(
@@ -1422,6 +1431,7 @@ pub fn tooltip(
           weight: @ui_protocol.FontWeight::Medium,
           color: t.text_primary,
           align: @ui_protocol.TextAlign::Left,
+          monospace: false,
         }
       })
       let tip = @ui_dsl.overlay(
@@ -1565,6 +1575,7 @@ pub fn dropdown_menu(
       weight: @ui_protocol.FontWeight::Medium,
       color: t.text_primary,
       align: @ui_protocol.TextAlign::Left,
+      monospace: false,
     }
   })
   let chevron_node = @ui_dsl.text(
@@ -1582,6 +1593,7 @@ pub fn dropdown_menu(
       weight: @ui_protocol.FontWeight::Medium,
       color: t.text_muted,
       align: @ui_protocol.TextAlign::Center,
+      monospace: false,
     }
   })
   let trigger_tid = match test_id {
@@ -2138,6 +2150,7 @@ pub fn alert_dialog(
           weight: @ui_protocol.FontWeight::SemiBold,
           color: t.text_primary,
           align: @ui_protocol.TextAlign::Left,
+          monospace: false,
         }
       })
       let desc_node = @ui_dsl.text(
@@ -2153,6 +2166,7 @@ pub fn alert_dialog(
           weight: @ui_protocol.FontWeight::Regular,
           color: t.text_secondary,
           align: @ui_protocol.TextAlign::Left,
+          monospace: false,
         }
       })
       let header_row = @ui_dsl.row(
@@ -2415,6 +2429,7 @@ pub fn popconfirm(
           weight: @ui_protocol.FontWeight::Medium,
           color: t.text_primary,
           align: @ui_protocol.TextAlign::Left,
+          monospace: false,
         }
       })
       let card = @ui_dsl.overlay(
@@ -2678,6 +2693,7 @@ pub fn tag_input(
             weight: @ui_protocol.FontWeight::Medium,
             color: t.text_primary,
             align: @ui_protocol.TextAlign::Left,
+            monospace: false,
           }
         })
         let close_btn = desktop_close_icon_button(
@@ -2771,6 +2787,7 @@ pub fn number_input(
         weight: @ui_protocol.FontWeight::Medium,
         color: t.text_secondary,
         align: @ui_protocol.TextAlign::Center,
+        monospace: false,
       }
     })
     let btn_box = @ui_dsl.row(
@@ -2815,6 +2832,7 @@ pub fn number_input(
       weight: @ui_protocol.FontWeight::Medium,
       color: t.text_primary,
       align: @ui_protocol.TextAlign::Center,
+      monospace: false,
     }
   })
   let val_box = @ui_dsl.row(
@@ -2892,6 +2910,7 @@ pub fn segmented_control(
           t.text_secondary
         },
         align: @ui_protocol.TextAlign::Center,
+        monospace: false,
       }
     })
     let seg = @ui_dsl.row(
@@ -3015,6 +3034,7 @@ pub fn pagination(
         weight: @ui_protocol.FontWeight::Medium,
         color: t.text_primary,
         align: @ui_protocol.TextAlign::Center,
+        monospace: false,
       }
     })
     let box = @ui_dsl.row(
@@ -3083,6 +3103,7 @@ pub fn pagination(
       weight: @ui_protocol.FontWeight::Medium,
       color: t.text_primary,
       align: @ui_protocol.TextAlign::Center,
+      monospace: false,
     }
   })
   let indicator_pill = @ui_dsl.row(

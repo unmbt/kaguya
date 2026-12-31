@@ -1243,6 +1243,7 @@ pub fn code_editor(
               weight: @ui_protocol.FontWeight::Regular,
               color: t.text_muted,
               align: @ui_protocol.TextAlign::Left,
+              monospace: false,
             }
           })
         }
@@ -1288,6 +1289,7 @@ pub fn code_editor(
               weight: @ui_protocol.FontWeight::Regular,
               color: span_color(kind, t),
               align: @ui_protocol.TextAlign::Left,
+              monospace: false,
             }
           })
         }
@@ -1432,6 +1434,7 @@ pub fn code_editor(
           weight: @ui_protocol.FontWeight::Regular,
           color: t.accent_primary,
           align: @ui_protocol.TextAlign::Left,
+          monospace: false,
         }
       })
     }

@@ -69,6 +69,7 @@ pub fn agent_settings_panel(
       weight: @ui_protocol.FontWeight::Regular,
       color: @ui_dsl.use_theme().text_secondary,
       align: @ui_protocol.TextAlign::Left,
+      monospace: false,
     }
   })
 
