@@ -1,0 +1,27 @@
+// Generated file, DON'T EDIT IT
+package "unmbt/kaguya/packages/kaguya_studio/pages/home"
+
+import {
+  "unmbt/kaguya/packages/kaguya_studio/core",
+  "unmbt/kaguya/packages/ui_dsl",
+  "unmbt/kaguya/packages/ui_shader",
+}
+
+// Values
+pub fn home_page(@core.StudioContext) -> @ui_dsl.Node
+
+pub fn kaguya_splash_shader() -> @ui_shader.EffectDef
+
+pub fn left_hero_art() -> @ui_dsl.Node
+
+pub fn right_hero_art() -> @ui_dsl.Node
+
+pub fn splash_overlay(@core.StudioContext) -> @ui_dsl.Node
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

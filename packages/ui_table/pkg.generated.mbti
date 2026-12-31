@@ -10,7 +10,7 @@ import {
 }
 
 // Values
-pub fn virtual_table(() -> Int32, state~ : TableState, cell_text~ : (Int32, String) -> String, viewport_height? : Float, width? : @ui_protocol.Size, label? : String, test_id? : String, on_row_select? : (Int32) -> Unit) -> @ui_dsl.Node
+pub fn virtual_table(() -> Int32, state~ : TableState, cell_text~ : (Int32, String) -> String, viewport_height? : Float, width? : @ui_protocol.Size, label? : String, selectable? : Bool, render_expanded? : (Int32) -> @ui_dsl.Node, test_id? : String, on_row_select? : (Int32) -> Unit) -> @ui_dsl.Node
 
 // Errors
 
@@ -45,14 +45,25 @@ pub struct TableState {
   sort : @ui_reactive.Signal[TableSort?]
   filter_query : @ui_reactive.Signal[String]
   selected_row : @ui_reactive.Signal[Int32]
+  selected_rows : @ui_reactive.Signal[Array[Int32]]
+  expanded_rows : @ui_reactive.Signal[Array[Int32]]
   list_state : @ui_widgets.VirtualListState
 }
+pub fn TableState::clear_selection(Self) -> Unit
 pub fn TableState::column_width(Self, String) -> Float
+pub fn TableState::column_width_peek(Self, String) -> Float
+pub fn TableState::is_row_expanded(Self, Int32) -> Bool
+pub fn TableState::is_row_selected(Self, Int32) -> Bool
 pub fn TableState::new(Array[TableColumn], row_height? : Double) -> Self
 pub fn TableState::ordered_columns(Self) -> Array[TableColumn]
 pub fn TableState::projected_indices(Self, Int32, (Int32, String) -> String) -> Array[Int32]
 pub fn TableState::resize_column(Self, String, Float) -> Float
+pub fn TableState::select_all_rows(Self, Int32) -> Unit
+pub fn TableState::selection_state(Self, Int32) -> (Bool, Bool)
+pub fn TableState::set_column_width(Self, String, Float) -> Unit
 pub fn TableState::set_filter(Self, String) -> Unit
+pub fn TableState::toggle_row_expand(Self, Int32) -> Unit
+pub fn TableState::toggle_row_selection(Self, Int32) -> Unit
 pub fn TableState::toggle_sort(Self, String) -> TableSort?
 
 // Type aliases

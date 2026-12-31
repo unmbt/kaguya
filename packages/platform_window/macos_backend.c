@@ -1817,28 +1817,38 @@ static void kgy_mac_win_did_resize(KgyObjcId self, KgyObjcSel cmd, KgyObjcId not
   kgy_queue_push(win, KGY_EVT_RESIZE, (float)logical_w, (float)logical_h, 0U, 0, NULL, 0);
 }
 
-static void kgy_mac_push_mouse(KgyObjcId self, KgyObjcId ev, int32_t kind) {
+static void kgy_mac_push_mouse_btn(KgyObjcId self, KgyObjcId ev, int32_t kind, uint32_t btn) {
   KgyNativeWindow *win = kgy_mac_get_win_ivar(self);
   if (!win || !ev) return;
   KgyMacPoint loc_win = kgy_msg_point0(ev, kgy_sel("locationInWindow"));
   KgyMacPoint pt = kgy_msg_point_pt_id(self, kgy_sel("convertPoint:fromView:"), loc_win, NULL);
   int32_t mods = kgy_mac_mods_from_event(ev);
-  kgy_queue_push(win, kind, (float)pt.x, (float)pt.y, 0U, mods, NULL, 0);
+  kgy_queue_push(win, kind, (float)pt.x, (float)pt.y, btn, mods, NULL, 0);
 }
 
 static void kgy_mac_mouse_down(KgyObjcId self, KgyObjcSel cmd, KgyObjcId ev) {
   (void)cmd;
-  kgy_mac_push_mouse(self, ev, KGY_EVT_PTR_DOWN);
+  kgy_mac_push_mouse_btn(self, ev, KGY_EVT_PTR_DOWN, 0U);
 }
 
 static void kgy_mac_mouse_up(KgyObjcId self, KgyObjcSel cmd, KgyObjcId ev) {
   (void)cmd;
-  kgy_mac_push_mouse(self, ev, KGY_EVT_PTR_UP);
+  kgy_mac_push_mouse_btn(self, ev, KGY_EVT_PTR_UP, 0U);
+}
+
+static void kgy_mac_right_mouse_down(KgyObjcId self, KgyObjcSel cmd, KgyObjcId ev) {
+  (void)cmd;
+  kgy_mac_push_mouse_btn(self, ev, KGY_EVT_PTR_DOWN, 2U);
+}
+
+static void kgy_mac_right_mouse_up(KgyObjcId self, KgyObjcSel cmd, KgyObjcId ev) {
+  (void)cmd;
+  kgy_mac_push_mouse_btn(self, ev, KGY_EVT_PTR_UP, 2U);
 }
 
 static void kgy_mac_mouse_moved(KgyObjcId self, KgyObjcSel cmd, KgyObjcId ev) {
   (void)cmd;
-  kgy_mac_push_mouse(self, ev, KGY_EVT_PTR_MOVE);
+  kgy_mac_push_mouse_btn(self, ev, KGY_EVT_PTR_MOVE, 0U);
 }
 
 static void kgy_mac_scroll_wheel(KgyObjcId self, KgyObjcSel cmd, KgyObjcId ev) {
@@ -2281,6 +2291,8 @@ static int kgy_mac_load_cocoa(void) {
           g_objc.classAddMethod(vc, kgy_sel("wantsUpdateLayer"), (void *)kgy_mac_yes, "c@:");
           g_objc.classAddMethod(vc, kgy_sel("mouseDown:"), (void *)kgy_mac_mouse_down, "v@:@");
           g_objc.classAddMethod(vc, kgy_sel("mouseUp:"), (void *)kgy_mac_mouse_up, "v@:@");
+          g_objc.classAddMethod(vc, kgy_sel("rightMouseDown:"), (void *)kgy_mac_right_mouse_down, "v@:@");
+          g_objc.classAddMethod(vc, kgy_sel("rightMouseUp:"), (void *)kgy_mac_right_mouse_up, "v@:@");
           g_objc.classAddMethod(vc, kgy_sel("mouseMoved:"), (void *)kgy_mac_mouse_moved, "v@:@");
           g_objc.classAddMethod(vc, kgy_sel("mouseDragged:"), (void *)kgy_mac_mouse_moved, "v@:@");
           g_objc.classAddMethod(vc, kgy_sel("scrollWheel:"), (void *)kgy_mac_scroll_wheel, "v@:@");
@@ -2672,6 +2684,64 @@ void kgy_macos_win_start_drag(KgyNativeWindow *win) {
   KgyObjcId evt = ns_app ? kgy_msg_id0(ns_app, kgy_sel("currentEvent")) : NULL;
   if (evt) {
     kgy_msg_void1_id(win->ns_window, kgy_sel("performWindowDragWithEvent:"), evt);
+  }
+  kgy_mac_pool_pop(pool);
+}
+
+void kgy_macos_set_cursor(KgyNativeWindow *win, int32_t icon) {
+  if (!win || win->headless || !win->ns_window || !kgy_mac_load_cocoa()) return;
+  void *pool = kgy_mac_pool_push();
+  KgyObjcClass cur_cls = kgy_cls("NSCursor");
+  if (cur_cls) {
+    const char *sel_name = "arrowCursor";
+    switch (icon) {
+      case 2:
+        sel_name = "pointingHandCursor";
+        break;
+      case 3:
+        sel_name = "IBeamCursor";
+        break;
+      case 4:
+        sel_name = "openHandCursor";
+        break;
+      case 5:
+        sel_name = "closedHandCursor";
+        break;
+      case 6:
+        sel_name = "operationNotAllowedCursor";
+        break;
+      case 7:
+        sel_name = "openHandCursor";
+        break;
+      case 8:
+        sel_name = "crosshairCursor";
+        break;
+      case 9:
+        sel_name = "resizeLeftRightCursor";
+        break;
+      case 10:
+        sel_name = "resizeUpDownCursor";
+        break;
+      case 11:
+        sel_name = "arrowCursor";
+        break;
+      case 0:
+      case 1:
+      default:
+        sel_name = "arrowCursor";
+        break;
+    }
+    KgyObjcSel sel = kgy_sel(sel_name);
+    KgyObjcId cur = NULL;
+    if (sel && kgy_msg_bool1_id((KgyObjcId)cur_cls, kgy_sel("respondsToSelector:"), (KgyObjcId)sel)) {
+      cur = kgy_msg_id0((KgyObjcId)cur_cls, sel);
+    }
+    if (!cur) {
+      cur = kgy_msg_id0((KgyObjcId)cur_cls, kgy_sel("arrowCursor"));
+    }
+    if (cur) {
+      kgy_msg_void0(cur, kgy_sel("set"));
+    }
   }
   kgy_mac_pool_pop(pool);
 }

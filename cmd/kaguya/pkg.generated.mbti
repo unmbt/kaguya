@@ -6,6 +6,7 @@ package "unmbt/kaguya/cmd/kaguya"
 // Errors
 
 // Types and methods
+type ComponentTemplate
 
 // Type aliases
 

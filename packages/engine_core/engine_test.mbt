@@ -808,6 +808,123 @@ test "2D CSS grid resolves Px/Fr/Auto tracks and multi-cell column/row spans" {
 }
 
 ///|
+test "grid intrinsic height re-measures flex-wrap children against resolved column width" {
+  let app = @engine_core.HeadlessApp::new(width=420, height=500)
+  let root = @ui_protocol.NodeId::new(1U)
+  let grid_id = @ui_protocol.NodeId::new(2U)
+  let cell_a = @ui_protocol.NodeId::new(3U)
+  let cell_b = @ui_protocol.NodeId::new(4U)
+  let after_id = @ui_protocol.NodeId::new(5U)
+  for id in [root, grid_id, cell_a, cell_b, after_id] {
+    app.apply_command(
+      @ui_protocol.Command::CreateNode(
+        id~,
+        kind=@ui_protocol.NodeKind::Box,
+        flags=b'\x00',
+        component_slot_id=0U,
+      ),
+    )
+  }
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=root, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      direction: Some(@ui_protocol.Direction::Column),
+      gap: Some(12.0),
+      width: Some(@ui_protocol.Size::Fill),
+      height: Some(@ui_protocol.Size::Fill),
+    }),
+  )
+  // 2 equal Fr(1.0) columns -> each column is (420 - 20) / 2 = 200px wide.
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=grid_id, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      display: Some(@ui_protocol.DisplayMode::Grid),
+      width: Some(@ui_protocol.Size::Fill),
+      gap: Some(20.0),
+      cross_gap: Some(16.0),
+      grid_columns: Some([
+        @ui_protocol.GridTrack::Fr(1.0),
+        @ui_protocol.GridTrack::Fr(1.0),
+      ]),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetTestId(id=grid_id, test_id="wrap-grid"),
+  )
+  // cell_a is a flex-wrap Row holding 3 items of 90x30:
+  // at full 420px width they fit on 1 line (h=30),
+  // at resolved 200px column width they wrap to 2 lines (h=30 + 8 + 30 = 68).
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=cell_a, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      direction: Some(@ui_protocol.Direction::Row),
+      flex_wrap: Some(@ui_protocol.FlexWrap::Wrap),
+      gap: Some(8.0),
+      cross_gap: Some(8.0),
+      width: Some(@ui_protocol.Size::Fill),
+    }),
+  )
+  for k in 0..<3 {
+    let chip = @ui_protocol.NodeId::new(10U + k.reinterpret_as_uint())
+    app.apply_command(
+      @ui_protocol.Command::CreateNode(
+        id=chip,
+        kind=@ui_protocol.NodeKind::Box,
+        flags=b'\x00',
+        component_slot_id=0U,
+      ),
+    )
+    app.apply_command(
+      @ui_protocol.Command::SetLayoutStyle(id=chip, style={
+        ..@ui_protocol.LayoutStyle::empty(),
+        width: Some(@ui_protocol.Size::Px(90.0)),
+        height: Some(@ui_protocol.Size::Px(30.0)),
+      }),
+    )
+    app.apply_command(
+      @ui_protocol.Command::InsertChild(parent=cell_a, child=chip, index=-1),
+    )
+  }
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=cell_b, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      height: Some(@ui_protocol.Size::Px(30.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=after_id, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Fill),
+      height: Some(@ui_protocol.Size::Px(24.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetTestId(id=after_id, test_id="after-grid"),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=grid_id, child=cell_a, index=-1),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=grid_id, child=cell_b, index=-1),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=grid_id, index=-1),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=after_id, index=-1),
+  )
+  app.advance()
+
+  let grid_rect = app.query_rect("wrap-grid").unwrap()
+  let after_rect = app.query_rect("after-grid").unwrap()
+  assert_eq(grid_rect.height, (68.0 : Float))
+  assert_true(
+    after_rect.y >=
+    grid_rect.y + grid_rect.height + (12.0 : Float) - (0.1 : Float),
+  )
+}
+
+///|
 test "two-tier text cache reuses shaping across resizes and handles CJK, Emoji, BiDi, and IME" {
   let app = @engine_core.HeadlessApp::new(width=400, height=200)
   let root = @ui_protocol.NodeId::new(1U)
@@ -1056,6 +1173,7 @@ test "gpu scene compiler packs instanced quads, caches glyph atlas with 0 steady
       opacity=1.0,
       scale_x=1.0,
       scale_y=1.0,
+      max_width=None,
     ),
     @engine_core.DisplayOp::PushClip(rect={
       x: 0.0,
@@ -2118,6 +2236,7 @@ test "two-generation CPU glyph_cache and per-shelf LRU GPU atlas avoid full-clea
         opacity=1.0,
         scale_x=1.0,
         scale_y=1.0,
+        max_width=None,
       ),
     ]
     let batch = compiler.compile(300, 100, ops)
@@ -2296,4 +2415,1234 @@ test "analytic spring matches multi-step trajectory on 250ms jump and GPU damage
   // Full-precision Double scroll offset supports 1M+ rows (> 40,000,000 px) with exact fractional precision!
   sapp.arena().set_scroll_offset_f64(scroller, 0.0, 40_000_012.75)
   assert_eq(sapp.arena().scroll_offset_f64(scroller), (0.0, 40_000_012.75))
+}
+
+///|
+test "grid_auto_fit_min responsively adapts columns 3 -> 2 -> 1 across resizes" {
+  let app = @engine_core.HeadlessApp::new(width=600, height=600)
+  let grid = @ui_protocol.NodeId::new(1U)
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=grid,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=grid, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      display: Some(@ui_protocol.DisplayMode::Grid),
+      grid_auto_fit_min: Some(180.0),
+      gap: Some(10.0),
+      width: Some(@ui_protocol.Size::Fill),
+      height: Some(@ui_protocol.Size::Auto),
+    }),
+  )
+  let items : Array[@ui_protocol.NodeId] = []
+  for i in 0..<6 {
+    let nid = @ui_protocol.NodeId::new((i + 2).reinterpret_as_uint())
+    items.push(nid)
+    app.apply_command(
+      @ui_protocol.Command::CreateNode(
+        id=nid,
+        kind=@ui_protocol.NodeKind::Box,
+        flags=b'\x00',
+        component_slot_id=0U,
+      ),
+    )
+    app.apply_command(
+      @ui_protocol.Command::SetLayoutStyle(id=nid, style={
+        ..@ui_protocol.LayoutStyle::empty(),
+        height: Some(@ui_protocol.Size::Px(40.0)),
+      }),
+    )
+    app.apply_command(
+      @ui_protocol.Command::InsertChild(parent=grid, child=nid, index=-1),
+    )
+  }
+
+  // 600px width: floor((600 + 10) / (180 + 10)) = 3 columns -> 2 rows (height = 40*2 + 10 = 90)
+  app.advance()
+  let g3 = app.arena().layout_rect_of(grid).unwrap()
+  assert_eq(g3.height, (90.0 : Float))
+  assert_eq(app.arena().layout_rect_of(items[0]).unwrap().y, (0.0 : Float))
+  assert_eq(app.arena().layout_rect_of(items[2]).unwrap().y, (0.0 : Float))
+  assert_eq(app.arena().layout_rect_of(items[3]).unwrap().y, (50.0 : Float))
+  assert_true(
+    app.arena().layout_rect_of(items[1]).unwrap().x >
+    app.arena().layout_rect_of(items[0]).unwrap().x,
+  )
+
+  // Resize to 400px: floor((400 + 10) / 190) = 2 columns -> 3 rows (height = 40*3 + 20 = 140)
+  app.resize(400, 600)
+  app.advance()
+  let g2 = app.arena().layout_rect_of(grid).unwrap()
+  assert_eq(g2.height, (140.0 : Float))
+  assert_eq(app.arena().layout_rect_of(items[0]).unwrap().y, (0.0 : Float))
+  assert_eq(app.arena().layout_rect_of(items[1]).unwrap().y, (0.0 : Float))
+  assert_eq(app.arena().layout_rect_of(items[2]).unwrap().y, (50.0 : Float))
+  assert_eq(app.arena().layout_rect_of(items[4]).unwrap().y, (100.0 : Float))
+
+  // Resize to 220px: floor((220 + 10) / 190) = 1 column -> 6 rows (height = 40*6 + 50 = 290)
+  app.resize(220, 600)
+  app.advance()
+  let g1 = app.arena().layout_rect_of(grid).unwrap()
+  assert_eq(g1.height, (290.0 : Float))
+  assert_eq(app.arena().layout_rect_of(items[1]).unwrap().y, (50.0 : Float))
+  assert_eq(app.arena().layout_rect_of(items[5]).unwrap().y, (250.0 : Float))
+}
+
+///|
+test "TextOverflow::Ellipsis truncates display text cleanly and suppresses TextClipped audit warning" {
+  let tstyle = @ui_protocol.TextStyle::default()
+  assert_eq(
+    @engine_core.truncate_text_ellipsis("Short", tstyle, 200.0),
+    "Short",
+  )
+  let trunc = @engine_core.truncate_text_ellipsis(
+    "A very long label that exceeds sixty pixels", tstyle, 60.0,
+  )
+  assert_true(trunc.has_suffix("…"))
+  assert_true(
+    @engine_core.shape_text(trunc, tstyle.font_size, weight=tstyle.weight).natural_width <=
+    (60.5 : Float),
+  )
+  let cjk_trunc = @engine_core.truncate_text_ellipsis(
+    "你好世界测试文本溢出截断", tstyle, 45.0,
+  )
+  assert_true(cjk_trunc.has_suffix("…"))
+  assert_true(
+    @engine_core.shape_text(cjk_trunc, tstyle.font_size, weight=tstyle.weight).natural_width <=
+    (45.5 : Float),
+  )
+
+  let app = @engine_core.HeadlessApp::new(width=300, height=120)
+  let root = @ui_protocol.NodeId::new(1U)
+  let ellip_box = @ui_protocol.NodeId::new(2U)
+  let ellip_txt = @ui_protocol.NodeId::new(3U)
+  for
+    pair in [
+      (root, @ui_protocol.NodeKind::Box),
+      (ellip_box, @ui_protocol.NodeKind::Box),
+      (ellip_txt, @ui_protocol.NodeKind::Text),
+    ] {
+    app.apply_command(
+      @ui_protocol.Command::CreateNode(
+        id=pair.0,
+        kind=pair.1,
+        flags=b'\x00',
+        component_slot_id=0U,
+      ),
+    )
+  }
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=root, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Fill),
+      height: Some(@ui_protocol.Size::Fill),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=ellip_box, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Px(60.0)),
+      height: Some(@ui_protocol.Size::Px(24.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetText(
+      id=ellip_txt,
+      content="A very long label that exceeds sixty pixels",
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetTextStyle(id=ellip_txt, style=tstyle),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetVisualStyle(id=ellip_txt, style={
+      ..@ui_protocol.VisualStyle::empty(),
+      text_overflow: Some(@ui_protocol.TextOverflow::Ellipsis),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(
+      parent=ellip_box,
+      child=ellip_txt,
+      index=-1,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=ellip_box, index=-1),
+  )
+  app.advance()
+
+  // Single-line height and clamped width
+  let tr = app.arena().layout_rect_of(ellip_txt).unwrap()
+  assert_true(tr.width <= (60.01 : Float))
+  assert_true(tr.height <= (20.0 : Float))
+
+  // Display list wraps truncated single-line DrawText inside PushClip / PopClip
+  let ops = app.build_display_list()
+  let mut saw_ellipsis_draw = false
+  let mut saw_clip = false
+  for op in ops {
+    match op {
+      @engine_core.DisplayOp::PushClip(..) => saw_clip = true
+      @engine_core.DisplayOp::DrawText(content~, max_width~, ..) =>
+        if content.has_suffix("…") && max_width is None {
+          saw_ellipsis_draw = true
+        }
+      _ => ()
+    }
+  }
+  assert_eq(saw_clip, true)
+  assert_eq(saw_ellipsis_draw, true)
+
+  // Audit suppresses TextClipped for intentional Ellipsis truncation
+  let issues = app.audit_layout()
+  for iss in issues {
+    assert_true(iss.kind != @engine_core.LayoutAuditIssueKind::TextClipped)
+  }
+}
+
+///|
+test "ContainerOverflow tracks spillover, emits Dev Inspector hazard stripes, and clears on FlexWrap::Wrap" {
+  let app = @engine_core.HeadlessApp::new(width=400, height=300)
+  let root = @ui_protocol.NodeId::new(1U)
+  let row = @ui_protocol.NodeId::new(2U)
+  let c1 = @ui_protocol.NodeId::new(3U)
+  let c2 = @ui_protocol.NodeId::new(4U)
+  let c3 = @ui_protocol.NodeId::new(5U)
+  let badge = @ui_protocol.NodeId::new(6U)
+  for nid in [root, row, c1, c2, c3, badge] {
+    app.apply_command(
+      @ui_protocol.Command::CreateNode(
+        id=nid,
+        kind=@ui_protocol.NodeKind::Box,
+        flags=b'\x00',
+        component_slot_id=0U,
+      ),
+    )
+  }
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=root, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Fill),
+      height: Some(@ui_protocol.Size::Fill),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=row, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      direction: Some(@ui_protocol.Direction::Row),
+      flex_wrap: Some(@ui_protocol.FlexWrap::NoWrap),
+      width: Some(@ui_protocol.Size::Px(200.0)),
+      height: Some(@ui_protocol.Size::Px(60.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetTestId(id=row, test_id="spill-row"),
+  )
+  for c in [c1, c2, c3] {
+    app.apply_command(
+      @ui_protocol.Command::SetLayoutStyle(id=c, style={
+        ..@ui_protocol.LayoutStyle::empty(),
+        width: Some(@ui_protocol.Size::Px(100.0)),
+        height: Some(@ui_protocol.Size::Px(40.0)),
+        flex_shrink: Some(0.0),
+      }),
+    )
+    app.apply_command(
+      @ui_protocol.Command::InsertChild(parent=row, child=c, index=-1),
+    )
+  }
+  // Out-of-flow Absolute child positioned far outside must NOT affect container overflow
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=badge, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      position: Some(@ui_protocol.PositionMode::Absolute),
+      left: Some(320.0),
+      top: Some(0.0),
+      width: Some(@ui_protocol.Size::Px(40.0)),
+      height: Some(@ui_protocol.Size::Px(20.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=row, child=badge, index=-1),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=row, index=-1),
+  )
+  app.advance()
+
+  // 3 * 100px = 300px inside 200px row -> exactly +100px right overflow
+  assert_eq(app.arena().overflow_of(row), ((100.0 : Float), (0.0 : Float)))
+  let issues = app.audit_layout()
+  let mut saw_overflow_issue = false
+  for iss in issues {
+    if iss.kind == @engine_core.LayoutAuditIssueKind::ContainerOverflow &&
+      iss.node_id == row {
+      assert_eq(iss.kind.name(), "container_overflow")
+      saw_overflow_issue = true
+    }
+  }
+  assert_eq(saw_overflow_issue, true)
+
+  // Dev Inspector enabled -> emits amber-yellow hazard stripes + OVERFLOW badge
+  app.set_inspector_enabled(true)
+  let insp_ops = app.build_display_list()
+  let mut yellow_stripes = 0
+  let mut saw_overflow_badge = false
+  for op in insp_ops {
+    match op {
+      @engine_core.DisplayOp::FillRoundedRect(color~, ..) if color ==
+        @ui_protocol.Color::hex(0xFACC15U) =>
+        yellow_stripes = yellow_stripes + 1
+      @engine_core.DisplayOp::DrawText(content~, ..) if content ==
+        "OVERFLOW +100px" => saw_overflow_badge = true
+      _ => ()
+    }
+  }
+  assert_true(yellow_stripes >= 2)
+  assert_eq(saw_overflow_badge, true)
+
+  // Toggling overflow indicators off suppresses hazard overlay ops
+  app.set_overflow_indicators(false)
+  let no_ov_ops = app.build_display_list()
+  let mut saw_badge_after_off = false
+  for op in no_ov_ops {
+    if op is @engine_core.DisplayOp::DrawText(content~, ..) &&
+      content.contains("OVERFLOW") {
+      saw_badge_after_off = true
+    }
+  }
+  assert_eq(saw_badge_after_off, false)
+
+  // Fixing with FlexWrap::Wrap + sufficient height eliminates overflow completely
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=row, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      flex_wrap: Some(@ui_protocol.FlexWrap::Wrap),
+      height: Some(@ui_protocol.Size::Auto),
+    }),
+  )
+  app.advance()
+  assert_eq(app.arena().overflow_of(row), ((0.0 : Float), (0.0 : Float)))
+  for iss in app.audit_layout() {
+    assert_true(
+      iss.kind != @engine_core.LayoutAuditIssueKind::ContainerOverflow,
+    )
+  }
+}
+
+///|
+test "smart cursor resolution handles roles, disabled state, pointer capture, and explicit override" {
+  let app = @engine_core.HeadlessApp::new(width=600, height=200)
+  let root = @ui_protocol.NodeId::new(1U)
+  let btn = @ui_protocol.NodeId::new(2U)
+  let btn_lbl = @ui_protocol.NodeId::new(3U)
+  let input = @ui_protocol.NodeId::new(4U)
+  let slider = @ui_protocol.NodeId::new(5U)
+  let disabled_btn = @ui_protocol.NodeId::new(6U)
+  let custom_box = @ui_protocol.NodeId::new(7U)
+
+  for
+    pair in [
+      (root, @ui_protocol.NodeKind::Box),
+      (btn, @ui_protocol.NodeKind::Box),
+      (btn_lbl, @ui_protocol.NodeKind::Text),
+      (input, @ui_protocol.NodeKind::Box),
+      (slider, @ui_protocol.NodeKind::Box),
+      (disabled_btn, @ui_protocol.NodeKind::Box),
+      (custom_box, @ui_protocol.NodeKind::Box),
+    ] {
+    app.apply_command(
+      @ui_protocol.Command::CreateNode(
+        id=pair.0,
+        kind=pair.1,
+        flags=b'\x00',
+        component_slot_id=0U,
+      ),
+    )
+  }
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=root, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      direction: Some(@ui_protocol.Direction::Row),
+      gap: Some(10.0),
+      width: Some(@ui_protocol.Size::Fill),
+      height: Some(@ui_protocol.Size::Fill),
+    }),
+  )
+  for nid in [btn, input, slider, disabled_btn, custom_box] {
+    app.apply_command(
+      @ui_protocol.Command::SetLayoutStyle(id=nid, style={
+        ..@ui_protocol.LayoutStyle::empty(),
+        width: Some(@ui_protocol.Size::Px(80.0)),
+        height: Some(@ui_protocol.Size::Px(40.0)),
+      }),
+    )
+    app.apply_command(
+      @ui_protocol.Command::InsertChild(parent=root, child=nid, index=-1),
+    )
+  }
+  // Button with child Text inherits Pointer up the chain
+  app.apply_command(@ui_protocol.Command::SetText(id=btn_lbl, content="Save"))
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=btn, child=btn_lbl, index=-1),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetSemantics(id=btn, props={
+      ..@ui_protocol.A11yProps::empty(),
+      role: Some(@ui_protocol.A11yRole::Button),
+    }),
+  )
+  // TextInput -> Text
+  app.apply_command(
+    @ui_protocol.Command::SetSemantics(id=input, props={
+      ..@ui_protocol.A11yProps::empty(),
+      role: Some(@ui_protocol.A11yRole::TextInput),
+    }),
+  )
+  // Slider -> Grab, and Grabbing while captured on PointerDown
+  app.apply_command(
+    @ui_protocol.Command::SetSemantics(id=slider, props={
+      ..@ui_protocol.A11yProps::empty(),
+      role: Some(@ui_protocol.A11yRole::Slider),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::BindEvent(
+      id=slider,
+      kind=@ui_protocol.EventKind::PointerDown,
+      handler_id=@ui_protocol.HandlerId::new(101U),
+    ),
+  )
+  // Disabled Button -> NotAllowed
+  app.apply_command(
+    @ui_protocol.Command::SetSemantics(id=disabled_btn, props={
+      ..@ui_protocol.A11yProps::empty(),
+      role: Some(@ui_protocol.A11yRole::Button),
+      state_bits: Some(@ui_protocol.A11Y_STATE_DISABLED),
+    }),
+  )
+  // Explicit Crosshair override
+  app.apply_command(
+    @ui_protocol.Command::SetVisualStyle(id=custom_box, style={
+      ..@ui_protocol.VisualStyle::empty(),
+      cursor: Some(@ui_protocol.CursorIcon::Crosshair),
+    }),
+  )
+  app.advance()
+
+  // x ranges: btn [0..80], input [90..170], slider [180..260], disabled [270..350], custom [360..440]
+  assert_eq(app.cursor_at(10.0, 10.0), @ui_protocol.CursorIcon::Pointer)
+  assert_eq(app.cursor_at(120.0, 20.0), @ui_protocol.CursorIcon::Text)
+  assert_eq(app.cursor_at(210.0, 20.0), @ui_protocol.CursorIcon::Grab)
+  assert_eq(app.cursor_at(300.0, 20.0), @ui_protocol.CursorIcon::NotAllowed)
+  assert_eq(app.cursor_at(400.0, 20.0), @ui_protocol.CursorIcon::Crosshair)
+  assert_eq(app.cursor_at(550.0, 150.0), @ui_protocol.CursorIcon::Default)
+
+  // Pointer interaction updates HeadlessApp::resolved_cursor(), including Grab -> Grabbing capture
+  let _ = app.pointer_move(210.0, 20.0)
+  assert_eq(app.resolved_cursor(), @ui_protocol.CursorIcon::Grab)
+  let _ = app.pointer_down(210.0, 20.0)
+  assert_eq(app.resolved_cursor(), @ui_protocol.CursorIcon::Grabbing)
+  // Even moving outside slider keeps Grabbing while captured
+  let _ = app.pointer_move(550.0, 150.0)
+  assert_eq(app.resolved_cursor(), @ui_protocol.CursorIcon::Grabbing)
+  // Releasing over slider restores Grab; moving to empty background restores Default
+  let _ = app.pointer_up(210.0, 20.0)
+  assert_eq(app.resolved_cursor(), @ui_protocol.CursorIcon::Grab)
+  let _ = app.pointer_move(550.0, 150.0)
+  assert_eq(app.resolved_cursor(), @ui_protocol.CursorIcon::Default)
+}
+
+///|
+fn is_scrollbar_fill_op(op : @engine_core.DisplayOp) -> Bool {
+  match op {
+    @engine_core.DisplayOp::FillRoundedRect(color~, ..) =>
+      color.r == 148 && color.g == 163 && color.b == 184
+    _ => false
+  }
+}
+
+///|
+fn make_scrollbar_test_app(
+  mode : @ui_protocol.ScrollbarMode,
+) -> (@engine_core.HeadlessApp, @ui_protocol.NodeId, @ui_protocol.NodeId) {
+  let app = @engine_core.HeadlessApp::new(width=200, height=200)
+  let scroller = @ui_protocol.NodeId::new(1U)
+  let child = @ui_protocol.NodeId::new(2U)
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=scroller,
+      kind=@ui_protocol.NodeKind::Scroll,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=scroller, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Px(200.0)),
+      height: Some(@ui_protocol.Size::Px(200.0)),
+      scrollbar_mode: Some(mode),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetTestId(id=scroller, test_id="sb-scroller"),
+  )
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=child,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=child, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Fill),
+      height: Some(@ui_protocol.Size::Px(1000.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetTestId(id=child, test_id="sb-child"),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=scroller, child~, index=-1),
+  )
+  app.advance()
+  (app, scroller, child)
+}
+
+///|
+test "ScrollbarMode::Fixed reserves 12px gutter from Fill child width and stays visible without scrolling" {
+  let (fixed_app, _, _) = make_scrollbar_test_app(
+    @ui_protocol.ScrollbarMode::Fixed,
+  )
+  let child_rect = fixed_app.query_rect("sb-child").unwrap()
+  assert_eq(child_rect.width, (188.0 : Float))
+  assert_eq(child_rect.height, (1000.0 : Float))
+
+  // Without any scrolling or hover, Fixed mode emits both 12px gutter track and thumb.
+  let fixed_ops = fixed_app.build_display_list()
+  let mut saw_fixed_gutter = false
+  let mut saw_fixed_thumb = false
+  for op in fixed_ops {
+    match op {
+      @engine_core.DisplayOp::FillRoundedRect(rect~, color~, opacity~, ..) if color.r ==
+        148 &&
+        color.g == 163 &&
+        color.b == 184 => {
+        if rect.x == (188.0 : Float) &&
+          rect.width == (12.0 : Float) &&
+          rect.height == (200.0 : Float) &&
+          opacity == (1.0 : Float) {
+          saw_fixed_gutter = true
+        }
+        if rect.width == (7.0 : Float) &&
+          rect.height > (28.0 : Float) &&
+          opacity == (1.0 : Float) {
+          saw_fixed_thumb = true
+        }
+      }
+      _ => ()
+    }
+  }
+  assert_eq(saw_fixed_gutter, true)
+  assert_eq(saw_fixed_thumb, true)
+
+  // Contrast with Overlay mode: child gets full 200px width and no scrollbar is drawn initially.
+  let (overlay_app, _, _) = make_scrollbar_test_app(
+    @ui_protocol.ScrollbarMode::Overlay,
+  )
+  assert_eq(overlay_app.query_rect("sb-child").unwrap().width, (200.0 : Float))
+  let mut overlay_sb_ops = 0
+  for op in overlay_app.build_display_list() {
+    if is_scrollbar_fill_op(op) {
+      overlay_sb_ops = overlay_sb_ops + 1
+    }
+  }
+  assert_eq(overlay_sb_ops, 0)
+}
+
+///|
+test "ScrollbarMode::Overlay reveals on hover, stays visible with zero animations while hovered, and fades after leave" {
+  let (app, _, _) = make_scrollbar_test_app(@ui_protocol.ScrollbarMode::Overlay)
+
+  // Initially hidden (no scroll, no hover).
+  let mut init_sb_ops = 0
+  for op in app.build_display_list() {
+    if is_scrollbar_fill_op(op) {
+      init_sb_ops = init_sb_ops + 1
+    }
+  }
+  assert_eq(init_sb_ops, 0)
+  assert_eq(app.active_animation_count(), 0)
+
+  // Hovering the right 14px overlay strip reveals track + thumb with 0 active animations.
+  let _ = app.pointer_move(194.0, 60.0)
+  assert_eq(app.resolved_cursor(), @ui_protocol.CursorIcon::Pointer)
+  assert_eq(app.active_animation_count(), 0)
+  let mut hovered_sb_ops = 0
+  for op in app.build_display_list() {
+    if is_scrollbar_fill_op(op) {
+      hovered_sb_ops = hovered_sb_ops + 1
+    }
+  }
+  assert_eq(hovered_sb_ops, 2)
+
+  // Advancing 1000ms (single large advance + multi-frame steps) while hovered causes zero fade-out.
+  app.advance(ms=1000.0)
+  assert_eq(app.active_animation_count(), 0)
+  for _ in 0..<20 {
+    app.advance(ms=50.0)
+  }
+  assert_eq(app.active_animation_count(), 0)
+  let mut still_visible_ops = 0
+  for op in app.build_display_list() {
+    match op {
+      @engine_core.DisplayOp::FillRoundedRect(color~, opacity~, ..) if color.r ==
+        148 &&
+        color.g == 163 &&
+        color.b == 184 &&
+        opacity == (1.0 : Float) => still_visible_ops = still_visible_ops + 1
+      _ => ()
+    }
+  }
+  assert_eq(still_visible_ops, 2)
+
+  // Moving pointer out of the right strip starts fade-out and eventually hides the scrollbar.
+  let _ = app.pointer_move(40.0, 60.0)
+  assert_eq(app.active_animation_count(), 1)
+  for _ in 0..<20 {
+    app.advance(ms=50.0)
+  }
+  assert_eq(app.active_animation_count(), 0)
+  let mut after_leave_ops = 0
+  for op in app.build_display_list() {
+    if is_scrollbar_fill_op(op) {
+      after_leave_ops = after_leave_ops + 1
+    }
+  }
+  assert_eq(after_leave_ops, 0)
+}
+
+///|
+test "scrollbar thumb drag updates scroll_y proportionally, dispatches Scroll event, and prevents click fall-through" {
+  let (app, scroller, child) = make_scrollbar_test_app(
+    @ui_protocol.ScrollbarMode::Overlay,
+  )
+  let scroll_events : Array[Float] = []
+  let child_hits : Ref[Int32] = Ref(0)
+  app.apply_command(
+    @ui_protocol.Command::BindEvent(
+      id=scroller,
+      kind=@ui_protocol.EventKind::Scroll,
+      handler_id=@ui_protocol.HandlerId::new(101U),
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::BindEvent(
+      id=child,
+      kind=@ui_protocol.EventKind::PointerDown,
+      handler_id=@ui_protocol.HandlerId::new(201U),
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::BindEvent(
+      id=child,
+      kind=@ui_protocol.EventKind::Click,
+      handler_id=@ui_protocol.HandlerId::new(202U),
+    ),
+  )
+  app.set_event_dispatcher(fn(hid, evt) {
+    if hid.value == 101U {
+      if evt is @ui_protocol.EventFrame::Scroll(scroll_y~, ..) {
+        scroll_events.push(scroll_y)
+      }
+    } else if hid.value == 201U || hid.value == 202U {
+      child_hits.val = child_hits.val + 1
+    }
+  })
+  app.advance()
+
+  // Viewport=200, content=1000 -> max_y=800, track_h=192, thumb_h=38.4, usable=153.6.
+  // Press directly on the thumb (y=20 is inside [4.0, 42.4]).
+  let down_ok = app.pointer_down(194.0, 20.0)
+  assert_eq(down_ok, true)
+  assert_eq(child_hits.val, 0)
+  assert_eq(app.resolved_cursor(), @ui_protocol.CursorIcon::Grabbing)
+
+  // Drag halfway down the usable track (+76.8px) -> scroll_y should be 400.0.
+  let move_ok = app.pointer_move(194.0, 96.8)
+  assert_eq(move_ok, true)
+  assert_eq(app.resolved_cursor(), @ui_protocol.CursorIcon::Grabbing)
+  let (_, sy_mid) = app.arena().scroll_offset(scroller)
+  assert_true(sy_mid > 399.0 && sy_mid < 401.0)
+  assert_eq(scroll_events.length(), 1)
+  assert_true(
+    scroll_events[0] > (399.0 : Float) && scroll_events[0] < (401.0 : Float),
+  )
+  assert_eq(child_hits.val, 0)
+
+  // Drag to bottom of track (+153.6px) -> scroll_y clamps cleanly to max_y=800.0.
+  let _ = app.pointer_move(194.0, 173.6)
+  let (_, sy_end) = app.arena().scroll_offset(scroller)
+  assert_true(sy_end > 799.0 && sy_end <= 800.0)
+  assert_eq(scroll_events.length(), 2)
+  assert_true(scroll_events[1] > (799.0 : Float))
+
+  // Release pointer -> further pointer moves no longer drag scroll_y.
+  let up_ok = app.pointer_up(194.0, 173.6)
+  assert_eq(up_ok, true)
+  let _ = app.pointer_move(194.0, 30.0)
+  let (_, sy_after_up) = app.arena().scroll_offset(scroller)
+  assert_eq(sy_after_up, sy_end)
+  assert_eq(child_hits.val, 0)
+}
+
+///|
+test "clicking scrollbar track jumps scroll position immediately without falling through to content" {
+  let (app, scroller, child) = make_scrollbar_test_app(
+    @ui_protocol.ScrollbarMode::Fixed,
+  )
+  let scroll_events : Array[Float] = []
+  let child_hits : Ref[Int32] = Ref(0)
+  app.apply_command(
+    @ui_protocol.Command::BindEvent(
+      id=scroller,
+      kind=@ui_protocol.EventKind::Scroll,
+      handler_id=@ui_protocol.HandlerId::new(101U),
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::BindEvent(
+      id=child,
+      kind=@ui_protocol.EventKind::PointerDown,
+      handler_id=@ui_protocol.HandlerId::new(201U),
+    ),
+  )
+  app.set_event_dispatcher(fn(hid, evt) {
+    if hid.value == 101U {
+      if evt is @ui_protocol.EventFrame::Scroll(scroll_y~, ..) {
+        scroll_events.push(scroll_y)
+      }
+    } else if hid.value == 201U {
+      child_hits.val = child_hits.val + 1
+    }
+  })
+  app.advance()
+
+  // At scroll_y=0, thumb spans [4.0, 42.4]. Clicking track at y=150 jumps immediately.
+  let down_ok = app.pointer_down(194.0, 150.0)
+  assert_eq(down_ok, true)
+  assert_eq(child_hits.val, 0)
+
+  // Expected target_y = (150 - 4 - 19.2) / 153.6 * 800 ~= 660.4167.
+  let (_, sy) = app.arena().scroll_offset(scroller)
+  assert_true(sy > 655.0 && sy < 666.0)
+  assert_eq(scroll_events.length(), 1)
+  assert_true(
+    scroll_events[0] > (655.0 : Float) && scroll_events[0] < (666.0 : Float),
+  )
+  let _ = app.pointer_up(194.0, 150.0)
+}
+
+///|
+test "Tab and Shift+Tab cycle across KeyDown-bound controls, toggle focus-visible ring, and respect MultilineTextInput" {
+  let app = @engine_core.HeadlessApp::new(width=400, height=300)
+  let root = @ui_protocol.NodeId::new(1U)
+  let input_id = @ui_protocol.NodeId::new(2U)
+  let btn_id = @ui_protocol.NodeId::new(3U)
+  let check_id = @ui_protocol.NodeId::new(4U)
+  let editor_id = @ui_protocol.NodeId::new(5U)
+
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=root,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=root, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      direction: Some(@ui_protocol.Direction::Column),
+      gap: Some(8.0),
+      width: Some(@ui_protocol.Size::Fill),
+      height: Some(@ui_protocol.Size::Fill),
+    }),
+  )
+  let setup_ctrl = fn(
+    id : @ui_protocol.NodeId,
+    role : @ui_protocol.A11yRole,
+    hid : UInt32,
+  ) {
+    app.apply_command(
+      @ui_protocol.Command::CreateNode(
+        id~,
+        kind=@ui_protocol.NodeKind::Box,
+        flags=b'\x00',
+        component_slot_id=0U,
+      ),
+    )
+    app.apply_command(
+      @ui_protocol.Command::SetLayoutStyle(id~, style={
+        ..@ui_protocol.LayoutStyle::empty(),
+        width: Some(@ui_protocol.Size::Px(140.0)),
+        height: Some(@ui_protocol.Size::Px(32.0)),
+      }),
+    )
+    app.apply_command(
+      @ui_protocol.Command::SetVisualStyle(id~, style={
+        ..@ui_protocol.VisualStyle::empty(),
+        radius: Some(6.0),
+      }),
+    )
+    app.apply_command(
+      @ui_protocol.Command::SetSemantics(id~, props={
+        ..@ui_protocol.A11yProps::empty(),
+        role: Some(role),
+        state_bits: Some(@ui_protocol.A11Y_STATE_FOCUSABLE),
+      }),
+    )
+    app.apply_command(
+      @ui_protocol.Command::BindEvent(
+        id~,
+        kind=@ui_protocol.EventKind::KeyDown,
+        handler_id=@ui_protocol.HandlerId::new(hid),
+      ),
+    )
+    app.apply_command(
+      @ui_protocol.Command::BindEvent(
+        id~,
+        kind=@ui_protocol.EventKind::Click,
+        handler_id=@ui_protocol.HandlerId::new(hid + 100U),
+      ),
+    )
+    app.apply_command(
+      @ui_protocol.Command::InsertChild(parent=root, child=id, index=-1),
+    )
+  }
+  setup_ctrl(input_id, @ui_protocol.A11yRole::TextInput, 10U)
+  setup_ctrl(btn_id, @ui_protocol.A11yRole::Button, 20U)
+  setup_ctrl(check_id, @ui_protocol.A11yRole::CheckBox, 30U)
+  setup_ctrl(editor_id, @ui_protocol.A11yRole::MultilineTextInput, 40U)
+
+  let editor_tab_count : Ref[Int32] = Ref(0)
+  let other_tab_count : Ref[Int32] = Ref(0)
+  app.set_event_dispatcher(fn(hid, evt) {
+    match evt {
+      @ui_protocol.EventFrame::Key(
+        kind=@ui_protocol.EventKind::KeyDown,
+        key_code~,
+        ..
+      ) if key_code == @ui_protocol.KEY_TAB =>
+        if hid.value == 40U {
+          editor_tab_count.val = editor_tab_count.val + 1
+        } else {
+          other_tab_count.val = other_tab_count.val + 1
+        }
+      _ => ()
+    }
+  })
+  app.advance()
+
+  let has_focus_ring = fn() -> Bool {
+    let target_col = @ui_protocol.Color::rgba(99, 102, 241, 0.85)
+    for op in app.build_display_list() {
+      match op {
+        @engine_core.DisplayOp::StrokeRoundedRect(width~, color~, ..) if width ==
+          (2.0 : Float) &&
+          color == target_col => return true
+        _ => ()
+      }
+    }
+    false
+  }
+
+  assert_eq(app.arena().is_keyboard_focus_visible(), false)
+  assert_eq(has_focus_ring(), false)
+
+  // Tab 1 -> TextInput (keyboard_focus_visible=true, but TextInput suppresses generic focus ring).
+  assert_eq(app.press_key(@ui_protocol.KEY_TAB), true)
+  assert_eq(app.arena().focused_node_id(), Some(input_id))
+  assert_eq(app.arena().is_keyboard_focus_visible(), true)
+  assert_eq(has_focus_ring(), false)
+
+  // Tab 2 -> Button (moves focus even though TextInput bound KeyDown; emits focus ring!).
+  assert_eq(app.press_key(@ui_protocol.KEY_TAB), true)
+  assert_eq(app.arena().focused_node_id(), Some(btn_id))
+  assert_eq(app.arena().is_keyboard_focus_visible(), true)
+  assert_eq(has_focus_ring(), true)
+
+  // Tab 3 -> CheckBox (moves focus even though Button bound KeyDown; emits focus ring!).
+  assert_eq(app.press_key(@ui_protocol.KEY_TAB), true)
+  assert_eq(app.arena().focused_node_id(), Some(check_id))
+  assert_eq(has_focus_ring(), true)
+  assert_eq(other_tab_count.val, 0)
+
+  // Shift+Tab -> back to Button.
+  assert_eq(
+    app.press_key(@ui_protocol.KEY_TAB, modifiers=@ui_protocol.KEY_MOD_SHIFT),
+    true,
+  )
+  assert_eq(app.arena().focused_node_id(), Some(btn_id))
+  assert_eq(app.arena().is_keyboard_focus_visible(), true)
+
+  // PointerDown clears keyboard_focus_visible so mouse interaction never shows a focus ring.
+  let _ = app.pointer_down(20.0, 48.0)
+  assert_eq(app.arena().is_keyboard_focus_visible(), false)
+  assert_eq(has_focus_ring(), false)
+
+  // Tab into MultilineTextInput: bare Tab dispatches to editor handler instead of cycling away.
+  assert_eq(app.press_key(@ui_protocol.KEY_TAB), true) // check_id
+  assert_eq(app.press_key(@ui_protocol.KEY_TAB), true) // editor_id
+  assert_eq(app.arena().focused_node_id(), Some(editor_id))
+  assert_eq(has_focus_ring(), false)
+  assert_eq(app.press_key(@ui_protocol.KEY_TAB), true)
+  assert_eq(app.arena().focused_node_id(), Some(editor_id))
+  assert_eq(editor_tab_count.val, 1)
+
+  // Ctrl+Tab escapes MultilineTextInput and cycles back to input_id.
+  assert_eq(
+    app.press_key(@ui_protocol.KEY_TAB, modifiers=@ui_protocol.KEY_MOD_CTRL),
+    true,
+  )
+  assert_eq(app.arena().focused_node_id(), Some(input_id))
+}
+
+///|
+test "Escape dismisses topmost active z-index Modal whether focus is outside or on an inner Button without double-firing" {
+  let app = @engine_core.HeadlessApp::new(width=600, height=400)
+  let root = @ui_protocol.NodeId::new(1U)
+  let bg_trigger = @ui_protocol.NodeId::new(2U)
+  let backdrop = @ui_protocol.NodeId::new(3U)
+  let dialog_card = @ui_protocol.NodeId::new(4U)
+  let inner_btn = @ui_protocol.NodeId::new(5U)
+  let top_popup = @ui_protocol.NodeId::new(6U)
+
+  for id in [root, bg_trigger, backdrop, dialog_card, inner_btn, top_popup] {
+    app.apply_command(
+      @ui_protocol.Command::CreateNode(
+        id~,
+        kind=@ui_protocol.NodeKind::Box,
+        flags=b'\x00',
+        component_slot_id=0U,
+      ),
+    )
+  }
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=root, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Fill),
+      height: Some(@ui_protocol.Size::Fill),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetSemantics(id=bg_trigger, props={
+      ..@ui_protocol.A11yProps::empty(),
+      role: Some(@ui_protocol.A11yRole::Button),
+      state_bits: Some(@ui_protocol.A11Y_STATE_FOCUSABLE),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=backdrop, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      position: Some(@ui_protocol.PositionMode::Fixed),
+      z_index: Some(500),
+      width: Some(@ui_protocol.Size::Fill),
+      height: Some(@ui_protocol.Size::Fill),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetSemantics(id=dialog_card, props={
+      ..@ui_protocol.A11yProps::empty(),
+      role: Some(@ui_protocol.A11yRole::Dialog),
+      state_bits: Some(@ui_protocol.A11Y_STATE_FOCUSABLE),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetSemantics(id=inner_btn, props={
+      ..@ui_protocol.A11yProps::empty(),
+      role: Some(@ui_protocol.A11yRole::Button),
+      state_bits: Some(@ui_protocol.A11Y_STATE_FOCUSABLE),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=top_popup, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      position: Some(@ui_protocol.PositionMode::Fixed),
+      z_index: Some(700),
+      width: Some(@ui_protocol.Size::Px(120.0)),
+      height: Some(@ui_protocol.Size::Px(80.0)),
+    }),
+  )
+  // Start with top_popup hidden so only modal is active first.
+  app.apply_command(
+    @ui_protocol.Command::SetSemantics(id=top_popup, props={
+      ..@ui_protocol.A11yProps::empty(),
+      state_bits: Some(@ui_protocol.A11Y_STATE_HIDDEN),
+    }),
+  )
+
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=bg_trigger, index=-1),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=backdrop, index=-1),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(
+      parent=backdrop,
+      child=dialog_card,
+      index=-1,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(
+      parent=dialog_card,
+      child=inner_btn,
+      index=-1,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=top_popup, index=-1),
+  )
+
+  app.apply_command(
+    @ui_protocol.Command::BindEvent(
+      id=bg_trigger,
+      kind=@ui_protocol.EventKind::KeyDown,
+      handler_id=@ui_protocol.HandlerId::new(1U),
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::BindEvent(
+      id=backdrop,
+      kind=@ui_protocol.EventKind::KeyDown,
+      handler_id=@ui_protocol.HandlerId::new(2U),
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::BindEvent(
+      id=dialog_card,
+      kind=@ui_protocol.EventKind::KeyDown,
+      handler_id=@ui_protocol.HandlerId::new(3U),
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::BindEvent(
+      id=inner_btn,
+      kind=@ui_protocol.EventKind::KeyDown,
+      handler_id=@ui_protocol.HandlerId::new(4U),
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::BindEvent(
+      id=top_popup,
+      kind=@ui_protocol.EventKind::KeyDown,
+      handler_id=@ui_protocol.HandlerId::new(5U),
+    ),
+  )
+
+  let modal_closes : Ref[Int32] = Ref(0)
+  let popup_closes : Ref[Int32] = Ref(0)
+  app.set_event_dispatcher(fn(hid, evt) {
+    match evt {
+      @ui_protocol.EventFrame::Key(
+        kind=@ui_protocol.EventKind::KeyDown,
+        key_code~,
+        ..
+      ) if key_code == @ui_protocol.KEY_ESCAPE =>
+        if hid.value == 2U || hid.value == 3U {
+          modal_closes.val = modal_closes.val + 1
+          app.apply_command(
+            @ui_protocol.Command::SetSemantics(id=backdrop, props={
+              ..@ui_protocol.A11yProps::empty(),
+              state_bits: Some(@ui_protocol.A11Y_STATE_HIDDEN),
+            }),
+          )
+        } else if hid.value == 5U {
+          popup_closes.val = popup_closes.val + 1
+          app.apply_command(
+            @ui_protocol.Command::SetSemantics(id=top_popup, props={
+              ..@ui_protocol.A11yProps::empty(),
+              state_bits: Some(@ui_protocol.A11Y_STATE_HIDDEN),
+            }),
+          )
+        }
+      _ => ()
+    }
+  })
+  app.advance()
+
+  // Case 1: Focus is on background trigger button behind open modal -> Esc dismisses modal once!
+  app.arena().set_focus(bg_trigger)
+  assert_eq(app.press_key(@ui_protocol.KEY_ESCAPE), true)
+  assert_eq(modal_closes.val, 1)
+
+  // Re-open modal and focus inner_btn (which binds KeyDown and ignores Esc) -> Esc bubbles to dialog_card and closes modal ONCE (no double fire on backdrop!).
+  app.apply_command(
+    @ui_protocol.Command::SetSemantics(id=backdrop, props={
+      ..@ui_protocol.A11yProps::empty(),
+      state_bits: Some(@ui_protocol.A11Y_STATE_NONE),
+    }),
+  )
+  app.arena().set_focus(inner_btn)
+  assert_eq(app.press_key(@ui_protocol.KEY_ESCAPE), true)
+  assert_eq(modal_closes.val, 2)
+
+  // Case 3: Both modal (z=500) and top_popup (z=700) are open -> first Esc closes top_popup only, second Esc closes modal.
+  app.apply_command(
+    @ui_protocol.Command::SetSemantics(id=backdrop, props={
+      ..@ui_protocol.A11yProps::empty(),
+      state_bits: Some(@ui_protocol.A11Y_STATE_NONE),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetSemantics(id=top_popup, props={
+      ..@ui_protocol.A11yProps::empty(),
+      state_bits: Some(@ui_protocol.A11Y_STATE_NONE),
+    }),
+  )
+  app.arena().set_focus(inner_btn)
+  assert_eq(app.press_key(@ui_protocol.KEY_ESCAPE), true)
+  assert_eq(popup_closes.val, 1)
+  assert_eq(modal_closes.val, 2)
+  assert_eq(app.press_key(@ui_protocol.KEY_ESCAPE), true)
+  assert_eq(modal_closes.val, 3)
+}
+
+///|
+test "Dialog Focus Trap keeps Tab and Shift+Tab strictly inside an open Dialog and releases when hidden" {
+  let app = @engine_core.HeadlessApp::new(width=600, height=400)
+  let root = @ui_protocol.NodeId::new(1U)
+  let bg_btn = @ui_protocol.NodeId::new(2U)
+  let backdrop = @ui_protocol.NodeId::new(3U)
+  let dialog_card = @ui_protocol.NodeId::new(4U)
+  let dlg_input = @ui_protocol.NodeId::new(5U)
+  let dlg_ok = @ui_protocol.NodeId::new(6U)
+
+  for id in [root, bg_btn, backdrop, dialog_card, dlg_input, dlg_ok] {
+    app.apply_command(
+      @ui_protocol.Command::CreateNode(
+        id~,
+        kind=@ui_protocol.NodeKind::Box,
+        flags=b'\x00',
+        component_slot_id=0U,
+      ),
+    )
+  }
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=root, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Fill),
+      height: Some(@ui_protocol.Size::Fill),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetSemantics(id=bg_btn, props={
+      ..@ui_protocol.A11yProps::empty(),
+      role: Some(@ui_protocol.A11yRole::Button),
+      state_bits: Some(@ui_protocol.A11Y_STATE_FOCUSABLE),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=backdrop, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      position: Some(@ui_protocol.PositionMode::Fixed),
+      z_index: Some(500),
+      width: Some(@ui_protocol.Size::Fill),
+      height: Some(@ui_protocol.Size::Fill),
+    }),
+  )
+  // Backdrop binds Click for click-outside dismissal but has no explicit role -> must NOT be Tab-focusable.
+  app.apply_command(
+    @ui_protocol.Command::BindEvent(
+      id=backdrop,
+      kind=@ui_protocol.EventKind::Click,
+      handler_id=@ui_protocol.HandlerId::new(99U),
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetSemantics(id=dialog_card, props={
+      ..@ui_protocol.A11yProps::empty(),
+      role: Some(@ui_protocol.A11yRole::Dialog),
+      state_bits: Some(@ui_protocol.A11Y_STATE_FOCUSABLE),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetSemantics(id=dlg_input, props={
+      ..@ui_protocol.A11yProps::empty(),
+      role: Some(@ui_protocol.A11yRole::TextInput),
+      state_bits: Some(@ui_protocol.A11Y_STATE_FOCUSABLE),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetSemantics(id=dlg_ok, props={
+      ..@ui_protocol.A11yProps::empty(),
+      role: Some(@ui_protocol.A11yRole::Button),
+      state_bits: Some(@ui_protocol.A11Y_STATE_FOCUSABLE),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=bg_btn, index=-1),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=backdrop, index=-1),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(
+      parent=backdrop,
+      child=dialog_card,
+      index=-1,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(
+      parent=dialog_card,
+      child=dlg_input,
+      index=-1,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(
+      parent=dialog_card,
+      child=dlg_ok,
+      index=-1,
+    ),
+  )
+  app.advance()
+
+  // While dialog is open, focusable_node_ids contains ONLY dialog's interactive children (not bg_btn, backdrop, or dialog_card).
+  assert_eq(app.arena().focusable_node_ids(), [dlg_input, dlg_ok])
+  assert_eq(app.press_key(@ui_protocol.KEY_TAB), true)
+  assert_eq(app.arena().focused_node_id(), Some(dlg_input))
+  assert_eq(app.press_key(@ui_protocol.KEY_TAB), true)
+  assert_eq(app.arena().focused_node_id(), Some(dlg_ok))
+  assert_eq(app.press_key(@ui_protocol.KEY_TAB), true)
+  assert_eq(app.arena().focused_node_id(), Some(dlg_input))
+  assert_eq(
+    app.press_key(@ui_protocol.KEY_TAB, modifiers=@ui_protocol.KEY_MOD_SHIFT),
+    true,
+  )
+  assert_eq(app.arena().focused_node_id(), Some(dlg_ok))
+
+  // Once backdrop is hidden (modal closed), focus trap releases and Tab returns to bg_btn.
+  app.apply_command(
+    @ui_protocol.Command::SetSemantics(id=backdrop, props={
+      ..@ui_protocol.A11yProps::empty(),
+      state_bits: Some(@ui_protocol.A11Y_STATE_HIDDEN),
+    }),
+  )
+  assert_eq(app.arena().focusable_node_ids(), [bg_btn])
+  assert_eq(app.press_key(@ui_protocol.KEY_TAB), true)
+  assert_eq(app.arena().focused_node_id(), Some(bg_btn))
 }

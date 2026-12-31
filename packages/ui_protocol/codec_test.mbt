@@ -58,6 +58,8 @@ test "command batch round-trip across all opcodes" {
       bottom: Some(24.0),
       left: Some(8.0),
       z_index: Some(250),
+      grid_auto_fit_min: Some(280.0),
+      scrollbar_mode: Some(@ui_protocol.ScrollbarMode::Fixed),
     }),
     @ui_protocol.Command::SetVisualStyle(id=@ui_protocol.NodeId::new(1U), style={
       ..@ui_protocol.VisualStyle::empty(),
@@ -582,4 +584,103 @@ test "Phase 18: SetStreamingSurface and SetExternalTexture binary roundtrip" {
   writer.write_command(c2)
   let (_, cmds) = @ui_protocol.decode_batch(writer.finish())
   assert_eq(cmds, [c1, c2])
+}
+
+///|
+test "CursorIcon and TextOverflow wire roundtrip and invalid tags" {
+  let cursors : Array[@ui_protocol.CursorIcon] = [
+    @ui_protocol.CursorIcon::Auto,
+    @ui_protocol.CursorIcon::Default,
+    @ui_protocol.CursorIcon::Pointer,
+    @ui_protocol.CursorIcon::Text,
+    @ui_protocol.CursorIcon::Grab,
+    @ui_protocol.CursorIcon::Grabbing,
+    @ui_protocol.CursorIcon::NotAllowed,
+    @ui_protocol.CursorIcon::Move,
+    @ui_protocol.CursorIcon::Crosshair,
+    @ui_protocol.CursorIcon::EwResize,
+    @ui_protocol.CursorIcon::NsResize,
+    @ui_protocol.CursorIcon::Wait,
+  ]
+  for i in 0..<cursors.length() {
+    let icon = cursors[i]
+    let tag = icon.to_byte()
+    assert_eq(tag, i.to_byte())
+    assert_eq(icon.to_int(), i)
+    assert_eq(@ui_protocol.CursorIcon::from_byte(tag), icon)
+  }
+  let bad_cursor : Result[@ui_protocol.CursorIcon, @ui_protocol.ProtocolError] = Ok(
+    @ui_protocol.CursorIcon::from_byte(b'\x0C'),
+  ) catch {
+    e => Err(e)
+  }
+  assert_true(
+    bad_cursor
+    is Err(
+      @ui_protocol.ProtocolError::InvalidEnumTag(kind="CursorIcon", tag=12),
+    ),
+  )
+  let bad_cursor_ff : Result[
+    @ui_protocol.CursorIcon,
+    @ui_protocol.ProtocolError,
+  ] = Ok(@ui_protocol.CursorIcon::from_byte(b'\xFF')) catch { e => Err(e) }
+  assert_true(
+    bad_cursor_ff
+    is Err(
+      @ui_protocol.ProtocolError::InvalidEnumTag(kind="CursorIcon", tag=255),
+    ),
+  )
+
+  let overflows : Array[@ui_protocol.TextOverflow] = [
+    @ui_protocol.TextOverflow::Wrap,
+    @ui_protocol.TextOverflow::Clip,
+    @ui_protocol.TextOverflow::Ellipsis,
+  ]
+  for i in 0..<overflows.length() {
+    let mode = overflows[i]
+    let tag = mode.to_byte()
+    assert_eq(tag, i.to_byte())
+    assert_eq(@ui_protocol.TextOverflow::from_byte(tag), mode)
+  }
+  let bad_overflow : Result[
+    @ui_protocol.TextOverflow,
+    @ui_protocol.ProtocolError,
+  ] = Ok(@ui_protocol.TextOverflow::from_byte(b'\x03')) catch { e => Err(e) }
+  assert_true(
+    bad_overflow
+    is Err(
+      @ui_protocol.ProtocolError::InvalidEnumTag(kind="TextOverflow", tag=3),
+    ),
+  )
+  let bad_overflow_ff : Result[
+    @ui_protocol.TextOverflow,
+    @ui_protocol.ProtocolError,
+  ] = Ok(@ui_protocol.TextOverflow::from_byte(b'\xFF')) catch { e => Err(e) }
+  assert_true(
+    bad_overflow_ff
+    is Err(
+      @ui_protocol.ProtocolError::InvalidEnumTag(kind="TextOverflow", tag=255),
+    ),
+  )
+}
+
+///|
+test "SetVisualStyle cursor/text_overflow and SetLayoutStyle grid_auto_fit_min roundtrip" {
+  let writer = @ui_protocol.CommandWriter::new()
+  let n1 = @ui_protocol.NodeId::new(201U)
+  let n2 = @ui_protocol.NodeId::new(202U)
+  let cmd_vs = @ui_protocol.Command::SetVisualStyle(id=n1, style={
+    ..@ui_protocol.VisualStyle::empty(),
+    cursor: Some(@ui_protocol.CursorIcon::Pointer),
+    text_overflow: Some(@ui_protocol.TextOverflow::Ellipsis),
+  })
+  let cmd_ls = @ui_protocol.Command::SetLayoutStyle(id=n2, style={
+    ..@ui_protocol.LayoutStyle::empty(),
+    display: Some(@ui_protocol.DisplayMode::Grid),
+    grid_auto_fit_min: Some(320.0),
+  })
+  writer.write_command(cmd_vs)
+  writer.write_command(cmd_ls)
+  let (_, cmds) = @ui_protocol.decode_batch(writer.finish())
+  assert_eq(cmds, [cmd_vs, cmd_ls])
 }

@@ -78,6 +78,7 @@ pub fn svg_icon(
   width? : Float,
   height? : Float,
   color? : @ui_protocol.Color,
+  color_fn? : (@ui_dsl.ThemeTokens) -> @ui_protocol.Color,
   follow_theme~ : Bool = true,
   label? : String,
   test_id? : String,
@@ -97,6 +98,7 @@ pub fn svg_icon(
       w_dip,
       h_dip,
       color~,
+      color_fn~,
       follow_theme~,
       playing=None,
       replay_trigger=None,
@@ -131,10 +133,14 @@ pub fn svg_icon(
   let initial_color = match color {
     Some(c) => c
     None =>
-      if follow_theme {
-        @ui_dsl.use_theme_peek().text_primary
-      } else {
-        @ui_protocol.Color::hex(0x0F172AU)
+      match color_fn {
+        Some(f) => f(@ui_dsl.use_theme_peek())
+        None =>
+          if follow_theme {
+            @ui_dsl.use_theme_peek().text_primary
+          } else {
+            @ui_protocol.Color::hex(0x0F172AU)
+          }
       }
   }
   let (img_id, rgba) = rasterize_static_svg_cached(
@@ -156,13 +162,17 @@ pub fn svg_icon(
       label: Some(lbl),
     })
   }
-  if color is None && follow_theme {
+  if color is None && (color_fn is Some(_) || follow_theme) {
     let last_color = Ref(initial_color)
     let captured_theme = @ui_dsl.use_theme_signal()
     let _ = @ui_reactive.use_effect(fn() {
-      let next_c = match captured_theme {
-        Some(sig) => sig.get().text_primary
-        None => @ui_dsl.use_theme().text_primary
+      let next_theme = match captured_theme {
+        Some(sig) => sig.get()
+        None => @ui_dsl.use_theme()
+      }
+      let next_c = match color_fn {
+        Some(f) => f(next_theme)
+        None => next_theme.text_primary
       }
       if next_c != last_color.val {
         last_color.val = next_c
@@ -186,6 +196,7 @@ pub fn svg_animated(
   width? : Float,
   height? : Float,
   color? : @ui_protocol.Color,
+  color_fn? : (@ui_dsl.ThemeTokens) -> @ui_protocol.Color,
   follow_theme~ : Bool = true,
   playing? : @ui_reactive.Signal[Bool],
   replay_trigger? : @ui_reactive.Signal[Int32],
@@ -208,6 +219,7 @@ pub fn svg_animated(
     w_dip,
     h_dip,
     color~,
+    color_fn~,
     follow_theme~,
     playing~,
     replay_trigger~,
@@ -224,6 +236,7 @@ fn svg_animated_doc(
   w_dip : Float,
   h_dip : Float,
   color~ : @ui_protocol.Color?,
+  color_fn~ : ((@ui_dsl.ThemeTokens) -> @ui_protocol.Color)?,
   follow_theme~ : Bool,
   playing~ : @ui_reactive.Signal[Bool]?,
   replay_trigger~ : @ui_reactive.Signal[Int32]?,
@@ -253,10 +266,14 @@ fn svg_animated_doc(
   let initial_color = match color {
     Some(c) => c
     None =>
-      if follow_theme {
-        @ui_dsl.use_theme_peek().text_primary
-      } else {
-        @ui_protocol.Color::hex(0x0F172AU)
+      match color_fn {
+        Some(f) => f(@ui_dsl.use_theme_peek())
+        None =>
+          if follow_theme {
+            @ui_dsl.use_theme_peek().text_primary
+          } else {
+            @ui_protocol.Color::hex(0x0F172AU)
+          }
       }
   }
   let color_ref = Ref(initial_color)
@@ -335,12 +352,16 @@ fn svg_animated_doc(
   })
 
   // Optional reactive hooks (zero per-frame runs — fire ONLY when theme/playing/replay changes).
-  if color is None && follow_theme {
+  if color is None && (color_fn is Some(_) || follow_theme) {
     let captured_theme = @ui_dsl.use_theme_signal()
     let _ = @ui_reactive.use_effect(fn() {
-      let next_c = match captured_theme {
-        Some(sig) => sig.get().text_primary
-        None => @ui_dsl.use_theme().text_primary
+      let next_theme = match captured_theme {
+        Some(sig) => sig.get()
+        None => @ui_dsl.use_theme()
+      }
+      let next_c = match color_fn {
+        Some(f) => f(next_theme)
+        None => next_theme.text_primary
       }
       if next_c != color_ref.val {
         color_ref.val = next_c

@@ -255,6 +255,12 @@ pub fn CommandWriter::write_command(
       if style.z_index is Some(_) {
         mask = mask | LAYOUT_MASK_Z_INDEX
       }
+      if style.grid_auto_fit_min is Some(_) {
+        mask = mask | LAYOUT_MASK_GRID_AUTO_FIT
+      }
+      if style.scrollbar_mode is Some(_) {
+        mask = mask | LAYOUT_MASK_SCROLLBAR_MODE
+      }
       write_u32_le(self.buf, mask)
       if style.direction is Some(dir) {
         self.buf.write_byte(dir.to_byte())
@@ -371,6 +377,12 @@ pub fn CommandWriter::write_command(
       if style.z_index is Some(z) {
         write_i32_le(self.buf, z)
       }
+      if style.grid_auto_fit_min is Some(min_px) {
+        write_f32_le(self.buf, min_px)
+      }
+      if style.scrollbar_mode is Some(sm) {
+        self.buf.write_byte(sm.to_byte())
+      }
     }
     SetVisualStyle(id~, style~) => {
       self.write_cmd_prefix(Opcode::SetVisualStyle, b'\x00', id)
@@ -425,6 +437,15 @@ pub fn CommandWriter::write_command(
       }
       if style.transition_delay_ms is Some(_) {
         mask = mask | VISUAL_MASK_TRANSITION_DELAY
+      }
+      if style.cursor is Some(_) {
+        mask = mask | VISUAL_MASK_CURSOR
+      }
+      if style.text_overflow is Some(_) {
+        mask = mask | VISUAL_MASK_TEXT_OVERFLOW
+      }
+      if style.pointer_events_none is Some(_) {
+        mask = mask | VISUAL_MASK_POINTER_EVENTS
       }
       write_u32_le(self.buf, mask)
       if style.bg_color is Some(c) {
@@ -541,6 +562,15 @@ pub fn CommandWriter::write_command(
       }
       if style.transition_delay_ms is Some(d) {
         write_f32_le(self.buf, d)
+      }
+      if style.cursor is Some(cur) {
+        self.buf.write_byte(cur.to_byte())
+      }
+      if style.text_overflow is Some(ov) {
+        self.buf.write_byte(ov.to_byte())
+      }
+      if style.pointer_events_none is Some(pe) {
+        self.buf.write_byte(if pe { b'\x01' } else { b'\x00' })
       }
     }
     SetTransform(id~, transform~) => {
@@ -1063,6 +1093,16 @@ pub fn decode_batch(
         } else {
           None
         }
+        let grid_auto_fit_min = if (mask & LAYOUT_MASK_GRID_AUTO_FIT) != 0U {
+          Some(reader.read_f32_le())
+        } else {
+          None
+        }
+        let scrollbar_mode = if (mask & LAYOUT_MASK_SCROLLBAR_MODE) != 0U {
+          Some(ScrollbarMode::from_byte(reader.read_u8()))
+        } else {
+          None
+        }
         Command::SetLayoutStyle(id=target_id, style={
           direction,
           gap,
@@ -1092,6 +1132,8 @@ pub fn decode_batch(
           bottom,
           left,
           z_index,
+          grid_auto_fit_min,
+          scrollbar_mode,
         })
       }
       SetVisualStyle => {
@@ -1268,6 +1310,21 @@ pub fn decode_batch(
         } else {
           None
         }
+        let cursor = if (mask & VISUAL_MASK_CURSOR) != 0U {
+          Some(CursorIcon::from_byte(reader.read_u8()))
+        } else {
+          None
+        }
+        let text_overflow = if (mask & VISUAL_MASK_TEXT_OVERFLOW) != 0U {
+          Some(TextOverflow::from_byte(reader.read_u8()))
+        } else {
+          None
+        }
+        let pointer_events_none = if (mask & VISUAL_MASK_POINTER_EVENTS) != 0U {
+          Some(reader.read_u8() != b'\x00')
+        } else {
+          None
+        }
         Command::SetVisualStyle(id=target_id, style={
           bg_color,
           radius,
@@ -1286,6 +1343,9 @@ pub fn decode_batch(
           animate_layout,
           shared_id,
           transition_delay_ms,
+          cursor,
+          text_overflow,
+          pointer_events_none,
         })
       }
       SetTransform => {
@@ -1559,7 +1619,12 @@ pub fn decode_event(data : Bytes) -> EventFrame raise ProtocolError {
   let reader = ByteReader::new(data)
   let kind = EventKind::from_byte(reader.read_u8())
   match kind {
-    PointerDown | PointerUp | PointerMove | Click => {
+    PointerDown
+    | PointerUp
+    | PointerMove
+    | PointerEnter
+    | PointerLeave
+    | Click => {
       let x = reader.read_f32_le()
       let y = reader.read_f32_le()
       let local_x = reader.read_f32_le()

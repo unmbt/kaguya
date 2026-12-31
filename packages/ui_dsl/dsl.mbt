@@ -500,6 +500,7 @@ fn build_container(
   @ui_protocol.emit_set_layout(id, {
     ..@ui_protocol.LayoutStyle::empty(),
     direction: Some(direction),
+    display: s_layout.display,
     gap: Some(eff_gap),
     padding: Some(eff_padding),
     align: Some(eff_align),
@@ -518,6 +519,7 @@ fn build_container(
     max_height: opt_override(max_height, s_layout.max_height),
     grid_column_span: opt_override(grid_column_span, s_layout.grid_column_span),
     grid_row_span: opt_override(grid_row_span, s_layout.grid_row_span),
+    grid_auto_fit_min: s_layout.grid_auto_fit_min,
     position: opt_override(position, s_layout.position),
     top: opt_override(top, s_layout.top),
     right: opt_override(right, s_layout.right),
@@ -703,6 +705,101 @@ pub fn row(
 }
 
 ///|
+/// Horizontal wrapping flex container primitive (`flex_wrap: Wrap` by default, `width: Fill`,
+/// `gap: 8.0`, `align: Center`, `justify: Start`, unless overridden by explicit parameters or `style`).
+pub fn wrap(
+  style? : Style,
+  gap? : Float,
+  padding? : @ui_protocol.Edge,
+  align? : @ui_protocol.Align,
+  justify? : @ui_protocol.Justify,
+  width? : @ui_protocol.Size,
+  height? : @ui_protocol.Size,
+  flex_grow? : Float,
+  flex_shrink? : Float,
+  flex_wrap? : @ui_protocol.FlexWrap,
+  cross_gap? : Float,
+  margin? : @ui_protocol.Edge,
+  align_self? : @ui_protocol.Align,
+  min_width? : @ui_protocol.Size,
+  max_width? : @ui_protocol.Size,
+  min_height? : @ui_protocol.Size,
+  max_height? : @ui_protocol.Size,
+  grid_column_span? : UInt16,
+  grid_row_span? : UInt16,
+  position? : @ui_protocol.PositionMode,
+  top? : Float,
+  right? : Float,
+  bottom? : Float,
+  left? : Float,
+  z_index? : Int32,
+  bg? : @ui_protocol.Color,
+  radius? : Float,
+  opacity? : Float,
+  border_width? : Float,
+  border_color? : @ui_protocol.Color,
+  shadow? : @ui_protocol.BoxShadow,
+  animate? : @ui_protocol.Transition,
+  test_id? : String,
+  children~ : Array[Node] = [],
+) -> Node {
+  let s_layout = match style {
+    Some(s) => s.static_layout()
+    None => @ui_protocol.LayoutStyle::empty()
+  }
+  let eff_gap = opt_override(gap, s_layout.gap).unwrap_or((8.0 : Float))
+  let eff_width = opt_override(width, s_layout.width).unwrap_or(
+    @ui_protocol.Size::Fill,
+  )
+  let eff_align = opt_override(align, s_layout.align).unwrap_or(
+    @ui_protocol.Align::Center,
+  )
+  let eff_justify = opt_override(justify, s_layout.justify).unwrap_or(
+    @ui_protocol.Justify::Start,
+  )
+  let eff_wrap = opt_override(flex_wrap, s_layout.flex_wrap).unwrap_or(
+    @ui_protocol.FlexWrap::Wrap,
+  )
+  build_container(
+    @ui_protocol.Direction::Row,
+    style,
+    Some(eff_gap),
+    padding,
+    Some(eff_align),
+    Some(eff_justify),
+    Some(eff_width),
+    height,
+    flex_grow,
+    flex_shrink,
+    Some(eff_wrap),
+    cross_gap,
+    margin,
+    align_self,
+    min_width,
+    max_width,
+    min_height,
+    max_height,
+    grid_column_span,
+    grid_row_span,
+    position,
+    top,
+    right,
+    bottom,
+    left,
+    z_index,
+    bg,
+    radius,
+    opacity,
+    border_width,
+    border_color,
+    shadow,
+    animate,
+    test_id,
+    children,
+  )
+}
+
+///|
 /// Out-of-flow overlay container (`PositionMode::Absolute` relative to parent or `Fixed` relative to viewport)
 /// with explicit `z_index` stacking for modals, popovers, dropdown menus, tooltips, and toasts.
 pub fn overlay(
@@ -756,11 +853,13 @@ pub fn overlay(
 }
 
 ///|
-/// 2D CSS Grid container primitive supporting `Px`, `Auto`, and `Fr` tracks plus multi-cell spans.
+/// 2D CSS Grid container primitive supporting `Px`, `Auto`, and `Fr` tracks plus multi-cell spans
+/// and responsive `auto_fit_min` column calculation.
 pub fn grid(
   style? : Style,
   columns~ : Array[@ui_protocol.GridTrack] = [@ui_protocol.GridTrack::Fr(1.0)],
   rows? : Array[@ui_protocol.GridTrack],
+  auto_fit_min? : Float,
   gap? : Float,
   row_gap? : Float,
   padding? : @ui_protocol.Edge,
@@ -838,6 +937,7 @@ pub fn grid(
     ),
     grid_columns: Some(columns),
     grid_rows: rows,
+    grid_auto_fit_min: opt_override(s_layout.grid_auto_fit_min, auto_fit_min),
     position: opt_override(position, s_layout.position),
     top: opt_override(top, s_layout.top),
     right: opt_override(right, s_layout.right),
@@ -874,6 +974,7 @@ pub fn scroll_container(
   style? : Style,
   width? : @ui_protocol.Size,
   height? : @ui_protocol.Size,
+  scrollbar_mode? : @ui_protocol.ScrollbarMode,
   bg? : @ui_protocol.Color,
   radius? : Float,
   border_width? : Float,
@@ -920,6 +1021,7 @@ pub fn scroll_container(
     padding: s_layout.padding,
     margin: s_layout.margin,
     gap: s_layout.gap,
+    scrollbar_mode: opt_override(scrollbar_mode, s_layout.scrollbar_mode),
   })
   let has_dyn_visual = match style {
     Some(s) => s.has_dynamic_visual()
@@ -952,6 +1054,8 @@ pub fn text(
   weight~ : @ui_protocol.FontWeight = @ui_protocol.FontWeight::Regular,
   color~ : @ui_protocol.Color = theme_text_primary(),
   align~ : @ui_protocol.TextAlign = @ui_protocol.TextAlign::Left,
+  overflow? : @ui_protocol.TextOverflow,
+  cursor? : @ui_protocol.CursorIcon,
   animate~ : @ui_protocol.Transition = @ui_protocol.Transition::Instant,
   test_id? : String,
 ) -> Node {
@@ -963,6 +1067,13 @@ pub fn text(
     color,
     align,
   })
+  if overflow is Some(_) || cursor is Some(_) {
+    @ui_protocol.emit_set_visual(id, {
+      ..@ui_protocol.VisualStyle::empty(),
+      text_overflow: overflow,
+      cursor,
+    })
+  }
   @ui_protocol.emit_set_text(id, content)
   if animate != @ui_protocol.Transition::Instant {
     @ui_protocol.emit_set_transition(id, 0xFFFFU, animate)
@@ -981,6 +1092,8 @@ pub fn text_dyn(
   weight~ : @ui_protocol.FontWeight = @ui_protocol.FontWeight::Regular,
   color~ : @ui_protocol.Color = theme_text_primary(),
   align~ : @ui_protocol.TextAlign = @ui_protocol.TextAlign::Left,
+  overflow? : @ui_protocol.TextOverflow,
+  cursor? : @ui_protocol.CursorIcon,
   animate~ : @ui_protocol.Transition = @ui_protocol.Transition::Instant,
   test_id? : String,
 ) -> Node {
@@ -992,6 +1105,13 @@ pub fn text_dyn(
     color,
     align,
   })
+  if overflow is Some(_) || cursor is Some(_) {
+    @ui_protocol.emit_set_visual(id, {
+      ..@ui_protocol.VisualStyle::empty(),
+      text_overflow: overflow,
+      cursor,
+    })
+  }
   if animate != @ui_protocol.Transition::Instant {
     @ui_protocol.emit_set_transition(id, 0xFFFFU, animate)
   }
@@ -1172,6 +1292,11 @@ pub fn show(
   when : () -> Bool,
   fallback~ : () -> Node = fn() { group() },
   exit_transition? : @ui_protocol.Transition,
+  exit_opacity~ : Float = 0.0,
+  exit_tx~ : Float = 0.0,
+  exit_ty~ : Float = 0.0,
+  exit_sx~ : Float = 1.0,
+  exit_sy~ : Float = 1.0,
   child : () -> Node,
 ) -> Node {
   let host_id = @ui_protocol.alloc_node_id()
@@ -1211,7 +1336,16 @@ pub fn show(
     match (prev_node_opt, prev_scope_opt, exit_transition) {
       (Some(old_node), Some(old_scope), Some(tr)) if defer_exit => {
         attach_child_to_parent(host_id, next_node.id)
-        enqueue_exiting_branch(old_node, old_scope, tr)
+        enqueue_exiting_branch(
+          old_node,
+          old_scope,
+          tr,
+          to_opacity=exit_opacity,
+          to_tx=exit_tx,
+          to_ty=exit_ty,
+          to_sx=exit_sx,
+          to_sy=exit_sy,
+        )
       }
       (Some(old_node), _, _) => {
         if dsl_runtime.root_to_mount.get(next_node.id.value) is Some(mount) {
@@ -1243,8 +1377,12 @@ pub fn[T, K : Eq + Hash] for_each(
   direction~ : @ui_protocol.Direction = @ui_protocol.Direction::Column,
   gap~ : Float = 0.0,
   stagger_ms~ : Float = 0.0,
+  enter_tx~ : Float = 0.0,
   enter_ty~ : Float = 12.0,
   enter_transition? : @ui_protocol.Transition,
+  exit_tx~ : Float = 0.0,
+  exit_ty~ : Float = -8.0,
+  exit_transition? : @ui_protocol.Transition,
   test_id? : String,
   key_id? : (K) -> String,
 ) -> Node {
@@ -1288,8 +1426,20 @@ pub fn[T, K : Eq + Hash] for_each(
     for old_k in prev_order {
       if !next_key_set.contains(old_k) {
         if mounted.get(old_k) is Some((old_node, old_scope)) {
-          old_scope.dispose()
-          @ui_protocol.emit_remove_node(old_node.id)
+          match exit_transition {
+            Some(etr) =>
+              schedule_exit_transition(
+                old_node,
+                old_scope,
+                etr,
+                to_tx=exit_tx,
+                to_ty=exit_ty,
+              )
+            None => {
+              old_scope.dispose()
+              @ui_protocol.emit_remove_node(old_node.id)
+            }
+          }
           mounted.remove(old_k)
         }
       } else {
@@ -1331,7 +1481,7 @@ pub fn[T, K : Eq + Hash] for_each(
             },
           )
           mounted[k] = (new_node, new_scope)
-          if stagger_ms > (0.0 : Float) {
+          if stagger_ms > (0.0 : Float) || enter_transition is Some(_) {
             let tr = match enter_transition {
               Some(t) => t
               None =>
@@ -1343,6 +1493,7 @@ pub fn[T, K : Eq + Hash] for_each(
             animate_enter(
               new_node,
               from_opacity=0.0,
+              from_tx=enter_tx,
               from_ty=enter_ty,
               delay_ms=Float::from_int(idx) * stagger_ms,
               transition=tr,

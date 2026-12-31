@@ -7,15 +7,27 @@ import {
 }
 
 // Values
+pub fn alphanumeric(message? : String) -> (String) -> String?
+
 pub fn[T] compose_validators(Array[(T) -> String?]) -> (T) -> String?
 
+pub fn[T] custom_rule((T) -> Bool, String) -> (T) -> String?
+
 pub fn email_format(message? : String) -> (String) -> String?
+
+pub fn integer_only(message? : String) -> (String) -> String?
+
+pub fn matches_field(String, @ui_reactive.Signal[String], message? : String) -> (String) -> String?
 
 pub fn max_length(Int32, message? : String) -> (String) -> String?
 
 pub fn min_length(Int32, message? : String) -> (String) -> String?
 
+pub fn numeric_range(min~ : Double, max~ : Double, message? : String) -> (String) -> String?
+
 pub fn required(message? : String) -> (String) -> String?
+
+pub fn url_format(message? : String) -> (String) -> String?
 
 pub fn use_form() -> FormController
 
@@ -44,10 +56,11 @@ pub struct FormField[T] {
   validating : @ui_reactive.Signal[Bool]
   // private fields
 }
-pub fn[T] FormField::bind_node(Self[T], @ui_dsl.Node) -> @ui_dsl.Node
+pub fn[T] FormField::bind_node(Self[T], @ui_dsl.Node, validate_on_blur? : Bool) -> @ui_dsl.Node
 pub fn[T] FormField::mark_touched(Self[T]) -> Unit
 pub fn[T : Eq] FormField::reset(Self[T]) -> Unit
 pub fn[T] FormField::validate(Self[T]) -> Bool
+pub fn[T] FormField::validate_on_blur(Self[T]) -> Bool
 
 // Type aliases
 

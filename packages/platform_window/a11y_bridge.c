@@ -90,8 +90,20 @@ static void kgy_probe_accesskit_c(void) {
 #endif
 }
 
+static void kgy_copy_cstr(char *dst, size_t cap, const char *src) {
+  if (!dst || cap == 0) return;
+  if (!src) {
+    dst[0] = '\0';
+    return;
+  }
+  size_t len = strlen(src);
+  if (len >= cap) len = cap - 1;
+  memcpy(dst, src, len);
+  dst[len] = '\0';
+}
+
 /* ============================================================================
- * Thread-safe OS A11y action loopback queue (zero MoonBit heap touches!)
+ * Thread-safe OS A11y action loopback queue & nodes lock (zero MoonBit heap touches!)
  * ========================================================================== */
 
 static void kgy_a11y_lock_init(KgyA11yState *a11y) {
@@ -142,6 +154,44 @@ static void kgy_a11y_lock_destroy(KgyA11yState *a11y) {
   pthread_mutex_destroy(&a11y->aq_lock);
 #endif
   a11y->aq_lock_ready = 0;
+}
+
+static void kgy_a11y_nodes_lock_init(KgyA11yState *a11y) {
+  if (!a11y || a11y->nodes_lock_ready) return;
+#if defined(_WIN32)
+  InitializeCriticalSection(&a11y->nodes_lock);
+#else
+  pthread_mutex_init(&a11y->nodes_lock, NULL);
+#endif
+  a11y->nodes_lock_ready = 1;
+}
+
+static void kgy_a11y_nodes_lock(KgyA11yState *a11y) {
+  if (!a11y || !a11y->nodes_lock_ready) return;
+#if defined(_WIN32)
+  EnterCriticalSection(&a11y->nodes_lock);
+#else
+  pthread_mutex_lock(&a11y->nodes_lock);
+#endif
+}
+
+static void kgy_a11y_nodes_unlock(KgyA11yState *a11y) {
+  if (!a11y || !a11y->nodes_lock_ready) return;
+#if defined(_WIN32)
+  LeaveCriticalSection(&a11y->nodes_lock);
+#else
+  pthread_mutex_unlock(&a11y->nodes_lock);
+#endif
+}
+
+static void kgy_a11y_nodes_lock_destroy(KgyA11yState *a11y) {
+  if (!a11y || !a11y->nodes_lock_ready) return;
+#if defined(_WIN32)
+  DeleteCriticalSection(&a11y->nodes_lock);
+#else
+  pthread_mutex_destroy(&a11y->nodes_lock);
+#endif
+  a11y->nodes_lock_ready = 0;
 }
 
 void kgy_a11y_enqueue_action(
@@ -203,6 +253,9 @@ const KgyA11yNodeRecord *kgy_a11y_find_node_pub(
  */
 #define KGY_UIA_ROOT_OBJECT_ID ((LPARAM)-25)
 #define KGY_UIA_PROVIDER_SERVER_SIDE 0x00000002L
+#define KGY_UIA_PROVIDER_USE_COM_THREADING 0x00000020L
+#define KGY_UIA_APPEND_RUNTIME_ID 3
+#define KGY_UIA_E_ELEMENTNOTAVAILABLE ((HRESULT)0x80040201L)
 #define KGY_UIA_PATTERN_INVOKE 10000
 #define KGY_UIA_PATTERN_VALUE 10002
 #define KGY_UIA_PROP_CONTROL_TYPE 30003
@@ -228,9 +281,9 @@ static const GUID KGY_IID_IRawElementProviderFragment =
 static const GUID KGY_IID_IRawElementProviderFragmentRoot =
   { 0x620CE2A5, 0xAB8F, 0x40A9, { 0x86, 0xCB, 0xDE, 0x3C, 0x75, 0x59, 0x9B, 0x58 } };
 static const GUID KGY_IID_IInvokeProvider =
-  { 0x54FCB24B, 0xE18E, 0x4699, { 0x8A, 0x25, 0xEA, 0x75, 0x0E, 0xA9, 0xF4, 0x94 } };
+  { 0x54FCB24B, 0xE18E, 0x47A2, { 0xB4, 0xD3, 0xEC, 0xCB, 0xE7, 0x75, 0x99, 0xA2 } };
 static const GUID KGY_IID_IValueProvider =
-  { 0xC7935180, 0x6FB3, 0x4201, { 0xB1, 0x74, 0x7D, 0xF7, 0x3A, 0xDB, 0xD7, 0x48 } };
+  { 0xC7935180, 0x6FB3, 0x4201, { 0xB1, 0x74, 0x7D, 0xF7, 0x3A, 0xDB, 0xF6, 0x4A } };
 
 typedef struct {
   double left;
@@ -243,6 +296,7 @@ typedef BOOL(WINAPI *KgyUiaClientsAreListeningFn)(void);
 typedef LRESULT(WINAPI *KgyUiaReturnRawElementProviderFn)(HWND, WPARAM, LPARAM, void *);
 typedef HRESULT(WINAPI *KgyUiaHostProviderFromHwndFn)(HWND, void **);
 typedef HRESULT(WINAPI *KgyUiaRaiseAutomationEventFn)(void *, int);
+typedef HRESULT(WINAPI *KgyUiaDisconnectProviderFn)(void *);
 typedef BSTR(WINAPI *KgySysAllocStringFn)(const OLECHAR *);
 typedef SAFEARRAY *(WINAPI *KgySafeArrayCreateVectorFn)(VARTYPE, LONG, ULONG);
 typedef HRESULT(WINAPI *KgySafeArrayPutElementFn)(SAFEARRAY *, LONG *, void *);
@@ -253,6 +307,7 @@ static KgyUiaClientsAreListeningFn g_kgy_uia_listening = NULL;
 static KgyUiaReturnRawElementProviderFn g_kgy_uia_return_provider = NULL;
 static KgyUiaHostProviderFromHwndFn g_kgy_uia_host_from_hwnd = NULL;
 static KgyUiaRaiseAutomationEventFn g_kgy_uia_raise_event = NULL;
+static KgyUiaDisconnectProviderFn g_kgy_uia_disconnect_provider = NULL;
 static KgySysAllocStringFn g_kgy_sys_alloc_string = NULL;
 static KgySafeArrayCreateVectorFn g_kgy_sa_create_vec = NULL;
 static KgySafeArrayPutElementFn g_kgy_sa_put_elem = NULL;
@@ -294,6 +349,10 @@ static void kgy_probe_win32_uia(void) {
     g_kgy_uia_raise_event = (KgyUiaRaiseAutomationEventFn)(void *)GetProcAddress(
       g_kgy_uia_dll,
       "UiaRaiseAutomationEvent"
+    );
+    g_kgy_uia_disconnect_provider = (KgyUiaDisconnectProviderFn)(void *)GetProcAddress(
+      g_kgy_uia_dll,
+      "UiaDisconnectProvider"
     );
   }
 }
@@ -375,6 +434,37 @@ typedef struct {
   HRESULT(STDMETHODCALLTYPE *get_IsReadOnly)(void *, BOOL *);
 } KgyUiaValueVtbl;
 
+/* Ref-counted indirection keeping COM providers safe after window destruction.
+ * Strict lock order: shared->lock -> win->a11y.nodes_lock (or aq_lock). */
+typedef struct {
+  LONG ref_count;
+  int32_t alive;
+  KgyNativeWindow *win;
+  CRITICAL_SECTION lock;
+} KgyA11yShared;
+
+static KgyA11yShared *kgy_a11y_shared_create(KgyNativeWindow *win) {
+  KgyA11yShared *s = (KgyA11yShared *)calloc(1, sizeof(KgyA11yShared));
+  if (!s) return NULL;
+  s->ref_count = 1;
+  s->alive = 1;
+  s->win = win;
+  InitializeCriticalSection(&s->lock);
+  return s;
+}
+
+static void kgy_a11y_shared_addref(KgyA11yShared *s) {
+  if (s) InterlockedIncrement(&s->ref_count);
+}
+
+static void kgy_a11y_shared_release(KgyA11yShared *s) {
+  if (!s) return;
+  if (InterlockedDecrement(&s->ref_count) <= 0) {
+    DeleteCriticalSection(&s->lock);
+    free(s);
+  }
+}
+
 struct KgyUiaProvider {
   const KgyUiaSimpleVtbl *simple_vtbl;
   const KgyUiaFragmentVtbl *frag_vtbl;
@@ -382,7 +472,7 @@ struct KgyUiaProvider {
   const KgyUiaInvokeVtbl *invoke_vtbl;
   const KgyUiaValueVtbl *value_vtbl;
   LONG ref_count;
-  KgyNativeWindow *win;
+  KgyA11yShared *shared;
   uint32_t node_id; /* 0 means root window provider */
 };
 
@@ -400,7 +490,7 @@ static KgyUiaProvider *kgy_uia_from_value(void *p) {
   return (KgyUiaProvider *)((uint8_t *)p - offsetof(KgyUiaProvider, value_vtbl));
 }
 
-static KgyUiaProvider *kgy_uia_provider_create_node(KgyNativeWindow *win, uint32_t node_id);
+static KgyUiaProvider *kgy_uia_provider_create_node(KgyA11yShared *shared, uint32_t node_id);
 
 static BSTR kgy_utf8_to_bstr(const char *s) {
   if (!g_kgy_sys_alloc_string) return NULL;
@@ -415,14 +505,39 @@ static BSTR kgy_utf8_to_bstr(const char *s) {
   return b;
 }
 
-static uint32_t kgy_uia_effective_node_id(const KgyUiaProvider *self) {
-  if (!self || !self->win) return 0U;
-  return self->node_id != 0U ? self->node_id : self->win->a11y.root_node_id;
+static uint32_t kgy_uia_effective_node_id_locked(
+  const KgyUiaProvider *self,
+  const KgyNativeWindow *win
+) {
+  if (!self || !win) return 0U;
+  return self->node_id != 0U ? self->node_id : win->a11y.root_node_id;
 }
 
-static int kgy_uia_is_root(const KgyUiaProvider *self) {
-  if (!self || !self->win) return 1;
-  return self->node_id == 0U || self->node_id == self->win->a11y.root_node_id;
+static int kgy_uia_is_root_locked(
+  const KgyUiaProvider *self,
+  const KgyNativeWindow *win
+) {
+  if (!self) return 1;
+  if (self->node_id == 0U) return 1;
+  if (!win) return 0;
+  return self->node_id == win->a11y.root_node_id;
+}
+
+static int kgy_uia_is_root_safe(const KgyUiaProvider *self) {
+  if (!self) return 1;
+  if (self->node_id == 0U) return 1;
+  KgyA11yShared *s = self->shared;
+  if (!s) return 0;
+  int is_root = 0;
+  EnterCriticalSection(&s->lock);
+  if (s->alive && s->win) {
+    KgyNativeWindow *win = s->win;
+    kgy_a11y_nodes_lock(&win->a11y);
+    is_root = (self->node_id == win->a11y.root_node_id);
+    kgy_a11y_nodes_unlock(&win->a11y);
+  }
+  LeaveCriticalSection(&s->lock);
+  return is_root;
 }
 
 static HRESULT kgy_uia_qi_impl(KgyUiaProvider *self, REFIID riid, void **ppv) {
@@ -439,8 +554,8 @@ static HRESULT kgy_uia_qi_impl(KgyUiaProvider *self, REFIID riid, void **ppv) {
     InterlockedIncrement(&self->ref_count);
     return S_OK;
   }
-  if (kgy_uia_is_root(self) &&
-      memcmp(riid, &KGY_IID_IRawElementProviderFragmentRoot, sizeof(GUID)) == 0) {
+  if (memcmp(riid, &KGY_IID_IRawElementProviderFragmentRoot, sizeof(GUID)) == 0 &&
+      kgy_uia_is_root_safe(self)) {
     *ppv = &self->root_vtbl;
     InterlockedIncrement(&self->ref_count);
     return S_OK;
@@ -465,7 +580,10 @@ static ULONG kgy_uia_addref_impl(KgyUiaProvider *self) {
 static ULONG kgy_uia_release_impl(KgyUiaProvider *self) {
   LONG r = InterlockedDecrement(&self->ref_count);
   if (r <= 0) {
+    KgyA11yShared *s = self->shared;
+    self->shared = NULL;
     free(self);
+    kgy_a11y_shared_release(s);
     return 0;
   }
   return (ULONG)r;
@@ -479,7 +597,7 @@ static ULONG STDMETHODCALLTYPE kgy_s_rl(void *p) { return kgy_uia_release_impl(k
 static HRESULT STDMETHODCALLTYPE kgy_s_opts(void *p, int *opts) {
   (void)p;
   if (!opts) return E_POINTER;
-  *opts = KGY_UIA_PROVIDER_SERVER_SIDE;
+  *opts = KGY_UIA_PROVIDER_SERVER_SIDE | KGY_UIA_PROVIDER_USE_COM_THREADING;
   return S_OK;
 }
 
@@ -487,18 +605,35 @@ static HRESULT STDMETHODCALLTYPE kgy_s_pattern(void *p, int pattern_id, IUnknown
   if (!out) return E_POINTER;
   *out = NULL;
   KgyUiaProvider *self = kgy_uia_from_simple(p);
-  if (!self->win) return S_OK;
-  const KgyA11yNodeRecord *n = kgy_a11y_find_node(self->win, kgy_uia_effective_node_id(self));
-  if (!n) return S_OK;
+  KgyA11yShared *s = self->shared;
+  if (!s) return KGY_UIA_E_ELEMENTNOTAVAILABLE;
+  int found = 0;
+  char role[32];
+  role[0] = '\0';
+  EnterCriticalSection(&s->lock);
+  if (!s->alive || !s->win) {
+    LeaveCriticalSection(&s->lock);
+    return KGY_UIA_E_ELEMENTNOTAVAILABLE;
+  }
+  KgyNativeWindow *win = s->win;
+  kgy_a11y_nodes_lock(&win->a11y);
+  const KgyA11yNodeRecord *n = kgy_a11y_find_node(win, kgy_uia_effective_node_id_locked(self, win));
+  if (n) {
+    found = 1;
+    kgy_copy_cstr(role, sizeof(role), n->role);
+  }
+  kgy_a11y_nodes_unlock(&win->a11y);
+  LeaveCriticalSection(&s->lock);
+  if (!found) return S_OK;
   if (pattern_id == KGY_UIA_PATTERN_INVOKE &&
-      (strcmp(n->role, "Button") == 0 || strcmp(n->role, "CheckBox") == 0 ||
-       strcmp(n->role, "Switch") == 0 || strcmp(n->role, "Tab") == 0 ||
-       strcmp(n->role, "MenuItem") == 0 || strcmp(n->role, "RadioButton") == 0)) {
+      (strcmp(role, "Button") == 0 || strcmp(role, "CheckBox") == 0 ||
+       strcmp(role, "Switch") == 0 || strcmp(role, "Tab") == 0 ||
+       strcmp(role, "MenuItem") == 0 || strcmp(role, "RadioButton") == 0)) {
     *out = (IUnknown *)&self->invoke_vtbl;
     kgy_uia_addref_impl(self);
   } else if (pattern_id == KGY_UIA_PATTERN_VALUE &&
-      (strcmp(n->role, "TextInput") == 0 || strcmp(n->role, "MultilineTextInput") == 0 ||
-       strcmp(n->role, "Slider") == 0 || strcmp(n->role, "ComboBox") == 0)) {
+      (strcmp(role, "TextInput") == 0 || strcmp(role, "MultilineTextInput") == 0 ||
+       strcmp(role, "Slider") == 0 || strcmp(role, "ComboBox") == 0)) {
     *out = (IUnknown *)&self->value_vtbl;
     kgy_uia_addref_impl(self);
   }
@@ -510,31 +645,60 @@ static HRESULT STDMETHODCALLTYPE kgy_s_prop(void *p, int prop_id, VARIANT *ret) 
   memset(ret, 0, sizeof(*ret));
   ret->vt = VT_EMPTY;
   KgyUiaProvider *self = kgy_uia_from_simple(p);
-  KgyNativeWindow *win = self->win;
-  if (!win) return S_OK;
+  KgyA11yShared *s = self->shared;
+  if (!s) return KGY_UIA_E_ELEMENTNOTAVAILABLE;
+  int has_node = 0;
+  uint32_t nid = 0U;
+  uint32_t focus_id = 0U;
+  uint32_t state_bits = 0U;
+  char role[32];
+  char label[256];
+  char value[256];
+  role[0] = '\0';
+  label[0] = '\0';
+  value[0] = '\0';
+
+  EnterCriticalSection(&s->lock);
+  if (!s->alive || !s->win) {
+    LeaveCriticalSection(&s->lock);
+    return KGY_UIA_E_ELEMENTNOTAVAILABLE;
+  }
+  KgyNativeWindow *win = s->win;
+  kgy_a11y_nodes_lock(&win->a11y);
   win->a11y.provider_queries++;
-  uint32_t nid = kgy_uia_effective_node_id(self);
+  nid = kgy_uia_effective_node_id_locked(self, win);
+  focus_id = win->a11y.focus_node_id;
   const KgyA11yNodeRecord *node = kgy_a11y_find_node(win, nid);
+  if (node) {
+    has_node = 1;
+    state_bits = node->state_bits;
+    kgy_copy_cstr(role, sizeof(role), node->role);
+    kgy_copy_cstr(label, sizeof(label), node->label);
+    kgy_copy_cstr(value, sizeof(value), node->value);
+  }
+  kgy_a11y_nodes_unlock(&win->a11y);
+  LeaveCriticalSection(&s->lock);
+
   if (prop_id == KGY_UIA_PROP_NAME) {
-    const char *label = (node && node->label[0]) ? node->label : "Kaguya Window";
-    BSTR b = kgy_utf8_to_bstr(label);
+    const char *text = (has_node && label[0]) ? label : "Kaguya Window";
+    BSTR b = kgy_utf8_to_bstr(text);
     if (b) { ret->vt = VT_BSTR; ret->bstrVal = b; }
   } else if (prop_id == KGY_UIA_PROP_CONTROL_TYPE) {
     ret->vt = VT_I4;
-    ret->lVal = node ? kgy_role_to_uia_control_type(node->role) : 50032;
+    ret->lVal = has_node ? kgy_role_to_uia_control_type(role) : 50032;
   } else if (prop_id == KGY_UIA_PROP_IS_KEYBOARD_FOCUSABLE) {
     ret->vt = VT_BOOL;
     ret->boolVal = VARIANT_TRUE;
   } else if (prop_id == KGY_UIA_PROP_IS_ENABLED) {
-    int disabled = node ? ((node->state_bits & 4U) != 0U) : 0;
+    int disabled = has_node ? ((state_bits & 4U) != 0U) : 0;
     ret->vt = VT_BOOL;
     ret->boolVal = disabled ? VARIANT_FALSE : VARIANT_TRUE;
   } else if (prop_id == KGY_UIA_PROP_HAS_KEYBOARD_FOCUS) {
     ret->vt = VT_BOOL;
-    ret->boolVal = (win->a11y.focus_node_id != 0U && win->a11y.focus_node_id == nid)
+    ret->boolVal = (focus_id != 0U && focus_id == nid)
       ? VARIANT_TRUE : VARIANT_FALSE;
-  } else if (prop_id == KGY_UIA_PROP_VALUE_VALUE && node && node->value[0]) {
-    BSTR b = kgy_utf8_to_bstr(node->value);
+  } else if (prop_id == KGY_UIA_PROP_VALUE_VALUE && has_node && value[0]) {
+    BSTR b = kgy_utf8_to_bstr(value);
     if (b) { ret->vt = VT_BSTR; ret->bstrVal = b; }
   }
   return S_OK;
@@ -544,8 +708,24 @@ static HRESULT STDMETHODCALLTYPE kgy_s_host(void *p, void **out) {
   if (!out) return E_POINTER;
   *out = NULL;
   KgyUiaProvider *self = kgy_uia_from_simple(p);
-  if (kgy_uia_is_root(self) && self->win && self->win->hwnd && g_kgy_uia_host_from_hwnd) {
-    return g_kgy_uia_host_from_hwnd(self->win->hwnd, out);
+  KgyA11yShared *s = self->shared;
+  if (!s) return KGY_UIA_E_ELEMENTNOTAVAILABLE;
+  int is_root = 0;
+  HWND hwnd = NULL;
+  EnterCriticalSection(&s->lock);
+  if (!s->alive || !s->win) {
+    LeaveCriticalSection(&s->lock);
+    return KGY_UIA_E_ELEMENTNOTAVAILABLE;
+  }
+  KgyNativeWindow *win = s->win;
+  kgy_a11y_nodes_lock(&win->a11y);
+  is_root = kgy_uia_is_root_locked(self, win);
+  hwnd = win->hwnd;
+  kgy_a11y_nodes_unlock(&win->a11y);
+  LeaveCriticalSection(&s->lock);
+
+  if (is_root && hwnd && g_kgy_uia_host_from_hwnd) {
+    return g_kgy_uia_host_from_hwnd(hwnd, out);
   }
   return S_OK;
 }
@@ -559,58 +739,86 @@ static HRESULT STDMETHODCALLTYPE kgy_f_navigate(void *p, int dir, void **ret) {
   if (!ret) return E_POINTER;
   *ret = NULL;
   KgyUiaProvider *self = kgy_uia_from_frag(p);
-  KgyNativeWindow *win = self->win;
-  if (!win || !win->a11y.nodes) return S_OK;
-  win->a11y.provider_queries++;
-  uint32_t cur_id = kgy_uia_effective_node_id(self);
-  const KgyA11yNodeRecord *cur = kgy_a11y_find_node(win, cur_id);
-  if (!cur) return S_OK;
+  KgyA11yShared *s = self->shared;
+  if (!s) return KGY_UIA_E_ELEMENTNOTAVAILABLE;
+
   uint32_t target_id = 0U;
-  if (dir == KGY_UIA_NAV_PARENT) {
-    if (!kgy_uia_is_root(self) && cur->parent_id != 0U) {
-      target_id = cur->parent_id;
-    }
-  } else if (dir == KGY_UIA_NAV_FIRST_CHILD) {
-    for (int32_t i = 0; i < win->a11y.node_count; i++) {
-      if (win->a11y.nodes[i].parent_id == cur_id && win->a11y.nodes[i].id != cur_id) {
-        target_id = win->a11y.nodes[i].id;
-        break;
-      }
-    }
-  } else if (dir == KGY_UIA_NAV_LAST_CHILD) {
-    for (int32_t i = win->a11y.node_count - 1; i >= 0; i--) {
-      if (win->a11y.nodes[i].parent_id == cur_id && win->a11y.nodes[i].id != cur_id) {
-        target_id = win->a11y.nodes[i].id;
-        break;
-      }
-    }
-  } else if (dir == KGY_UIA_NAV_NEXT_SIBLING || dir == KGY_UIA_NAV_PREV_SIBLING) {
-    if (!kgy_uia_is_root(self) && cur->parent_id != 0U) {
-      int32_t my_idx = -1;
-      for (int32_t i = 0; i < win->a11y.node_count; i++) {
-        if (win->a11y.nodes[i].id == cur_id) { my_idx = i; break; }
-      }
-      if (my_idx >= 0) {
-        if (dir == KGY_UIA_NAV_NEXT_SIBLING) {
-          for (int32_t i = my_idx + 1; i < win->a11y.node_count; i++) {
-            if (win->a11y.nodes[i].parent_id == cur->parent_id) {
-              target_id = win->a11y.nodes[i].id;
-              break;
-            }
+  KgyUiaProvider *root_target = NULL;
+  EnterCriticalSection(&s->lock);
+  if (!s->alive || !s->win) {
+    LeaveCriticalSection(&s->lock);
+    return KGY_UIA_E_ELEMENTNOTAVAILABLE;
+  }
+  KgyNativeWindow *win = s->win;
+  kgy_a11y_nodes_lock(&win->a11y);
+  if (win->a11y.nodes) {
+    win->a11y.provider_queries++;
+    uint32_t cur_id = kgy_uia_effective_node_id_locked(self, win);
+    int is_root = kgy_uia_is_root_locked(self, win);
+    const KgyA11yNodeRecord *cur = kgy_a11y_find_node(win, cur_id);
+    if (cur) {
+      if (dir == KGY_UIA_NAV_PARENT) {
+        if (!is_root && cur->parent_id != 0U && cur->parent_id != cur_id) {
+          target_id = cur->parent_id;
+        }
+      } else if (dir == KGY_UIA_NAV_FIRST_CHILD) {
+        for (int32_t i = 0; i < win->a11y.node_count; i++) {
+          if (win->a11y.nodes[i].parent_id == cur_id && win->a11y.nodes[i].id != cur_id) {
+            target_id = win->a11y.nodes[i].id;
+            break;
           }
-        } else {
-          for (int32_t i = my_idx - 1; i >= 0; i--) {
-            if (win->a11y.nodes[i].parent_id == cur->parent_id) {
-              target_id = win->a11y.nodes[i].id;
-              break;
+        }
+      } else if (dir == KGY_UIA_NAV_LAST_CHILD) {
+        for (int32_t i = win->a11y.node_count - 1; i >= 0; i--) {
+          if (win->a11y.nodes[i].parent_id == cur_id && win->a11y.nodes[i].id != cur_id) {
+            target_id = win->a11y.nodes[i].id;
+            break;
+          }
+        }
+      } else if (dir == KGY_UIA_NAV_NEXT_SIBLING || dir == KGY_UIA_NAV_PREV_SIBLING) {
+        if (!is_root && cur->parent_id != 0U && cur->parent_id != cur_id) {
+          int32_t my_idx = -1;
+          for (int32_t i = 0; i < win->a11y.node_count; i++) {
+            if (win->a11y.nodes[i].id == cur_id) { my_idx = i; break; }
+          }
+          if (my_idx >= 0) {
+            if (dir == KGY_UIA_NAV_NEXT_SIBLING) {
+              for (int32_t i = my_idx + 1; i < win->a11y.node_count; i++) {
+                if (win->a11y.nodes[i].parent_id == cur->parent_id &&
+                    win->a11y.nodes[i].id != cur_id) {
+                  target_id = win->a11y.nodes[i].id;
+                  break;
+                }
+              }
+            } else {
+              for (int32_t i = my_idx - 1; i >= 0; i--) {
+                if (win->a11y.nodes[i].parent_id == cur->parent_id &&
+                    win->a11y.nodes[i].id != cur_id) {
+                  target_id = win->a11y.nodes[i].id;
+                  break;
+                }
+              }
             }
           }
         }
       }
     }
+    if (target_id == cur_id) {
+      target_id = 0U;
+    }
+    if (target_id != 0U && target_id == win->a11y.root_node_id && win->a11y.platform_provider) {
+      root_target = (KgyUiaProvider *)win->a11y.platform_provider;
+      kgy_uia_addref_impl(root_target);
+      target_id = 0U;
+    }
   }
-  if (target_id != 0U) {
-    KgyUiaProvider *child = kgy_uia_provider_create_node(win, target_id);
+  kgy_a11y_nodes_unlock(&win->a11y);
+  LeaveCriticalSection(&s->lock);
+
+  if (root_target) {
+    *ret = &root_target->frag_vtbl;
+  } else if (target_id != 0U) {
+    KgyUiaProvider *child = kgy_uia_provider_create_node(s, target_id);
     if (child) *ret = &child->frag_vtbl;
   }
   return S_OK;
@@ -620,11 +828,29 @@ static HRESULT STDMETHODCALLTYPE kgy_f_runtime_id(void *p, SAFEARRAY **ret) {
   if (!ret) return E_POINTER;
   *ret = NULL;
   KgyUiaProvider *self = kgy_uia_from_frag(p);
+  KgyA11yShared *s = self->shared;
+  if (!s) return KGY_UIA_E_ELEMENTNOTAVAILABLE;
+  int is_root = 1;
+  uint32_t eff_id = 0U;
+  EnterCriticalSection(&s->lock);
+  if (!s->alive || !s->win) {
+    LeaveCriticalSection(&s->lock);
+    return KGY_UIA_E_ELEMENTNOTAVAILABLE;
+  }
+  KgyNativeWindow *win = s->win;
+  kgy_a11y_nodes_lock(&win->a11y);
+  is_root = kgy_uia_is_root_locked(self, win);
+  eff_id = kgy_uia_effective_node_id_locked(self, win);
+  kgy_a11y_nodes_unlock(&win->a11y);
+  LeaveCriticalSection(&s->lock);
+
+  /* Per MSDN: fragment root MUST return NULL for GetRuntimeId so UIA uses the HWND runtime ID. */
+  if (is_root) return S_OK;
   if (!g_kgy_sa_create_vec || !g_kgy_sa_put_elem) return S_OK;
   SAFEARRAY *sa = g_kgy_sa_create_vec(VT_I4, 0, 2);
   if (!sa) return E_OUTOFMEMORY;
-  int32_t v0 = 42; /* UiaAppendRuntimeId */
-  int32_t v1 = (int32_t)kgy_uia_effective_node_id(self);
+  int32_t v0 = KGY_UIA_APPEND_RUNTIME_ID;
+  int32_t v1 = (int32_t)eff_id;
   LONG i0 = 0, i1 = 1;
   g_kgy_sa_put_elem(sa, &i0, &v0);
   g_kgy_sa_put_elem(sa, &i1, &v1);
@@ -636,19 +862,42 @@ static HRESULT STDMETHODCALLTYPE kgy_f_bounds(void *p, KgyUiaRect *ret) {
   if (!ret) return E_POINTER;
   memset(ret, 0, sizeof(*ret));
   KgyUiaProvider *self = kgy_uia_from_frag(p);
-  KgyNativeWindow *win = self->win;
-  if (!win) return S_OK;
-  const KgyA11yNodeRecord *n = kgy_a11y_find_node(win, kgy_uia_effective_node_id(self));
-  if (!n) return S_OK;
-  float sc = win->scale_factor > 0.0f ? win->scale_factor : 1.0f;
+  KgyA11yShared *s = self->shared;
+  if (!s) return KGY_UIA_E_ELEMENTNOTAVAILABLE;
+  int found = 0;
+  float nx = 0.0f, ny = 0.0f, nw = 0.0f, nh = 0.0f;
+  float sc = 1.0f;
+  HWND hwnd = NULL;
+
+  EnterCriticalSection(&s->lock);
+  if (!s->alive || !s->win) {
+    LeaveCriticalSection(&s->lock);
+    return KGY_UIA_E_ELEMENTNOTAVAILABLE;
+  }
+  KgyNativeWindow *win = s->win;
+  kgy_a11y_nodes_lock(&win->a11y);
+  const KgyA11yNodeRecord *n = kgy_a11y_find_node(win, kgy_uia_effective_node_id_locked(self, win));
+  if (n) {
+    found = 1;
+    nx = n->x;
+    ny = n->y;
+    nw = n->width;
+    nh = n->height;
+  }
+  sc = win->scale_factor > 0.0f ? win->scale_factor : 1.0f;
+  hwnd = win->hwnd;
+  kgy_a11y_nodes_unlock(&win->a11y);
+  LeaveCriticalSection(&s->lock);
+
+  if (!found) return S_OK;
   POINT pt;
-  pt.x = (LONG)(n->x * sc);
-  pt.y = (LONG)(n->y * sc);
-  if (win->hwnd) ClientToScreen(win->hwnd, &pt);
+  pt.x = (LONG)(nx * sc);
+  pt.y = (LONG)(ny * sc);
+  if (hwnd) ClientToScreen(hwnd, &pt);
   ret->left = (double)pt.x;
   ret->top = (double)pt.y;
-  ret->width = (double)(n->width * sc);
-  ret->height = (double)(n->height * sc);
+  ret->width = (double)(nw * sc);
+  ret->height = (double)(nh * sc);
   return S_OK;
 }
 
@@ -661,9 +910,19 @@ static HRESULT STDMETHODCALLTYPE kgy_f_embedded(void *p, SAFEARRAY **ret) {
 
 static HRESULT STDMETHODCALLTYPE kgy_f_set_focus(void *p) {
   KgyUiaProvider *self = kgy_uia_from_frag(p);
-  if (self->win) {
-    kgy_a11y_enqueue_action(self->win, kgy_uia_effective_node_id(self), KGY_A11Y_ACT_FOCUS, NULL, 0);
+  KgyA11yShared *s = self->shared;
+  if (!s) return KGY_UIA_E_ELEMENTNOTAVAILABLE;
+  EnterCriticalSection(&s->lock);
+  if (!s->alive || !s->win) {
+    LeaveCriticalSection(&s->lock);
+    return KGY_UIA_E_ELEMENTNOTAVAILABLE;
   }
+  KgyNativeWindow *win = s->win;
+  kgy_a11y_nodes_lock(&win->a11y);
+  uint32_t nid = kgy_uia_effective_node_id_locked(self, win);
+  kgy_a11y_nodes_unlock(&win->a11y);
+  kgy_a11y_enqueue_action(win, nid, KGY_A11Y_ACT_FOCUS, NULL, 0);
+  LeaveCriticalSection(&s->lock);
   return S_OK;
 }
 
@@ -671,11 +930,19 @@ static HRESULT STDMETHODCALLTYPE kgy_f_frag_root(void *p, void **ret) {
   if (!ret) return E_POINTER;
   *ret = NULL;
   KgyUiaProvider *self = kgy_uia_from_frag(p);
-  if (self->win && self->win->a11y.platform_provider) {
-    KgyUiaProvider *root = (KgyUiaProvider *)self->win->a11y.platform_provider;
+  KgyA11yShared *s = self->shared;
+  if (!s) return KGY_UIA_E_ELEMENTNOTAVAILABLE;
+  EnterCriticalSection(&s->lock);
+  if (!s->alive || !s->win) {
+    LeaveCriticalSection(&s->lock);
+    return KGY_UIA_E_ELEMENTNOTAVAILABLE;
+  }
+  if (s->win->a11y.platform_provider) {
+    KgyUiaProvider *root = (KgyUiaProvider *)s->win->a11y.platform_provider;
     kgy_uia_addref_impl(root);
     *ret = &root->root_vtbl;
   }
+  LeaveCriticalSection(&s->lock);
   return S_OK;
 }
 
@@ -688,23 +955,59 @@ static HRESULT STDMETHODCALLTYPE kgy_r_from_point(void *p, double sx, double sy,
   if (!ret) return E_POINTER;
   *ret = NULL;
   KgyUiaProvider *self = kgy_uia_from_root(p);
-  KgyNativeWindow *win = self->win;
-  if (!win || !win->a11y.nodes) return S_OK;
-  win->a11y.provider_queries++;
+  KgyA11yShared *s = self->shared;
+  if (!s) return KGY_UIA_E_ELEMENTNOTAVAILABLE;
+
+  HWND hwnd = NULL;
+  float sc = 1.0f;
+  EnterCriticalSection(&s->lock);
+  if (!s->alive || !s->win) {
+    LeaveCriticalSection(&s->lock);
+    return KGY_UIA_E_ELEMENTNOTAVAILABLE;
+  }
+  hwnd = s->win->hwnd;
+  sc = s->win->scale_factor > 0.0f ? s->win->scale_factor : 1.0f;
+  LeaveCriticalSection(&s->lock);
+
   POINT pt = { (LONG)sx, (LONG)sy };
-  if (win->hwnd) ScreenToClient(win->hwnd, &pt);
-  float sc = win->scale_factor > 0.0f ? win->scale_factor : 1.0f;
+  if (hwnd) ScreenToClient(hwnd, &pt);
   float lx = (float)pt.x / sc;
   float ly = (float)pt.y / sc;
-  for (int32_t i = win->a11y.node_count - 1; i >= 0; i--) {
-    const KgyA11yNodeRecord *n = &win->a11y.nodes[i];
-    if (n->width > 0.0f && n->height > 0.0f &&
-        lx >= n->x && lx <= n->x + n->width &&
-        ly >= n->y && ly <= n->y + n->height) {
-      KgyUiaProvider *hit = kgy_uia_provider_create_node(win, n->id);
-      if (hit) *ret = &hit->frag_vtbl;
-      return S_OK;
+
+  uint32_t hit_id = 0U;
+  KgyUiaProvider *root_hit = NULL;
+  EnterCriticalSection(&s->lock);
+  if (!s->alive || !s->win) {
+    LeaveCriticalSection(&s->lock);
+    return KGY_UIA_E_ELEMENTNOTAVAILABLE;
+  }
+  KgyNativeWindow *win = s->win;
+  kgy_a11y_nodes_lock(&win->a11y);
+  if (win->a11y.nodes) {
+    win->a11y.provider_queries++;
+    for (int32_t i = win->a11y.node_count - 1; i >= 0; i--) {
+      const KgyA11yNodeRecord *n = &win->a11y.nodes[i];
+      if (n->width > 0.0f && n->height > 0.0f &&
+          lx >= n->x && lx <= n->x + n->width &&
+          ly >= n->y && ly <= n->y + n->height) {
+        hit_id = n->id;
+        break;
+      }
     }
+    if (hit_id != 0U && hit_id == win->a11y.root_node_id && win->a11y.platform_provider) {
+      root_hit = (KgyUiaProvider *)win->a11y.platform_provider;
+      kgy_uia_addref_impl(root_hit);
+      hit_id = 0U;
+    }
+  }
+  kgy_a11y_nodes_unlock(&win->a11y);
+  LeaveCriticalSection(&s->lock);
+
+  if (root_hit) {
+    *ret = &root_hit->frag_vtbl;
+  } else if (hit_id != 0U) {
+    KgyUiaProvider *hit = kgy_uia_provider_create_node(s, hit_id);
+    if (hit) *ret = &hit->frag_vtbl;
   }
   return S_OK;
 }
@@ -713,11 +1016,36 @@ static HRESULT STDMETHODCALLTYPE kgy_r_get_focus(void *p, void **ret) {
   if (!ret) return E_POINTER;
   *ret = NULL;
   KgyUiaProvider *self = kgy_uia_from_root(p);
-  KgyNativeWindow *win = self->win;
-  if (!win || win->a11y.focus_node_id == 0U) return S_OK;
-  win->a11y.provider_queries++;
-  KgyUiaProvider *foc = kgy_uia_provider_create_node(win, win->a11y.focus_node_id);
-  if (foc) *ret = &foc->frag_vtbl;
+  KgyA11yShared *s = self->shared;
+  if (!s) return KGY_UIA_E_ELEMENTNOTAVAILABLE;
+
+  uint32_t foc_id = 0U;
+  KgyUiaProvider *root_foc = NULL;
+  EnterCriticalSection(&s->lock);
+  if (!s->alive || !s->win) {
+    LeaveCriticalSection(&s->lock);
+    return KGY_UIA_E_ELEMENTNOTAVAILABLE;
+  }
+  KgyNativeWindow *win = s->win;
+  kgy_a11y_nodes_lock(&win->a11y);
+  foc_id = win->a11y.focus_node_id;
+  if (foc_id != 0U) {
+    win->a11y.provider_queries++;
+    if (foc_id == win->a11y.root_node_id && win->a11y.platform_provider) {
+      root_foc = (KgyUiaProvider *)win->a11y.platform_provider;
+      kgy_uia_addref_impl(root_foc);
+      foc_id = 0U;
+    }
+  }
+  kgy_a11y_nodes_unlock(&win->a11y);
+  LeaveCriticalSection(&s->lock);
+
+  if (root_foc) {
+    *ret = &root_foc->frag_vtbl;
+  } else if (foc_id != 0U) {
+    KgyUiaProvider *foc = kgy_uia_provider_create_node(s, foc_id);
+    if (foc) *ret = &foc->frag_vtbl;
+  }
   return S_OK;
 }
 
@@ -728,9 +1056,19 @@ static ULONG STDMETHODCALLTYPE kgy_i_rl(void *p) { return kgy_uia_release_impl(k
 
 static HRESULT STDMETHODCALLTYPE kgy_i_invoke(void *p) {
   KgyUiaProvider *self = kgy_uia_from_invoke(p);
-  if (self->win) {
-    kgy_a11y_enqueue_action(self->win, kgy_uia_effective_node_id(self), KGY_A11Y_ACT_CLICK, NULL, 0);
+  KgyA11yShared *s = self->shared;
+  if (!s) return KGY_UIA_E_ELEMENTNOTAVAILABLE;
+  EnterCriticalSection(&s->lock);
+  if (!s->alive || !s->win) {
+    LeaveCriticalSection(&s->lock);
+    return KGY_UIA_E_ELEMENTNOTAVAILABLE;
   }
+  KgyNativeWindow *win = s->win;
+  kgy_a11y_nodes_lock(&win->a11y);
+  uint32_t nid = kgy_uia_effective_node_id_locked(self, win);
+  kgy_a11y_nodes_unlock(&win->a11y);
+  kgy_a11y_enqueue_action(win, nid, KGY_A11Y_ACT_CLICK, NULL, 0);
+  LeaveCriticalSection(&s->lock);
   return S_OK;
 }
 
@@ -741,22 +1079,41 @@ static ULONG STDMETHODCALLTYPE kgy_v_rl(void *p) { return kgy_uia_release_impl(k
 
 static HRESULT STDMETHODCALLTYPE kgy_v_set_value(void *p, LPCWSTR wval) {
   KgyUiaProvider *self = kgy_uia_from_value(p);
-  if (!self->win) return S_OK;
-  if (!wval) {
-    kgy_a11y_enqueue_action(self->win, kgy_uia_effective_node_id(self), KGY_A11Y_ACT_SET_VALUE, "", 0);
-    return S_OK;
-  }
-  int ulen = WideCharToMultiByte(CP_UTF8, 0, wval, -1, NULL, 0, NULL, NULL);
-  if (ulen > 1) {
-    char *ubuf = (char *)malloc((size_t)ulen);
-    if (ubuf) {
-      WideCharToMultiByte(CP_UTF8, 0, wval, -1, ubuf, ulen, NULL, NULL);
-      kgy_a11y_enqueue_action(self->win, kgy_uia_effective_node_id(self), KGY_A11Y_ACT_SET_VALUE, ubuf, ulen - 1);
-      free(ubuf);
+  KgyA11yShared *s = self->shared;
+  if (!s) return KGY_UIA_E_ELEMENTNOTAVAILABLE;
+
+  char *ubuf = NULL;
+  int32_t ulen_bytes = 0;
+  if (wval) {
+    int ulen = WideCharToMultiByte(CP_UTF8, 0, wval, -1, NULL, 0, NULL, NULL);
+    if (ulen > 1) {
+      ubuf = (char *)malloc((size_t)ulen);
+      if (ubuf) {
+        WideCharToMultiByte(CP_UTF8, 0, wval, -1, ubuf, ulen, NULL, NULL);
+        ulen_bytes = ulen - 1;
+      }
     }
-  } else {
-    kgy_a11y_enqueue_action(self->win, kgy_uia_effective_node_id(self), KGY_A11Y_ACT_SET_VALUE, "", 0);
   }
+
+  EnterCriticalSection(&s->lock);
+  if (!s->alive || !s->win) {
+    LeaveCriticalSection(&s->lock);
+    if (ubuf) free(ubuf);
+    return KGY_UIA_E_ELEMENTNOTAVAILABLE;
+  }
+  KgyNativeWindow *win = s->win;
+  kgy_a11y_nodes_lock(&win->a11y);
+  uint32_t nid = kgy_uia_effective_node_id_locked(self, win);
+  kgy_a11y_nodes_unlock(&win->a11y);
+  kgy_a11y_enqueue_action(
+    win,
+    nid,
+    KGY_A11Y_ACT_SET_VALUE,
+    ubuf ? ubuf : "",
+    ubuf ? ulen_bytes : 0
+  );
+  LeaveCriticalSection(&s->lock);
+  if (ubuf) free(ubuf);
   return S_OK;
 }
 
@@ -764,19 +1121,47 @@ static HRESULT STDMETHODCALLTYPE kgy_v_get_value(void *p, BSTR *ret) {
   if (!ret) return E_POINTER;
   *ret = NULL;
   KgyUiaProvider *self = kgy_uia_from_value(p);
-  if (!self->win) return S_OK;
-  const KgyA11yNodeRecord *n = kgy_a11y_find_node(self->win, kgy_uia_effective_node_id(self));
-  *ret = kgy_utf8_to_bstr(n ? n->value : "");
+  KgyA11yShared *s = self->shared;
+  if (!s) return KGY_UIA_E_ELEMENTNOTAVAILABLE;
+  char val[256];
+  val[0] = '\0';
+  EnterCriticalSection(&s->lock);
+  if (!s->alive || !s->win) {
+    LeaveCriticalSection(&s->lock);
+    return KGY_UIA_E_ELEMENTNOTAVAILABLE;
+  }
+  KgyNativeWindow *win = s->win;
+  kgy_a11y_nodes_lock(&win->a11y);
+  const KgyA11yNodeRecord *n = kgy_a11y_find_node(win, kgy_uia_effective_node_id_locked(self, win));
+  if (n) {
+    kgy_copy_cstr(val, sizeof(val), n->value);
+  }
+  kgy_a11y_nodes_unlock(&win->a11y);
+  LeaveCriticalSection(&s->lock);
+  *ret = kgy_utf8_to_bstr(val);
   return S_OK;
 }
 
 static HRESULT STDMETHODCALLTYPE kgy_v_is_readonly(void *p, BOOL *ret) {
   if (!ret) return E_POINTER;
+  *ret = FALSE;
   KgyUiaProvider *self = kgy_uia_from_value(p);
-  const KgyA11yNodeRecord *n = self->win
-    ? kgy_a11y_find_node(self->win, kgy_uia_effective_node_id(self)) : NULL;
+  KgyA11yShared *s = self->shared;
+  if (!s) return KGY_UIA_E_ELEMENTNOTAVAILABLE;
+  uint32_t state_bits = 0U;
+  EnterCriticalSection(&s->lock);
+  if (!s->alive || !s->win) {
+    LeaveCriticalSection(&s->lock);
+    return KGY_UIA_E_ELEMENTNOTAVAILABLE;
+  }
+  KgyNativeWindow *win = s->win;
+  kgy_a11y_nodes_lock(&win->a11y);
+  const KgyA11yNodeRecord *n = kgy_a11y_find_node(win, kgy_uia_effective_node_id_locked(self, win));
+  if (n) state_bits = n->state_bits;
+  kgy_a11y_nodes_unlock(&win->a11y);
+  LeaveCriticalSection(&s->lock);
   /* A11Y_STATE_READONLY = 8, A11Y_STATE_DISABLED = 4 */
-  *ret = (n && (n->state_bits & (4U | 8U)) != 0U) ? TRUE : FALSE;
+  *ret = ((state_bits & (4U | 8U)) != 0U) ? TRUE : FALSE;
   return S_OK;
 }
 
@@ -797,7 +1182,8 @@ static const KgyUiaValueVtbl g_kgy_uia_value_vtbl = {
   kgy_v_qi, kgy_v_ar, kgy_v_rl, kgy_v_set_value, kgy_v_get_value, kgy_v_is_readonly
 };
 
-static KgyUiaProvider *kgy_uia_provider_create_node(KgyNativeWindow *win, uint32_t node_id) {
+static KgyUiaProvider *kgy_uia_provider_create_node(KgyA11yShared *shared, uint32_t node_id) {
+  if (!shared) return NULL;
   KgyUiaProvider *p = (KgyUiaProvider *)calloc(1, sizeof(KgyUiaProvider));
   if (!p) return NULL;
   p->simple_vtbl = &g_kgy_uia_simple_vtbl;
@@ -806,7 +1192,8 @@ static KgyUiaProvider *kgy_uia_provider_create_node(KgyNativeWindow *win, uint32
   p->invoke_vtbl = &g_kgy_uia_invoke_vtbl;
   p->value_vtbl = &g_kgy_uia_value_vtbl;
   p->ref_count = 1;
-  p->win = win;
+  kgy_a11y_shared_addref(shared);
+  p->shared = shared;
   p->node_id = node_id;
   return p;
 }
@@ -821,12 +1208,19 @@ int kgy_a11y_win32_handle_getobject(
   if (lp != KGY_UIA_ROOT_OBJECT_ID) return 0;
   kgy_probe_win32_uia();
   if (!g_kgy_uia_return_provider || !win->hwnd) return 0;
-  if (!win->a11y.platform_provider) {
-    win->a11y.platform_provider = kgy_uia_provider_create_node(win, 0U);
+  if (!win->a11y.shared_state) {
+    win->a11y.shared_state = kgy_a11y_shared_create(win);
+  }
+  if (!win->a11y.platform_provider && win->a11y.shared_state) {
+    win->a11y.platform_provider = kgy_uia_provider_create_node(
+      (KgyA11yShared *)win->a11y.shared_state,
+      0U
+    );
   }
   if (!win->a11y.platform_provider) return 0;
+  KgyUiaProvider *root = (KgyUiaProvider *)win->a11y.platform_provider;
   win->a11y.provider_queries++;
-  *out_res = g_kgy_uia_return_provider(win->hwnd, wp, lp, win->a11y.platform_provider);
+  *out_res = g_kgy_uia_return_provider(win->hwnd, wp, lp, &root->simple_vtbl);
   return 1;
 }
 
@@ -916,18 +1310,6 @@ static void kgy_probe_macos_a11y(void) {
 }
 #endif
 
-static void kgy_copy_cstr(char *dst, size_t cap, const char *src) {
-  if (!dst || cap == 0) return;
-  if (!src) {
-    dst[0] = '\0';
-    return;
-  }
-  size_t len = strlen(src);
-  if (len >= cap) len = cap - 1;
-  memcpy(dst, src, len);
-  dst[len] = '\0';
-}
-
 static void kgy_copy_bytes_str(char *dst, size_t cap, const uint8_t *src, size_t len) {
   if (!dst || cap == 0) return;
   if (!src || len == 0) {
@@ -983,6 +1365,7 @@ void kgy_a11y_init(KgyNativeWindow *win) {
   if (!win) return;
   memset(&win->a11y, 0, sizeof(win->a11y));
   kgy_a11y_lock_init(&win->a11y);
+  kgy_a11y_nodes_lock_init(&win->a11y);
   win->a11y.initialized = 1;
   win->a11y.provider_ready = 1;
   if (win->headless) {
@@ -999,7 +1382,13 @@ void kgy_a11y_init(KgyNativeWindow *win) {
     win->a11y.accesskit_c_loaded ? "win32-accesskit_c+uia-fragment" : "win32-uia-fragment"
   );
   win->a11y.active_clients = kgy_win32_uia_clients_active();
-  win->a11y.platform_provider = kgy_uia_provider_create_node(win, 0U);
+  win->a11y.shared_state = kgy_a11y_shared_create(win);
+  if (win->a11y.shared_state) {
+    win->a11y.platform_provider = kgy_uia_provider_create_node(
+      (KgyA11yShared *)win->a11y.shared_state,
+      0U
+    );
+  }
 #elif defined(__linux__)
   kgy_probe_linux_a11y();
   win->a11y.accesskit_c_loaded = g_kgy_accesskit.loaded;
@@ -1030,11 +1419,27 @@ void kgy_a11y_init(KgyNativeWindow *win) {
 void kgy_a11y_shutdown(KgyNativeWindow *win) {
   if (!win) return;
 #if defined(_WIN32)
-  if (win->a11y.platform_provider) {
-    KgyUiaProvider *p = (KgyUiaProvider *)win->a11y.platform_provider;
-    p->win = NULL;
-    kgy_uia_release_impl(p);
+  KgyUiaProvider *prov = (KgyUiaProvider *)win->a11y.platform_provider;
+  KgyA11yShared *shared = (KgyA11yShared *)win->a11y.shared_state;
+  /* Disconnect provider BEFORE acquiring any locks to avoid re-entrancy deadlocks. */
+  if (prov && g_kgy_uia_disconnect_provider) {
+    g_kgy_uia_disconnect_provider(&prov->simple_vtbl);
+  }
+  if (shared) {
+    EnterCriticalSection(&shared->lock);
+    shared->alive = 0;
+    shared->win = NULL;
     win->a11y.platform_provider = NULL;
+    LeaveCriticalSection(&shared->lock);
+  } else {
+    win->a11y.platform_provider = NULL;
+  }
+  if (prov) {
+    kgy_uia_release_impl(prov);
+  }
+  if (shared) {
+    win->a11y.shared_state = NULL;
+    kgy_a11y_shared_release(shared);
   }
 #elif defined(__linux__)
   if (win->a11y.platform_provider && g_kgy_dbus.connection_unref) {
@@ -1043,12 +1448,17 @@ void kgy_a11y_shutdown(KgyNativeWindow *win) {
   }
 #endif
   kgy_a11y_lock_destroy(&win->a11y);
+  kgy_a11y_nodes_lock(&win->a11y);
   if (win->a11y.nodes) {
     free(win->a11y.nodes);
     win->a11y.nodes = NULL;
     win->a11y.node_count = 0;
     win->a11y.node_cap = 0;
   }
+  win->a11y.root_node_id = 0U;
+  win->a11y.focus_node_id = 0U;
+  kgy_a11y_nodes_unlock(&win->a11y);
+  kgy_a11y_nodes_lock_destroy(&win->a11y);
   if (win->a11y.last_update_json) {
     free(win->a11y.last_update_json);
     win->a11y.last_update_json = NULL;
@@ -1069,18 +1479,23 @@ int32_t kaguya_win_a11y_sync_nodes(
   if (!win) return 0;
   if (!win->a11y.initialized) kgy_a11y_init(win);
   if (node_count < 0) node_count = 0;
+  const uint8_t *buf = (const uint8_t *)packed_nodes;
+  int32_t buf_len = (int32_t)Moonbit_array_length(packed_nodes);
+
+  kgy_a11y_nodes_lock(&win->a11y);
   if (node_count > win->a11y.node_cap) {
     int32_t next_cap = node_count < 32 ? 32 : node_count;
     KgyA11yNodeRecord *arr = (KgyA11yNodeRecord *)realloc(
       win->a11y.nodes,
       (size_t)next_cap * sizeof(KgyA11yNodeRecord)
     );
-    if (!arr) return 0;
+    if (!arr) {
+      kgy_a11y_nodes_unlock(&win->a11y);
+      return 0;
+    }
     win->a11y.nodes = arr;
     win->a11y.node_cap = next_cap;
   }
-  const uint8_t *buf = (const uint8_t *)packed_nodes;
-  int32_t buf_len = (int32_t)Moonbit_array_length(packed_nodes);
   int32_t off = 0;
   int32_t parsed = 0;
   while (parsed < node_count && off + 34 <= buf_len) {
@@ -1111,6 +1526,7 @@ int32_t kaguya_win_a11y_sync_nodes(
   win->a11y.root_node_id = root_node_id;
   win->a11y.focus_node_id = focus_node_id;
   win->a11y.synced_nodes = parsed;
+  kgy_a11y_nodes_unlock(&win->a11y);
   return parsed;
 }
 
@@ -1141,38 +1557,49 @@ int32_t kaguya_win_a11y_push_update(
       win->a11y.last_update_json_len = len;
     }
   }
+  kgy_a11y_nodes_lock(&win->a11y);
   win->a11y.synced_nodes = total_nodes;
   win->a11y.focus_node_id = focus_node_id;
   win->a11y.update_count++;
+  kgy_a11y_nodes_unlock(&win->a11y);
 
 #if defined(_WIN32)
   if (!win->headless && win->hwnd) {
     win->a11y.active_clients = kgy_win32_uia_clients_active();
     if (focus_changed) {
-      if (win->a11y.platform_provider && g_kgy_uia_raise_event && win->a11y.active_clients) {
-        KgyUiaProvider *foc = focus_node_id > 0U
-          ? kgy_uia_provider_create_node(win, focus_node_id)
-          : NULL;
-        if (foc) {
-          g_kgy_uia_raise_event(&foc->simple_vtbl, KGY_UIA_EVT_FOCUS_CHANGED);
-          kgy_uia_release_impl(foc);
-        } else {
-          g_kgy_uia_raise_event(win->a11y.platform_provider, KGY_UIA_EVT_FOCUS_CHANGED);
+      if (focus_node_id != win->a11y.last_notified_focus_id) {
+        win->a11y.last_notified_focus_id = focus_node_id;
+        if (win->a11y.platform_provider && g_kgy_uia_raise_event && win->a11y.active_clients) {
+          KgyA11yShared *shared = (KgyA11yShared *)win->a11y.shared_state;
+          KgyUiaProvider *foc = (focus_node_id > 0U && shared)
+            ? kgy_uia_provider_create_node(shared, focus_node_id)
+            : NULL;
+          if (foc) {
+            g_kgy_uia_raise_event(&foc->simple_vtbl, KGY_UIA_EVT_FOCUS_CHANGED);
+            kgy_uia_release_impl(foc);
+          } else {
+            KgyUiaProvider *root = (KgyUiaProvider *)win->a11y.platform_provider;
+            g_kgy_uia_raise_event(&root->simple_vtbl, KGY_UIA_EVT_FOCUS_CHANGED);
+          }
         }
+        NotifyWinEvent(
+          EVENT_OBJECT_FOCUS,
+          win->hwnd,
+          OBJID_CLIENT,
+          focus_node_id > 0U ? (LONG)focus_node_id : CHILDID_SELF
+        );
       }
-      NotifyWinEvent(
-        EVENT_OBJECT_FOCUS,
-        win->hwnd,
-        OBJID_CLIENT,
-        focus_node_id > 0U ? (LONG)focus_node_id : CHILDID_SELF
-      );
     } else if (win->a11y.active_clients) {
-      NotifyWinEvent(
-        EVENT_OBJECT_REORDER,
-        win->hwnd,
-        OBJID_CLIENT,
-        CHILDID_SELF
-      );
+      uint64_t now_ms = (uint64_t)GetTickCount64();
+      if (win->a11y.last_reorder_ms == 0ULL || now_ms - win->a11y.last_reorder_ms >= 50ULL) {
+        win->a11y.last_reorder_ms = now_ms;
+        NotifyWinEvent(
+          EVENT_OBJECT_REORDER,
+          win->hwnd,
+          OBJID_CLIENT,
+          CHILDID_SELF
+        );
+      }
     }
   }
 #elif defined(__linux__)
@@ -1327,36 +1754,46 @@ int32_t kaguya_win_a11y_provider_queries(KgyNativeWindow *win) {
 MOONBIT_FFI_EXPORT
 moonbit_bytes_t kaguya_win_a11y_focused_summary(KgyNativeWindow *win) {
   if (!win) return kgy_cstr_to_mbt_bytes("");
+  char buf[640];
+  buf[0] = '\0';
+  kgy_a11y_nodes_lock(&win->a11y);
   win->a11y.provider_queries++;
   const KgyA11yNodeRecord *n = kgy_a11y_find_node(win, win->a11y.focus_node_id);
-  if (!n) return kgy_cstr_to_mbt_bytes("");
-  char buf[640];
-  snprintf(
-    buf,
-    sizeof(buf),
-    "#%u [%s] \"%s\" value=\"%s\"",
-    (unsigned)n->id,
-    n->role,
-    n->label,
-    n->value
-  );
+  if (n) {
+    snprintf(
+      buf,
+      sizeof(buf),
+      "#%u [%s] \"%s\" value=\"%s\"",
+      (unsigned)n->id,
+      n->role,
+      n->label,
+      n->value
+    );
+  }
+  kgy_a11y_nodes_unlock(&win->a11y);
   return kgy_cstr_to_mbt_bytes(buf);
 }
 
 MOONBIT_FFI_EXPORT
 uint32_t kaguya_win_a11y_hit_test(KgyNativeWindow *win, float x, float y) {
-  if (!win || !win->a11y.nodes) return 0U;
-  win->a11y.provider_queries++;
-  /* Reverse traversal hits deepest/topmost matching node first. */
-  for (int32_t i = win->a11y.node_count - 1; i >= 0; i--) {
-    const KgyA11yNodeRecord *n = &win->a11y.nodes[i];
-    if (n->width > 0.0f && n->height > 0.0f &&
-        x >= n->x && x <= n->x + n->width &&
-        y >= n->y && y <= n->y + n->height) {
-      return n->id;
+  if (!win) return 0U;
+  uint32_t hit = 0U;
+  kgy_a11y_nodes_lock(&win->a11y);
+  if (win->a11y.nodes) {
+    win->a11y.provider_queries++;
+    /* Reverse traversal hits deepest/topmost matching node first. */
+    for (int32_t i = win->a11y.node_count - 1; i >= 0; i--) {
+      const KgyA11yNodeRecord *n = &win->a11y.nodes[i];
+      if (n->width > 0.0f && n->height > 0.0f &&
+          x >= n->x && x <= n->x + n->width &&
+          y >= n->y && y <= n->y + n->height) {
+        hit = n->id;
+        break;
+      }
     }
   }
-  return 0U;
+  kgy_a11y_nodes_unlock(&win->a11y);
+  return hit;
 }
 
 MOONBIT_FFI_EXPORT

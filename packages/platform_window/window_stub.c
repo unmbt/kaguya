@@ -359,6 +359,56 @@ static void kgy_push_wide_text(KgyNativeWindow *win, int32_t kind, const wchar_t
   free(buf);
 }
 
+static HCURSOR kgy_win32_cursor_for(KgyNativeWindow *win, int32_t icon) {
+  if (!win) return NULL;
+  int32_t idx = (icon < 0 || icon > 11) ? 0 : icon;
+  if (win->win32_cursors[idx]) {
+    return win->win32_cursors[idx];
+  }
+  WORD res_id = 32512; /* IDC_ARROW */
+  switch (idx) {
+    case 0:
+    case 1:
+      res_id = 32512; /* IDC_ARROW */
+      break;
+    case 2:
+    case 4:
+    case 5:
+      res_id = 32649; /* IDC_HAND */
+      break;
+    case 3:
+      res_id = 32513; /* IDC_IBEAM */
+      break;
+    case 6:
+      res_id = 32648; /* IDC_NO */
+      break;
+    case 7:
+      res_id = 32646; /* IDC_SIZEALL */
+      break;
+    case 8:
+      res_id = 32515; /* IDC_CROSS */
+      break;
+    case 9:
+      res_id = 32644; /* IDC_SIZEWE */
+      break;
+    case 10:
+      res_id = 32645; /* IDC_SIZENS */
+      break;
+    case 11:
+      res_id = 32514; /* IDC_WAIT */
+      break;
+    default:
+      res_id = 32512;
+      break;
+  }
+  HCURSOR hcur = LoadCursorW(NULL, MAKEINTRESOURCEW(res_id));
+  if (!hcur && res_id != 32512) {
+    hcur = LoadCursorW(NULL, MAKEINTRESOURCEW(32512));
+  }
+  win->win32_cursors[idx] = hcur;
+  return hcur;
+}
+
 static LRESULT CALLBACK kgy_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   KgyNativeWindow *win = (KgyNativeWindow *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
   switch (msg) {
@@ -381,6 +431,15 @@ static LRESULT CALLBACK kgy_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
     case WM_NCHITTEST:
       if (win && win->title_bar_style != 0) {
         return kgy_win32_hit_test_frameless(win, hwnd, lp);
+      }
+      break;
+    case WM_SETCURSOR:
+      if (win && LOWORD(lp) == HTCLIENT) {
+        HCURSOR hcur = kgy_win32_cursor_for(win, win->cursor_icon);
+        if (hcur) {
+          SetCursor(hcur);
+          return TRUE;
+        }
       }
       break;
     case WM_NCMOUSEMOVE:
@@ -542,6 +601,38 @@ static LRESULT CALLBACK kgy_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
         kgy_queue_push(win, KGY_EVT_PTR_UP, x, y, 0, kgy_win32_modifiers(), NULL, 0);
       }
       return 0;
+    case WM_MBUTTONDOWN:
+      if (win) {
+        float sc = win->scale_factor > 0.0f ? win->scale_factor : 1.0f;
+        float x = (float)(short)LOWORD(lp) / sc;
+        float y = (float)(short)HIWORD(lp) / sc;
+        kgy_queue_push(win, KGY_EVT_PTR_DOWN, x, y, 1, kgy_win32_modifiers(), NULL, 0);
+      }
+      return 0;
+    case WM_MBUTTONUP:
+      if (win) {
+        float sc = win->scale_factor > 0.0f ? win->scale_factor : 1.0f;
+        float x = (float)(short)LOWORD(lp) / sc;
+        float y = (float)(short)HIWORD(lp) / sc;
+        kgy_queue_push(win, KGY_EVT_PTR_UP, x, y, 1, kgy_win32_modifiers(), NULL, 0);
+      }
+      return 0;
+    case WM_RBUTTONDOWN:
+      if (win) {
+        float sc = win->scale_factor > 0.0f ? win->scale_factor : 1.0f;
+        float x = (float)(short)LOWORD(lp) / sc;
+        float y = (float)(short)HIWORD(lp) / sc;
+        kgy_queue_push(win, KGY_EVT_PTR_DOWN, x, y, 2, kgy_win32_modifiers(), NULL, 0);
+      }
+      return 0;
+    case WM_RBUTTONUP:
+      if (win) {
+        float sc = win->scale_factor > 0.0f ? win->scale_factor : 1.0f;
+        float x = (float)(short)LOWORD(lp) / sc;
+        float y = (float)(short)HIWORD(lp) / sc;
+        kgy_queue_push(win, KGY_EVT_PTR_UP, x, y, 2, kgy_win32_modifiers(), NULL, 0);
+      }
+      return 0;
     case WM_MOUSEMOVE:
       if (win) {
         float sc = win->scale_factor > 0.0f ? win->scale_factor : 1.0f;
@@ -587,8 +678,15 @@ static LRESULT CALLBACK kgy_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
     case WM_MOUSEWHEEL:
       if (win) {
         short delta = GET_WHEEL_DELTA_WPARAM(wp);
-        float dy = -((float)delta / 120.0f) * 36.0f;
+        float dy = -((float)delta / 120.0f) * 96.0f;
         kgy_queue_push(win, KGY_EVT_SCROLL, 0.0f, dy, 0, kgy_win32_modifiers(), NULL, 0);
+      }
+      return 0;
+    case WM_MOUSEHWHEEL:
+      if (win) {
+        short delta = GET_WHEEL_DELTA_WPARAM(wp);
+        float dx = ((float)delta / 120.0f) * 96.0f;
+        kgy_queue_push(win, KGY_EVT_SCROLL, dx, 0.0f, 0, kgy_win32_modifiers(), NULL, 0);
       }
       return 0;
     case WM_KEYDOWN:
@@ -950,6 +1048,9 @@ typedef struct {
   void *(*XVaCreateNestedList)(int, ...);
   char *(*XSetICValues)(void *, ...);
   int (*(*XSetErrorHandler)(int (*)(void *, void *)))(void *, void *);
+  unsigned long (*XCreateFontCursor)(void *, unsigned int);
+  int (*XDefineCursor)(void *, KgyXID, unsigned long);
+  int (*XFreeCursor)(void *, unsigned long);
 } KgyX11Api;
 
 typedef struct {
@@ -1068,9 +1169,55 @@ static int kgy_load_x11(void) {
   KGY_X11_OPT(XVaCreateNestedList);
   KGY_X11_OPT(XSetICValues);
   KGY_X11_OPT(XSetErrorHandler);
+  KGY_X11_OPT(XCreateFontCursor);
+  KGY_X11_OPT(XDefineCursor);
+  KGY_X11_OPT(XFreeCursor);
   #undef KGY_X11_OPT
   g_kgy_x11.ok = 1;
   return 1;
+}
+
+static unsigned int kgy_x11_cursor_glyph(int32_t icon) {
+  switch (icon) {
+    case 2:
+    case 4:
+    case 5:
+      return 60U;  /* XC_hand2 */
+    case 3:
+      return 152U; /* XC_xterm */
+    case 6:
+      return 0U;   /* XC_X_cursor */
+    case 7:
+      return 52U;  /* XC_fleur */
+    case 8:
+      return 34U;  /* XC_crosshair */
+    case 9:
+      return 108U; /* XC_sb_h_double_arrow */
+    case 10:
+      return 116U; /* XC_sb_v_double_arrow */
+    case 11:
+      return 150U; /* XC_watch */
+    case 0:
+    case 1:
+    default:
+      return 68U;  /* XC_left_ptr */
+  }
+}
+
+static void kgy_x11_apply_cursor(KgyNativeWindow *win, int32_t icon) {
+  if (!win || win->headless || !win->x_display || !win->x_window) return;
+  if (!g_kgy_x11.ok || !g_kgy_x11.XCreateFontCursor || !g_kgy_x11.XDefineCursor) return;
+  int32_t idx = (icon < 0 || icon > 11) ? 0 : icon;
+  if (win->x_cursors[idx] == 0UL) {
+    win->x_cursors[idx] = g_kgy_x11.XCreateFontCursor(
+      win->x_display,
+      kgy_x11_cursor_glyph(idx)
+    );
+  }
+  if (win->x_cursors[idx] != 0UL) {
+    g_kgy_x11.XDefineCursor(win->x_display, win->x_window, win->x_cursors[idx]);
+    g_kgy_x11.XFlush(win->x_display);
+  }
 }
 
 static void kgy_x11_handle_selection_request(void *dpy, const KgyXSelectionRequestEvent *req) {
@@ -1401,30 +1548,32 @@ static void kgy_x11_pump_events(KgyNativeWindow *win) {
         }
         break;
       case KGY_X_BUTTON_PRESS:
-        if (ev.xbutton.button == 1) {
+        if (ev.xbutton.button == 1 || ev.xbutton.button == 2 || ev.xbutton.button == 3) {
+          uint32_t btn = (ev.xbutton.button == 1) ? 0U : ((ev.xbutton.button == 2) ? 1U : 2U);
           kgy_queue_push(
             win,
             KGY_EVT_PTR_DOWN,
             (float)ev.xbutton.x / sc,
             (float)ev.xbutton.y / sc,
-            0,
+            btn,
             kgy_x11_modifiers(ev.xbutton.state),
             NULL, 0
           );
         } else if (ev.xbutton.button == 4) {
-          kgy_queue_push(win, KGY_EVT_SCROLL, 0.0f, -36.0f, 0, kgy_x11_modifiers(ev.xbutton.state), NULL, 0);
+          kgy_queue_push(win, KGY_EVT_SCROLL, 0.0f, -96.0f, 0, kgy_x11_modifiers(ev.xbutton.state), NULL, 0);
         } else if (ev.xbutton.button == 5) {
-          kgy_queue_push(win, KGY_EVT_SCROLL, 0.0f, 36.0f, 0, kgy_x11_modifiers(ev.xbutton.state), NULL, 0);
+          kgy_queue_push(win, KGY_EVT_SCROLL, 0.0f, 96.0f, 0, kgy_x11_modifiers(ev.xbutton.state), NULL, 0);
         }
         break;
       case KGY_X_BUTTON_RELEASE:
-        if (ev.xbutton.button == 1) {
+        if (ev.xbutton.button == 1 || ev.xbutton.button == 2 || ev.xbutton.button == 3) {
+          uint32_t btn = (ev.xbutton.button == 1) ? 0U : ((ev.xbutton.button == 2) ? 1U : 2U);
           kgy_queue_push(
             win,
             KGY_EVT_PTR_UP,
             (float)ev.xbutton.x / sc,
             (float)ev.xbutton.y / sc,
-            0,
+            btn,
             kgy_x11_modifiers(ev.xbutton.state),
             NULL, 0
           );
@@ -1569,6 +1718,14 @@ static void kgy_win_cleanup(KgyNativeWindow *win) {
     if (win->x_gc) {
       g_kgy_x11.XFreeGC(win->x_display, win->x_gc);
       win->x_gc = NULL;
+    }
+    if (g_kgy_x11.XFreeCursor) {
+      for (int32_t i = 0; i < 12; i++) {
+        if (win->x_cursors[i] != 0UL) {
+          g_kgy_x11.XFreeCursor(win->x_display, win->x_cursors[i]);
+          win->x_cursors[i] = 0UL;
+        }
+      }
     }
     if (win->x_window) {
       g_kgy_x11.XDestroyWindow(win->x_display, win->x_window);
@@ -2015,6 +2172,42 @@ MOONBIT_FFI_EXPORT
 void kaguya_win_set_effect_quality(KgyNativeWindow *win, int32_t quality) {
   if (!win) return;
   win->effect_quality = quality < 0 ? 0 : (quality > 2 ? 2 : quality);
+}
+
+MOONBIT_FFI_EXPORT
+void kaguya_win_set_cursor(KgyNativeWindow *win, int32_t icon) {
+  if (!win) return;
+  int32_t clamped = icon;
+  if (clamped < 0 || clamped > 11) clamped = 0;
+  win->cursor_icon = clamped;
+  if (win->headless) return;
+#if defined(_WIN32)
+  if (win->hwnd) {
+    POINT pt;
+    if (GetCursorPos(&pt) && WindowFromPoint(pt) == win->hwnd) {
+      POINT cpt = pt;
+      ScreenToClient(win->hwnd, &cpt);
+      RECT cr;
+      if (GetClientRect(win->hwnd, &cr) &&
+          cpt.x >= cr.left && cpt.x < cr.right &&
+          cpt.y >= cr.top && cpt.y < cr.bottom) {
+        HCURSOR hcur = kgy_win32_cursor_for(win, clamped);
+        if (hcur) {
+          SetCursor(hcur);
+        }
+      }
+    }
+  }
+#elif defined(__linux__)
+  kgy_x11_apply_cursor(win, clamped);
+#elif defined(__APPLE__)
+  kgy_macos_set_cursor(win, clamped);
+#endif
+}
+
+MOONBIT_FFI_EXPORT
+int32_t kaguya_win_get_cursor(KgyNativeWindow *win) {
+  return win ? win->cursor_icon : 0;
 }
 
 MOONBIT_FFI_EXPORT

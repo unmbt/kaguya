@@ -1,10 +1,48 @@
 ///|
-/// SVG paint value parsed from `fill` / `stroke` attributes.
+/// SVG paint value parsed from `fill` / `stroke` / `color` attributes.
 #derive(Eq, Debug)
 pub(all) enum SvgPaint {
   None
   CurrentColor
   Color(@ui_protocol.Color)
+  Url(String)
+}
+
+///|
+#derive(Eq, Debug)
+priv struct SvgGradientStopDef {
+  offset : Double
+  color : SvgPaint
+  opacity : Double
+}
+
+///|
+#derive(Eq, Debug)
+priv enum SvgGradientDef {
+  Linear(
+    x1~ : Double,
+    x1_pct~ : Bool,
+    y1~ : Double,
+    y1_pct~ : Bool,
+    x2~ : Double,
+    x2_pct~ : Bool,
+    y2~ : Double,
+    y2_pct~ : Bool,
+    user_space~ : Bool,
+    transform~ : Affine2D,
+    stops~ : Array[SvgGradientStopDef],
+  )
+  Radial(
+    cx~ : Double,
+    cx_pct~ : Bool,
+    cy~ : Double,
+    cy_pct~ : Bool,
+    r~ : Double,
+    r_pct~ : Bool,
+    user_space~ : Bool,
+    transform~ : Affine2D,
+    stops~ : Array[SvgGradientStopDef],
+  )
 }
 
 ///|
@@ -55,6 +93,7 @@ pub(all) enum SvgShape {
 #derive(Eq, Debug)
 pub(all) struct SvgNode {
   shape : SvgShape
+  color : SvgPaint?
   fill : SvgPaint?
   stroke : SvgPaint?
   stroke_width : Double?
@@ -83,6 +122,38 @@ pub struct SvgDocument {
   animated : Bool
   indefinite : Bool
   duration_ms : Double
+  priv gradients : Map[String, SvgGradientDef]
+}
+
+///|
+fn has_drawable_node(node : SvgNode) -> Bool {
+  let self_drawable = match node.shape {
+    SvgShape::Group => false
+    SvgShape::Path(d~) =>
+      trim_ascii(d).length() > 0 || node.animations.length() > 0
+    SvgShape::Circle(r~, ..) => r > 0.0 || node.animations.length() > 0
+    SvgShape::Ellipse(rx~, ry~, ..) =>
+      (rx > 0.0 && ry > 0.0) || node.animations.length() > 0
+    SvgShape::Rect(w~, h~, ..) =>
+      (w > 0.0 && h > 0.0) || node.animations.length() > 0
+    SvgShape::Line(..) => true
+    SvgShape::Polyline(points~, ..) => points.length() >= 2
+  }
+  if self_drawable {
+    return true
+  }
+  for ch in node.children {
+    if has_drawable_node(ch) {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// Return whether this SVG document contains no drawable geometry nodes.
+pub fn SvgDocument::is_empty(self : SvgDocument) -> Bool {
+  !has_drawable_node(self.root)
 }
 
 ///|
@@ -330,10 +401,11 @@ fn hex_nibble(ch : Char) -> Int32? {
 }
 
 ///|
-/// Parse an SVG color/paint attribute (`none`, `currentColor`, `#rgb`, `#rrggbb`, `#rrggbbaa`,
-/// `rgb(...)`, `rgba(...)`, or common CSS named colors).
+/// Parse an SVG color/paint attribute (`none`, `currentColor`, `url(#id)`, `#rgb`, `#rgba`,
+/// `#rrggbb`, `#rrggbbaa`, `rgb(...)`, `rgba(...)`, or common CSS named colors).
 pub fn parse_svg_paint(raw : String) -> SvgPaint? {
-  let s = to_lower_ascii(trim_ascii(raw))
+  let trimmed = trim_ascii(raw)
+  let s = to_lower_ascii(trimmed)
   if s.length() == 0 {
     return None
   }
@@ -346,6 +418,45 @@ pub fn parse_svg_paint(raw : String) -> SvgPaint? {
   if s == "currentcolor" {
     return Some(SvgPaint::CurrentColor)
   }
+  if s.has_prefix("url(") {
+    let tchars : Array[Char] = []
+    for ch in trimmed {
+      tchars.push(ch)
+    }
+    let mut start = 4
+    let mut end = tchars.length()
+    for k in 4..<tchars.length() {
+      if tchars[k] == ')' {
+        end = k
+        break
+      }
+    }
+    while start < end && is_ws(tchars[start]) {
+      start = start + 1
+    }
+    while end > start && is_ws(tchars[end - 1]) {
+      end = end - 1
+    }
+    if end - start >= 2 &&
+      (
+        (tchars[start] == '\'' && tchars[end - 1] == '\'') ||
+        (tchars[start] == '"' && tchars[end - 1] == '"')
+      ) {
+      start = start + 1
+      end = end - 1
+    }
+    while start < end && is_ws(tchars[start]) {
+      start = start + 1
+    }
+    if start < end && tchars[start] == '#' {
+      start = start + 1
+    }
+    let id = trim_ascii(slice_chars(tchars, start, end))
+    if id.length() > 0 {
+      return Some(SvgPaint::Url(id))
+    }
+    return None
+  }
   let chars : Array[Char] = []
   for ch in s {
     chars.push(ch)
@@ -357,6 +468,27 @@ pub fn parse_svg_paint(raw : String) -> SvgPaint? {
         (Some(r), Some(g), Some(b)) =>
           return Some(
             SvgPaint::Color(@ui_protocol.Color::rgb(r * 17, g * 17, b * 17)),
+          )
+        _ => return None
+      }
+    } else if hex_len == 4 {
+      match
+        (
+          hex_nibble(chars[1]),
+          hex_nibble(chars[2]),
+          hex_nibble(chars[3]),
+          hex_nibble(chars[4]),
+        ) {
+        (Some(r), Some(g), Some(b), Some(a)) =>
+          return Some(
+            SvgPaint::Color(
+              @ui_protocol.Color::rgba(
+                r * 17,
+                g * 17,
+                b * 17,
+                (a * 17).to_double() / 255.0,
+              ),
+            ),
           )
         _ => return None
       }
@@ -1070,7 +1202,219 @@ fn parse_points_attr(raw : String) -> Array[(Double, Double)] {
 }
 
 ///|
-fn convert_xml_node(el : XmlElement) -> SvgNode? {
+fn extract_href_id(attrs : Map[String, String]) -> String? {
+  let raw_opt = match attrs.get("href") {
+    Some(s) => Some(s)
+    None => attrs.get("xlink:href")
+  }
+  match raw_opt {
+    Some(raw) => {
+      let t = trim_ascii(raw)
+      if t.length() == 0 {
+        return None
+      }
+      let chars : Array[Char] = []
+      for ch in t {
+        chars.push(ch)
+      }
+      let start = if chars[0] == '#' { 1 } else { 0 }
+      let id = trim_ascii(slice_chars(chars, start, chars.length()))
+      if id.length() > 0 {
+        Some(id)
+      } else {
+        None
+      }
+    }
+    None => None
+  }
+}
+
+///|
+fn parse_grad_coord(
+  raw : String?,
+  def_val : Double,
+  def_pct : Bool,
+) -> (Double, Bool) {
+  match raw {
+    None => (def_val, def_pct)
+    Some(s) => {
+      let t = trim_ascii(s)
+      if t.length() == 0 {
+        return (def_val, def_pct)
+      }
+      let chars : Array[Char] = []
+      for ch in t {
+        chars.push(ch)
+      }
+      let is_pct = chars[chars.length() - 1] == '%'
+      match parse_double_opt(t) {
+        Some(v) => if is_pct { (v / 100.0, true) } else { (v, false) }
+        None => (def_val, def_pct)
+      }
+    }
+  }
+}
+
+///|
+fn parse_stop_offset(raw : String?) -> Double {
+  match raw {
+    None => 0.0
+    Some(s) => {
+      let t = trim_ascii(s)
+      if t.length() == 0 {
+        return 0.0
+      }
+      let chars : Array[Char] = []
+      for ch in t {
+        chars.push(ch)
+      }
+      let is_pct = chars[chars.length() - 1] == '%'
+      match parse_double_opt(t) {
+        Some(v) => clamp_d(if is_pct { v / 100.0 } else { v }, 0.0, 1.0)
+        None => 0.0
+      }
+    }
+  }
+}
+
+///|
+fn parse_gradient_stops(el : XmlElement) -> Array[SvgGradientStopDef] {
+  let out : Array[SvgGradientStopDef] = []
+  for ch in el.children {
+    if ch.tag != "stop" {
+      continue
+    }
+    let merged : Map[String, String] = Map([])
+    ch.attrs.each(fn(k, v) { merged[k] = v })
+    if ch.attrs.get("style") is Some(st) {
+      parse_inline_style(st, merged)
+    }
+    let offset = parse_stop_offset(merged.get("offset"))
+    let color = match merged.get("stop-color") {
+      Some(cs) =>
+        match parse_svg_paint(cs) {
+          Some(p) => p
+          None => SvgPaint::Color(@ui_protocol.Color::hex(0x000000U))
+        }
+      None => SvgPaint::Color(@ui_protocol.Color::hex(0x000000U))
+    }
+    let opacity = match merged.get("stop-opacity") {
+      Some(os) =>
+        match parse_double_opt(os) {
+          Some(o) => clamp_d(o, 0.0, 1.0)
+          None => 1.0
+        }
+      None => 1.0
+    }
+    out.push({ offset, color, opacity, })
+  }
+  out
+}
+
+///|
+fn collect_xml_defs(
+  el : XmlElement,
+  id_map : Map[String, XmlElement],
+  grad_els : Map[String, XmlElement],
+) -> Unit {
+  if el.attrs.get("id") is Some(raw_id) {
+    let id = trim_ascii(raw_id)
+    if id.length() > 0 {
+      id_map[id] = el
+      if el.tag == "lineargradient" || el.tag == "radialgradient" {
+        grad_els[id] = el
+      }
+    }
+  }
+  for ch in el.children {
+    collect_xml_defs(ch, id_map, grad_els)
+  }
+}
+
+///|
+fn resolve_gradient_stops_inherited(
+  el : XmlElement,
+  grad_els : Map[String, XmlElement],
+  depth : Int32,
+) -> Array[SvgGradientStopDef] {
+  let own = parse_gradient_stops(el)
+  if own.length() > 0 || depth >= 8 {
+    return own
+  }
+  match extract_href_id(el.attrs) {
+    Some(ref_id) =>
+      match grad_els.get(ref_id) {
+        Some(parent_el) =>
+          resolve_gradient_stops_inherited(parent_el, grad_els, depth + 1)
+        None => []
+      }
+    None => []
+  }
+}
+
+///|
+fn build_gradient_defs(
+  grad_els : Map[String, XmlElement],
+) -> Map[String, SvgGradientDef] {
+  let out : Map[String, SvgGradientDef] = Map([])
+  grad_els.each(fn(id, el) {
+    let stops = resolve_gradient_stops_inherited(el, grad_els, 0)
+    if stops.length() == 0 {
+      return
+    }
+    let user_space = match el.attrs.get("gradientunits") {
+      Some(u) => to_lower_ascii(trim_ascii(u)) == "userspaceonuse"
+      None => false
+    }
+    let transform = match el.attrs.get("gradienttransform") {
+      Some(ts) => parse_svg_transform(ts)
+      None => Affine2D::identity()
+    }
+    if el.tag == "lineargradient" {
+      let (x1, x1_pct) = parse_grad_coord(el.attrs.get("x1"), 0.0, true)
+      let (y1, y1_pct) = parse_grad_coord(el.attrs.get("y1"), 0.0, true)
+      let (x2, x2_pct) = parse_grad_coord(el.attrs.get("x2"), 1.0, true)
+      let (y2, y2_pct) = parse_grad_coord(el.attrs.get("y2"), 0.0, true)
+      out[id] = SvgGradientDef::Linear(
+        x1~,
+        x1_pct~,
+        y1~,
+        y1_pct~,
+        x2~,
+        x2_pct~,
+        y2~,
+        y2_pct~,
+        user_space~,
+        transform~,
+        stops~,
+      )
+    } else if el.tag == "radialgradient" {
+      let (cx, cx_pct) = parse_grad_coord(el.attrs.get("cx"), 0.5, true)
+      let (cy, cy_pct) = parse_grad_coord(el.attrs.get("cy"), 0.5, true)
+      let (r, r_pct) = parse_grad_coord(el.attrs.get("r"), 0.5, true)
+      out[id] = SvgGradientDef::Radial(
+        cx~,
+        cx_pct~,
+        cy~,
+        cy_pct~,
+        r~,
+        r_pct~,
+        user_space~,
+        transform~,
+        stops~,
+      )
+    }
+  })
+  out
+}
+
+///|
+fn convert_xml_node(
+  el : XmlElement,
+  id_map : Map[String, XmlElement],
+  depth : Int32,
+  allow_symbol~ : Bool = false,
+) -> SvgNode? {
   let merged_attrs : Map[String, String] = Map([])
   el.attrs.each(fn(k, v) { merged_attrs[k] = v })
   if el.attrs.get("style") is Some(st) {
@@ -1086,8 +1430,10 @@ fn convert_xml_node(el : XmlElement) -> SvgNode? {
       None => def
     }
   }
+  let is_use = el.tag == "use"
   let shape : SvgShape = match el.tag {
-    "svg" | "g" => SvgShape::Group
+    "svg" | "g" | "use" => SvgShape::Group
+    "symbol" => if allow_symbol { SvgShape::Group } else { return None }
     "path" =>
       SvgShape::Path(
         d=match merged_attrs.get("d") {
@@ -1141,6 +1487,10 @@ fn convert_xml_node(el : XmlElement) -> SvgNode? {
         closed=true,
       )
     _ => return None
+  }
+  let color = match merged_attrs.get("color") {
+    Some(s) => parse_svg_paint(s)
+    None => None
   }
   let fill = match merged_attrs.get("fill") {
     Some(s) => parse_svg_paint(s)
@@ -1210,25 +1560,67 @@ fn convert_xml_node(el : XmlElement) -> SvgNode? {
     Some(s) => parse_double_opt(s)
     None => None
   }
-  let transform = match merged_attrs.get("transform") {
+  let base_transform = match merged_attrs.get("transform") {
     Some(s) => parse_svg_transform(s)
     None => Affine2D::identity()
   }
+  let transform = if is_use {
+    let ux = attr_num("x", 0.0)
+    let uy = attr_num("y", 0.0)
+    if ux != 0.0 || uy != 0.0 {
+      base_transform.multiply(Affine2D::translate(ux, uy))
+    } else {
+      base_transform
+    }
+  } else {
+    base_transform
+  }
   let animations : Array[SmilAnimation] = []
   let children : Array[SvgNode] = []
+  if is_use {
+    if depth < 8 {
+      match extract_href_id(merged_attrs) {
+        Some(ref_id) =>
+          match id_map.get(ref_id) {
+            Some(target_el) =>
+              if convert_xml_node(
+                  target_el,
+                  id_map,
+                  depth + 1,
+                  allow_symbol=true,
+                )
+                is Some(ref_node) {
+                children.push(ref_node)
+              }
+            None => ()
+          }
+        None => ()
+      }
+    }
+  }
   for ch in el.children {
     if ch.tag == "animate" || ch.tag == "animatetransform" || ch.tag == "set" {
       if parse_smil_element(ch) is Some(anim) {
         animations.push(anim)
       }
-    } else if ch.tag != "defs" && ch.tag != "title" && ch.tag != "desc" {
-      if convert_xml_node(ch) is Some(child_node) {
+    } else if ch.tag != "defs" &&
+      ch.tag != "title" &&
+      ch.tag != "desc" &&
+      ch.tag != "metadata" &&
+      ch.tag != "symbol" &&
+      ch.tag != "lineargradient" &&
+      ch.tag != "radialgradient" &&
+      ch.tag != "clippath" &&
+      ch.tag != "mask" &&
+      ch.tag != "style" {
+      if convert_xml_node(ch, id_map, depth) is Some(child_node) {
         children.push(child_node)
       }
     }
   }
   Some({
     shape,
+    color,
     fill,
     stroke,
     stroke_width,
@@ -1274,25 +1666,12 @@ fn collect_timeline_info(
 }
 
 ///|
-/// Parse an SVG markup string (Iconify / `line-md` compatible) into a reusable `SvgDocument`.
-pub fn SvgDocument::parse(markup : String) -> SvgDocument {
-  let roots = parse_xml_elements(markup)
-  let mut svg_el : XmlElement? = None
-  for r in roots {
-    if r.tag == "svg" {
-      svg_el = Some(r)
-      break
-    }
-  }
-  let el = match svg_el {
-    Some(e) => e
-    None =>
-      if roots.length() > 0 {
-        { tag: "svg", attrs: Map([]), children: roots, }
-      } else {
-        { tag: "svg", attrs: Map([]), children: [], }
-      }
-  }
+fn build_svg_document_from_element(el : XmlElement) -> SvgDocument {
+  let id_map : Map[String, XmlElement] = Map([])
+  let grad_els : Map[String, XmlElement] = Map([])
+  collect_xml_defs(el, id_map, grad_els)
+  let gradients = build_gradient_defs(grad_els)
+
   let mut vx = 0.0
   let mut vy = 0.0
   let mut vw = 24.0
@@ -1317,11 +1696,12 @@ pub fn SvgDocument::parse(markup : String) -> SvgDocument {
       }
     }
   }
-  let root = match convert_xml_node(el) {
+  let root = match convert_xml_node(el, id_map, 0) {
     Some(n) => n
     None =>
       {
         shape: SvgShape::Group,
+        color: None,
         fill: None,
         stroke: None,
         stroke_width: None,
@@ -1351,6 +1731,56 @@ pub fn SvgDocument::parse(markup : String) -> SvgDocument {
     animated: has_anim.val,
     indefinite: indef.val,
     duration_ms: max_end.val,
+    gradients,
+  }
+}
+
+///|
+/// Parse an SVG markup string (Iconify / `line-md` compatible) into a reusable `SvgDocument`.
+pub fn SvgDocument::parse(markup : String) -> SvgDocument {
+  let roots = parse_xml_elements(markup)
+  let mut svg_el : XmlElement? = None
+  for r in roots {
+    if r.tag == "svg" {
+      svg_el = Some(r)
+      break
+    }
+  }
+  let el = match svg_el {
+    Some(e) => e
+    None =>
+      if roots.length() > 0 {
+        { tag: "svg", attrs: Map([]), children: roots, }
+      } else {
+        { tag: "svg", attrs: Map([]), children: [], }
+      }
+  }
+  build_svg_document_from_element(el)
+}
+
+///|
+/// Parse an SVG markup string strictly, verifying that an `<svg` root element exists
+/// and contains at least one drawable geometry node (rejecting plain text responses
+/// such as Iconify 404 `"Not found"` or empty documents).
+pub fn SvgDocument::parse_checked(markup : String) -> SvgDocument? {
+  let roots = parse_xml_elements(markup)
+  let mut svg_el : XmlElement? = None
+  for r in roots {
+    if r.tag == "svg" {
+      svg_el = Some(r)
+      break
+    }
+  }
+  match svg_el {
+    None => None
+    Some(el) => {
+      let doc = build_svg_document_from_element(el)
+      if doc.is_empty() {
+        None
+      } else {
+        Some(doc)
+      }
+    }
   }
 }
 
@@ -1474,19 +1904,223 @@ priv struct InheritedSvgStyle {
 }
 
 ///|
-fn resolve_svg_paint(
+fn path_local_bounds(
+  path : VectorPath,
+  view_x : Double,
+  view_y : Double,
+  view_w : Double,
+  view_h : Double,
+) -> (Double, Double, Double, Double) {
+  let mut has_pt = false
+  let mut min_x = 0.0
+  let mut min_y = 0.0
+  let mut max_x = 0.0
+  let mut max_y = 0.0
+  for sp in path.subpaths() {
+    for pt in sp.points {
+      if !has_pt {
+        has_pt = true
+        min_x = pt.0
+        max_x = pt.0
+        min_y = pt.1
+        max_y = pt.1
+      } else {
+        if pt.0 < min_x {
+          min_x = pt.0
+        }
+        if pt.0 > max_x {
+          max_x = pt.0
+        }
+        if pt.1 < min_y {
+          min_y = pt.1
+        }
+        if pt.1 > max_y {
+          max_y = pt.1
+        }
+      }
+    }
+  }
+  if !has_pt {
+    (view_x, view_y, view_x + view_w, view_y + view_h)
+  } else {
+    (min_x, min_y, max_x, max_y)
+  }
+}
+
+///|
+fn resolve_gradient_stops(
+  stops : Array[SvgGradientStopDef],
+  current_color : @ui_protocol.Color,
+) -> Array[GradientStop] {
+  let out : Array[GradientStop] = []
+  for st in stops {
+    let base_c = match st.color {
+      SvgPaint::CurrentColor => current_color
+      SvgPaint::Color(c) => c
+      SvgPaint::None | SvgPaint::Url(_) =>
+        @ui_protocol.Color::rgba(0, 0, 0, 0.0)
+    }
+    let alpha = clamp_d(
+      base_c.a.to_int().to_double() / 255.0 * st.opacity,
+      0.0,
+      1.0,
+    )
+    let c = @ui_protocol.Color::rgba(
+      base_c.r.to_int(),
+      base_c.g.to_int(),
+      base_c.b.to_int(),
+      alpha,
+    )
+    out.push({ offset: st.offset, color: c, })
+  }
+  out
+}
+
+///|
+fn resolve_svg_vector_paint(
+  doc : SvgDocument,
   paint : SvgPaint,
   current_color : @ui_protocol.Color,
-) -> @ui_protocol.Color? {
+  raw_path : VectorPath,
+  cur_mat : Affine2D,
+) -> VectorPaint? {
   match paint {
     SvgPaint::None => None
-    SvgPaint::CurrentColor => Some(current_color)
-    SvgPaint::Color(c) => Some(c)
+    SvgPaint::CurrentColor => Some(VectorPaint::Solid(current_color))
+    SvgPaint::Color(c) => Some(VectorPaint::Solid(c))
+    SvgPaint::Url(id) =>
+      match doc.gradients.get(id) {
+        None => None
+        Some(
+          SvgGradientDef::Linear(
+            x1~,
+            x1_pct~,
+            y1~,
+            y1_pct~,
+            x2~,
+            x2_pct~,
+            y2~,
+            y2_pct~,
+            user_space~,
+            transform~,
+            stops~,
+          ),
+        ) => {
+          let resolved = resolve_gradient_stops(stops, current_color)
+          if resolved.length() == 0 {
+            return None
+          }
+          if user_space {
+            let lx0 = if x1_pct { doc.view_x + x1 * doc.view_w } else { x1 }
+            let ly0 = if y1_pct { doc.view_y + y1 * doc.view_h } else { y1 }
+            let lx1 = if x2_pct { doc.view_x + x2 * doc.view_w } else { x2 }
+            let ly1 = if y2_pct { doc.view_y + y2 * doc.view_h } else { y2 }
+            let m = cur_mat.multiply(transform)
+            let (wx0, wy0) = m.apply(lx0, ly0)
+            let (wx1, wy1) = m.apply(lx1, ly1)
+            Some(
+              VectorPaint::LinearGradient(
+                x0=wx0,
+                y0=wy0,
+                x1=wx1,
+                y1=wy1,
+                stops=resolved,
+              ),
+            )
+          } else {
+            let (min_x, min_y, max_x, max_y) = path_local_bounds(
+              raw_path,
+              doc.view_x,
+              doc.view_y,
+              doc.view_w,
+              doc.view_h,
+            )
+            let bw = if max_x > min_x { max_x - min_x } else { 1.0 }
+            let bh = if max_y > min_y { max_y - min_y } else { 1.0 }
+            let bbox_mat = Affine2D::translate(min_x, min_y)
+              .multiply(Affine2D::scale(bw, bh))
+              .multiply(transform)
+            let m = cur_mat.multiply(bbox_mat)
+            let (wx0, wy0) = m.apply(x1, y1)
+            let (wx1, wy1) = m.apply(x2, y2)
+            Some(
+              VectorPaint::LinearGradient(
+                x0=wx0,
+                y0=wy0,
+                x1=wx1,
+                y1=wy1,
+                stops=resolved,
+              ),
+            )
+          }
+        }
+        Some(
+          SvgGradientDef::Radial(
+            cx~,
+            cx_pct~,
+            cy~,
+            cy_pct~,
+            r~,
+            r_pct~,
+            user_space~,
+            transform~,
+            stops~,
+          ),
+        ) => {
+          let resolved = resolve_gradient_stops(stops, current_color)
+          if resolved.length() == 0 {
+            return None
+          }
+          if user_space {
+            let lcx = if cx_pct { doc.view_x + cx * doc.view_w } else { cx }
+            let lcy = if cy_pct { doc.view_y + cy * doc.view_h } else { cy }
+            let diag = ((doc.view_w * doc.view_w + doc.view_h * doc.view_h) *
+            0.5).sqrt()
+            let lr = if r_pct { r * diag } else { r }
+            let m = cur_mat.multiply(transform)
+            let (wcx, wcy) = m.apply(lcx, lcy)
+            let wr = lr * m.approx_scale()
+            Some(
+              VectorPaint::RadialGradient(
+                cx=wcx,
+                cy=wcy,
+                r=if wr > 1.0e-4 { wr } else { 1.0 },
+                stops=resolved,
+              ),
+            )
+          } else {
+            let (min_x, min_y, max_x, max_y) = path_local_bounds(
+              raw_path,
+              doc.view_x,
+              doc.view_y,
+              doc.view_w,
+              doc.view_h,
+            )
+            let bw = if max_x > min_x { max_x - min_x } else { 1.0 }
+            let bh = if max_y > min_y { max_y - min_y } else { 1.0 }
+            let bbox_mat = Affine2D::translate(min_x, min_y)
+              .multiply(Affine2D::scale(bw, bh))
+              .multiply(transform)
+            let m = cur_mat.multiply(bbox_mat)
+            let (wcx, wcy) = m.apply(cx, cy)
+            let wr = r * m.approx_scale()
+            Some(
+              VectorPaint::RadialGradient(
+                cx=wcx,
+                cy=wcy,
+                r=if wr > 1.0e-4 { wr } else { 1.0 },
+                stops=resolved,
+              ),
+            )
+          }
+        }
+      }
   }
 }
 
 ///|
 fn render_svg_node(
+  doc : SvgDocument,
   node : SvgNode,
   parent_mat : Affine2D,
   parent_style : InheritedSvgStyle,
@@ -1494,6 +2128,10 @@ fn render_svg_node(
   current_color : @ui_protocol.Color,
   canvas : VectorCanvas,
 ) -> Unit {
+  let mut eff_current_color = match node.color {
+    Some(SvgPaint::Color(c)) => c
+    _ => current_color
+  }
   let mut fill = match node.fill {
     Some(p) => p
     None => parent_style.fill
@@ -1567,6 +2205,10 @@ fn render_svg_node(
                 "stroke-dashoffset" =>
                   if parse_double_opt(v) is Some(x) {
                     stroke_dashoffset = x
+                  }
+                "color" =>
+                  if parse_svg_paint(v) is Some(SvgPaint::Color(c)) {
+                    eff_current_color = c
                   }
                 "fill" => if parse_svg_paint(v) is Some(p) { fill = p }
                 "stroke" => if parse_svg_paint(v) is Some(p) { stroke = p }
@@ -1702,18 +2344,17 @@ fn render_svg_node(
 
   if shape_path is Some(raw_path) {
     let world_path = raw_path.transformed(cur_mat)
-    if resolve_svg_paint(fill, current_color) is Some(fc) {
+    if resolve_svg_vector_paint(doc, fill, eff_current_color, raw_path, cur_mat)
+      is Some(fp) {
       let f_op = eff_opacity * clamp_d(fill_opacity, 0.0, 1.0)
       if f_op > 0.001 {
-        canvas.fill_path(
-          world_path,
-          VectorPaint::Solid(fc),
-          rule=fill_rule,
-          opacity=f_op,
-        )
+        canvas.fill_path(world_path, fp, rule=fill_rule, opacity=f_op)
       }
     }
-    if resolve_svg_paint(stroke, current_color) is Some(sc) &&
+    if resolve_svg_vector_paint(
+        doc, stroke, eff_current_color, raw_path, cur_mat,
+      )
+      is Some(sp) &&
       stroke_width > 0.0 {
       let s_op = eff_opacity * clamp_d(stroke_opacity, 0.0, 1.0)
       if s_op > 0.001 {
@@ -1728,7 +2369,7 @@ fn render_svg_node(
           world_path
         }
         canvas.stroke_path(stroked_world, {
-          paint: VectorPaint::Solid(sc),
+          paint: sp,
           width: stroke_width * scale,
           cap: stroke_linecap,
           join: stroke_linejoin,
@@ -1741,7 +2382,9 @@ fn render_svg_node(
   }
 
   for ch in node.children {
-    render_svg_node(ch, cur_mat, next_style, time_ms, current_color, canvas)
+    render_svg_node(
+      doc, ch, cur_mat, next_style, time_ms, eff_current_color, canvas,
+    )
   }
 }
 
@@ -1778,6 +2421,7 @@ pub fn SvgDocument::render_to_canvas(
     stroke_dashoffset: 0.0,
   }
   render_svg_node(
+    self,
     self.root,
     view_mat,
     default_style,

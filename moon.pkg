@@ -20,4 +20,5 @@ import {
   "unmbt/kaguya/packages/ui_shader",
   "unmbt/kaguya/packages/ui_storage",
   "unmbt/kaguya/packages/ui_store",
+  "unmbt/kaguya/packages/ui_store_persist",
 } for "test"

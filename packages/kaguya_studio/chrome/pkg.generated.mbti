@@ -1,0 +1,60 @@
+// Generated file, DON'T EDIT IT
+package "unmbt/kaguya/packages/kaguya_studio/chrome"
+
+import {
+  "unmbt/kaguya/packages/kaguya_studio/core",
+  "unmbt/kaguya/packages/ui_dsl",
+  "unmbt/kaguya/packages/ui_reactive",
+  "unmbt/kaguya/packages/ui_widgets",
+}
+
+// Values
+pub fn api_table(@core.StudioContext, title~ : String, Array[(String, String, String, String)]) -> @ui_dsl.Node
+
+pub fn bind_toc_scroll_container(TocScrollController, @ui_dsl.Node) -> Unit
+
+pub fn demo_card(@core.StudioContext, title~ : String, description? : String, code~ : String, test_id? : String, () -> @ui_dsl.Node) -> @ui_dsl.Node
+
+pub fn demo_grid(Array[@ui_dsl.Node], single_col? : Bool, min_col_width? : Float, gap? : Float) -> @ui_dsl.Node
+
+pub fn doc_callout(title~ : String, body~ : String, variant? : @ui_widgets.AlertVariant) -> @ui_dsl.Node
+
+pub fn doc_code_block(@core.StudioContext, String, title? : String) -> @ui_dsl.Node
+
+pub fn doc_h2(String) -> @ui_dsl.Node
+
+pub fn doc_kv_list(Array[(String, String)]) -> @ui_dsl.Node
+
+pub fn doc_layout(@core.StudioContext, Array[@core.NavGroup], Array[(String, String)], () -> @ui_dsl.Node) -> @ui_dsl.Node
+
+pub fn doc_layout_shell(@core.StudioContext, Array[@core.NavGroup], @ui_reactive.Signal[Array[(String, String)]], toc_ctrl? : TocScrollController, @ui_dsl.Node) -> @ui_dsl.Node
+
+pub fn doc_p(String) -> @ui_dsl.Node
+
+pub fn page_animated_shell(Array[@ui_dsl.Node], test_id? : String) -> @ui_dsl.Node
+
+pub fn page_header(title~ : String, subtitle~ : String, badge? : String, test_id? : String) -> @ui_dsl.Node
+
+pub fn register_toc_anchor(String, @ui_dsl.Node) -> Unit
+
+pub fn search_modal(@core.StudioContext) -> @ui_dsl.Node
+
+pub fn site_header(@core.StudioContext) -> @ui_dsl.Node
+
+pub fn soft_wrap_text(String, Int32) -> String
+
+pub fn theme_editor_overlay(@core.StudioContext) -> @ui_dsl.Node
+
+pub fn with_toc_controller(TocScrollController, () -> @ui_dsl.Node) -> @ui_dsl.Node
+
+// Errors
+
+// Types and methods
+type TocScrollController
+pub fn TocScrollController::new(@ui_reactive.Signal[Array[(String, String)]]) -> Self
+pub fn TocScrollController::on_scroll(Self, Float) -> Unit
+pub fn TocScrollController::scroll_to_anchor(Self, String) -> Unit
+
+// Type aliases
+
+// Traits

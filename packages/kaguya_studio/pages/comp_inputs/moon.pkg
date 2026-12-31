@@ -1,0 +1,12 @@
+import {
+  "unmbt/kaguya/packages/kaguya_studio/core",
+  "unmbt/kaguya/packages/kaguya_studio/chrome",
+  "unmbt/kaguya/packages/ui_dsl",
+  "unmbt/kaguya/packages/ui_protocol",
+  "unmbt/kaguya/packages/ui_reactive",
+  "unmbt/kaguya/packages/ui_svg",
+  "unmbt/kaguya/packages/ui_widgets",
+  "unmbt/kaguya/packages/ui_form",
+}
+
+pkgtype(kind: "library")

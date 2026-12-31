@@ -92,7 +92,7 @@ test "Phase 5 end-to-end showcase: O(delta) theme switch, spring switch, slider,
       opt_rect.y + opt_rect.height * (0.5 : Float),
     ),
   )
-  app.advance()
+  let _ = app.settle(max_frames=20, step_ms=16.0)
   assert_eq(
     dispatcher.tree().find_by_test_id("region-select").unwrap().value,
     "Frankfurt",
@@ -165,7 +165,7 @@ test "Phase 5 end-to-end showcase: O(delta) theme switch, spring switch, slider,
       @kaguya.AutomationAct::Collapse,
     ).ok,
   )
-  app.advance()
+  let _ = app.settle(max_frames=20, step_ms=16.0)
   assert_true(!app.dump_tree().contains("Zero-relayout reactive theming"))
 
   scope.dispose()

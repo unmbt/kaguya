@@ -4,6 +4,10 @@ test "native platform_shell installs cleanly, probes capabilities, and manages m
   let caps = @platform_shell.shell_capabilities()
   assert_true(caps.backend_name.length() > 0 && caps.backend_name != "none")
   assert_true(caps.menus)
+  assert_true(caps.open_url)
+  assert_eq(@platform_shell.open_external_url("file:///etc/passwd"), false)
+  assert_eq(@platform_shell.open_external_url("javascript:alert(1)"), false)
+  assert_eq(@platform_shell.open_external_url(""), false)
 
   assert_true(
     @platform_shell.set_app_menu([

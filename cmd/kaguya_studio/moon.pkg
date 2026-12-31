@@ -1,0 +1,21 @@
+import {
+  "moonbitlang/core/env",
+  "unmbt/kaguya",
+  "unmbt/kaguya/packages/engine_core",
+  "unmbt/kaguya/packages/kaguya_studio" @studio_ui,
+  "unmbt/kaguya/packages/kaguya_studio/core" @studio_core,
+  "unmbt/kaguya/packages/platform_shell/native" @platform_shell_native,
+  "unmbt/kaguya/packages/platform_window",
+  "unmbt/kaguya/packages/ui_dsl",
+  "unmbt/kaguya/packages/ui_image/native" @ui_image_native,
+  "unmbt/kaguya/packages/ui_mcp",
+  "unmbt/kaguya/packages/ui_mcp/native" @ui_mcp_native,
+  "unmbt/kaguya/packages/ui_net/native" @ui_net_native,
+  "unmbt/kaguya/packages/ui_protocol",
+  "unmbt/kaguya/packages/ui_reactive",
+  "unmbt/kaguya/packages/ui_svg/native" @ui_svg_native,
+}
+
+pkgtype(kind: "executable")
+
+supported_targets = "native"

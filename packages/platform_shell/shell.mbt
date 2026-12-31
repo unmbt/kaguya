@@ -12,6 +12,7 @@ pub(all) struct ShellBackend {
   register_hotkey : (HotkeySpec) -> Bool
   unregister_hotkey : (String) -> Bool
   poll_event : () -> ShellEvent?
+  open_external_url : (String) -> Bool
 }
 
 ///|
@@ -321,9 +322,39 @@ pub fn poll_shell_event() -> ShellEvent? {
 }
 
 ///|
+fn is_valid_external_url(url : String) -> Bool {
+  let scheme_ok = (url.has_prefix("https://") && url.length() > 8) ||
+    (url.has_prefix("http://") && url.length() > 7) ||
+    (url.has_prefix("mailto:") && url.length() > 7)
+  if !scheme_ok {
+    return false
+  }
+  for ch in url {
+    let code = ch.to_int()
+    if code < 0x20 || code == 0x7F {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// Open an external URL in the user's default OS handler (browser or mail client).
+/// Strictly allows `https://`, `http://`, and `mailto:` URLs without ASCII control characters.
+pub fn open_external_url(url : String) -> Bool {
+  if !is_valid_external_url(url) {
+    return false
+  }
+  match active_backend.val {
+    Some(b) => (b.open_external_url)(url)
+    None => false
+  }
+}
+
+///|
 /// Deterministic in-memory mock desktop shell backend for headless CI & AI Agent testing.
-/// Captures menus, trays, notifications, and hotkeys while replaying queued file dialog results
-/// and synthetic shell events.
+/// Captures menus, trays, notifications, hotkeys, and opened URLs while replaying queued
+/// file dialog results and synthetic shell events.
 pub struct MockShellBackend {
   mut app_menu : Array[MenuItem]
   trays : Map[String, TrayConfig]
@@ -332,6 +363,7 @@ pub struct MockShellBackend {
   queued_dialog_results : Array[FileDialogResult]
   mut next_context_choice : String?
   events : Array[ShellEvent]
+  opened_urls : Array[String]
 }
 
 ///|
@@ -345,6 +377,7 @@ pub fn MockShellBackend::new() -> MockShellBackend {
     queued_dialog_results: [],
     next_context_choice: None,
     events: [],
+    opened_urls: [],
   }
 }
 
@@ -387,6 +420,7 @@ pub fn MockShellBackend::install(self : MockShellBackend) -> Unit {
         file_dialogs: true,
         notifications: true,
         global_hotkeys: true,
+        open_url: true,
       }
     },
     set_app_menu: fn(items) {
@@ -433,6 +467,10 @@ pub fn MockShellBackend::install(self : MockShellBackend) -> Unit {
       } else {
         None
       }
+    },
+    open_external_url: fn(url) {
+      self.opened_urls.push(url)
+      true
     },
   })
 }

@@ -197,16 +197,16 @@ kaguya_ctl export-wbtest --name flow                  # 导出探索会话为可
 kaguya_ctl mcp-stdio                                  # 通过 stdio 暴露统一 Dev MCP Server
 ```
 
-- **Operate Loop（发布版可选 `packages/ui_mcp` + `packages/ui_mcp/native`，可运行示例 [`cmd/mcp_todo_window`](./cmd/mcp_todo_window/main.mbt)）**：
+- **Operate Loop（发布版可选 `packages/ui_mcp` + `packages/ui_mcp/native`，可运行于 [`cmd/kaguya_studio`](./cmd/kaguya_studio/main.mbt)）**：
   - **单二进制双角色与 CSPRNG 分级令牌**：同一 Release 二进制可作为桌面 GUI 或 `--mcp-stdio` 薄代理运行，受控于 `0600`/DACL 注册表中的 `readonly_token` / `control_token` 握手鉴权。
   - **按组件 `ReactiveScope` 动态注册与高危护栏**：`use_mcp_tool` / `use_mcp_resource` 随页面/弹窗挂载自动暴露、随 `on_cleanup` 自动注销并广播 `notifications/tools/list_changed`；高危 Tier 1 工具与 `button(..., destructive=true)` 强制两阶段 `CONFIRM_REQUIRED` + 一次性 `confirm_token`（含 UI 高亮）。
   - **虚拟列表屏外可达性**：`virtual_list` 输出 `window=start..end total=N can_scroll_y=true`，支持 `scroll_to_index`、`scroll_page` 与 `on_agent_query`。
   - **文档与 Skill CI 门禁**：[AGENTS.md](./AGENTS.md) 与 [skills/kaguya/SKILL.md](./skills/kaguya/SKILL.md)（与 `kaguya_ctl skill` 同源）由 CI `moonx scripts/check_docs_sync.mbtx` 持续校验防漂移。
 
 ```moonbit
-// 完整可运行示例：cmd/mcp_todo_window/main.mbt
-// 1) 正常启动 GUI：moon run --target native cmd/mcp_todo_window -- --instance work
-// 2) MCP 薄代理（直连活体 GUI 或 --headless）：moon run --target native cmd/mcp_todo_window -- --mcp-stdio --instance work
+// 完整可运行示例：cmd/kaguya_studio/main.mbt（实验室 -> MCP Agent Todo 演练场）
+// 1) 正常启动 GUI：moon run --target native cmd/kaguya_studio -- --route /labs/mcp-todo
+// 2) MCP 薄代理（直连活体 GUI 或 --headless）：moon run --target native cmd/kaguya_studio -- --mcp-stdio
 let mcp = @ui_mcp.Server::new(app_id="kaguya-todo", name="kaguya-todo", version="0.1.0")
 if @ui_mcp_native.maybe_run_stdio_proxy(mcp) {
   return
@@ -254,7 +254,7 @@ Kaguya 遵循强门禁 **SDD** 节奏，先攻克最具差异化的双模式 HMR
 | **Phase 3** | **$O(\Delta)$ 硬化、组件生态、A11y 与 Inspector** | `NodeKind::Group`、`NODE_FLAG_TIGHT`（**3,000 行单点变更仅重排 2 节点**）、解析 `erf` 阴影 + `ImageRGBA` + HiDPI 双边界对齐、HMR Epoch 围栏 + 信号初始值感知热重置、`virtual_list`（10 万行 `< 80` 挂载节点）、完整 `text_input`/`text_area`、Dev Inspector（`F12`）、`SetSemantics` 无障碍树与 UIA/AT-SPI 桥接 | 🟢 `Done` |
 | **Phase 4A** | **Agent-Native 自动化与 `kaguya ctl`** | 统一 `AutomationDispatcher`（`act`/`input`/`idle`）、Rune 范式无头批处理（`cmd/kaguya_headless`：`--tree`/`--snap`/`--strip`/`--script`）、MyGo 范式 Dev 本机 JSONL IPC（`.unmbt/kaguya/` Named Pipe/UDS + `state`/`errors`/`hmr_wait`/`rewind`）与低 Token `kaguya_ctl` CLI（`list`、`use`、`snapshot -i`、`@eN`、`--settle` 增量 Diff、`skill`） | 🟢 `Done` |
 | **Phase 4B** | **发布版 `ui_mcp` 运行时与跨线程唤醒** | `NativeWindow::wake()`（空闲 0% CPU + GC 安全纯 C 字节队列）与 `run_window`、独立可选 `packages/ui_mcp` + `packages/ui_mcp/native` 单二进制 `--mcp-stdio` 薄代理 ↔ 活体 GUI IPC、多账号消歧（`AMBIGUOUS_INSTANCE` + `kaguya_list_instances`/`kaguya_select_instance`）、Tier 1 直连 `Signal` 业务 Tool/Resource + `Effect` 推送、默认关闭的 Tier 2 通用 UI Tools、Dev V8 Guest 业务 Tool 桥接 | 🟢 `Done` |
-| **Phase 5 & 5.5** | **浮层分层、OS 跟随主题、核心组件与全 120Hz 动效** | `PositionMode::{Relative, Absolute, Fixed}` + 全局 `z_index` 分层绘制/命中拦截、OS 主题自动探测与实时跟随（`ThemePreference::System` + Win32 深色标题栏）、$O(\Delta)$ 主题色 120Hz 平滑渐变（`nodes_laid_out == 0` / `texts_shaped == 0`）、指针捕获滑块流畅拖拽、全套双端桌面组件（含下拉/弹窗/折叠面板/标签页 120Hz 进场动效）与 `cmd/showcase_window` | 🟢 `Done` |
+| **Phase 5 & 5.5** | **浮层分层、OS 跟随主题、核心组件与全 120Hz 动效** | `PositionMode::{Relative, Absolute, Fixed}` + 全局 `z_index` 分层绘制/命中拦截、OS 主题自动探测与实时跟随（`ThemePreference::System` + Win32 深色标题栏）、$O(\Delta)$ 主题色 120Hz 平滑渐变（`nodes_laid_out == 0` / `texts_shaped == 0`）、指针捕获滑块流畅拖拽、全套双端桌面组件（含下拉/弹窗/折叠面板/标签页 120Hz 进场动效）与 `cmd/kaguya_studio` | 🟢 `Done` |
 | **Phase 6A & 6B** | **可选 `ui_svg`（Iconify / `line-md`）、`ui_lottie` 与 `canvas`** | 独立可选纯 MoonBit SVG 矢量引擎（Iconify 20w+ 图标 + `currentColor` 零重排变色 + `line-md` SMIL `stroke-dashoffset` 120Hz 渲染线程动画与原地 GPU 图集覆盖）、复用同源矢量内核的 `packages/ui_lottie` JSON 播放器（Trim Path / 贝塞尔关键帧 / 进度拖拽）与 `NodeKind::Custom` 声明式矢量 `canvas(...)`（按需链接 0 体积污染） | 🟢 `Done` |
 | **Phase 7A / 7B / 7C** | **引擎硬化、现代文本/局部重绘、百万行列表与 macOS Metal** | `for_each` 稳定键 LIS + 全量 Context 快照、`V8Buffer` 分段事务 + 256 KiB 事件、单调 `@eN` + `[redacted]`、CPU/GPU 分架 LRU、DirectWrite/HarfBuzz/CoreText + 彩色 Emoji、GPU 交换链脏矩形 `Ages`、解析解弹簧、百万行 `Double` 虚拟列表、macOS 原生 Cocoa/`CAMetalLayer` 后端与静止零唤醒休眠 | 🟢 `Done (Win + Linux + macOS)` |
 | **Phase 8** | **零噪音 DX、`--trace`、`--preview` 与可选桌面外壳** | 原生 `param? : T`（`Some(...)` 清零）、可组合 `Style::of([...])` / `.merge`（0 额外 `Effect`）、`#derive(ToJson, @json.FromJson)` + `use_state`、`--trace` 源码行号级因果追踪、Dev Inspector 实时微调导出（`Alt+C`）、`--preview <pkg>:<fn>`、可选 `packages/platform_shell` 与 Windows UIA / `accesskit_c` 原生 A11y 提供者桥 | 🟢 `Done` |

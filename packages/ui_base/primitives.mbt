@@ -359,6 +359,12 @@ pub fn headless_popover(
   default_open~ : Bool = false,
   label~ : String = "",
   on_open_change~ : (Bool) -> Unit = fn(_) {  },
+  exit_transition? : @ui_protocol.Transition,
+  exit_opacity~ : Float = 0.0,
+  exit_tx~ : Float = 0.0,
+  exit_ty~ : Float = 0.0,
+  exit_sx~ : Float = 1.0,
+  exit_sy~ : Float = 1.0,
   render_trigger~ : (@ui_reactive.Signal[Bool], () -> Unit) -> @ui_dsl.Node,
   render_content~ : (() -> Unit) -> @ui_dsl.Node,
   test_id? : String,
@@ -425,28 +431,37 @@ pub fn headless_popover(
   @ui_reactive.on_cleanup(fn() {
     @ui_protocol.unregister_handler(trigger_handler)
   })
-  let content_host = @ui_dsl.show(fn() { open_sig.get() }, fn() {
-    let node = render_content(close)
-    let esc_handler = @ui_protocol.register_handler(fn(evt) {
-      match evt {
-        @ui_protocol.EventFrame::Key(
-          kind=@ui_protocol.EventKind::KeyDown,
-          key_code~,
-          ..
-        ) => if key_code == @ui_protocol.KEY_ESCAPE { close() }
-        _ => ()
-      }
-    })
-    @ui_protocol.emit_bind_event(
-      node.id(),
-      @ui_protocol.EventKind::KeyDown,
-      esc_handler,
-    )
-    @ui_reactive.on_cleanup(fn() {
-      @ui_protocol.unregister_handler(esc_handler)
-    })
-    node
-  })
+  let content_host = @ui_dsl.show(
+    fn() { open_sig.get() },
+    exit_transition?,
+    exit_opacity~,
+    exit_tx~,
+    exit_ty~,
+    exit_sx~,
+    exit_sy~,
+    fn() {
+      let node = render_content(close)
+      let esc_handler = @ui_protocol.register_handler(fn(evt) {
+        match evt {
+          @ui_protocol.EventFrame::Key(
+            kind=@ui_protocol.EventKind::KeyDown,
+            key_code~,
+            ..
+          ) => if key_code == @ui_protocol.KEY_ESCAPE { close() }
+          _ => ()
+        }
+      })
+      @ui_protocol.emit_bind_event(
+        node.id(),
+        @ui_protocol.EventKind::KeyDown,
+        esc_handler,
+      )
+      @ui_reactive.on_cleanup(fn() {
+        @ui_protocol.unregister_handler(esc_handler)
+      })
+      node
+    },
+  )
   @ui_dsl.column(test_id?, children=[trigger, content_host])
 }
 
@@ -570,6 +585,12 @@ pub fn headless_menu(
   items : Array[HeadlessMenuItem],
   label~ : String = "Menu",
   on_select~ : (String) -> Unit = fn(_) {  },
+  exit_transition? : @ui_protocol.Transition,
+  exit_opacity~ : Float = 0.0,
+  exit_tx~ : Float = 0.0,
+  exit_ty~ : Float = 0.0,
+  exit_sx~ : Float = 1.0,
+  exit_sy~ : Float = 1.0,
   render_item~ : (HeadlessMenuItem, () -> Bool) -> @ui_dsl.Node,
   render_container~ : (Array[@ui_dsl.Node]) -> @ui_dsl.Node = fn(children) {
     @ui_dsl.column(children~)
@@ -584,76 +605,85 @@ pub fn headless_menu(
       on_select(id)
     }
   }
-  @ui_dsl.show(fn() { open.get() }, fn() {
-    let nodes : Array[@ui_dsl.Node] = []
-    for idx in 0..<n {
-      let item = items[idx]
-      let node = render_item(item, fn() { active_idx.get() == idx })
-      let mut bits = @ui_protocol.A11Y_STATE_FOCUSABLE
-      if item.disabled {
-        bits = bits | @ui_protocol.A11Y_STATE_DISABLED
+  @ui_dsl.show(
+    fn() { open.get() },
+    exit_transition?,
+    exit_opacity~,
+    exit_tx~,
+    exit_ty~,
+    exit_sx~,
+    exit_sy~,
+    fn() {
+      let nodes : Array[@ui_dsl.Node] = []
+      for idx in 0..<n {
+        let item = items[idx]
+        let node = render_item(item, fn() { active_idx.get() == idx })
+        let mut bits = @ui_protocol.A11Y_STATE_FOCUSABLE
+        if item.disabled {
+          bits = bits | @ui_protocol.A11Y_STATE_DISABLED
+        }
+        @ui_protocol.emit_set_semantics(node.id(), {
+          role: Some(@ui_protocol.A11yRole::MenuItem),
+          label: Some(item.label),
+          value: Some(item.id),
+          description: None,
+          state_bits: Some(bits),
+        })
+        if !item.disabled {
+          let handler = @ui_protocol.register_handler(fn(evt) {
+            match evt {
+              @ui_protocol.EventFrame::Pointer(
+                kind=@ui_protocol.EventKind::Click,
+                ..
+              ) => activate(idx)
+              @ui_protocol.EventFrame::Key(
+                kind=@ui_protocol.EventKind::KeyDown,
+                key_code~,
+                ..
+              ) =>
+                match
+                  handle_roving_key(
+                    key_code,
+                    idx,
+                    n,
+                    orientation=NavOrientation::Vertical,
+                    wrap=true,
+                  ) {
+                  RovingKeyAction::MoveTo(next) => active_idx.set(next)
+                  RovingKeyAction::Activate(cur) => activate(cur)
+                  RovingKeyAction::Dismiss => open.set(false)
+                  RovingKeyAction::Ignored => ()
+                }
+              _ => ()
+            }
+          })
+          @ui_protocol.emit_bind_event(
+            node.id(),
+            @ui_protocol.EventKind::Click,
+            handler,
+          )
+          @ui_protocol.emit_bind_event(
+            node.id(),
+            @ui_protocol.EventKind::KeyDown,
+            handler,
+          )
+          @ui_reactive.on_cleanup(fn() {
+            @ui_protocol.unregister_handler(handler)
+          })
+        }
+        nodes.push(node)
       }
-      @ui_protocol.emit_set_semantics(node.id(), {
-        role: Some(@ui_protocol.A11yRole::MenuItem),
-        label: Some(item.label),
-        value: Some(item.id),
+      let container = render_container(nodes)
+      @ui_protocol.emit_set_semantics(container.id(), {
+        role: Some(@ui_protocol.A11yRole::Menu),
+        label: Some(label),
+        value: None,
         description: None,
-        state_bits: Some(bits),
+        state_bits: Some(@ui_protocol.A11Y_STATE_FOCUSABLE),
       })
-      if !item.disabled {
-        let handler = @ui_protocol.register_handler(fn(evt) {
-          match evt {
-            @ui_protocol.EventFrame::Pointer(
-              kind=@ui_protocol.EventKind::Click,
-              ..
-            ) => activate(idx)
-            @ui_protocol.EventFrame::Key(
-              kind=@ui_protocol.EventKind::KeyDown,
-              key_code~,
-              ..
-            ) =>
-              match
-                handle_roving_key(
-                  key_code,
-                  idx,
-                  n,
-                  orientation=NavOrientation::Vertical,
-                  wrap=true,
-                ) {
-                RovingKeyAction::MoveTo(next) => active_idx.set(next)
-                RovingKeyAction::Activate(cur) => activate(cur)
-                RovingKeyAction::Dismiss => open.set(false)
-                RovingKeyAction::Ignored => ()
-              }
-            _ => ()
-          }
-        })
-        @ui_protocol.emit_bind_event(
-          node.id(),
-          @ui_protocol.EventKind::Click,
-          handler,
-        )
-        @ui_protocol.emit_bind_event(
-          node.id(),
-          @ui_protocol.EventKind::KeyDown,
-          handler,
-        )
-        @ui_reactive.on_cleanup(fn() {
-          @ui_protocol.unregister_handler(handler)
-        })
-      }
-      nodes.push(node)
-    }
-    let container = render_container(nodes)
-    @ui_protocol.emit_set_semantics(container.id(), {
-      role: Some(@ui_protocol.A11yRole::Menu),
-      label: Some(label),
-      value: None,
-      description: None,
-      state_bits: Some(@ui_protocol.A11Y_STATE_FOCUSABLE),
-    })
-    container
-  })
+      container
+    },
+  )
 }
 
 ///|
@@ -716,8 +746,32 @@ pub fn headless_tree(
     }
   }
   let n = items.length()
-  let nodes : Array[@ui_dsl.Node] = []
+  let ancestors : Array[Array[String]] = Array(capacity=n)
+  let stack : Array[(Int32, String)] = []
   for idx in 0..<n {
+    let item = items[idx]
+    while stack.length() > 0 && stack[stack.length() - 1].0 >= item.depth {
+      let _ = stack.pop()
+    }
+    let anc : Array[String] = Array(capacity=stack.length())
+    for entry in stack {
+      anc.push(entry.1)
+    }
+    ancestors.push(anc)
+    stack.push((item.depth, item.id))
+  }
+  let all_ancestors_expanded = fn(
+    anc : Array[String],
+    exp : Array[String],
+  ) -> Bool {
+    for anc_id in anc {
+      if !is_expanded_id(exp, anc_id) {
+        return false
+      }
+    }
+    true
+  }
+  let mount_item = fn(idx : Int32) -> @ui_dsl.Node {
     let item = items[idx]
     let tid = item.id
     let node = render_item(item, fn() { sel_sig.get() == tid }, fn() {
@@ -760,19 +814,31 @@ pub fn headless_tree(
           } else if key_code == @ui_protocol.KEY_LEFT && item.has_children {
             set_expanded(tid, false)
           } else {
+            let cur_exp = exp_sig.peek()
+            let visible_indices : Array[Int32] = []
+            let mut vis_pos = 0
+            for j in 0..<n {
+              if all_ancestors_expanded(ancestors[j], cur_exp) {
+                if j == idx {
+                  vis_pos = visible_indices.length()
+                }
+                visible_indices.push(j)
+              }
+            }
             match
               handle_roving_key(
                 key_code,
-                idx,
-                n,
+                vis_pos,
+                visible_indices.length(),
                 orientation=NavOrientation::Vertical,
                 wrap=false,
               ) {
-              RovingKeyAction::MoveTo(next) => {
-                let next_id = items[next].id
-                sel_sig.set(next_id)
-                on_select(next_id)
-              }
+              RovingKeyAction::MoveTo(next_vis) =>
+                if next_vis >= 0 && next_vis < visible_indices.length() {
+                  let next_id = items[visible_indices[next_vis]].id
+                  sel_sig.set(next_id)
+                  on_select(next_id)
+                }
               RovingKeyAction::Activate(_) => {
                 sel_sig.set(tid)
                 on_select(tid)
@@ -797,7 +863,20 @@ pub fn headless_tree(
       handler,
     )
     @ui_reactive.on_cleanup(fn() { @ui_protocol.unregister_handler(handler) })
-    nodes.push(node)
+    node
+  }
+  let nodes : Array[@ui_dsl.Node] = Array(capacity=n)
+  for idx in 0..<n {
+    let anc = ancestors[idx]
+    if anc.length() == 0 {
+      nodes.push(mount_item(idx))
+    } else {
+      nodes.push(
+        @ui_dsl.show(fn() { all_ancestors_expanded(anc, exp_sig.get()) }, fn() {
+          mount_item(idx)
+        }),
+      )
+    }
   }
   let container = @ui_dsl.column(test_id?, children=nodes)
   @ui_protocol.emit_set_semantics(container.id(), {

@@ -1,6 +1,7 @@
 import {
   "moonbitlang/core/encoding/utf8",
   "unmbt/kaguya/packages/ui_net",
+  "unmbt/kaguya/packages/ui_reactive",
 }
 
 pkgtype(kind: "library")

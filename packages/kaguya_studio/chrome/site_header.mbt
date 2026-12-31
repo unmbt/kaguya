@@ -1,0 +1,352 @@
+///|
+fn kaguya_brand_svg() -> String {
+  "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><g fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\"><path d=\"M15.5 4.2A8 8 0 1 0 19.8 15.5A6.2 6.2 0 1 1 15.5 4.2Z\"/><path d=\"M16 4l1 2.4L19.4 7.4L17 8.4L16 10.8L15 8.4L12.6 7.4L15 6.4L16 4Z\"/></g></svg>"
+}
+
+///|
+fn header_nav_tab(
+  ctx : @core.StudioContext,
+  router : @ui_router.Router[@core.StudioRoute],
+  section_id : String,
+  i18n_key : String,
+  target : @core.StudioRoute,
+  a11y_label : String,
+  test_id : String,
+) -> @ui_dsl.Node {
+  let is_active = fn() -> Bool { router.current().section() == section_id }
+  let label_node = themed_text_dyn(
+    fn() { ctx.t(i18n_key) },
+    size=13.0,
+    weight=@ui_protocol.FontWeight::Medium,
+    color_fn=fn(t) {
+      if is_active() {
+        t.accent_primary
+      } else {
+        t.text_primary
+      }
+    },
+    weight_fn=fn() {
+      if is_active() {
+        @ui_protocol.FontWeight::SemiBold
+      } else {
+        @ui_protocol.FontWeight::Medium
+      }
+    },
+  )
+  let indicator = @ui_dsl.row(
+    style=@ui_dsl.Style::of([
+      @ui_dsl.w(20.0),
+      @ui_dsl.h(2.0),
+      @ui_dsl.radius(1.0),
+      @ui_dsl.animate(@ui_protocol.Transition::snappy()),
+      @ui_dsl.bg_dyn(fn() {
+        if is_active() {
+          @ui_dsl.use_theme().accent_primary
+        } else {
+          transparent()
+        }
+      }),
+    ]),
+  )
+  let tab = @ui_dsl.column(
+    style=@ui_dsl.Style::of([
+      @ui_dsl.pad_xy(8.0, 6.0),
+      @ui_dsl.gap(3.0),
+      @ui_dsl.align(@ui_protocol.Align::Center),
+      @ui_dsl.justify(@ui_protocol.Justify::Center),
+      @ui_dsl.radius_dyn(fn() { @ui_dsl.use_theme().radius_sm }),
+      @ui_dsl.cursor(@ui_protocol.CursorIcon::Pointer),
+      @ui_dsl.bg_dyn(fn() {
+        let t = @ui_dsl.use_theme()
+        if is_active() {
+          color_alpha(t.accent_primary, b'\x1C')
+        } else {
+          transparent()
+        }
+      }),
+      @ui_dsl.animate(@ui_protocol.Transition::snappy()),
+    ]),
+    test_id~,
+    children=[label_node, indicator],
+  )
+  bind_clickable(
+    tab,
+    a11y_label,
+    role=@ui_protocol.A11yRole::Tab,
+    selected=is_active,
+    fn() { ctx.navigate(target) },
+  )
+}
+
+///|
+fn header_action_button(
+  label_fn : () -> String,
+  a11y_label : String,
+  test_id : String,
+  on_click : () -> Unit,
+) -> @ui_dsl.Node {
+  let txt = themed_text_dyn(
+    label_fn,
+    size=12.0,
+    weight=@ui_protocol.FontWeight::Medium,
+    color_fn=fn(t) { t.text_primary },
+  )
+  let btn = @ui_dsl.row(
+    style=@ui_dsl.Style::of([
+      @ui_dsl.pad_xy(8.0, 5.0),
+      @ui_dsl.align(@ui_protocol.Align::Center),
+      @ui_dsl.justify(@ui_protocol.Justify::Center),
+      @ui_dsl.radius_dyn(fn() { @ui_dsl.use_theme().radius_sm }),
+      @ui_dsl.cursor(@ui_protocol.CursorIcon::Pointer),
+      @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface_secondary }),
+      @ui_dsl.border_dyn(fn() { (1.0, @ui_dsl.use_theme().border_subtle) }),
+      @ui_dsl.animate(@ui_dsl.theme_transition()),
+    ]),
+    test_id~,
+    children=[txt],
+  )
+  bind_clickable(btn, a11y_label, on_click)
+}
+
+///|
+/// Top fixed navigation bar (`60px` height) modeled after Naive UI's official site header.
+pub fn site_header(ctx : @core.StudioContext) -> @ui_dsl.Node {
+  let router : @ui_router.Router[@core.StudioRoute] = ctx.router
+  let bp = @ui_dsl.use_window_breakpoint(compact_max=780.0, medium_max=1140.0)
+
+  // Brand logo + title
+  let logo_icon = @ui_svg.svg_icon(
+    kaguya_brand_svg(),
+    size=20.0,
+    follow_theme=true,
+    label="Kaguya Logo",
+  )
+  let logo_badge = @ui_dsl.row(
+    style=@ui_dsl.Style::of([
+      @ui_dsl.w(28.0),
+      @ui_dsl.h(28.0),
+      @ui_dsl.align(@ui_protocol.Align::Center),
+      @ui_dsl.justify(@ui_protocol.Justify::Center),
+      @ui_dsl.radius_dyn(fn() { @ui_dsl.use_theme().radius_sm }),
+      @ui_dsl.bg_dyn(fn() {
+        color_alpha(@ui_dsl.use_theme().accent_primary, b'\x28')
+      }),
+      @ui_dsl.animate(@ui_dsl.theme_transition()),
+    ]),
+    children=[logo_icon],
+  )
+  let brand_title = themed_text(
+    "Kaguya",
+    size=16.0,
+    weight=@ui_protocol.FontWeight::Bold,
+    color_fn=fn(t) { t.text_primary },
+  )
+  let brand_btn = bind_clickable(
+    @ui_dsl.row(
+      style=@ui_dsl.Style::of([
+        @ui_dsl.gap(8.0),
+        @ui_dsl.pad_xy(4.0, 4.0),
+        @ui_dsl.align(@ui_protocol.Align::Center),
+        @ui_dsl.radius_dyn(fn() { @ui_dsl.use_theme().radius_sm }),
+        @ui_dsl.cursor(@ui_protocol.CursorIcon::Pointer),
+      ]),
+      test_id="header-logo",
+      children=[logo_badge, brand_title],
+    ),
+    "Kaguya Home",
+    fn() {
+      if router.current_peek() == @core.StudioRoute::Home {
+        let msg = @ui_reactive.untracked(fn() { ctx.t("header.already_home") })
+        ctx.message(msg, variant=@ui_widgets.ToastVariant::Info)
+      } else {
+        ctx.navigate(@core.StudioRoute::Home)
+      }
+    },
+  )
+
+  // Primary 4-section navigation tabs
+  let nav_tabs = @ui_dsl.row(gap=2.0, align=@ui_protocol.Align::Center, children=[
+    header_nav_tab(
+      ctx,
+      router,
+      "home",
+      "nav.home",
+      @core.StudioRoute::Home,
+      "Home",
+      "nav-home",
+    ),
+    header_nav_tab(
+      ctx,
+      router,
+      "docs",
+      "nav.docs",
+      @core.StudioRoute::Doc("introduction"),
+      "Docs",
+      "nav-docs",
+    ),
+    header_nav_tab(
+      ctx,
+      router,
+      "components",
+      "nav.components",
+      @core.StudioRoute::Component("button"),
+      "Components",
+      "nav-components",
+    ),
+    header_nav_tab(
+      ctx,
+      router,
+      "labs",
+      "nav.labs",
+      @core.StudioRoute::Lab("mcp-todo"),
+      "Labs",
+      "nav-labs",
+    ),
+  ])
+
+  let left_group = @ui_dsl.row(
+    gap=10.0,
+    flex_shrink=0.0,
+    align=@ui_protocol.Align::Center,
+    children=[brand_btn, nav_tabs],
+  )
+
+  // Middle subtle rounded search box trigger (shrinkable so it never overflows on narrow viewports)
+  let search_text = themed_text_dyn(
+    fn() {
+      let compact = bp.get() == @ui_dsl.Breakpoint::Compact
+      if ctx.is_zh() {
+        if compact {
+          "搜索"
+        } else {
+          "搜索...  Ctrl+K"
+        }
+      } else if compact {
+        "Search"
+      } else {
+        "Search...  Ctrl+K"
+      }
+    },
+    size=12.0,
+    overflow=@ui_protocol.TextOverflow::Ellipsis,
+    color_fn=fn(t) { t.text_secondary },
+  )
+  let search_btn = bind_clickable(
+    @ui_dsl.row(
+      style=@ui_dsl.Style::of([
+        @ui_dsl.flex_grow(1.0),
+        @ui_dsl.shrinkable(),
+        @ui_dsl.max_width(@ui_protocol.Size::Px(240.0)),
+        @ui_dsl.pad_xy(10.0, 6.0),
+        @ui_dsl.align(@ui_protocol.Align::Center),
+        @ui_dsl.justify(@ui_protocol.Justify::SpaceBetween),
+        @ui_dsl.clip_overflow(),
+        @ui_dsl.cursor(@ui_protocol.CursorIcon::Pointer),
+        @ui_dsl.radius_dyn(fn() { @ui_dsl.use_theme().radius_sm }),
+        @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface_secondary }),
+        @ui_dsl.border_dyn(fn() { (1.0, @ui_dsl.use_theme().border_subtle) }),
+        @ui_dsl.animate(@ui_dsl.theme_transition()),
+      ]),
+      test_id="header-search-btn",
+      children=[search_text],
+    ),
+    "Search Documentation",
+    fn() { ctx.search_open.set(true) },
+  )
+
+  // Right utility controls
+  let lang_btn = header_action_button(
+    fn() { if ctx.is_zh() { "English" } else { "中文" } },
+    "Toggle Language",
+    "header-lang-btn",
+    fn() { ctx.toggle_locale() },
+  )
+
+  let theme_btn = header_action_button(
+    fn() {
+      match ctx.theme_pref.get() {
+        @ui_dsl.ThemePreference::System => ctx.t("theme.system")
+        @ui_dsl.ThemePreference::Light => ctx.t("theme.light")
+        @ui_dsl.ThemePreference::Dark => ctx.t("theme.dark")
+      }
+    },
+    "Cycle Theme Preference",
+    "header-theme-btn",
+    fn() { ctx.cycle_theme_pref() },
+  )
+
+  let secondary_controls = @ui_dsl.show(
+    fn() { bp.get() != @ui_dsl.Breakpoint::Compact },
+    fn() {
+      let github_btn = header_action_button(
+        fn() { "GitHub" },
+        "Open GitHub Repository",
+        "header-github-btn",
+        fn() {
+          if @platform_shell.open_external_url(@core.KAGUYA_GITHUB_URL) {
+            ctx.message(
+              "Opened GitHub",
+              variant=@ui_widgets.ToastVariant::Success,
+            )
+          } else {
+            @ui_protocol.clipboard_set_text(@core.KAGUYA_GITHUB_URL)
+            ctx.message(
+              "GitHub URL copied",
+              variant=@ui_widgets.ToastVariant::Info,
+            )
+          }
+        },
+      )
+      let version_txt = themed_text(
+        "v" + @core.KAGUYA_VERSION,
+        size=12.0,
+        weight=@ui_protocol.FontWeight::Medium,
+        color_fn=fn(t) { t.text_secondary },
+        test_id="header-version",
+      )
+      @ui_dsl.row(gap=6.0, align=@ui_protocol.Align::Center, children=[
+        github_btn, version_txt,
+      ])
+    },
+  )
+
+  let right_group = @ui_dsl.row(
+    gap=6.0,
+    flex_shrink=0.0,
+    align=@ui_protocol.Align::Center,
+    children=[lang_btn, theme_btn, secondary_controls],
+  )
+
+  let bar = @ui_dsl.row(
+    style=@ui_dsl.Style::of([
+      @ui_dsl.w_fill(),
+      @ui_dsl.h(59.0),
+      @ui_dsl.pad_xy(16.0, 0.0),
+      @ui_dsl.gap(10.0),
+      @ui_dsl.align(@ui_protocol.Align::Center),
+      @ui_dsl.justify(@ui_protocol.Justify::SpaceBetween),
+      @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface }),
+      @ui_dsl.animate(@ui_dsl.theme_transition()),
+    ]),
+    children=[left_group, search_btn, right_group],
+  )
+
+  let bottom_border = @ui_dsl.row(
+    style=@ui_dsl.Style::of([
+      @ui_dsl.w_fill(),
+      @ui_dsl.h(1.0),
+      @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().border_subtle }),
+      @ui_dsl.animate(@ui_dsl.theme_transition()),
+    ]),
+  )
+
+  @ui_dsl.column(
+    style=@ui_dsl.Style::of([
+      @ui_dsl.w_fill(),
+      @ui_dsl.h(60.0),
+      @ui_dsl.flex_shrink(0.0),
+    ]),
+    test_id="site-header",
+    children=[bar, bottom_border],
+  )
+}

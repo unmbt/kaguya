@@ -8,7 +8,7 @@ import {
 }
 
 // Values
-pub fn code_editor(CodeEditorState, width? : @ui_protocol.Size, height? : @ui_protocol.Size, show_line_numbers? : Bool, label? : String, test_id? : String) -> @ui_dsl.Node
+pub fn code_editor(CodeEditorState, width? : @ui_protocol.Size, height? : @ui_protocol.Size, show_line_numbers? : Bool, read_only? : Bool, label? : String, test_id? : String) -> @ui_dsl.Node
 
 pub fn highlight_line(SyntaxLanguage, String) -> Array[SyntaxSpan]
 
@@ -18,14 +18,23 @@ pub fn highlight_line(SyntaxLanguage, String) -> Array[SyntaxSpan]
 type CodeEditorState
 pub fn CodeEditorState::add_cursor(Self, Int32) -> Unit
 pub fn CodeEditorState::backspace_at_cursors(Self) -> Unit
+pub fn CodeEditorState::clear_selection(Self) -> Unit
 pub fn CodeEditorState::commit_preedit(Self, String) -> Unit
+pub fn CodeEditorState::copy_selection_or_all(Self) -> String
 pub fn CodeEditorState::cursors(Self) -> Array[EditorCursor]
+pub fn CodeEditorState::has_selection(Self) -> Bool
 pub fn CodeEditorState::highlighted_lines(Self) -> Array[Array[SyntaxSpan]]
 pub fn CodeEditorState::insert_at_cursors(Self, String) -> Unit
 pub fn CodeEditorState::new(initial? : String, language? : SyntaxLanguage) -> Self
+pub fn CodeEditorState::primary_cursor(Self) -> EditorCursor
 pub fn CodeEditorState::redo(Self) -> Bool
+pub fn CodeEditorState::select_all(Self) -> Unit
+pub fn CodeEditorState::select_line(Self, Int32) -> Unit
+pub fn CodeEditorState::selected_text(Self) -> String
+pub fn CodeEditorState::selection_range(Self) -> (Int32, Int32)
 pub fn CodeEditorState::set_cursors(Self, Array[Int32]) -> Unit
 pub fn CodeEditorState::set_preedit(Self, String) -> Unit
+pub fn CodeEditorState::set_selection(Self, Int32, Int32) -> Unit
 pub fn CodeEditorState::text(Self) -> String
 pub fn CodeEditorState::undo(Self) -> Bool
 

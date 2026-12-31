@@ -1,0 +1,18 @@
+import {
+  "moonbitlang/core/json",
+  "moonbitlang/core/math",
+  "unmbt/kaguya/packages/kaguya_studio/core",
+  "unmbt/kaguya/packages/kaguya_studio/chrome",
+  "unmbt/kaguya/packages/ui_dsl",
+  "unmbt/kaguya/packages/ui_protocol",
+  "unmbt/kaguya/packages/ui_reactive",
+  "unmbt/kaguya/packages/ui_widgets",
+  "unmbt/kaguya/packages/ui_mcp",
+  "unmbt/kaguya/packages/ui_mcp/widgets" @ui_mcp_widgets,
+  "unmbt/kaguya/packages/ui_shader",
+  "unmbt/kaguya/packages/ui_gpu",
+  "unmbt/kaguya/packages/ui_svg",
+  "unmbt/kaguya/packages/ui_lottie",
+}
+
+pkgtype(kind: "library")

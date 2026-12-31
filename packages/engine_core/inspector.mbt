@@ -75,6 +75,7 @@ pub(all) struct InspectorConfig {
   show_dirty_heatmap : Bool
   show_hud : Bool
   show_causal_panel : Bool
+  show_overflow_indicators : Bool
   selected_node : @ui_protocol.NodeId?
   hovered_node : @ui_protocol.NodeId?
   reactive_summary : String
@@ -91,6 +92,7 @@ pub fn InspectorConfig::default() -> InspectorConfig {
     show_dirty_heatmap: true,
     show_hud: true,
     show_causal_panel: true,
+    show_overflow_indicators: true,
     selected_node: None,
     hovered_node: None,
     reactive_summary: "",
@@ -106,6 +108,7 @@ pub fn InspectorConfig::active(
   show_dirty_heatmap~ : Bool = true,
   show_hud~ : Bool = true,
   show_causal_panel~ : Bool = true,
+  show_overflow_indicators~ : Bool = true,
   selected_node~ : @ui_protocol.NodeId? = None,
   hovered_node~ : @ui_protocol.NodeId? = None,
   reactive_summary~ : String = "",
@@ -118,6 +121,7 @@ pub fn InspectorConfig::active(
     show_dirty_heatmap,
     show_hud,
     show_causal_panel,
+    show_overflow_indicators,
     selected_node,
     hovered_node,
     reactive_summary,
@@ -651,6 +655,217 @@ fn NodeArena::emit_inspector_overlay(
     )
   }
 
+  // 3b. Flutter-style Dev Overflow Hazard Stripes (amber-yellow & charcoal 8px bars + pill badge).
+  if cfg.show_overflow_indicators {
+    let yellow = @ui_protocol.Color::hex(0xFACC15U)
+    let charcoal = @ui_protocol.Color::hex(0x18181BU)
+    let badge_bg = @ui_protocol.Color::rgba(24, 24, 27, 0.92)
+    let badge_style : @ui_protocol.TextStyle = {
+      font_size: 9.5,
+      weight: @ui_protocol.FontWeight::Bold,
+      color: yellow,
+      align: @ui_protocol.TextAlign::Left,
+    }
+    let strip_size : Float = 8.0
+    for slot in 0..<self.alive.length() {
+      if !self.alive[slot] {
+        continue
+      }
+      let kind = self.node_kind[slot]
+      if kind == @ui_protocol.NodeKind::Scroll ||
+        kind == @ui_protocol.NodeKind::Group {
+        continue
+      }
+      let ov_r = self.overflow_right[slot]
+      let ov_b = self.overflow_bottom[slot]
+      if ov_r <= (1.5 : Float) && ov_b <= (1.5 : Float) {
+        continue
+      }
+      // Skip hidden slots (including ancestors) and TextInput/MultilineTextInput roles.
+      let mut is_hidden = false
+      let mut anc = slot
+      while anc != -1 && self.alive[anc] {
+        if self.slot_a11y_hidden(anc) ||
+          self.layout_style[anc].display == Some(@ui_protocol.DisplayMode::None) {
+          is_hidden = true
+          break
+        }
+        anc = self.parent[anc]
+      }
+      if is_hidden {
+        continue
+      }
+      let is_text_input = match self.a11y_props.get(slot) {
+        Some(p) =>
+          match p.role {
+            Some(
+              @ui_protocol.A11yRole::TextInput
+              | @ui_protocol.A11yRole::MultilineTextInput,
+            ) => true
+            _ => false
+          }
+        None => false
+      }
+      if is_text_input {
+        continue
+      }
+      let r = self.slot_screen_rect(slot)
+      if r.width <= (1.0 : Float) || r.height <= (1.0 : Float) {
+        continue
+      }
+      if ov_r > (1.5 : Float) {
+        let sw = min_f32(strip_size, r.width)
+        let sx = r.x + r.width - sw
+        let mut sy = r.y
+        let end_y = r.y + r.height
+        let mut seg_idx = 0
+        while sy < end_y {
+          let sh = min_f32(strip_size, end_y - sy)
+          let col = if seg_idx % 2 == 0 { yellow } else { charcoal }
+          ops.push(
+            DisplayOp::FillRoundedRect(
+              rect={ x: sx, y: sy, width: sw, height: sh, },
+              radius=0.0,
+              color=col,
+              opacity=1.0,
+            ),
+          )
+          sy = sy + strip_size
+          seg_idx = seg_idx + 1
+        }
+        let px = (ov_r + (0.5 : Float)).to_int()
+        let label = "OVERFLOW +\{px}px"
+        let pill_w = Float::from_int(label.length()) * (6.2 : Float) +
+          (10.0 : Float)
+        let pill_h : Float = 16.0
+        let pill_x = max_f32(
+          (2.0 : Float),
+          min_f32(
+            sx - pill_w - (4.0 : Float),
+            viewport_width - pill_w - (2.0 : Float),
+          ),
+        )
+        let pill_y = max_f32(
+          (2.0 : Float),
+          min_f32(
+            r.y + (r.height - pill_h) * (0.5 : Float),
+            viewport_height - pill_h - (2.0 : Float),
+          ),
+        )
+        let pill_rect : Rect = {
+          x: pill_x,
+          y: pill_y,
+          width: pill_w,
+          height: pill_h,
+        }
+        ops.push(
+          DisplayOp::FillRoundedRect(
+            rect=pill_rect,
+            radius=4.0,
+            color=badge_bg,
+            opacity=1.0,
+          ),
+        )
+        ops.push(
+          DisplayOp::StrokeRoundedRect(
+            rect=pill_rect,
+            radius=4.0,
+            width=1.0,
+            color=yellow,
+            opacity=1.0,
+          ),
+        )
+        ops.push(
+          DisplayOp::DrawText(
+            x=pill_x + (5.0 : Float),
+            y=pill_y + (2.0 : Float),
+            content=label,
+            style=badge_style,
+            opacity=1.0,
+            scale_x=1.0,
+            scale_y=1.0,
+            max_width=None,
+          ),
+        )
+      }
+      if ov_b > (1.5 : Float) {
+        let sh = min_f32(strip_size, r.height)
+        let sy = r.y + r.height - sh
+        let mut sx = r.x
+        let end_x = r.x + r.width
+        let mut seg_idx = 0
+        while sx < end_x {
+          let sw = min_f32(strip_size, end_x - sx)
+          let col = if seg_idx % 2 == 0 { yellow } else { charcoal }
+          ops.push(
+            DisplayOp::FillRoundedRect(
+              rect={ x: sx, y: sy, width: sw, height: sh, },
+              radius=0.0,
+              color=col,
+              opacity=1.0,
+            ),
+          )
+          sx = sx + strip_size
+          seg_idx = seg_idx + 1
+        }
+        let px = (ov_b + (0.5 : Float)).to_int()
+        let label = "OVERFLOW +\{px}px"
+        let pill_w = Float::from_int(label.length()) * (6.2 : Float) +
+          (10.0 : Float)
+        let pill_h : Float = 16.0
+        let pill_x = max_f32(
+          (2.0 : Float),
+          min_f32(
+            r.x + (r.width - pill_w) * (0.5 : Float),
+            viewport_width - pill_w - (2.0 : Float),
+          ),
+        )
+        let pill_y = max_f32(
+          (2.0 : Float),
+          min_f32(
+            sy - pill_h - (4.0 : Float),
+            viewport_height - pill_h - (2.0 : Float),
+          ),
+        )
+        let pill_rect : Rect = {
+          x: pill_x,
+          y: pill_y,
+          width: pill_w,
+          height: pill_h,
+        }
+        ops.push(
+          DisplayOp::FillRoundedRect(
+            rect=pill_rect,
+            radius=4.0,
+            color=badge_bg,
+            opacity=1.0,
+          ),
+        )
+        ops.push(
+          DisplayOp::StrokeRoundedRect(
+            rect=pill_rect,
+            radius=4.0,
+            width=1.0,
+            color=yellow,
+            opacity=1.0,
+          ),
+        )
+        ops.push(
+          DisplayOp::DrawText(
+            x=pill_x + (5.0 : Float),
+            y=pill_y + (2.0 : Float),
+            content=label,
+            style=badge_style,
+            opacity=1.0,
+            scale_x=1.0,
+            scale_y=1.0,
+            max_width=None,
+          ),
+        )
+      }
+    }
+  }
+
   // 4. Interactive Dev Inspector HUD (box model, causal signals, 60-frame Rewind scrubber).
   if cfg.show_hud {
     self.emit_inspector_hud(
@@ -860,6 +1075,7 @@ fn NodeArena::emit_inspector_hud(
       opacity=1.0,
       scale_x=1.0,
       scale_y=1.0,
+      max_width=None,
     ),
   )
   let node_line = match selected_info {
@@ -879,6 +1095,7 @@ fn NodeArena::emit_inspector_hud(
       opacity=1.0,
       scale_x=1.0,
       scale_y=1.0,
+      max_width=None,
     ),
   )
   let box_line = match selected_info {
@@ -899,6 +1116,7 @@ fn NodeArena::emit_inspector_hud(
       opacity=1.0,
       scale_x=1.0,
       scale_y=1.0,
+      max_width=None,
     ),
   )
   let stats_line = "Frame: laid=\{stats.nodes_laid_out} vis=\{stats.visited_nodes} anim=\{stats.active_animations}"
@@ -911,6 +1129,7 @@ fn NodeArena::emit_inspector_hud(
       opacity=1.0,
       scale_x=1.0,
       scale_y=1.0,
+      max_width=None,
     ),
   )
   if cfg.reactive_summary.length() > 0 {
@@ -923,6 +1142,7 @@ fn NodeArena::emit_inspector_hud(
         opacity=1.0,
         scale_x=1.0,
         scale_y=1.0,
+        max_width=None,
       ),
     )
   }
@@ -938,6 +1158,7 @@ fn NodeArena::emit_inspector_hud(
         opacity=1.0,
         scale_x=1.0,
         scale_y=1.0,
+        max_width=None,
       ),
     )
     for pair in sig_rects {
@@ -965,6 +1186,7 @@ fn NodeArena::emit_inspector_hud(
           opacity=1.0,
           scale_x=1.0,
           scale_y=1.0,
+          max_width=None,
         ),
       )
     }
@@ -993,6 +1215,7 @@ fn NodeArena::emit_inspector_hud(
         opacity=1.0,
         scale_x=1.0,
         scale_y=1.0,
+        max_width=None,
       ),
     )
     ops.push(

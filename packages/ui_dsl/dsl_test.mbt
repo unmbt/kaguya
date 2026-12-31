@@ -427,3 +427,261 @@ test "when() conditional style and Style presets (card, row_between, stack_sm) r
   scope.dispose()
   @ui_protocol.clear_direct_sink()
 }
+
+///|
+test "Style::of cursor, text_overflow, ellipsis, grid_auto_fit, and shrinkable fold statically" {
+  let s = @ui_dsl.Style::of([
+    @ui_dsl.cursor(@ui_protocol.CursorIcon::Pointer),
+    @ui_dsl.ellipsis(),
+    @ui_dsl.grid_auto_fit(220.0),
+    @ui_dsl.shrinkable(),
+  ])
+  assert_eq(s.has_dynamic(), false)
+
+  let vis = s.static_visual()
+  assert_eq(vis.cursor, Some(@ui_protocol.CursorIcon::Pointer))
+  assert_eq(vis.text_overflow, Some(@ui_protocol.TextOverflow::Ellipsis))
+
+  let lay = s.static_layout()
+  assert_eq(lay.display, Some(@ui_protocol.DisplayMode::Grid))
+  assert_eq(lay.grid_auto_fit_min, Some((220.0 : Float)))
+  assert_eq(lay.flex_shrink, Some((1.0 : Float)))
+  assert_eq(lay.min_width, Some(@ui_protocol.Size::Px(0.0)))
+
+  let clipped = @ui_dsl.Style::of([
+    @ui_dsl.text_overflow(@ui_protocol.TextOverflow::Clip),
+  ])
+  assert_eq(
+    clipped.static_visual().text_overflow,
+    Some(@ui_protocol.TextOverflow::Clip),
+  )
+}
+
+///|
+test "wrap, grid auto_fit_min, and text/text_dyn overflow & cursor emit expected protocol commands" {
+  @ui_protocol.reset_bridge()
+  @ui_dsl.reset_dsl_mounts()
+  let cmds : Array[@ui_protocol.Command] = []
+  @ui_protocol.set_direct_sink(fn(c) { cmds.push(c) })
+
+  let (_, scope) = @ui_reactive.with_scope(fn() {
+    let w_default = @ui_dsl.wrap(children=[])
+    let w_override = @ui_dsl.wrap(
+      style=@ui_dsl.Style::of([@ui_dsl.flex_wrap(@ui_protocol.FlexWrap::NoWrap)]),
+      children=[],
+    )
+    let g_auto = @ui_dsl.grid(auto_fit_min=240.0, children=[])
+    let g_style_override = @ui_dsl.grid(
+      style=@ui_dsl.Style::of([@ui_dsl.grid_auto_fit(180.0)]),
+      auto_fit_min=240.0,
+      children=[],
+    )
+    let t_static = @ui_dsl.text(
+      "Long label",
+      overflow=@ui_protocol.TextOverflow::Ellipsis,
+      cursor=@ui_protocol.CursorIcon::Pointer,
+    )
+    let t_dyn = @ui_dsl.text_dyn(
+      fn() { "Dynamic label" },
+      overflow=@ui_protocol.TextOverflow::Clip,
+    )
+    (w_default, w_override, g_auto, g_style_override, t_static, t_dyn)
+  })
+
+  let mut saw_wrap_default = false
+  let mut saw_wrap_override = false
+  let mut saw_grid_240 = false
+  let mut saw_grid_180 = false
+  let mut saw_text_ellipsis_pointer = false
+  let mut saw_text_clip = false
+  for c in cmds {
+    match c {
+      @ui_protocol.Command::SetLayoutStyle(style~, ..) => {
+        if style.direction == Some(@ui_protocol.Direction::Row) &&
+          style.width == Some(@ui_protocol.Size::Fill) &&
+          style.gap == Some((8.0 : Float)) &&
+          style.align == Some(@ui_protocol.Align::Center) &&
+          style.justify == Some(@ui_protocol.Justify::Start) &&
+          style.flex_wrap == Some(@ui_protocol.FlexWrap::Wrap) {
+          saw_wrap_default = true
+        }
+        if style.direction == Some(@ui_protocol.Direction::Row) &&
+          style.flex_wrap == Some(@ui_protocol.FlexWrap::NoWrap) {
+          saw_wrap_override = true
+        }
+        if style.display == Some(@ui_protocol.DisplayMode::Grid) &&
+          style.grid_auto_fit_min == Some((240.0 : Float)) {
+          saw_grid_240 = true
+        }
+        if style.display == Some(@ui_protocol.DisplayMode::Grid) &&
+          style.grid_auto_fit_min == Some((180.0 : Float)) {
+          saw_grid_180 = true
+        }
+      }
+      @ui_protocol.Command::SetVisualStyle(style~, ..) => {
+        if style.text_overflow == Some(@ui_protocol.TextOverflow::Ellipsis) &&
+          style.cursor == Some(@ui_protocol.CursorIcon::Pointer) {
+          saw_text_ellipsis_pointer = true
+        }
+        if style.text_overflow == Some(@ui_protocol.TextOverflow::Clip) {
+          saw_text_clip = true
+        }
+      }
+      _ => ()
+    }
+  }
+  assert_true(saw_wrap_default)
+  assert_true(saw_wrap_override)
+  assert_true(saw_grid_240)
+  assert_true(saw_grid_180)
+  assert_true(saw_text_ellipsis_pointer)
+  assert_true(saw_text_clip)
+
+  scope.dispose()
+  @ui_protocol.clear_direct_sink()
+}
+
+///|
+test "classify_breakpoint, use_window_breakpoint, and use_container_breakpoint deduplicate intra-bucket resizes" {
+  assert_eq(@ui_dsl.classify_breakpoint(720.0), @ui_dsl.Breakpoint::Compact)
+  assert_eq(@ui_dsl.classify_breakpoint(721.0), @ui_dsl.Breakpoint::Medium)
+  assert_eq(@ui_dsl.classify_breakpoint(1100.0), @ui_dsl.Breakpoint::Medium)
+  assert_eq(@ui_dsl.classify_breakpoint(1101.0), @ui_dsl.Breakpoint::Expanded)
+
+  @ui_protocol.reset_bridge()
+  @ui_dsl.reset_dsl_mounts()
+  let cmds : Array[@ui_protocol.Command] = []
+  @ui_protocol.set_direct_sink(fn(c) { cmds.push(c) })
+
+  // 1. Window breakpoint with provide_viewport_size: fires only on bucket crossing.
+  let vp = @ui_reactive.use_signal(((1280.0 : Float), (720.0 : Float)))
+  let win_runs : Ref[Int32] = Ref(0)
+  let win_bp_seen : Array[@ui_dsl.Breakpoint] = []
+  let (_, scope1) = @ui_reactive.with_scope(fn() {
+    @ui_dsl.provide_viewport_size(vp, fn() {
+      let bp = @ui_dsl.use_window_breakpoint()
+      let _ = @ui_reactive.use_effect(fn() {
+        win_runs.val = win_runs.val + 1
+        win_bp_seen.push(bp.get())
+      })
+    })
+  })
+  assert_eq(win_runs.val, 1)
+  assert_eq(win_bp_seen, [@ui_dsl.Breakpoint::Expanded])
+
+  // Intra-bucket resize (1280 -> 1200): still Expanded -> 0 effect re-runs!
+  vp.set(((1200.0 : Float), (720.0 : Float)))
+  assert_eq(win_runs.val, 1)
+
+  // Cross into Medium (900) and intra-bucket (850) -> +1 run only.
+  vp.set(((900.0 : Float), (720.0 : Float)))
+  vp.set(((850.0 : Float), (720.0 : Float)))
+  assert_eq(win_runs.val, 2)
+
+  // Cross into Compact (600) -> +1 run.
+  vp.set(((600.0 : Float), (720.0 : Float)))
+  assert_eq(win_runs.val, 3)
+  assert_eq(win_bp_seen, [
+    @ui_dsl.Breakpoint::Expanded,
+    @ui_dsl.Breakpoint::Medium,
+    @ui_dsl.Breakpoint::Compact,
+  ])
+  scope1.dispose()
+
+  // 2. Window breakpoint fallback path via @ui_protocol.set_viewport_size + frame step.
+  @ui_protocol.set_viewport_size(1200.0, 800.0)
+  let fallback_seen : Array[@ui_dsl.Breakpoint] = []
+  let (_, scope2) = @ui_reactive.with_scope(fn() {
+    let bp = @ui_dsl.use_window_breakpoint()
+    let _ = @ui_reactive.use_effect(fn() { fallback_seen.push(bp.get()) })
+  })
+  assert_eq(fallback_seen, [@ui_dsl.Breakpoint::Expanded])
+  @ui_protocol.set_viewport_size(640.0, 800.0)
+  let _ = @ui_dsl.dispatch_frame_step_listeners(16.0)
+  assert_eq(fallback_seen, [
+    @ui_dsl.Breakpoint::Expanded,
+    @ui_dsl.Breakpoint::Compact,
+  ])
+  scope2.dispose()
+
+  // 3. Container breakpoint via use_node_rect: defaults to Expanded before first layout.
+  cmds.clear()
+  let container_runs : Ref[Int32] = Ref(0)
+  let container_seen : Array[@ui_dsl.Breakpoint] = []
+  let (_, scope3) = @ui_reactive.with_scope(fn() {
+    let box_node = @ui_dsl.column(children=[])
+    let cbp = @ui_dsl.use_container_breakpoint(box_node)
+    let _ = @ui_reactive.use_effect(fn() {
+      container_runs.val = container_runs.val + 1
+      container_seen.push(cbp.get())
+    })
+  })
+  assert_eq(container_runs.val, 1)
+  assert_eq(container_seen, [@ui_dsl.Breakpoint::Expanded])
+
+  let mut layout_hid : @ui_protocol.HandlerId? = None
+  for c in cmds {
+    if c
+      is @ui_protocol.Command::BindEvent(
+        kind=@ui_protocol.EventKind::LayoutChanged,
+        handler_id~,
+        ..
+      ) {
+      layout_hid = Some(handler_id)
+    }
+  }
+  let hid = layout_hid.unwrap()
+  // First layout at 900px (still Expanded) -> 0 extra runs.
+  let _ = @ui_protocol.dispatch_event(
+    hid,
+    @ui_protocol.EventFrame::LayoutChanged(
+      x=0.0,
+      y=0.0,
+      width=900.0,
+      height=400.0,
+    ),
+  )
+  assert_eq(container_runs.val, 1)
+
+  // Shrink to 600px (Medium) then 550px (still Medium) -> +1 run only.
+  let _ = @ui_protocol.dispatch_event(
+    hid,
+    @ui_protocol.EventFrame::LayoutChanged(
+      x=0.0,
+      y=0.0,
+      width=600.0,
+      height=400.0,
+    ),
+  )
+  let _ = @ui_protocol.dispatch_event(
+    hid,
+    @ui_protocol.EventFrame::LayoutChanged(
+      x=0.0,
+      y=0.0,
+      width=550.0,
+      height=400.0,
+    ),
+  )
+  assert_eq(container_runs.val, 2)
+
+  // Shrink to 360px (Compact) -> +1 run.
+  let _ = @ui_protocol.dispatch_event(
+    hid,
+    @ui_protocol.EventFrame::LayoutChanged(
+      x=0.0,
+      y=0.0,
+      width=360.0,
+      height=400.0,
+    ),
+  )
+  assert_eq(container_runs.val, 3)
+  assert_eq(container_seen, [
+    @ui_dsl.Breakpoint::Expanded,
+    @ui_dsl.Breakpoint::Medium,
+    @ui_dsl.Breakpoint::Compact,
+  ])
+
+  scope3.dispose()
+  @ui_protocol.set_viewport_size(800.0, 600.0)
+  @ui_protocol.clear_direct_sink()
+}

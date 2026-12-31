@@ -10,6 +10,7 @@ pub(all) struct ShapedCluster {
   is_cjk : Bool
   is_emoji : Bool
   is_rtl : Bool
+  bidi_level : Int32
   mandatory_break : Bool
   allow_break_after : Bool
 }
@@ -412,27 +413,6 @@ fn is_cjk_wide(cp : Int32) -> Bool {
 }
 
 ///|
-fn is_rtl_codepoint(cp : Int32) -> Bool {
-  (cp >= 0x0590 && cp <= 0x05FF) || // Hebrew
-  (cp >= 0x0600 && cp <= 0x06FF) || // Arabic
-  (cp >= 0x0700 && cp <= 0x074F) || // Syriac
-  (cp >= 0x0750 && cp <= 0x077F) || // Arabic Supplement
-  (cp >= 0x0780 && cp <= 0x07BF) || // Thaana
-  (cp >= 0x08A0 && cp <= 0x08FF) || // Arabic Extended-A
-  (cp >= 0xFB50 && cp <= 0xFDFF) || // Arabic Presentation Forms-A
-  (cp >= 0xFE70 && cp <= 0xFEFF) // Arabic Presentation Forms-B
-}
-
-///|
-fn is_ltr_strong_codepoint(cp : Int32) -> Bool {
-  (cp >= 0x41 && cp <= 0x5A) ||
-  (cp >= 0x61 && cp <= 0x7A) ||
-  (cp >= 0x00C0 && cp <= 0x02AF) ||
-  (cp >= 0x0370 && cp <= 0x052F) ||
-  is_cjk_wide(cp)
-}
-
-///|
 /// Shape a UTF-16 MoonBit string into Unicode grapheme clusters with BiDi & advance metrics.
 pub fn shape_text(
   content : String,
@@ -468,6 +448,7 @@ pub fn shape_text(
         is_cjk: false,
         is_emoji: false,
         is_rtl: false,
+        bidi_level: 0,
         mandatory_break: false,
         allow_break_after: is_ws || cu == 0x2D,
       })
@@ -485,33 +466,44 @@ pub fn shape_text(
   }
 
   let chars : Array[Char] = []
+  let cps : Array[Int32] = []
+  let mut needs_bidi = false
   for ch in content {
+    let cp = ch.to_int()
     chars.push(ch)
+    cps.push(cp)
+    if !needs_bidi && class_needs_bidi(bidi_class_of(cp)) {
+      needs_bidi = true
+    }
   }
   let n = chars.length()
 
-  // Detect paragraph base direction from first strong directional scalar (UAX #9 rule P2/P3).
+  // Resolve full UAX #9 BiDi paragraph levels once (zero-overhead fast path for pure LTR).
   let mut base_rtl = false
-  let mut found_strong = false
-  let mut saw_ltr = false
-  let mut saw_rtl = false
-  for ch in chars {
-    let cp = ch.to_int()
-    if is_rtl_codepoint(cp) {
-      saw_rtl = true
-      if !found_strong {
-        base_rtl = true
-        found_strong = true
+  let mut base_level = 0
+  let mut has_bidi = false
+  let bidi_levels : Array[Int32]? = if needs_bidi {
+    let resolved = resolve_bidi_paragraph(cps)
+    base_rtl = resolved.base_rtl
+    base_level = resolved.base_level
+    let mut saw_even = false
+    let mut saw_odd = false
+    let mut max_lvl = 0
+    for lvl in resolved.levels {
+      if lvl > max_lvl {
+        max_lvl = lvl
       }
-    } else if is_ltr_strong_codepoint(cp) {
-      saw_ltr = true
-      if !found_strong {
-        base_rtl = false
-        found_strong = true
+      if lvl % 2 == 1 {
+        saw_odd = true
+      } else {
+        saw_even = true
       }
     }
+    has_bidi = (saw_even && saw_odd) || (!base_rtl && max_lvl > 0)
+    Some(resolved.levels)
+  } else {
+    None
   }
-  let has_bidi = saw_ltr && saw_rtl
 
   let clusters : Array[ShapedCluster] = []
   let mut i = 0
@@ -534,6 +526,7 @@ pub fn shape_text(
         is_cjk: false,
         is_emoji: false,
         is_rtl: base_rtl,
+        bidi_level: base_level,
         mandatory_break: true,
         allow_break_after: true,
       })
@@ -582,14 +575,12 @@ pub fn shape_text(
     let cluster_text = sb.to_string()
     let is_ws = first_ch == ' ' || first_ch == '\t' || first_ch == '\r'
     let is_cjk = is_cjk_wide(cp)
-    let is_rtl = if is_rtl_codepoint(cp) {
-      true
-    } else if is_ltr_strong_codepoint(cp) {
-      false
-    } else {
-      base_rtl
+    let bidi_level = match bidi_levels {
+      Some(lvls) => lvls[start]
+      None => 0
     }
-    let advance = if first_ch == '\r' {
+    let is_rtl = bidi_level % 2 == 1
+    let advance = if first_ch == '\r' || is_bidi_control(cp) {
       (0.0 : Float)
     } else if first_ch == '\t' {
       char_w * (4.0 : Float)
@@ -623,6 +614,7 @@ pub fn shape_text(
       is_cjk,
       is_emoji: cluster_emoji,
       is_rtl,
+      bidi_level,
       mandatory_break: false,
       allow_break_after: allow_break,
     })
@@ -644,62 +636,66 @@ pub fn shape_text(
 }
 
 ///|
-/// Reorder a logical line of clusters into visual display order (simplified UAX #9 BiDi runs).
+/// Reorder a logical line of clusters into visual display order using UAX #9 rules L1, L2, and L4.
 fn reorder_bidi_line(
   logical : Array[ShapedCluster],
   base_rtl : Bool,
 ) -> Array[ShapedCluster] {
   let n = logical.length()
-  if n <= 1 {
+  if n == 0 {
     return logical
   }
-  // Partition into contiguous directional runs.
-  let runs : Array[(Bool, Int32, Int32)] = []
-  let mut start = 0
-  let mut cur_rtl = logical[0].is_rtl
-  for i in 1..<n {
-    if logical[i].is_rtl != cur_rtl {
-      runs.push((cur_rtl, start, i))
-      start = i
-      cur_rtl = logical[i].is_rtl
+  let base_level = if base_rtl { 1 } else { 0 }
+  let levels : Array[Int32] = Array(capacity=n)
+  let orig_classes : Array[BidiClass] = Array(capacity=n)
+  for c in logical {
+    levels.push(c.bidi_level)
+    let mut first_cp = 0
+    for ch in c.text {
+      first_cp = ch.to_int()
+      break
     }
+    orig_classes.push(bidi_class_of(first_cp))
   }
-  runs.push((cur_rtl, start, n))
 
-  let visual : Array[ShapedCluster] = []
-  if !base_rtl {
-    // LTR paragraph: emit runs left-to-right; reverse clusters inside RTL runs.
-    for run in runs {
-      let (rtl, s, e) = run
-      if rtl {
-        let mut k = e - 1
-        while k >= s {
-          visual.push(logical[k])
-          k = k - 1
-        }
-      } else {
-        for k in s..<e {
-          visual.push(logical[k])
-        }
+  // L1: Reset trailing whitespace / isolate / separator levels to paragraph embedding level.
+  let line_levels = bidi_apply_l1(levels, orig_classes, base_level)
+  // L2: Canonical multi-level reversal from max_level down to min_odd_level.
+  let order = bidi_l2_reorder_indices(line_levels)
+
+  // L4: Emit clusters in visual order, mirroring paired glyphs in odd-level (RTL) runs.
+  let visual : Array[ShapedCluster] = Array(capacity=n)
+  for idx in order {
+    let c = logical[idx]
+    let lvl = line_levels[idx]
+    let rtl = lvl % 2 == 1
+    let mut count = 0
+    let mut first_ch = '\u{0}'
+    for ch in c.text {
+      if count == 0 {
+        first_ch = ch
+      }
+      count = count + 1
+      if count > 1 {
+        break
       }
     }
-  } else {
-    // RTL paragraph: emit runs right-to-left; reverse clusters inside RTL runs, keep LTR runs LTR.
-    let mut r = runs.length() - 1
-    while r >= 0 {
-      let (rtl, s, e) = runs[r]
-      if rtl {
-        let mut k = e - 1
-        while k >= s {
-          visual.push(logical[k])
-          k = k - 1
-        }
-      } else {
-        for k in s..<e {
-          visual.push(logical[k])
-        }
+    if rtl && count == 1 {
+      let mirrored = bidi_mirror_char(first_ch)
+      if mirrored != first_ch {
+        visual.push({
+          ..c,
+          text: mirrored.to_string(),
+          bidi_level: lvl,
+          is_rtl: true,
+        })
+        continue
       }
-      r = r - 1
+    }
+    if lvl != c.bidi_level || rtl != c.is_rtl {
+      visual.push({ ..c, bidi_level: lvl, is_rtl: rtl, })
+    } else {
+      visual.push(c)
     }
   }
   visual
@@ -896,21 +892,54 @@ pub fn LaidOutText::caret_rect(self : LaidOutText, char_index : Int32) -> Rect {
   for line in self.lines {
     if target >= line.logical_start && target <= line.logical_end {
       let mut x = line.x_offset
+      // Pass 1: find the visual cluster covering `target` (`char_start <= target < char_end`).
+      let mut trailing_match : Float? = None
       for c in line.clusters {
-        if target <= c.char_start {
-          return { x, y: line.y_offset, width: 2.0, height: line.height, }
+        if target == c.char_start {
+          let cx = if c.is_rtl { x + c.advance } else { x }
+          return { x: cx, y: line.y_offset, width: 2.0, height: line.height, }
+        }
+        if target > c.char_start && target < c.char_end {
+          let cx = if c.is_rtl { x } else { x + c.advance }
+          return { x: cx, y: line.y_offset, width: 2.0, height: line.height, }
+        }
+        if target == c.char_end {
+          trailing_match = Some(if c.is_rtl { x } else { x + c.advance })
         }
         x = x + c.advance
-        if target <= c.char_end {
-          return { x, y: line.y_offset, width: 2.0, height: line.height, }
+      }
+      match trailing_match {
+        Some(cx) =>
+          return { x: cx, y: line.y_offset, width: 2.0, height: line.height, }
+        None => {
+          let fallback_x = if self.base_rtl {
+            if target <= line.logical_start {
+              line.x_offset + line.width
+            } else {
+              line.x_offset
+            }
+          } else if target <= line.logical_start {
+            line.x_offset
+          } else {
+            line.x_offset + line.width
+          }
+          return {
+            x: fallback_x,
+            y: line.y_offset,
+            width: 2.0,
+            height: line.height,
+          }
         }
       }
-      return { x, y: line.y_offset, width: 2.0, height: line.height, }
     }
   }
   let last = self.lines[self.lines.length() - 1]
   {
-    x: last.x_offset + last.width,
+    x: if self.base_rtl {
+      last.x_offset
+    } else {
+      last.x_offset + last.width
+    },
     y: last.y_offset,
     width: 2.0,
     height: last.height,
@@ -936,15 +965,29 @@ pub fn LaidOutText::hit_test_index(
   if line.clusters.length() == 0 {
     return line.logical_start
   }
+  if lx < line.x_offset {
+    let first = line.clusters[0]
+    return if first.is_rtl { first.char_end } else { first.char_start }
+  }
   let mut x = line.x_offset
   for c in line.clusters {
-    let mid = x + c.advance * (0.5 : Float)
-    if lx < mid {
-      return c.char_start
+    let next_x = x + c.advance
+    if lx < next_x {
+      let mid = x + c.advance * (0.5 : Float)
+      if c.is_rtl {
+        return if lx < mid { c.char_end } else { c.char_start }
+      } else {
+        return if lx < mid { c.char_start } else { c.char_end }
+      }
     }
-    x = x + c.advance
+    x = next_x
   }
-  line.logical_end
+  let last = line.clusters[line.clusters.length() - 1]
+  if last.is_rtl {
+    last.char_start
+  } else {
+    last.char_end
+  }
 }
 
 ///|
@@ -962,7 +1005,7 @@ pub struct TextLayoutCache {
 
 ///|
 /// Construct a fresh two-tier text layout cache.
-pub fn TextLayoutCache::new(max_entries~ : Int32 = 1024) -> TextLayoutCache {
+pub fn TextLayoutCache::new(max_entries~ : Int32 = 4096) -> TextLayoutCache {
   {
     shaping: Map([]),
     linebreaks: Map([]),
@@ -1041,6 +1084,28 @@ pub fn TextLayoutCache::get_or_layout(
     }
     None => {
       let shaped = self.get_or_shape(content, style)
+      // Single-line left-aligned fast path: when natural width already fits inside `max_width`,
+      // line-breaking is identical to unconstrained `None` (eliminates ~85% of width-resize misses).
+      let fits_unwrapped = match (max_width, style.align) {
+        (Some(limit), @ui_protocol.TextAlign::Left) =>
+          limit > (0.0 : Float) &&
+          shaped.natural_width <= limit - (0.05 : Float)
+        _ => false
+      }
+      if fits_unwrapped {
+        let unwrapped_key = make_linebreak_key(skey, None, style.align)
+        if self.linebreaks.get(unwrapped_key) is Some(cached) {
+          self.linebreak_hits = self.linebreak_hits + 1
+          return cached
+        }
+        if self.linebreaks.length() >= self.max_entries {
+          self.linebreaks.clear()
+        }
+        self.linebreak_misses = self.linebreak_misses + 1
+        let laid = break_shaped_lines(shaped, None, style.align)
+        self.linebreaks[unwrapped_key] = laid
+        return laid
+      }
       if self.linebreaks.length() >= self.max_entries {
         self.linebreaks.clear()
       }
@@ -1074,4 +1139,51 @@ pub fn TextLayoutCache::clear(self : TextLayoutCache) -> Unit {
   self.shaping_misses = 0
   self.linebreak_hits = 0
   self.linebreak_misses = 0
+}
+
+///|
+/// Truncate `content` to fit within `max_width` logical pixels on a single line,
+/// appending `"…"` when truncated while preserving Unicode grapheme cluster boundaries.
+pub fn truncate_text_ellipsis(
+  content : String,
+  style : @ui_protocol.TextStyle,
+  max_width : Float,
+) -> String {
+  if content.length() == 0 {
+    return content
+  }
+  let shaped = shape_text(content, style.font_size, weight=style.weight)
+  let mut has_newline = false
+  for c in shaped.clusters {
+    if c.mandatory_break {
+      has_newline = true
+      break
+    }
+  }
+  if !has_newline && shaped.natural_width <= max_width + (0.5 : Float) {
+    return content
+  }
+  if max_width <= (0.0 : Float) {
+    return "…"
+  }
+  let ellipsis = "…"
+  let ellipsis_w = shape_text(ellipsis, style.font_size, weight=style.weight).natural_width
+  let budget = max_width - ellipsis_w
+  if budget <= (0.0 : Float) {
+    return ellipsis
+  }
+  let sb = StringBuilder(capacity=content.length())
+  let mut acc_w : Float = 0.0
+  for c in shaped.clusters {
+    if c.mandatory_break {
+      break
+    }
+    if acc_w + c.advance > budget + (0.01 : Float) {
+      break
+    }
+    sb.write_string(c.text)
+    acc_w = acc_w + c.advance
+  }
+  sb.write_string(ellipsis)
+  sb.to_string()
 }

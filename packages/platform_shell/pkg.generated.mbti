@@ -27,6 +27,8 @@ pub fn connect_automation_bridge() -> Unit
 
 pub fn disconnect_automation_bridge() -> Unit
 
+pub fn open_external_url(String) -> Bool
+
 pub fn open_file_dialog(options? : FileDialogOptions) -> FileDialogResult
 
 pub fn open_files_dialog(options? : FileDialogOptions) -> FileDialogResult
@@ -144,6 +146,7 @@ pub struct MockShellBackend {
   queued_dialog_results : Array[FileDialogResult]
   mut next_context_choice : String?
   events : Array[ShellEvent]
+  opened_urls : Array[String]
 }
 pub fn MockShellBackend::install(Self) -> Unit
 pub fn MockShellBackend::new() -> Self
@@ -179,6 +182,7 @@ pub(all) struct ShellBackend {
   register_hotkey : (HotkeySpec) -> Bool
   unregister_hotkey : (String) -> Bool
   poll_event : () -> ShellEvent?
+  open_external_url : (String) -> Bool
 }
 
 #derive(Eq, @debug.Debug)
@@ -189,6 +193,7 @@ pub(all) struct ShellCapabilities {
   file_dialogs : Bool
   notifications : Bool
   global_hotkeys : Bool
+  open_url : Bool
 }
 pub fn ShellCapabilities::none() -> Self
 

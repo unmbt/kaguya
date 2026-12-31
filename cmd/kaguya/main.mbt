@@ -250,127 +250,104 @@ fn cmd_init(args : Array[String]) -> Int32 {
 }
 
 ///|
-fn component_registry_source(name : String) -> String? {
-  match name {
-    "button" =>
-      Some(
-        "///|\n/// Customizable copy-owned Button built on `@ui_base.headless_button` + `@ui_dsl.ThemeTokens`.\npub fn ui_button(\n  label : String,\n  disabled~ : Bool = false,\n  test_id? : String,\n  on_click~ : () -> Unit = fn() {  },\n) -> @ui_dsl.Node {\n  let t0 = @ui_dsl.use_theme_peek()\n  let style = @ui_dsl.Style::of([\n    @ui_dsl.pad_xy(t0.space_lg, t0.space_sm),\n    @ui_dsl.radius(t0.radius_md),\n    @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().accent_primary }),\n    @ui_dsl.animate(@ui_dsl.theme_transition()),\n  ])\n  let node = @ui_dsl.row(style~, test_id?, children=[\n    @ui_dsl.text(label, size=t0.font_md, color=t0.text_on_accent),\n  ])\n  @ui_base.headless_button(node, label, disabled~, on_press=on_click)\n}\n",
-      )
-    "card" =>
-      Some(
-        "///|\n/// Customizable copy-owned Card built on `@ui_dsl.Style::card`.\npub fn ui_card(\n  elevated~ : Bool = false,\n  test_id? : String,\n  children~ : Array[@ui_dsl.Node] = [],\n) -> @ui_dsl.Node {\n  @ui_dsl.column(style=@ui_dsl.Style::card(elevated~), test_id?, children~)\n}\n",
-      )
-    "switch" =>
-      Some(
-        "///|\n/// Customizable copy-owned Switch built on `@ui_base.headless_switch`.\npub fn ui_switch(\n  checked : @ui_reactive.Signal[Bool],\n  label~ : String = \"\",\n  disabled~ : Bool = false,\n  test_id? : String,\n  on_change~ : (Bool) -> Unit = fn(_) {  },\n) -> @ui_dsl.Node {\n  @ui_base.headless_switch(checked~, label~, disabled~, on_change~, render=fn(sig) {\n    @ui_dsl.row(\n      style=@ui_dsl.Style::of([\n        @ui_dsl.pad_xy(10.0, 6.0),\n        @ui_dsl.radius(999.0),\n        @ui_dsl.bg_dyn(fn() {\n          let t = @ui_dsl.use_theme()\n          if sig.get() { t.accent_primary } else { t.bg_surface_secondary }\n        }),\n        @ui_dsl.animate(@ui_protocol.Transition::snappy()),\n      ]),\n      test_id?,\n      children=[@ui_dsl.text(label, size=14.0)],\n    )\n  })\n}\n",
-      )
-    "dialog" =>
-      Some(
-        "///|\n/// Customizable copy-owned Dialog built on `@ui_base.headless_dialog`.\npub fn ui_dialog(\n  open : @ui_reactive.Signal[Bool],\n  title~ : String = \"Dialog\",\n  on_close~ : () -> Unit = fn() {  },\n  children~ : () -> Array[@ui_dsl.Node] = fn() { [] },\n) -> @ui_dsl.Node {\n  @ui_base.headless_dialog(open, title~, on_close~, render=fn(_trap, close) {\n    @ui_dsl.overlay(\n      style=@ui_dsl.Style::card(elevated=true),\n      position=@ui_protocol.PositionMode::Fixed,\n      z_index=500,\n      children=[\n        @ui_dsl.row(style=@ui_dsl.Style::row_between(), children=[\n          @ui_dsl.text(title, size=18.0),\n          @ui_widgets.button(\"Close\", variant=@ui_widgets.ButtonVariant::Ghost, on_click=close),\n        ]),\n        @ui_dsl.column(children=children()),\n      ],\n    )\n  })\n}\n",
-      )
-    "split_pane" =>
-      Some(
-        "///|\n/// Customizable copy-owned SplitPane wrapper.\npub fn ui_split_pane(\n  ratio : @ui_reactive.Signal[Float],\n  first : () -> @ui_dsl.Node,\n  second : () -> @ui_dsl.Node,\n  vertical~ : Bool = false,\n  test_id? : String,\n) -> @ui_dsl.Node {\n  @ui_widgets.split_pane(ratio, first, second, vertical~, test_id?)\n}\n",
-      )
-    "drawer" =>
-      Some(
-        "///|\n/// Customizable copy-owned Drawer / Sheet.\npub fn ui_drawer(\n  open : @ui_reactive.Signal[Bool],\n  title~ : String = \"Panel\",\n  side~ : @ui_widgets.DrawerSide = @ui_widgets.DrawerSide::Right,\n  size~ : Float = 360.0,\n  test_id? : String,\n  children~ : () -> Array[@ui_dsl.Node] = fn() { [] },\n) -> @ui_dsl.Node {\n  @ui_widgets.drawer(open, title~, side~, size~, test_id?, children~)\n}\n",
-      )
-    "command_palette" =>
-      Some(
-        "///|\n/// Customizable copy-owned CommandPalette.\npub fn ui_command_palette(\n  open : @ui_reactive.Signal[Bool],\n  items : Array[@ui_widgets.CommandItem],\n  test_id? : String,\n) -> @ui_dsl.Node {\n  @ui_widgets.command_palette(open, items, test_id?)\n}\n",
-      )
-    "toast" =>
-      Some(
-        "///|\n/// Customizable copy-owned ToastHost.\npub fn ui_toast_host(store : @ui_widgets.ToastStore, test_id? : String) -> @ui_dsl.Node {\n  @ui_widgets.toast_host(store, test_id?)\n}\n",
-      )
-    "tooltip" =>
-      Some(
-        "///|\n/// Customizable copy-owned Tooltip.\npub fn ui_tooltip(text : String, trigger : @ui_dsl.Node, test_id? : String) -> @ui_dsl.Node {\n  @ui_widgets.tooltip(text, trigger, test_id?)\n}\n",
-      )
-    "dropdown_menu" =>
-      Some(
-        "///|\n/// Customizable copy-owned DropdownMenu.\npub fn ui_dropdown_menu(\n  label : String,\n  items : Array[@ui_widgets.MenuActionItem],\n  test_id? : String,\n) -> @ui_dsl.Node {\n  @ui_widgets.dropdown_menu(label, items, test_id?)\n}\n",
-      )
-    "alert_dialog" =>
-      Some(
-        "///|\n/// Customizable copy-owned AlertDialog.\npub fn ui_alert_dialog(\n  open : @ui_reactive.Signal[Bool],\n  title~ : String,\n  description~ : String,\n  destructive~ : Bool = true,\n  on_confirm~ : () -> Unit,\n) -> @ui_dsl.Node {\n  @ui_widgets.alert_dialog(open, title~, description~, destructive~, on_confirm~)\n}\n",
-      )
-    "combobox" =>
-      Some(
-        "///|\n/// Customizable copy-owned Combobox.\npub fn ui_combobox(\n  selected : @ui_reactive.Signal[String],\n  options : Array[(String, String)],\n  placeholder~ : String = \"Search...\",\n  test_id? : String,\n) -> @ui_dsl.Node {\n  @ui_widgets.combobox(selected, options, placeholder~, test_id?)\n}\n",
-      )
-    "tag_input" =>
-      Some(
-        "///|\n/// Customizable copy-owned TagInput.\npub fn ui_tag_input(\n  tags : @ui_reactive.Signal[Array[String]],\n  placeholder~ : String = \"Add tag...\",\n  test_id? : String,\n) -> @ui_dsl.Node {\n  @ui_widgets.tag_input(tags, placeholder~, test_id?)\n}\n",
-      )
-    "number_input" =>
-      Some(
-        "///|\n/// Customizable copy-owned NumberInput.\npub fn ui_number_input(\n  value : @ui_reactive.Signal[Double],\n  min~ : Double = 0.0,\n  max~ : Double = 100.0,\n  step~ : Double = 1.0,\n  test_id? : String,\n) -> @ui_dsl.Node {\n  @ui_widgets.number_input(value, min~, max~, step~, test_id?)\n}\n",
-      )
-    "segmented_control" =>
-      Some(
-        "///|\n/// Customizable copy-owned SegmentedControl.\npub fn ui_segmented_control(\n  selected : @ui_reactive.Signal[String],\n  options : Array[(String, String)],\n  test_id? : String,\n) -> @ui_dsl.Node {\n  @ui_widgets.segmented_control(selected, options, test_id?)\n}\n",
-      )
-    "breadcrumb" =>
-      Some(
-        "///|\n/// Customizable copy-owned Breadcrumb.\npub fn ui_breadcrumb(\n  items : Array[(String, () -> Unit)],\n  test_id? : String,\n) -> @ui_dsl.Node {\n  @ui_widgets.breadcrumb(items, test_id?)\n}\n",
-      )
-    "pagination" =>
-      Some(
-        "///|\n/// Customizable copy-owned Pagination.\npub fn ui_pagination(\n  page : @ui_reactive.Signal[Int32],\n  total_pages : Int32,\n  test_id? : String,\n) -> @ui_dsl.Node {\n  @ui_widgets.pagination(page, total_pages, test_id?)\n}\n",
-      )
-    "skeleton" =>
-      Some(
-        "///|\n/// Customizable copy-owned Skeleton.\npub fn ui_skeleton(\n  width~ : @ui_protocol.Size = @ui_protocol.Size::Px(160.0),\n  height~ : @ui_protocol.Size = @ui_protocol.Size::Px(16.0),\n  test_id? : String,\n) -> @ui_dsl.Node {\n  @ui_widgets.skeleton(width~, height~, test_id?)\n}\n",
-      )
-    _ => None
-  }
-}
-
-///|
-let registry_component_list : String = "button, card, switch, dialog, split_pane, drawer, command_palette, toast, tooltip, dropdown_menu, alert_dialog, combobox, tag_input, number_input, segmented_control, breadcrumb, pagination, skeleton"
-
-///|
 fn cmd_add(args : Array[String]) -> Int32 {
-  let mut comp = ""
+  let comps : Array[String] = []
   let mut out_dir = "src/ui"
+  let mut list_mode = false
+  let mut json_mode = false
+  let mut all_mode = false
+  let mut overwrite = false
   let mut i = 0
   while i < args.length() {
-    if args[i] == "--dir" && i + 1 < args.length() {
+    let a = args[i]
+    if a == "--dir" && i + 1 < args.length() {
       out_dir = args[i + 1]
       i = i + 2
       continue
     }
-    if !args[i].has_prefix("-") && comp == "" {
-      comp = args[i]
+    if a == "--list" || a == "-l" || a == "list" {
+      list_mode = true
+      i = i + 1
+      continue
+    }
+    if a == "--json" {
+      json_mode = true
+      i = i + 1
+      continue
+    }
+    if a == "--all" {
+      all_mode = true
+      i = i + 1
+      continue
+    }
+    if a == "--overwrite" || a == "-f" {
+      overwrite = true
+      i = i + 1
+      continue
+    }
+    if !a.has_prefix("-") {
+      comps.push(a)
     }
     i = i + 1
   }
-  if comp == "" {
-    println("Available components: \{registry_component_list}")
-    println("Usage: kaguya add <component> [--dir src/ui]")
+  if list_mode {
+    if json_mode {
+      println(registry_to_json())
+    } else {
+      println(format_registry_list())
+    }
+    return 0
+  }
+  let target_names : Array[String] = if all_mode {
+    let names : Array[String] = []
+    for tpl in all_component_templates() {
+      names.push(tpl.name)
+    }
+    names
+  } else {
+    comps
+  }
+  if target_names.is_empty() {
+    println(
+      "Usage: kaguya add <component...> [--dir src/ui] [--overwrite|-f] [--all] [--list] [--json]",
+    )
+    println(format_registry_list())
     return 1
   }
-  match component_registry_source(comp) {
-    Some(src) => {
-      let _ = mkdir_p(out_dir)
-      let dest = join_path(out_dir, "\{comp}.mbt")
-      if write_text(dest, src) {
-        println("[kaguya add] wrote customizable '\{comp}' template to \{dest}")
-        0
-      } else {
-        println("[kaguya add] failed to write \{dest}")
-        1
-      }
-    }
-    None => {
-      println(
-        "[kaguya add] unknown component '\{comp}'. Available: \{registry_component_list}",
-      )
-      1
+  let resolved = match resolve_template_dependencies(target_names) {
+    Ok(list) => list
+    Err(msg) => {
+      println("[kaguya add] \{msg}")
+      println("Run `kaguya add --list` to see all available components.")
+      return 1
     }
   }
+  let _ = mkdir_p(out_dir)
+  let mut written = 0
+  let mut skipped = 0
+  for tpl in resolved {
+    let dest = join_path(out_dir, "\{tpl.name}.mbt")
+    if !overwrite && path_kind(dest) == 1 {
+      println(
+        "[kaguya add] skipped existing \{dest} (pass --overwrite to replace)",
+      )
+      skipped += 1
+      continue
+    }
+    if write_text(dest, tpl.source) {
+      let is_dep = !target_names.contains(tpl.name)
+      let tag = if is_dep { " (dependency)" } else { "" }
+      println("[kaguya add] wrote customizable '\{tpl.name}'\{tag} to \{dest}")
+      written += 1
+    } else {
+      println("[kaguya add] failed to write \{dest}")
+      return 1
+    }
+  }
+  println(
+    "[kaguya add] done: \{written} written, \{skipped} skipped in \{out_dir}",
+  )
+  0
 }
 
 ///|
@@ -592,7 +569,7 @@ fn print_usage() -> Unit {
     "  preview <pkg:fn>        Preview component story across viewports/themes",
   )
   println(
-    "  add <component>         Copy customizable ui_base component into src/ui/",
+    "  add <names...> [flags]  Copy customizable templates (--list|--json|--all|--dir|--overwrite)",
   )
   println(
     "  doctor                  Diagnose local MoonBit, GPU, and A11y environment",

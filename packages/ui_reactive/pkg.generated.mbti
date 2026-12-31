@@ -83,6 +83,8 @@ pub fn[T, R] provide(Context[T], T, () -> R) -> R
 
 pub fn[K : Eq + Hash, T : Eq] reconcile_array(KeyedStore[K, T], Array[T]) -> ReconcileStats
 
+pub fn register_ui_poller(String, () -> Int32) -> Unit
+
 pub fn reset_effect_run_count() -> Unit
 
 pub fn schedule_on_ui(() -> Unit) -> Unit
@@ -104,6 +106,8 @@ pub fn snapshot_reactive_graph() -> ReactiveGraphSnapshot
 pub fn take_diagnostics() -> Array[ReactiveDiagnostic]
 
 pub fn take_trace_events() -> Array[SignalMutationEvent]
+
+pub fn unregister_ui_poller(String) -> Unit
 
 pub fn[T] untracked(() -> T) -> T
 

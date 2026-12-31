@@ -1,7 +1,9 @@
 import {
+  "moonbitlang/core/encoding/utf8",
   "moonbitlang/core/math",
   "unmbt/kaguya/packages/engine_core",
   "unmbt/kaguya/packages/ui_dsl",
+  "unmbt/kaguya/packages/ui_net",
   "unmbt/kaguya/packages/ui_protocol",
   "unmbt/kaguya/packages/ui_reactive",
 }

@@ -6,6 +6,10 @@ pub fn install_native_net_transport() -> Unit
 
 pub fn is_native_net_available() -> Bool
 
+pub fn poll_native_net() -> Int32
+
+pub fn set_native_net_wake_handle(Int64) -> Unit
+
 // Errors
 
 // Types and methods

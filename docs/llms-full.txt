@@ -317,7 +317,13 @@ pub fn[T : StateCodec] use_signal_retained(String, T, init_hash? : UInt64) -> Si
 
 pub fn[T : @json.ToJson + @json.FromJson] use_state(String, T, type_tag? : String, init_hash? : UInt64) -> Signal[T]
 
+pub fn[T : Eq] use_watch(() -> T, (T, T?) -> Unit, immediate? : Bool, once? : Bool) -> Effect
+
+pub fn[A : Eq, B : Eq] use_watch2(() -> A, () -> B, ((A, B), (A, B)?) -> Unit, immediate? : Bool, once? : Bool) -> Effect
+
 pub fn[R] with_context_snapshot(ContextSnapshot, () -> R) -> R
+
+pub fn[T] with_detached_scope(() -> T) -> (T, ReactiveScope)
 
 pub fn[T] with_instance_path(String, () -> T) -> T
 
@@ -399,12 +405,22 @@ pub struct ReactiveScope {
   id : UInt32
   mut parent : ReactiveScope?
   mut disposed : Bool
+  mut paused : Bool
   mut cleanups : Array[() -> Unit]
   mut children : Array[ReactiveScope]
   mut context_binders : Array[(UInt32) -> () -> Unit]
 }
 pub fn ReactiveScope::dispose(Self) -> Unit
-pub fn ReactiveScope::new() -> Self
+pub fn ReactiveScope::is_paused(Self) -> Bool
+pub fn ReactiveScope::new(detached? : Bool) -> Self
+pub fn ReactiveScope::pause(Self) -> Unit
+pub fn ReactiveScope::unpause(Self) -> Unit
+
+type ReadonlySignal[T]
+pub fn[T] ReadonlySignal::get(Self[T]) -> T
+pub fn[T] ReadonlySignal::peek(Self[T]) -> T
+pub fn[T] ReadonlySignal::slot_key(Self[T]) -> String?
+pub fn[T] ReadonlySignal::subscriber_count(Self[T]) -> Int32
 
 #derive(Eq, @debug.Debug)
 pub(all) struct ReconcileStats {
@@ -422,8 +438,10 @@ pub fn[K : Eq] Selector::peek(Self[K], K) -> Bool
 pub fn[K] Selector::tracked_key_count(Self[K]) -> Int32
 
 type Signal[T]
+pub fn[T] Signal::as_readonly(Self[T]) -> ReadonlySignal[T]
 pub fn[T] Signal::get(Self[T]) -> T
 pub fn[T] Signal::is_ephemeral(Self[T]) -> Bool
+pub fn[T : Eq, U : Eq] Signal::lens(Self[T], get~ : (T) -> U, set~ : (T, U) -> T) -> Self[U]
 pub fn[T] Signal::peek(Self[T]) -> T
 pub fn[T : Eq] Signal::set(Self[T], T, loc? : String) -> Unit
 pub fn[T] Signal::set_unchecked(Self[T], T, loc? : String) -> Unit
@@ -547,6 +565,8 @@ pub const BATCH_HEADER_SIZE : Int32 = 8
 
 pub const DEFAULT_AUTO_FLUSH_BYTES : Int32 = 3145728
 
+pub const EFFECT_PARAM_SLOTS : Int32 = 32
+
 pub const KEY_A : UInt32 = 65
 
 pub const KEY_BACKSPACE : UInt32 = 8
@@ -645,11 +665,25 @@ pub const PROTOCOL_MAGIC : UInt16 = 0x4B47
 
 pub const PROTOCOL_VERSION : Byte = b'\x01'
 
+pub const VISUAL_MASK_ANIMATE_LAYOUT : UInt32 = 16384
+
 pub const VISUAL_MASK_BG_COLOR : UInt32 = 1
+
+pub const VISUAL_MASK_BG_GRADIENT : UInt32 = 64
+
+pub const VISUAL_MASK_BLEND_MODE : UInt32 = 512
 
 pub const VISUAL_MASK_BORDER_COLOR : UInt32 = 16
 
+pub const VISUAL_MASK_BORDER_GRADIENT : UInt32 = 128
+
 pub const VISUAL_MASK_BORDER_WIDTH : UInt32 = 8
+
+pub const VISUAL_MASK_CLIP_OVERFLOW : UInt32 = 1024
+
+pub const VISUAL_MASK_EFFECT : UInt32 = 2048
+
+pub const VISUAL_MASK_INSET_SHADOW : UInt32 = 256
 
 pub const VISUAL_MASK_OPACITY : UInt32 = 4
 
@@ -657,17 +691,33 @@ pub const VISUAL_MASK_RADIUS : UInt32 = 2
 
 pub const VISUAL_MASK_SHADOW : UInt32 = 32
 
+pub const VISUAL_MASK_SHARED_ID : UInt32 = 32768
+
+pub const VISUAL_MASK_TRANSITION_DELAY : UInt32 = 65536
+
+pub const VISUAL_MASK_WINDOW_CONTROL : UInt32 = 8192
+
+pub const VISUAL_MASK_WINDOW_REGION : UInt32 = 4096
+
 pub fn active_transport() -> String
 
 pub fn alloc_node_id() -> NodeId
+
+pub fn begin_async_task() -> Unit
 
 pub fn clear_batch_sink() -> Unit
 
 pub fn clear_clipboard_backend() -> Unit
 
+pub fn clear_clipboard_image_backend() -> Unit
+
 pub fn clear_direct_sink() -> Unit
 
+pub fn clipboard_get_image() -> ClipboardImage?
+
 pub fn clipboard_get_text() -> String
+
+pub fn clipboard_set_image(ClipboardImage) -> Unit
 
 pub fn clipboard_set_text(String) -> Unit
 
@@ -703,11 +753,17 @@ pub fn emit_remove_node(NodeId) -> Unit
 
 pub fn emit_replace_subtree(NodeId, NodeId, NodeId) -> Unit
 
+pub fn emit_set_effect_params(NodeId, UInt32, UInt16, Array[Float]) -> Unit
+
+pub fn emit_set_external_texture(NodeId, UInt64, UInt64, Int32, Int32, opacity? : Float) -> Unit
+
 pub fn emit_set_image(NodeId, UInt32, Int32, Int32, Bytes) -> Unit
 
 pub fn emit_set_layout(NodeId, LayoutStyle) -> Unit
 
 pub fn emit_set_semantics(NodeId, A11yProps) -> Unit
+
+pub fn emit_set_streaming_surface(NodeId, UInt32, Int32, Int32, filter? : FilterMode) -> Unit
 
 pub fn emit_set_test_id(NodeId, String) -> Unit
 
@@ -719,11 +775,15 @@ pub fn emit_set_text_style(NodeId, TextStyle) -> Unit
 
 pub fn emit_set_transform(NodeId, Transform2D) -> Unit
 
+pub fn emit_set_transform_with_velocity(NodeId, Transform2D, vx? : Float, vy? : Float, delay_ms? : Float) -> Unit
+
 pub fn emit_set_transition(NodeId, UInt32, Transition) -> Unit
 
 pub fn emit_set_visual(NodeId, VisualStyle) -> Unit
 
 pub fn encode_event(EventFrame) -> Bytes
+
+pub fn end_async_task() -> Unit
 
 pub fn flush_chunk() -> Int32
 
@@ -735,11 +795,19 @@ pub fn install_event_bridge() -> Unit
 
 pub fn last_pointer_pos() -> (Float, Float)?
 
+pub fn notify_frame_step(Double) -> Unit
+
+pub fn notify_post_layout() -> Unit
+
 pub fn register_handler((EventFrame) -> Unit) -> HandlerId
 
 pub fn register_list_controller(NodeId, SemanticListController) -> Unit
 
+pub fn request_focus(NodeId) -> Unit
+
 pub fn reset_bridge() -> Unit
+
+pub fn set_async_task_hooks((() -> Unit)?, (() -> Unit)?) -> Unit
 
 pub fn set_auto_flush_threshold(Int32) -> Unit
 
@@ -747,7 +815,15 @@ pub fn set_batch_sink((Bytes) -> Int32) -> Unit
 
 pub fn set_clipboard_backend(() -> String, (String) -> Unit) -> Unit
 
+pub fn set_clipboard_image_backend(() -> ClipboardImage?, (ClipboardImage) -> Unit) -> Unit
+
 pub fn set_direct_sink((Command) -> Unit) -> Unit
+
+pub fn set_focus_hook(((NodeId) -> Unit)?) -> Unit
+
+pub fn set_frame_step_hook(((Double) -> Unit)?) -> Unit
+
+pub fn set_post_layout_hook((() -> Unit)?) -> Unit
 
 pub fn set_viewport_size(Float, Float) -> Unit
 
@@ -848,6 +924,14 @@ pub(all) struct BatchHeader {
 }
 
 #derive(Eq, @debug.Debug)
+pub(all) enum BlendMode {
+  Normal
+  Additive
+}
+pub fn BlendMode::from_byte(Byte) -> Self raise ProtocolError
+pub fn BlendMode::to_byte(Self) -> Byte
+
+#derive(Eq, @debug.Debug)
 pub(all) struct BoxShadow {
   offset_x : Float
   offset_y : Float
@@ -856,6 +940,13 @@ pub(all) struct BoxShadow {
   color : Color
 }
 pub fn BoxShadow::new(offset_x? : Float, offset_y? : Float, blur? : Float, spread? : Float, color? : Color) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ClipboardImage {
+  width : Int32
+  height : Int32
+  rgba : Bytes
+}
 
 #derive(Eq, @debug.Debug)
 pub(all) struct Color {
@@ -880,11 +971,15 @@ pub(all) enum Command {
   SetVisualStyle(id~ : NodeId, style~ : VisualStyle)
   SetTransform(id~ : NodeId, transform~ : Transform2D)
   SetTransition(id~ : NodeId, prop_bits~ : UInt32, transition~ : Transition)
+  SetTransformWithVelocity(id~ : NodeId, transform~ : Transform2D, vx~ : Float, vy~ : Float, delay_ms~ : Float)
   SetText(id~ : NodeId, content~ : String)
   SetTextStyle(id~ : NodeId, style~ : TextStyle)
   SetImage(id~ : NodeId, image_id~ : UInt32, width~ : Int32, height~ : Int32, rgba~ : Bytes)
   SetTextSelection(id~ : NodeId, caret~ : Int32, sel_start~ : Int32, sel_end~ : Int32)
   SetSemantics(id~ : NodeId, props~ : A11yProps)
+  SetEffectParams(id~ : NodeId, effect_id~ : UInt32, slot_offset~ : UInt16, values~ : Array[Float])
+  SetStreamingSurface(id~ : NodeId, surface_id~ : UInt32, width~ : Int32, height~ : Int32, filter~ : FilterMode)
+  SetExternalTexture(id~ : NodeId, handle~ : UInt64, generation~ : UInt64, width~ : Int32, height~ : Int32, opacity~ : Float)
   BindEvent(id~ : NodeId, kind~ : EventKind, handler_id~ : HandlerId)
   MarkComponentBoundary(id~ : NodeId, component_id~ : String, instance_path~ : String)
   SetTestId(id~ : NodeId, test_id~ : String)
@@ -917,6 +1012,7 @@ pub fn Direction::to_byte(Self) -> Byte
 pub(all) enum DisplayMode {
   Flex
   Grid
+  None
 }
 pub fn DisplayMode::from_byte(Byte) -> Self raise ProtocolError
 pub fn DisplayMode::to_byte(Self) -> Byte
@@ -943,6 +1039,16 @@ pub fn Edge::only(top? : Float, right? : Float, bottom? : Float, left? : Float) 
 pub fn Edge::symmetric(vertical? : Float, horizontal? : Float) -> Self
 
 #derive(Eq, @debug.Debug)
+pub(all) enum EffectQuality {
+  Auto
+  Full
+  Reduced
+  Minimal
+}
+pub fn EffectQuality::from_byte(Byte) -> Self raise ProtocolError
+pub fn EffectQuality::to_byte(Self) -> Byte
+
+#derive(Eq, @debug.Debug)
 pub(all) enum EventFrame {
   Pointer(kind~ : EventKind, x~ : Float, y~ : Float, local_x~ : Float, local_y~ : Float, button~ : Byte, modifiers~ : Byte)
   Scroll(dx~ : Float, dy~ : Float, scroll_x~ : Float, scroll_y~ : Float)
@@ -950,6 +1056,8 @@ pub(all) enum EventFrame {
   Text(kind~ : EventKind, content~ : String)
   Focus(focused~ : Bool)
   WindowResize(width~ : Float, height~ : Float, scale_factor~ : Float)
+  LayoutChanged(x~ : Float, y~ : Float, width~ : Float, height~ : Float)
+  FileDrop(paths~ : Array[String], x~ : Float, y~ : Float)
 }
 
 #derive(Eq, @debug.Debug)
@@ -965,9 +1073,19 @@ pub(all) enum EventKind {
   ImeCommit
   FocusChange
   WindowResize
+  LayoutChanged
+  FileDrop
 }
 pub fn EventKind::from_byte(Byte) -> Self raise ProtocolError
 pub fn EventKind::to_byte(Self) -> Byte
+
+#derive(Eq, @debug.Debug)
+pub(all) enum FilterMode {
+  Linear
+  Nearest
+}
+pub fn FilterMode::from_byte(Byte) -> Self raise ProtocolError
+pub fn FilterMode::to_byte(Self) -> Byte
 
 #derive(Eq, @debug.Debug)
 pub(all) enum FlexWrap {
@@ -986,6 +1104,21 @@ pub(all) enum FontWeight {
 }
 pub fn FontWeight::from_u16(UInt16) -> Self raise ProtocolError
 pub fn FontWeight::to_u16(Self) -> UInt16
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Gradient {
+  kind : GradientKind
+  start_color : Color
+  end_color : Color
+}
+pub fn Gradient::linear(Color, Color, angle_deg? : Float) -> Self
+pub fn Gradient::radial(Color, Color) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum GradientKind {
+  Linear(angle_deg~ : Float)
+  Radial
+}
 
 #derive(Eq, @debug.Debug)
 pub(all) enum GridTrack {
@@ -1074,11 +1207,15 @@ pub(all) enum Opcode {
   SetVisualStyle
   SetTransform
   SetTransition
+  SetTransformWithVelocity
   SetText
   SetTextStyle
   SetImage
   SetTextSelection
   SetSemantics
+  SetEffectParams
+  SetStreamingSurface
+  SetExternalTexture
   BindEvent
   MarkComponentBoundary
   SetTestId
@@ -1153,6 +1290,16 @@ pub fn Transition::spring(stiffness? : Float, damping? : Float, mass? : Float) -
 pub fn Transition::spring_duration(duration_s? : Float, bounce? : Float) -> Self
 
 #derive(Eq, @debug.Debug)
+pub(all) enum VisualEffect {
+  None
+  BackdropBlur(radius~ : Float, saturation~ : Float, tint~ : Color)
+  FrostGlass(strength~ : Float, blur~ : Float, rim_intensity~ : Float, tint~ : Color)
+  JellyGlass(blur~ : Float, bevel~ : Float, depth~ : Float, tint~ : Color)
+  OuterGlow(color~ : Color, radius~ : Float, strength~ : Float)
+  CrtGlass(scanlines~ : Float, curvature~ : Float, vignette~ : Float)
+}
+
+#derive(Eq, @debug.Debug)
 pub(all) struct VisualStyle {
   bg_color : Color?
   radius : Float?
@@ -1160,8 +1307,47 @@ pub(all) struct VisualStyle {
   border_width : Float?
   border_color : Color?
   shadow : BoxShadow?
+  bg_gradient : Gradient?
+  border_gradient : Gradient?
+  inset_shadow : BoxShadow?
+  blend_mode : BlendMode?
+  clip_overflow : Bool?
+  effect : VisualEffect?
+  window_region : WindowRegion?
+  window_control : WindowControl?
+  animate_layout : Bool?
+  shared_id : String?
+  transition_delay_ms : Float?
 }
 pub fn VisualStyle::empty() -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum WindowControl {
+  None
+  Minimize
+  Maximize
+  Close
+}
+pub fn WindowControl::from_byte(Byte) -> Self raise ProtocolError
+pub fn WindowControl::to_byte(Self) -> Byte
+
+#derive(Eq, @debug.Debug)
+pub(all) struct WindowMetrics {
+  titlebar_inset_left : Float
+  titlebar_height : Float
+  is_maximized : Bool
+  is_fullscreen : Bool
+}
+pub fn WindowMetrics::default(titlebar_inset_left? : Float, titlebar_height? : Float, is_maximized? : Bool, is_fullscreen? : Bool) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum WindowRegion {
+  Inherit
+  Drag
+  NoDrag
+}
+pub fn WindowRegion::from_byte(Byte) -> Self raise ProtocolError
+pub fn WindowRegion::to_byte(Self) -> Byte
 
 // Type aliases
 
@@ -1186,17 +1372,29 @@ import {
 }
 
 // Values
+pub fn active_exiting_transition_count() -> Int32
+
 pub fn align(@ui_protocol.Align) -> StyleProp
 
 pub fn align_self(@ui_protocol.Align) -> StyleProp
 
 pub fn animate(@ui_protocol.Transition) -> StyleProp
 
-pub fn animate_enter(Node, from_opacity? : Float, from_tx? : Float, from_ty? : Float, transition? : @ui_protocol.Transition) -> Unit
+pub fn animate_enter(Node, from_opacity? : Float, from_tx? : Float, from_ty? : Float, delay_ms? : Float, transition? : @ui_protocol.Transition) -> Unit
+
+pub fn animate_exit(Node, to_opacity? : Float, to_tx? : Float, to_ty? : Float, delay_ms? : Float, transition? : @ui_protocol.Transition) -> Unit
+
+pub fn animate_layout(enabled? : Bool) -> StyleProp
+
+pub fn apply_style_dynamics(Node, Style, @ui_protocol.VisualStyle) -> Unit
+
+pub fn backdrop_blur(radius? : Float, saturation? : Float, tint? : @ui_protocol.Color) -> StyleProp
 
 pub fn bg(@ui_protocol.Color) -> StyleProp
 
 pub fn bg_dyn(() -> @ui_protocol.Color) -> StyleProp
+
+pub fn bg_gradient(@ui_protocol.Gradient) -> StyleProp
 
 pub fn bg_opt_dyn(() -> @ui_protocol.Color?) -> StyleProp
 
@@ -1208,6 +1406,8 @@ pub fn bind_transform(Node, () -> @ui_protocol.Transform2D) -> Unit
 
 pub fn bind_visual_style(Node, () -> @ui_protocol.VisualStyle) -> Unit
 
+pub fn blend_mode(@ui_protocol.BlendMode) -> StyleProp
+
 pub fn border(Float, @ui_protocol.Color) -> StyleProp
 
 pub fn border_color(@ui_protocol.Color) -> StyleProp
@@ -1216,13 +1416,27 @@ pub fn border_color_dyn(() -> @ui_protocol.Color) -> StyleProp
 
 pub fn border_dyn(() -> (Float, @ui_protocol.Color)) -> StyleProp
 
+pub fn border_gradient(Float, @ui_protocol.Gradient) -> Style
+
+pub fn border_gradient_only(@ui_protocol.Gradient) -> StyleProp
+
 pub fn border_width(Float) -> StyleProp
 
 pub fn bottom(Float) -> StyleProp
 
 pub fn clear_bg() -> StyleProp
 
+pub fn clear_bg_gradient() -> StyleProp
+
+pub fn clear_border_gradient() -> StyleProp
+
+pub fn clear_effect() -> StyleProp
+
+pub fn clear_inset_shadow() -> StyleProp
+
 pub fn clear_shadow() -> StyleProp
+
+pub fn clip_overflow(enabled? : Bool) -> StyleProp
 
 pub fn column(style? : Style, gap? : Float, padding? : @ui_protocol.Edge, align? : @ui_protocol.Align, justify? : @ui_protocol.Justify, width? : @ui_protocol.Size, height? : @ui_protocol.Size, flex_grow? : Float, flex_shrink? : Float, flex_wrap? : @ui_protocol.FlexWrap, cross_gap? : Float, margin? : @ui_protocol.Edge, align_self? : @ui_protocol.Align, min_width? : @ui_protocol.Size, max_width? : @ui_protocol.Size, min_height? : @ui_protocol.Size, max_height? : @ui_protocol.Size, grid_column_span? : UInt16, grid_row_span? : UInt16, position? : @ui_protocol.PositionMode, top? : Float, right? : Float, bottom? : Float, left? : Float, z_index? : Int32, bg? : @ui_protocol.Color, radius? : Float, opacity? : Float, border_width? : Float, border_color? : @ui_protocol.Color, shadow? : @ui_protocol.BoxShadow, animate? : @ui_protocol.Transition, test_id? : String, children? : Array[Node]) -> Node
 
@@ -1230,7 +1444,11 @@ pub fn component(String, () -> Node, instance_path? : String) -> Node
 
 pub fn cross_gap(Float) -> StyleProp
 
+pub fn crt_glass(scanlines? : Float, curvature? : Float, vignette? : Float) -> StyleProp
+
 pub fn escape_instance_key(String) -> String
+
+pub fn external_gpu_viewport(handle~ : UInt64, generation~ : UInt64, source_width~ : Int32, source_height~ : Int32, opacity? : Float, style? : Style, width? : @ui_protocol.Size, height? : @ui_protocol.Size, radius? : Float, label? : String, test_id? : String, children? : Array[Node]) -> Node
 
 pub fn flex_grow(Float) -> StyleProp
 
@@ -1238,9 +1456,15 @@ pub fn flex_shrink(Float) -> StyleProp
 
 pub fn flex_wrap(@ui_protocol.FlexWrap) -> StyleProp
 
-pub fn[T, K : Eq + Hash] for_each(() -> Array[T], key~ : (T) -> K, (T) -> Node, direction? : @ui_protocol.Direction, gap? : Float, test_id? : String, key_id? : (K) -> String) -> Node
+pub fn fling_spring(Node, to_tx? : Float, to_ty? : Float, vx? : Float, vy? : Float, delay_ms? : Float, transition? : @ui_protocol.Transition) -> Unit
+
+pub fn flush_post_layout() -> Int32
+
+pub fn[T, K : Eq + Hash] for_each(() -> Array[T], key~ : (T) -> K, (T) -> Node, direction? : @ui_protocol.Direction, gap? : Float, stagger_ms? : Float, enter_ty? : Float, enter_transition? : @ui_protocol.Transition, test_id? : String, key_id? : (K) -> String) -> Node
 
 pub fn[T : Eq, K : Eq + Hash] for_each_reactive(() -> Array[T], key~ : (T) -> K, (K, @ui_reactive.Memo[T]) -> Node, direction? : @ui_protocol.Direction, gap? : Float, test_id? : String, key_id? : (K) -> String) -> Node
+
+pub fn frost_glass(strength? : Float, blur? : Float, rim_intensity? : Float, tint? : @ui_protocol.Color) -> StyleProp
 
 pub fn gap(Float) -> StyleProp
 
@@ -1266,11 +1490,17 @@ pub fn hot_swap_component(String, () -> Node) -> Int32
 
 pub fn image_rgba(Bytes, img_width~ : Int32, img_height~ : Int32, image_id? : UInt32, width? : @ui_protocol.Size, height? : @ui_protocol.Size, radius? : Float, opacity? : Float, shadow? : @ui_protocol.BoxShadow, test_id? : String) -> Node
 
+pub fn inset_shadow(@ui_protocol.BoxShadow) -> StyleProp
+
 pub fn install_hmr_apply_hook() -> Unit
 
 pub fn is_hmr_patch_mode() -> Bool
 
+pub fn jelly_glass(blur? : Float, bevel? : Float, depth? : Float, tint? : @ui_protocol.Color) -> StyleProp
+
 pub fn justify(@ui_protocol.Justify) -> StyleProp
+
+pub fn keep_alive(() -> Bool, () -> Node, test_id? : String) -> Node
 
 pub fn layout_dyn(() -> @ui_protocol.LayoutStyle) -> StyleProp
 
@@ -1290,11 +1520,25 @@ pub fn min_height(@ui_protocol.Size) -> StyleProp
 
 pub fn min_width(@ui_protocol.Size) -> StyleProp
 
+pub fn next_frame(() -> Unit) -> Unit
+
 pub fn node_from_id(@ui_protocol.NodeId) -> Node
+
+pub fn on_activated(() -> Unit) -> Unit
+
+pub fn on_deactivated(() -> Unit) -> Unit
+
+pub fn on_file_drop(Node, (Array[String], Float, Float) -> Unit) -> Unit
+
+pub fn on_hmr_restore(() -> Unit) -> Unit
+
+pub fn on_mounted(() -> Unit) -> Unit
 
 pub fn opacity(Float) -> StyleProp
 
 pub fn opacity_dyn(() -> Float) -> StyleProp
+
+pub fn outer_glow(@ui_protocol.Color, radius? : Float, strength? : Float) -> StyleProp
 
 pub fn overlay(style? : Style, position? : @ui_protocol.PositionMode, top? : Float, right? : Float, bottom? : Float, left? : Float, z_index? : Int32, gap? : Float, padding? : @ui_protocol.Edge, align? : @ui_protocol.Align, justify? : @ui_protocol.Justify, width? : @ui_protocol.Size, height? : @ui_protocol.Size, bg? : @ui_protocol.Color, radius? : Float, opacity? : Float, border_width? : Float, border_color? : @ui_protocol.Color, shadow? : @ui_protocol.BoxShadow, animate? : @ui_protocol.Transition, test_id? : String, children? : Array[Node]) -> Node
 
@@ -1308,23 +1552,35 @@ pub fn position(@ui_protocol.PositionMode) -> StyleProp
 
 pub fn provide_theme(@ui_reactive.Signal[ThemeTokens], () -> Node) -> Node
 
+pub fn[T] provide_window_metrics(@ui_reactive.Signal[@ui_protocol.WindowMetrics], () -> T) -> T
+
 pub fn radius(Float) -> StyleProp
 
 pub fn radius_dyn(() -> Float) -> StyleProp
+
+pub fn register_boundary_resource(() -> ResourceStatus, retry? : () -> Unit) -> Unit
 
 pub fn register_hmr_component(String, UInt64, UInt64, () -> Unit) -> Unit
 
 pub fn reset_dsl_mounts() -> Unit
 
+pub fn resource_boundary(loading~ : () -> Node, error~ : (String, () -> Unit) -> Node, () -> Node, test_id? : String) -> Node
+
 pub fn right(Float) -> StyleProp
 
 pub fn row(style? : Style, gap? : Float, padding? : @ui_protocol.Edge, align? : @ui_protocol.Align, justify? : @ui_protocol.Justify, width? : @ui_protocol.Size, height? : @ui_protocol.Size, flex_grow? : Float, flex_shrink? : Float, flex_wrap? : @ui_protocol.FlexWrap, cross_gap? : Float, margin? : @ui_protocol.Edge, align_self? : @ui_protocol.Align, min_width? : @ui_protocol.Size, max_width? : @ui_protocol.Size, min_height? : @ui_protocol.Size, max_height? : @ui_protocol.Size, grid_column_span? : UInt16, grid_row_span? : UInt16, position? : @ui_protocol.PositionMode, top? : Float, right? : Float, bottom? : Float, left? : Float, z_index? : Int32, bg? : @ui_protocol.Color, radius? : Float, opacity? : Float, border_width? : Float, border_color? : @ui_protocol.Color, shadow? : @ui_protocol.BoxShadow, animate? : @ui_protocol.Transition, test_id? : String, children? : Array[Node]) -> Node
+
+pub fn schedule_exit_transition(Node, @ui_reactive.ReactiveScope, @ui_protocol.Transition, to_opacity? : Float, to_tx? : Float, to_ty? : Float) -> Unit
 
 pub fn scroll_container(style? : Style, width? : @ui_protocol.Size, height? : @ui_protocol.Size, bg? : @ui_protocol.Color, radius? : Float, border_width? : Float, border_color? : @ui_protocol.Color, animate? : @ui_protocol.Transition, test_id? : String, children? : Array[Node]) -> Node
 
 pub fn shadow(@ui_protocol.BoxShadow) -> StyleProp
 
-pub fn show(() -> Bool, fallback? : () -> Node, () -> Node) -> Node
+pub fn shared_id(String) -> StyleProp
+
+pub fn show(() -> Bool, fallback? : () -> Node, exit_transition? : @ui_protocol.Transition, () -> Node) -> Node
+
+pub fn streaming_surface(surface_id~ : UInt32, source_width~ : Int32, source_height~ : Int32, filter? : @ui_protocol.FilterMode, style? : Style, width? : @ui_protocol.Size, height? : @ui_protocol.Size, radius? : Float, effect? : @ui_protocol.VisualEffect, label? : String, test_id? : String, children? : Array[Node]) -> Node
 
 pub fn text(String, size? : Float, weight? : @ui_protocol.FontWeight, color? : @ui_protocol.Color, align? : @ui_protocol.TextAlign, animate? : @ui_protocol.Transition, test_id? : String) -> Node
 
@@ -1346,9 +1602,17 @@ pub fn theme_text_primary() -> @ui_protocol.Color
 
 pub fn theme_transition() -> @ui_protocol.Transition
 
+pub fn tick_exiting_transitions(Double) -> Int32
+
 pub fn top(Float) -> StyleProp
 
 pub fn transform_dyn(() -> @ui_protocol.Transform2D) -> StyleProp
+
+pub fn transition_delay(Float) -> StyleProp
+
+pub fn use_node_rect(Node) -> @ui_reactive.ReadonlySignal[NodeRect]
+
+pub fn[T] use_sortable_list(@ui_reactive.Signal[Array[T]]) -> SortableList[T]
 
 pub fn use_theme() -> ThemeTokens
 
@@ -1356,7 +1620,13 @@ pub fn use_theme_peek() -> ThemeTokens
 
 pub fn use_theme_signal() -> @ui_reactive.Signal[ThemeTokens]?
 
+pub fn use_window_metrics() -> @ui_protocol.WindowMetrics
+
+pub fn use_window_metrics_peek() -> @ui_protocol.WindowMetrics
+
 pub fn visual_dyn(() -> @ui_protocol.VisualStyle) -> StyleProp
+
+pub fn visual_effect(@ui_protocol.VisualEffect) -> StyleProp
 
 pub fn w(Float) -> StyleProp
 
@@ -1365,6 +1635,14 @@ pub fn w_fill() -> StyleProp
 pub fn when(() -> Bool, Style, fallback? : Style) -> StyleProp
 
 pub fn width(@ui_protocol.Size) -> StyleProp
+
+pub fn window_control(@ui_protocol.WindowControl) -> StyleProp
+
+pub fn window_control_button(@ui_protocol.WindowControl, String, on_click? : () -> Unit, icon? : Node, width? : Float, height? : Float, style? : Style, test_id? : String) -> Node
+
+pub fn window_drag_region(height? : Float, respect_safe_area? : Bool, padding? : @ui_protocol.Edge, gap? : Float, align? : @ui_protocol.Align, justify? : @ui_protocol.Justify, bg? : @ui_protocol.Color, style? : Style, test_id? : String, children? : Array[Node]) -> Node
+
+pub fn window_region(@ui_protocol.WindowRegion) -> StyleProp
 
 pub fn with_semantics(Node, role? : @ui_protocol.A11yRole, label? : String, value? : String, description? : String, state_bits? : UInt32) -> Node
 
@@ -1378,6 +1656,32 @@ pub struct Node {
   id : @ui_protocol.NodeId
 }
 pub fn Node::id(Self) -> @ui_protocol.NodeId
+
+#derive(Eq, @debug.Debug)
+pub(all) struct NodeRect {
+  x : Float
+  y : Float
+  width : Float
+  height : Float
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ResourceStatus {
+  Loading
+  Ready
+  Failed(String)
+}
+
+pub struct SortableList[T] {
+  items : @ui_reactive.Signal[Array[T]]
+  dragging_index : @ui_reactive.Signal[Int32?]
+  hover_index : @ui_reactive.Signal[Int32?]
+}
+pub fn[T] SortableList::begin_drag(Self[T], Int32) -> Unit
+pub fn[T] SortableList::cancel(Self[T]) -> Unit
+pub fn[T : Eq] SortableList::drop(Self[T]) -> Bool
+pub fn[T] SortableList::hover(Self[T], Int32) -> Unit
+pub fn[T : Eq] SortableList::move_item(Self[T], Int32, Int32) -> Bool
 
 type Style
 pub fn Style::card(elevated? : Bool) -> Self
@@ -1428,6 +1732,21 @@ pub enum StyleProp {
   Border(Float, @ui_protocol.Color)
   Shadow(@ui_protocol.BoxShadow)
   ClearShadow
+  BgGradient(@ui_protocol.Gradient)
+  ClearBgGradient
+  BorderGradient(@ui_protocol.Gradient)
+  ClearBorderGradient
+  InsetShadow(@ui_protocol.BoxShadow)
+  ClearInsetShadow
+  BlendMode(@ui_protocol.BlendMode)
+  ClipOverflow(Bool)
+  Effect(@ui_protocol.VisualEffect)
+  ClearEffect
+  WindowRegion(@ui_protocol.WindowRegion)
+  WindowControl(@ui_protocol.WindowControl)
+  AnimateLayout(Bool)
+  SharedId(String)
+  TransitionDelay(Float)
   Animate(@ui_protocol.Transition)
   BgDyn(() -> @ui_protocol.Color)
   BgOptDyn(() -> @ui_protocol.Color?)
@@ -1516,6 +1835,8 @@ import {
 }
 
 // Values
+pub fn compute_floating_position(anchor~ : @ui_dsl.NodeRect, floating_width~ : Float, floating_height~ : Float, viewport_width~ : Float, viewport_height~ : Float, placement? : FloatingPlacement, offset? : Float, padding? : Float, flip? : Bool, shift? : Bool) -> FloatingPosition
+
 pub fn handle_roving_key(UInt32, Int32, Int32, orientation? : NavOrientation, wrap? : Bool) -> RovingKeyAction
 
 pub fn headless_button(@ui_dsl.Node, String, disabled? : Bool, destructive? : Bool, bind_keyboard? : Bool, on_press? : () -> Unit) -> @ui_dsl.Node
@@ -1538,9 +1859,36 @@ pub fn roving_next_index(Int32, Int32, wrap? : Bool) -> Int32
 
 pub fn roving_prev_index(Int32, Int32, wrap? : Bool) -> Int32
 
+pub fn use_floating_anchor(@ui_dsl.Node, floating_width~ : Float, floating_height~ : Float, viewport_width? : Float, viewport_height? : Float, placement? : FloatingPlacement, offset? : Float, padding? : Float, flip? : Bool, shift? : Bool) -> @ui_reactive.Memo[FloatingPosition]
+
 // Errors
 
 // Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum FloatingPlacement {
+  Top
+  TopStart
+  TopEnd
+  Bottom
+  BottomStart
+  BottomEnd
+  Left
+  LeftStart
+  LeftEnd
+  Right
+  RightStart
+  RightEnd
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct FloatingPosition {
+  x : Float
+  y : Float
+  placement : FloatingPlacement
+  flipped : Bool
+  shifted : Bool
+}
+
 pub struct FocusTrapState {
   mut active : Bool
   mut focusable_ids : Array[String]
@@ -1617,6 +1965,7 @@ package "unmbt/kaguya/packages/ui_widgets"
 
 import {
   "moonbitlang/core/debug",
+  "unmbt/kaguya/packages/ui_base",
   "unmbt/kaguya/packages/ui_dsl",
   "unmbt/kaguya/packages/ui_protocol",
   "unmbt/kaguya/packages/ui_reactive",
@@ -1625,7 +1974,15 @@ import {
 // Values
 pub fn accordion(@ui_reactive.Signal[Bool], title? : String, test_id? : String, children? : () -> Array[@ui_dsl.Node]) -> @ui_dsl.Node
 
+pub fn alert(String, description? : String, variant? : AlertVariant, closable? : Bool, visible? : @ui_reactive.Signal[Bool], on_close? : () -> Unit, test_id? : String) -> @ui_dsl.Node
+
+pub fn alert_dialog(@ui_reactive.Signal[Bool], title~ : String, description~ : String, confirm_label? : String, cancel_label? : String, destructive? : Bool, test_id? : String, on_confirm~ : () -> Unit, on_cancel? : () -> Unit) -> @ui_dsl.Node
+
+pub fn avatar(String, image_rgba? : Bytes, img_width? : Int32, img_height? : Int32, size? : Float, round? : Bool, status? : AvatarStatus, bg_color? : @ui_protocol.Color, test_id? : String) -> @ui_dsl.Node
+
 pub fn badge(String, variant? : BadgeVariant, test_id? : String) -> @ui_dsl.Node
+
+pub fn breadcrumb(Array[(String, () -> Unit)], separator? : String, test_id? : String) -> @ui_dsl.Node
 
 pub fn button(String, variant? : ButtonVariant, disabled? : Bool, destructive? : Bool, test_id? : String, on_click? : () -> Unit) -> @ui_dsl.Node
 
@@ -1633,27 +1990,103 @@ pub fn card(padding? : @ui_protocol.Edge, gap? : Float, width? : @ui_protocol.Si
 
 pub fn checkbox(@ui_reactive.Signal[Bool], label? : String, disabled? : Bool, test_id? : String, on_change? : (Bool) -> Unit) -> @ui_dsl.Node
 
+pub fn color_picker(@ui_reactive.Signal[@ui_protocol.Color], presets? : Array[@ui_protocol.Color], show_hex_input? : Bool, on_change? : (@ui_protocol.Color) -> Unit, test_id? : String) -> @ui_dsl.Node
+
+pub fn combobox(@ui_reactive.Signal[String], Array[(String, String)], placeholder? : String, test_id? : String, on_change? : (String) -> Unit) -> @ui_dsl.Node
+
+pub fn command_palette(@ui_reactive.Signal[Bool], Array[CommandItem], placeholder? : String, test_id? : String, on_close? : () -> Unit) -> @ui_dsl.Node
+
+pub fn context_menu(@ui_reactive.Signal[Bool], Array[MenuActionItem], anchor_x? : Float, anchor_y? : Float, test_id? : String) -> @ui_dsl.Node
+
+pub fn date_picker(@ui_reactive.Signal[String], placeholder? : String, test_id? : String, on_change? : (String) -> Unit) -> @ui_dsl.Node
+
+pub fn descriptions(Array[DescriptionItem], title? : String, columns? : Int32, bordered? : Bool, test_id? : String) -> @ui_dsl.Node
+
 pub fn divider(vertical? : Bool, thickness? : Float, test_id? : String) -> @ui_dsl.Node
 
+pub fn drawer(@ui_reactive.Signal[Bool], title? : String, side? : DrawerSide, size? : Float, test_id? : String, on_close? : () -> Unit, children? : () -> Array[@ui_dsl.Node]) -> @ui_dsl.Node
+
+pub fn dropdown_menu(String, Array[MenuActionItem], open? : @ui_reactive.Signal[Bool], test_id? : String) -> @ui_dsl.Node
+
+pub fn empty_state(String, description? : String, icon_text? : String, action_label? : String, on_action? : () -> Unit, test_id? : String) -> @ui_dsl.Node
+
+pub fn file_dropzone(@ui_reactive.Signal[Array[String]], accept_extensions? : Array[String], title? : String, hint? : String, multiple? : Bool, on_files? : (Array[String]) -> Unit, on_rejected? : (Array[String]) -> Unit, test_id? : String) -> @ui_dsl.Node
+
+pub fn kbd(Array[String], separator? : String, test_id? : String) -> @ui_dsl.Node
+
+pub fn menubar(Array[MenubarMenu], active_menu? : @ui_reactive.Signal[String], test_id? : String) -> @ui_dsl.Node
+
 pub fn modal(@ui_reactive.Signal[Bool], title? : String, width? : Float, animation? : ModalAnimation, close_on_backdrop? : Bool, test_id? : String, on_close? : () -> Unit, children? : () -> Array[@ui_dsl.Node]) -> @ui_dsl.Node
+
+pub fn motion_color_transition() -> @ui_protocol.Transition
+
+pub fn motion_fade_down() -> @ui_protocol.Transition
+
+pub fn motion_fade_in_scale_up() -> @ui_protocol.Transition
+
+pub fn motion_height_expand() -> @ui_protocol.Transition
+
+pub fn motion_icon_switch() -> @ui_protocol.Transition
+
+pub fn motion_spring_pop() -> @ui_protocol.Transition
+
+pub fn number_input(@ui_reactive.Signal[Double], min? : Double, max? : Double, step? : Double, test_id? : String, on_change? : (Double) -> Unit) -> @ui_dsl.Node
+
+pub fn pagination(@ui_reactive.Signal[Int32], Int32, test_id? : String, on_change? : (Int32) -> Unit) -> @ui_dsl.Node
+
+pub fn parse_hex_color(String) -> @ui_protocol.Color?
+
+pub fn pin_input(@ui_reactive.Signal[String], length? : Int32, mask? : Bool, on_change? : (String) -> Unit, on_complete? : (String) -> Unit, test_id? : String) -> @ui_dsl.Node
+
+pub fn popconfirm(String, String, confirm_label? : String, cancel_label? : String, test_id? : String, on_confirm~ : () -> Unit) -> @ui_dsl.Node
 
 pub fn progress_bar(() -> Float, max? : Float, width? : Float, height? : Float, label? : String, test_id? : String) -> @ui_dsl.Node
 
 pub fn radio_group(@ui_reactive.Signal[String], Array[(String, String)], direction? : @ui_protocol.Direction, disabled? : Bool, test_id? : String, on_change? : (String) -> Unit) -> @ui_dsl.Node
 
+pub fn result_view(ResultStatus, String, subtitle? : String, actions? : Array[@ui_dsl.Node], test_id? : String) -> @ui_dsl.Node
+
 pub fn scroll_view(width? : @ui_protocol.Size, height? : @ui_protocol.Size, test_id? : String, children? : Array[@ui_dsl.Node]) -> @ui_dsl.Node
+
+pub fn segmented_control(@ui_reactive.Signal[String], Array[(String, String)], test_id? : String, on_change? : (String) -> Unit) -> @ui_dsl.Node
 
 pub fn select(@ui_reactive.Signal[String], Array[(String, String)], placeholder? : String, width? : Float, disabled? : Bool, test_id? : String, on_change? : (String) -> Unit) -> @ui_dsl.Node
 
+pub fn sidebar(@ui_reactive.Signal[String], Array[SidebarItem], collapsed? : @ui_reactive.Signal[Bool], width? : Float, collapsed_width? : Float, header? : () -> @ui_dsl.Node, footer? : () -> @ui_dsl.Node, on_select? : (String) -> Unit, test_id? : String) -> @ui_dsl.Node
+
+pub fn skeleton(width? : @ui_protocol.Size, height? : @ui_protocol.Size, radius? : Float, test_id? : String) -> @ui_dsl.Node
+
 pub fn slider(@ui_reactive.Signal[Float], min? : Float, max? : Float, step? : Float, width? : Float, label? : String, disabled? : Bool, test_id? : String, on_change? : (Float) -> Unit) -> @ui_dsl.Node
+
+pub fn spinner(size? : SpinnerSize, label? : String, test_id? : String) -> @ui_dsl.Node
+
+pub fn split_pane(@ui_reactive.Signal[Float], () -> @ui_dsl.Node, () -> @ui_dsl.Node, vertical? : Bool, min_ratio? : Float, max_ratio? : Float, collapsed? : @ui_reactive.Signal[Bool], test_id? : String) -> @ui_dsl.Node
+
+pub fn stat_card(String, () -> String, trend? : String, trend_positive? : Bool, subtitle? : String, test_id? : String) -> @ui_dsl.Node
+
+pub fn status_bar(left? : Array[StatusBarItem], right? : Array[StatusBarItem], height? : Float, test_id? : String) -> @ui_dsl.Node
+
+pub fn steps(@ui_reactive.Signal[Int32], Array[StepItem], vertical? : Bool, on_step_click? : (Int32) -> Unit, test_id? : String) -> @ui_dsl.Node
 
 pub fn switch_toggle(@ui_reactive.Signal[Bool], label? : String, disabled? : Bool, test_id? : String, on_change? : (Bool) -> Unit) -> @ui_dsl.Node
 
 pub fn tabs(@ui_reactive.Signal[String], Array[TabItem], test_id? : String, on_change? : (String) -> Unit) -> @ui_dsl.Node
 
+pub fn tag_input(@ui_reactive.Signal[Array[String]], placeholder? : String, test_id? : String, on_change? : (Array[String]) -> Unit) -> @ui_dsl.Node
+
 pub fn text_area(@ui_reactive.Signal[String], placeholder? : String, disabled? : Bool, read_only? : Bool, width? : @ui_protocol.Size, height? : @ui_protocol.Size, font_size? : Float, test_id? : String, on_submit? : (String) -> Unit) -> @ui_dsl.Node
 
 pub fn text_input(@ui_reactive.Signal[String], placeholder? : String, disabled? : Bool, read_only? : Bool, secret? : Bool, width? : @ui_protocol.Size, test_id? : String, on_submit? : (String) -> Unit) -> @ui_dsl.Node
+
+pub fn timeline(Array[TimelineItem], stagger_ms? : Float, test_id? : String) -> @ui_dsl.Node
+
+pub fn toast_host(ToastStore, test_id? : String) -> @ui_dsl.Node
+
+pub fn toolbar(left? : Array[@ui_dsl.Node], center? : Array[@ui_dsl.Node], right? : Array[@ui_dsl.Node], height? : Float, bordered? : Bool, test_id? : String) -> @ui_dsl.Node
+
+pub fn tooltip(String, @ui_dsl.Node, test_id? : String) -> @ui_dsl.Node
+
+pub fn tree_view(Array[@ui_base.HeadlessTreeItem], selected? : @ui_reactive.Signal[String], expanded? : @ui_reactive.Signal[Array[String]], label? : String, indent_px? : Float, on_select? : (String) -> Unit, on_toggle_expand? : (String, Bool) -> Unit, test_id? : String) -> @ui_dsl.Node
 
 pub fn virtual_list(() -> Int32, item_height~ : Float, viewport_height~ : Float, width? : @ui_protocol.Size, overscan? : Int32, label? : String, test_id? : String, on_agent_query? : (String) -> Array[Int32], (Int32) -> @ui_dsl.Node) -> @ui_dsl.Node
 
@@ -1662,6 +2095,22 @@ pub fn virtual_list_dynamic(() -> Int32, state~ : VirtualListState, viewport_hei
 // Errors
 
 // Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum AlertVariant {
+  Info
+  Success
+  Warning
+  Danger
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum AvatarStatus {
+  Online
+  Offline
+  Busy
+  Away
+}
+
 #derive(Eq, @debug.Debug)
 pub(all) enum BadgeVariant {
   Neutral
@@ -1679,10 +2128,102 @@ pub(all) enum ButtonVariant {
   Danger
 }
 
+pub(all) struct CommandItem {
+  id : String
+  label : String
+  shortcut : String
+  group : String
+  on_run : () -> Unit
+}
+pub fn CommandItem::new(id~ : String, label~ : String, shortcut? : String, group? : String, () -> Unit) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct DescriptionItem {
+  label : String
+  value : String
+  span : UInt16
+}
+pub fn DescriptionItem::new(label~ : String, value~ : String, span? : UInt16) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum DrawerSide {
+  Left
+  Right
+  Bottom
+}
+
+pub(all) struct MenuActionItem {
+  id : String
+  label : String
+  shortcut : String
+  disabled : Bool
+  destructive : Bool
+  on_select : () -> Unit
+}
+pub fn MenuActionItem::new(id~ : String, label~ : String, shortcut? : String, disabled? : Bool, destructive? : Bool, () -> Unit) -> Self
+
+pub(all) struct MenubarMenu {
+  id : String
+  label : String
+  items : Array[MenuActionItem]
+}
+pub fn MenubarMenu::new(id~ : String, label~ : String, Array[MenuActionItem]) -> Self
+
 #derive(Eq, @debug.Debug)
 pub(all) enum ModalAnimation {
   FromCursor
   FromCenter
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ResultStatus {
+  Success
+  Error
+  Warning
+  Info
+  Forbidden
+  NotFound
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct SidebarItem {
+  id : String
+  label : String
+  icon : String
+  badge : String
+  section : String
+}
+pub fn SidebarItem::new(id~ : String, label~ : String, icon? : String, badge? : String, section? : String) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum SpinnerSize {
+  Sm
+  Md
+  Lg
+}
+
+pub(all) struct StatusBarItem {
+  id : String
+  text : String
+  accent : Bool
+  on_click : (() -> Unit)?
+}
+pub fn StatusBarItem::new(id~ : String, text~ : String, accent? : Bool, on_click? : () -> Unit) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct StepItem {
+  title : String
+  description : String
+  status : StepStatus?
+}
+pub fn StepItem::new(title~ : String, description? : String, status? : StepStatus) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum StepStatus {
+  Pending
+  Active
+  Done
+  Error
 }
 
 pub(all) struct TabItem {
@@ -1746,6 +2287,49 @@ pub(all) enum TextKeyAction {
   CursorMoved
   TextChanged
   Submit
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct TimelineItem {
+  title : String
+  description : String
+  timestamp : String
+  tone : TimelineTone
+}
+pub fn TimelineItem::new(title~ : String, description? : String, timestamp? : String, tone? : TimelineTone) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum TimelineTone {
+  Default
+  Info
+  Success
+  Warning
+  Danger
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ToastItem {
+  id : Int32
+  title : String
+  description : String
+  variant : ToastVariant
+}
+
+pub struct ToastStore {
+  items : @ui_reactive.Signal[Array[ToastItem]]
+  // private fields
+}
+pub fn ToastStore::clear(Self) -> Unit
+pub fn ToastStore::dismiss(Self, Int32) -> Unit
+pub fn ToastStore::new() -> Self
+pub fn ToastStore::push(Self, String, description? : String, variant? : ToastVariant) -> Int32
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ToastVariant {
+  Info
+  Success
+  Warning
+  Danger
 }
 
 pub struct VirtualListState {
@@ -2082,6 +2666,8 @@ pub const ANIM_BIT_BG_COLOR : UInt32 = 128
 
 pub const ANIM_BIT_BORDER_COLOR : UInt32 = 256
 
+pub const ANIM_BIT_EFFECT : UInt32 = 4096
+
 pub const ANIM_BIT_HEIGHT : UInt32 = 2048
 
 pub const ANIM_BIT_OPACITY : UInt32 = 32
@@ -2117,6 +2703,20 @@ pub const ANIM_PROP_BORDER_B : Byte = b'\x0D'
 pub const ANIM_PROP_BORDER_G : Byte = b'\x0C'
 
 pub const ANIM_PROP_BORDER_R : Byte = b'\x0B'
+
+pub const ANIM_PROP_EFFECT_P0 : Byte = b'\x15'
+
+pub const ANIM_PROP_EFFECT_P1 : Byte = b'\x16'
+
+pub const ANIM_PROP_EFFECT_P2 : Byte = b'\x17'
+
+pub const ANIM_PROP_EFFECT_TINT_A : Byte = b'\x1B'
+
+pub const ANIM_PROP_EFFECT_TINT_B : Byte = b'\x1A'
+
+pub const ANIM_PROP_EFFECT_TINT_G : Byte = b'\x19'
+
+pub const ANIM_PROP_EFFECT_TINT_R : Byte = b'\x18'
 
 pub const ANIM_PROP_HEIGHT : Byte = b'\x14'
 
@@ -2166,7 +2766,23 @@ pub const DIRTY_TEXT_WRAP : UInt32 = 64
 
 pub const DIRTY_TRANSFORM : UInt32 = 2
 
+pub const GPU_QUAD_FLAG_ADDITIVE : Float = 1.0
+
+pub const GPU_QUAD_FLAG_ROTATED : Float = 4.0
+
+pub const GPU_QUAD_FLAG_ROUNDED_CLIP : Float = 2.0
+
+pub const GPU_QUAD_KIND_BACKDROP_EFFECT : Float = 7.0
+
+pub const GPU_QUAD_KIND_BEGIN_CONTENT : Float = 8.0
+
 pub const GPU_QUAD_KIND_BOX_SHADOW : Float = 3.0
+
+pub const GPU_QUAD_KIND_CUSTOM_EFFECT : Float = 12.0
+
+pub const GPU_QUAD_KIND_END_CONTENT : Float = 9.0
+
+pub const GPU_QUAD_KIND_EXTERNAL_TEXTURE : Float = 11.0
 
 pub const GPU_QUAD_KIND_FILL_RECT : Float = 0.0
 
@@ -2174,9 +2790,15 @@ pub const GPU_QUAD_KIND_GLYPH : Float = 2.0
 
 pub const GPU_QUAD_KIND_IMAGE_RGBA : Float = 4.0
 
+pub const GPU_QUAD_KIND_INSET_SHADOW : Float = 5.0
+
+pub const GPU_QUAD_KIND_OUTER_GLOW : Float = 6.0
+
+pub const GPU_QUAD_KIND_STREAMING_SURFACE : Float = 10.0
+
 pub const GPU_QUAD_KIND_STROKE_RECT : Float = 1.0
 
-pub const GPU_QUAD_STRIDE_BYTES : Int32 = 80
+pub const GPU_QUAD_STRIDE_BYTES : Int32 = 96
 
 pub const INTER_DISABLED : Byte = b'\x08'
 
@@ -2190,6 +2812,8 @@ pub const INTER_PRESSED : Byte = b'\x02'
 
 pub const MAX_DAMAGE_RECTS : Int32 = 8
 
+pub const NODE_FLAG_ANIMATE_LAYOUT : UInt32 = 32
+
 pub const NODE_FLAG_EDITABLE_TEXT : UInt32 = 8
 
 pub const NODE_FLAG_OFFSCREEN_DEFERRED : UInt32 = 16
@@ -2200,15 +2824,31 @@ pub const NODE_FLAG_TIGHT : UInt32 = 1
 
 pub fn a11y_role_name(@ui_protocol.A11yRole) -> String
 
+pub fn advance_device_generation() -> UInt64
+
+pub fn all_gpu_effect_defs() -> Array[GpuCustomEffectDef]
+
+pub fn all_gpu_effect_textures() -> Array[GpuCustomEffectTexture]
+
+pub fn alloc_streaming_surface_id() -> UInt32
+
 pub fn analytic_box_shadow_coverage(Float, Float, Rect, Float, Float) -> Float
 
 pub fn break_shaped_lines(ShapedParagraph, Float?, @ui_protocol.TextAlign) -> LaidOutText
 
 pub fn clear_custom_animators() -> Unit
 
+pub fn clear_effect_hooks() -> Unit
+
+pub fn clear_external_textures() -> Unit
+
 pub fn clear_glyph_cache() -> Unit
 
+pub fn clear_streaming_surfaces() -> Unit
+
 pub fn collect_external_snapshot_lines() -> Array[String]
+
+pub fn current_device_generation() -> UInt64
 
 pub fn custom_animator_count() -> Int32
 
@@ -2230,6 +2870,18 @@ pub fn format_causal_frame_trace(CausalFrameTrace) -> String
 
 pub fn format_dirty_mask(UInt32) -> String
 
+pub fn get_gpu_effect_def(UInt32) -> GpuCustomEffectDef?
+
+pub fn get_gpu_effect_node(@ui_protocol.NodeId) -> GpuCustomEffectNodeState?
+
+pub fn get_gpu_effect_texture(UInt32) -> GpuCustomEffectTexture?
+
+pub fn get_streaming_surface(UInt32) -> StreamingSurfaceFrame?
+
+pub fn get_valid_external_texture_software(UInt64, UInt64) -> ExternalTextureRecord?
+
+pub fn global_effect_quality() -> @ui_protocol.EffectQuality
+
 pub fn glyph_cache_rotations() -> Int32
 
 pub fn glyph_cache_size() -> Int32
@@ -2241,6 +2893,12 @@ pub fn inspector_hit_test_rewind_bar(Float, Float, InspectorConfig, Float, Float
 pub fn inspector_hit_test_signal_row(Float, Float, InspectorConfig, Float, Float) -> InspectorSignalEntry?
 
 pub fn install_deterministic_headless_font() -> Unit
+
+pub fn is_external_texture_generation_valid(UInt64) -> Bool
+
+pub fn is_gpu_custom_effects_active() -> Bool
+
+pub fn list_active_effects() -> Array[ActiveEffectInfo]
 
 pub fn lookup_or_rasterize_glyph(String, Float, @ui_protocol.FontWeight) -> RasterizedGlyph?
 
@@ -2254,11 +2912,33 @@ pub fn native_glyph_rasterizer_epoch() -> Int32
 
 pub fn rasterize_deterministic_glyph(String, Float, @ui_protocol.FontWeight) -> RasterizedGlyph?
 
-pub fn rasterize_display_list(Int32, Int32, Array[DisplayOp], bg? : @ui_protocol.Color, scale_factor? : Double) -> Framebuffer
+pub fn rasterize_display_list(Int32, Int32, Array[DisplayOp], bg? : @ui_protocol.Color, scale_factor? : Double, effect_quality? : @ui_protocol.EffectQuality) -> Framebuffer
 
 pub fn register_custom_animator(@ui_protocol.NodeId, (Double, Int32, Int32) -> CustomFrameOutput?) -> Unit
 
+pub fn register_device_reset_listener((UInt64) -> Unit) -> UInt32
+
+pub fn register_effect_hooks(() -> Array[ActiveEffectInfo], (String, Int32, Float) -> Bool, (@ui_protocol.NodeId, UInt32, UInt16, Array[Float]) -> Unit) -> Unit
+
 pub fn register_external_snapshot_provider(String, () -> Array[String]) -> Unit
+
+pub fn register_external_texture_software(UInt64, UInt64, Int32, Int32, Bytes) -> Unit
+
+pub fn register_gpu_effect_def(GpuCustomEffectDef) -> Unit
+
+pub fn register_gpu_effect_texture(GpuCustomEffectTexture) -> Unit
+
+pub fn remove_gpu_effect_node(@ui_protocol.NodeId) -> Unit
+
+pub fn set_active_effect_param(String, Int32, Float) -> Bool
+
+pub fn set_device_generation(UInt64) -> Unit
+
+pub fn set_global_effect_quality(@ui_protocol.EffectQuality) -> Unit
+
+pub fn set_gpu_custom_effects_active(Bool) -> Unit
+
+pub fn set_gpu_effect_node(@ui_protocol.NodeId, GpuCustomEffectNodeState) -> Unit
 
 pub fn set_native_cluster_measurer(((String, Float, @ui_protocol.FontWeight) -> Float)?) -> Unit
 
@@ -2272,11 +2952,21 @@ pub fn snap_rect_to_physical(Rect, Float) -> Rect
 
 pub fn stitch_horizontal_strip(Array[Framebuffer], gap? : Int32, bg? : @ui_protocol.Color) -> Framebuffer
 
+pub fn streaming_surface_count() -> Int32
+
 pub fn uninstall_deterministic_headless_font() -> Unit
 
 pub fn unregister_custom_animator(@ui_protocol.NodeId) -> Unit
 
+pub fn unregister_device_reset_listener(UInt32) -> Unit
+
 pub fn unregister_external_snapshot_provider(String) -> Unit
+
+pub fn unregister_external_texture_software(UInt64) -> Unit
+
+pub fn unregister_streaming_surface(UInt32) -> Unit
+
+pub fn update_streaming_surface(UInt32, Int32, Int32, Bytes) -> UInt32
 
 pub fn wake_custom_animator(@ui_protocol.NodeId) -> Unit
 
@@ -2341,6 +3031,16 @@ pub(all) struct A11yTreeUpdate {
 pub fn A11yTreeUpdate::is_empty(Self) -> Bool
 pub fn A11yTreeUpdate::to_accesskit_json(Self) -> String
 
+#derive(Eq, @debug.Debug)
+pub(all) struct ActiveEffectInfo {
+  node_id : UInt32
+  test_id : String
+  name : String
+  clock_mode : String
+  active : Bool
+  params : Array[Float]
+}
+
 pub struct AnimationTrackArena {
   node_slot : Array[Int32]
   node_gen : Array[UInt32]
@@ -2352,6 +3052,7 @@ pub struct AnimationTrackArena {
   param_a : Array[Float]
   param_b : Array[Float]
   param_c : Array[Float]
+  delay_remaining : Array[Float]
   active_indices : Array[Int32]
   free_list : Array[Int32]
 }
@@ -2363,6 +3064,7 @@ pub fn AnimationTrackArena::restore_from(Self, Self) -> Unit
 pub fn AnimationTrackArena::slot_capacity(Self) -> Int32
 pub fn AnimationTrackArena::track_velocity(Self, Int32, Byte) -> Float?
 pub fn AnimationTrackArena::upsert(Self, Int32, UInt32, Byte, Float, Float, @ui_protocol.Transition) -> Bool
+pub fn AnimationTrackArena::upsert_with_velocity(Self, Int32, UInt32, Byte, Float, Float, @ui_protocol.Transition, initial_velocity? : Float, delay_ms? : Float) -> Bool
 
 #derive(Eq, @debug.Debug)
 pub(all) enum AutomationAct {
@@ -2562,9 +3264,24 @@ pub(all) enum DisplayOp {
   StrokeRoundedRect(rect~ : Rect, radius~ : Float, width~ : Float, color~ : @ui_protocol.Color, opacity~ : Float)
   BoxShadow(rect~ : Rect, radius~ : Float, blur~ : Float, color~ : @ui_protocol.Color, opacity~ : Float)
   DrawImageRgba(rect~ : Rect, radius~ : Float, image_id~ : UInt32, revision~ : UInt32, img_width~ : Int32, img_height~ : Int32, rgba~ : Bytes, opacity~ : Float)
+  DrawStreamingSurface(rect~ : Rect, radius~ : Float, surface_id~ : UInt32, revision~ : UInt32, img_width~ : Int32, img_height~ : Int32, filter~ : @ui_protocol.FilterMode, rgba~ : Bytes, opacity~ : Float)
+  DrawExternalTexture(rect~ : Rect, radius~ : Float, handle~ : UInt64, generation~ : UInt64, width~ : Int32, height~ : Int32, opacity~ : Float)
+  DrawCustomEffect(node_id~ : UInt32, effect_id~ : UInt32, x~ : Float, y~ : Float, width~ : Float, height~ : Float, radius~ : Float, bleed~ : Float, opacity~ : Float, needs_backdrop~ : Bool, needs_history~ : Bool)
   DrawText(x~ : Float, y~ : Float, content~ : String, style~ : @ui_protocol.TextStyle, opacity~ : Float, scale_x~ : Float, scale_y~ : Float)
   PushClip(rect~ : Rect)
+  PushRoundedClip(rect~ : Rect, radius~ : Float)
   PopClip
+  FillGradientRect(rect~ : Rect, radius~ : Float, gradient~ : @ui_protocol.Gradient, opacity~ : Float)
+  StrokeGradientRect(rect~ : Rect, radius~ : Float, width~ : Float, gradient~ : @ui_protocol.Gradient, opacity~ : Float)
+  InsetShadow(rect~ : Rect, radius~ : Float, blur~ : Float, offset_x~ : Float, offset_y~ : Float, spread~ : Float, color~ : @ui_protocol.Color, opacity~ : Float)
+  OuterGlow(rect~ : Rect, radius~ : Float, glow_radius~ : Float, strength~ : Float, color~ : @ui_protocol.Color, opacity~ : Float)
+  BackdropEffect(rect~ : Rect, radius~ : Float, effect~ : @ui_protocol.VisualEffect, opacity~ : Float)
+  BeginContentCapture(rect~ : Rect, radius~ : Float, effect~ : @ui_protocol.VisualEffect, opacity~ : Float)
+  EndContentCapture
+  PushRotation(cx~ : Float, cy~ : Float, angle~ : Float)
+  PopRotation
+  PushBlendMode(mode~ : @ui_protocol.BlendMode)
+  PopBlendMode
 }
 
 #derive(Eq, @debug.Debug)
@@ -2581,6 +3298,24 @@ pub(all) enum ErrorOverlayAction {
   CopyAiContext
   RewindHealthyFrame
   Dismiss
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ExternalTextureBinding {
+  handle : UInt64
+  generation : UInt64
+  width : Int32
+  height : Int32
+  opacity : Float
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ExternalTextureRecord {
+  handle : UInt64
+  generation : UInt64
+  width : Int32
+  height : Int32
+  rgba : Bytes
 }
 
 #derive(Eq, @debug.Debug)
@@ -2620,6 +3355,77 @@ pub(all) struct GpuAtlasUpload {
   alpha : Bytes
 }
 
+#derive(Eq, @debug.Debug)
+pub(all) struct GpuCustomEffectDef {
+  effect_id : UInt32
+  name : String
+  hlsl_ps : String
+  hlsl_update_ps : String
+  glsl_ps : String
+  glsl_update_ps : String
+  needs_backdrop : Bool
+  needs_raw_backdrop : Bool
+  needs_content : Bool
+  needs_history : Bool
+  bleed_px : Float
+  texture_count : Int32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct GpuCustomEffectDraw {
+  node_id : UInt32
+  effect_id : UInt32
+  x : Float
+  y : Float
+  width : Float
+  height : Float
+  clip_x : Float
+  clip_y : Float
+  clip_w : Float
+  clip_h : Float
+  radius : Float
+  bleed : Float
+  scale : Float
+  time_s : Float
+  pointer_x : Float
+  pointer_y : Float
+  press : Float
+  release : Float
+  blur_px : Float
+  needs_backdrop : Bool
+  needs_history : Bool
+  params : Array[Float]
+  tex_ids : Array[UInt32]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct GpuCustomEffectNodeState {
+  node_id : UInt32
+  effect_id : UInt32
+  params : Array[Float]
+  time_s : Float
+  radius : Float
+  bleed_px : Float
+  pointer_x : Float
+  pointer_y : Float
+  press : Float
+  release : Float
+  needs_backdrop : Bool
+  needs_raw_backdrop : Bool
+  needs_history : Bool
+  tex_ids : Array[UInt32]
+  active : Bool
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct GpuCustomEffectTexture {
+  tex_id : UInt32
+  width : Int32
+  height : Int32
+  rgba : Bytes
+  repeat : Bool
+}
+
 pub(all) struct GpuFrameBatch {
   phys_width : Int32
   phys_height : Int32
@@ -2628,6 +3434,7 @@ pub(all) struct GpuFrameBatch {
   quad_count : Int32
   damage_rects : Array[DamageRect]
   is_full_damage : Bool
+  has_offscreen_passes : Bool
   atlas_width : Int32
   atlas_height : Int32
   atlas_reset : Bool
@@ -2638,6 +3445,11 @@ pub(all) struct GpuFrameBatch {
   rgba_atlas_reset : Bool
   rgba_atlas_uploads : Array[GpuRgbaAtlasUpload]
   rgba_atlas_image_count : Int32
+  streaming_uploads : Array[GpuStreamingUpload]
+  skipped_stale_external_textures : Int32
+  custom_effect_defs : Array[GpuCustomEffectDef]
+  custom_effect_textures : Array[GpuCustomEffectTexture]
+  custom_effect_draws : Array[GpuCustomEffectDraw]
 }
 
 #derive(Eq, @debug.Debug)
@@ -2666,6 +3478,15 @@ pub fn GpuSceneCompiler::reset_atlas(Self) -> Unit
 pub fn GpuSceneCompiler::rgba_atlas_image_count(Self) -> Int32
 pub fn GpuSceneCompiler::rgba_shelf_evictions(Self) -> Int32
 
+#derive(Eq, @debug.Debug)
+pub(all) struct GpuStreamingUpload {
+  surface_id : UInt32
+  revision : UInt32
+  width : Int32
+  height : Int32
+  rgba : Bytes
+}
+
 pub struct HeadlessApp {
   arena : NodeArena
   mut width : Int32
@@ -2684,6 +3505,16 @@ pub struct HeadlessApp {
   mut inspector : InspectorConfig
   mut last_a11y_tree : A11yTreeSnapshot?
   mut pending_tasks : Int32
+  mut effect_quality : @ui_protocol.EffectQuality
+  vel_times : FixedArray[Double]
+  vel_xs : FixedArray[Float]
+  vel_ys : FixedArray[Float]
+  mut vel_count : Int32
+  mut vel_head : Int32
+  mut hovered_wc_slot : Int32
+  mut hovered_wc_gen : UInt32
+  mut pressed_wc_slot : Int32
+  mut pressed_wc_gen : UInt32
   desktop_mocks : HeadlessDesktopMocks
   causal_traces : Array[CausalFrameTrace]
   mut event_dispatcher : (@ui_protocol.HandlerId, @ui_protocol.EventFrame) -> Unit
@@ -2709,9 +3540,12 @@ pub fn HeadlessApp::confirmation_highlight_node(Self) -> @ui_protocol.NodeId?
 pub fn HeadlessApp::desktop_mocks(Self) -> HeadlessDesktopMocks
 pub fn HeadlessApp::dirty_heatmap_entries(Self) -> Array[DirtyHeatmapEntry]
 pub fn HeadlessApp::dispatch_a11y_action(Self, @ui_protocol.NodeId, @ui_protocol.A11yAction) -> Bool
+pub fn HeadlessApp::drop_files(Self, @ui_protocol.NodeId, Array[String], x? : Float, y? : Float) -> Bool
 pub fn HeadlessApp::dump_tree(Self) -> String
+pub fn HeadlessApp::effect_quality(Self) -> @ui_protocol.EffectQuality
 pub fn HeadlessApp::end_async_task(Self) -> Unit
 pub fn HeadlessApp::error_overlay(Self) -> ErrorOverlay?
+pub fn HeadlessApp::fling_node(Self, @ui_protocol.NodeId, to_tx? : Float, to_ty? : Float, vx? : Float, vy? : Float, transition? : @ui_protocol.Transition) -> Unit
 pub fn HeadlessApp::focus_next(Self) -> @ui_protocol.NodeId?
 pub fn HeadlessApp::focus_prev(Self) -> @ui_protocol.NodeId?
 pub fn HeadlessApp::frame_count(Self) -> Int32
@@ -2738,14 +3572,17 @@ pub fn HeadlessApp::pending_tasks(Self) -> Int32
 pub fn HeadlessApp::pointer_down(Self, Float, Float, button? : Byte) -> Bool
 pub fn HeadlessApp::pointer_move(Self, Float, Float) -> Bool
 pub fn HeadlessApp::pointer_up(Self, Float, Float, button? : Byte) -> Bool
+pub fn HeadlessApp::pointer_velocity(Self) -> (Float, Float)
 pub fn HeadlessApp::press_key(Self, UInt32, modifiers? : Byte, repeat? : Bool) -> Bool
 pub fn HeadlessApp::query_rect(Self, String) -> Rect?
 pub fn HeadlessApp::record_causal_trace(Self, Array[CausalMutation], frame_ms? : Double) -> CausalFrameTrace
 pub fn HeadlessApp::render_framebuffer(Self, bg? : @ui_protocol.Color) -> Framebuffer
 pub fn HeadlessApp::render_png_bytes(Self, bg? : @ui_protocol.Color) -> Bytes
 pub fn HeadlessApp::resize(Self, Int32, Int32) -> Unit
+pub fn HeadlessApp::resolved_effect_quality_tier(Self) -> Int32
 pub fn HeadlessApp::scale_factor(Self) -> Double
 pub fn HeadlessApp::scroll(Self, Float, Float, Float, Float) -> Bool
+pub fn HeadlessApp::set_effect_quality(Self, @ui_protocol.EffectQuality) -> Unit
 pub fn HeadlessApp::set_error_overlay(Self, ErrorOverlay?) -> Unit
 pub fn HeadlessApp::set_error_overlay_action_handler(Self, ((ErrorOverlayAction, ErrorOverlay) -> Unit)?) -> Unit
 pub fn HeadlessApp::set_event_dispatcher(Self, (@ui_protocol.HandlerId, @ui_protocol.EventFrame) -> Unit) -> Unit
@@ -2763,6 +3600,8 @@ pub fn HeadlessApp::type_text(Self, String) -> Bool
 pub fn HeadlessApp::viewport_height(Self) -> Int32
 pub fn HeadlessApp::viewport_width(Self) -> Int32
 pub fn HeadlessApp::virtual_time_ms(Self) -> Double
+pub fn HeadlessApp::window_hit_at(Self, Float, Float) -> (@ui_protocol.WindowRegion, @ui_protocol.WindowControl)
+pub fn HeadlessApp::window_hit_regions(Self) -> Array[WindowHitRegion]
 
 pub struct HeadlessDesktopMocks {
   mut clipboard_text : String
@@ -2915,6 +3754,12 @@ pub struct NodeArena {
   image_data : Map[Int32, ImagePayload]
   custom_animator_active : Map[Int32, Bool]
   a11y_props : Map[Int32, @ui_protocol.A11yProps]
+  animate_layout_slots : Map[Int32, Bool]
+  shared_ids : Map[Int32, String]
+  shared_element_registry : Map[String, SharedElementRecord]
+  effect_params : Map[Int32, Array[Float]]
+  streaming_surfaces : Map[Int32, StreamingSurfaceBinding]
+  external_textures : Map[Int32, ExternalTextureBinding]
   slot_to_id : Array[UInt32]
   generations : Array[UInt32]
   alive : Array[Bool]
@@ -2942,11 +3787,14 @@ pub struct NodeArena {
   instance_path : Array[String]
   test_id : Array[String]
   event_handlers : Array[Map[Byte, UInt32]]
+  layout_observer_slots : Map[Int32, UInt32]
+  last_reported_layout : Map[Int32, Rect]
   scroll_x : Array[Double]
   scroll_y : Array[Double]
   layout_rect : Array[Rect]
   transition_bits : Array[UInt32]
   transition_cfg : Array[@ui_protocol.Transition]
+  transition_delay_ms : Array[Float]
   animations : AnimationTrackArena
   text_cache : TextLayoutCache
   mut ime_composition : ImeComposition?
@@ -2961,6 +3809,7 @@ pub struct NodeArena {
   mut confirmation_highlight_slot : Int32
   mut live_count : Int32
   mut last_layout_count : Int32
+  mut layout_epoch : Int32
   mut last_viewport_w : Float
   mut last_viewport_h : Float
 }
@@ -2977,6 +3826,8 @@ pub fn NodeArena::clear(Self) -> Unit
 pub fn NodeArena::clear_focus(Self) -> Unit
 pub fn NodeArena::clear_ime_composition(Self) -> Unit
 pub fn NodeArena::clone_snapshot(Self) -> Self
+pub fn NodeArena::collect_layout_changes(Self) -> Array[(@ui_protocol.HandlerId, @ui_protocol.EventFrame)]
+pub fn NodeArena::collect_window_hit_regions(Self) -> Array[WindowHitRegion]
 pub fn NodeArena::compute_layout(Self, Float, Float) -> Unit
 pub fn NodeArena::compute_tight_layouts(Self) -> Int32
 pub fn NodeArena::create_node(Self, @ui_protocol.NodeId, @ui_protocol.NodeKind) -> Int32
@@ -2984,6 +3835,7 @@ pub fn NodeArena::decay_dirty_heatmap(Self) -> Unit
 pub fn NodeArena::deferred_retirement_count(Self) -> Int32
 pub fn NodeArena::dirty_heatmap_entries(Self) -> Array[DirtyHeatmapEntry]
 pub fn NodeArena::dump_tree(Self) -> String
+pub fn NodeArena::effect_params_of(Self, @ui_protocol.NodeId) -> Array[Float]?
 pub fn NodeArena::export_node_style_mbt(Self, @ui_protocol.NodeId) -> String?
 pub fn NodeArena::flush_dirty_tree(Self, mask? : UInt32) -> FrameStats
 pub fn NodeArena::flush_retired(Self) -> Int32
@@ -3002,6 +3854,7 @@ pub fn NodeArena::layout_rect_of(Self, @ui_protocol.NodeId) -> Rect?
 pub fn NodeArena::layout_style_of(Self, @ui_protocol.NodeId) -> @ui_protocol.LayoutStyle?
 pub fn NodeArena::live_node_count(Self) -> Int32
 pub fn NodeArena::mark_dirty(Self, Int32, UInt32) -> Unit
+pub fn NodeArena::mark_streaming_surface_dirty(Self, UInt32) -> Int32
 pub fn NodeArena::new() -> Self
 pub fn NodeArena::node_dirty_self(Self, @ui_protocol.NodeId) -> UInt32
 pub fn NodeArena::node_dirty_subtree(Self, @ui_protocol.NodeId) -> UInt32
@@ -3030,6 +3883,7 @@ pub fn NodeArena::text_selection_of(Self, @ui_protocol.NodeId) -> (Int32, Int32,
 pub fn NodeArena::transform_of(Self, @ui_protocol.NodeId) -> @ui_protocol.Transform2D?
 pub fn NodeArena::tweak_node_style(Self, @ui_protocol.NodeId, gap? : Float, padding? : @ui_protocol.Edge, radius? : Float, bg_color? : @ui_protocol.Color, border_width? : Float, border_color? : @ui_protocol.Color, opacity? : Float) -> Bool
 pub fn NodeArena::visual_style_of(Self, @ui_protocol.NodeId) -> @ui_protocol.VisualStyle?
+pub fn NodeArena::window_hit_at(Self, Float, Float) -> (@ui_protocol.WindowRegion, @ui_protocol.WindowControl)
 
 #derive(Eq, @debug.Debug)
 pub(all) struct PendingConfirmation {
@@ -3125,6 +3979,31 @@ pub(all) struct ShapedParagraph {
 }
 
 #derive(Eq, @debug.Debug)
+pub(all) struct SharedElementRecord {
+  rect : Rect
+  vx : Float
+  vy : Float
+  epoch : Int32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct StreamingSurfaceBinding {
+  surface_id : UInt32
+  width : Int32
+  height : Int32
+  filter : @ui_protocol.FilterMode
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct StreamingSurfaceFrame {
+  surface_id : UInt32
+  revision : UInt32
+  width : Int32
+  height : Int32
+  rgba : Bytes
+}
+
+#derive(Eq, @debug.Debug)
 pub(all) struct TextCacheStats {
   shaping_hits : Int32
   shaping_misses : Int32
@@ -3176,6 +4055,13 @@ pub struct VisualDiffResult {
   dimension_mismatch : Bool
   changed_bbox : Rect?
   highlight : Framebuffer
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct WindowHitRegion {
+  rect : Rect
+  region : @ui_protocol.WindowRegion
+  control : @ui_protocol.WindowControl
 }
 
 // Type aliases
@@ -3819,6 +4705,14 @@ pub fn icon_line_md_moon() -> String
 
 pub fn icon_line_md_sun() -> String
 
+pub fn icon_win_close() -> String
+
+pub fn icon_win_maximize() -> String
+
+pub fn icon_win_minimize() -> String
+
+pub fn icon_win_restore() -> String
+
 pub fn parse_svg_paint(String) -> SvgPaint?
 
 pub fn parse_svg_path_d(String) -> VectorPath
@@ -3834,6 +4728,8 @@ pub fn svg_animated(String, size? : Float, width? : Float, height? : Float, colo
 pub fn svg_icon(String, size? : Float, width? : Float, height? : Float, color? : @ui_protocol.Color, follow_theme? : Bool, label? : String, test_id? : String) -> @ui_dsl.Node
 
 pub fn trim_vector_path(VectorPath, Double, Double, offset_frac? : Double) -> VectorPath
+
+pub fn win11_window_controls(color? : @ui_protocol.Color, width? : Float, height? : Float, test_id_prefix? : String) -> @ui_dsl.Node
 
 // Errors
 

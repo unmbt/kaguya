@@ -1,5 +1,5 @@
 ///|
-/// Decision returned by a `before_each` navigation guard.
+/// Decision returned by a `before_each` or `before_each_async` navigation guard.
 #derive(Eq, Debug)
 pub(all) enum GuardDecision[R] {
   Allow
@@ -23,12 +23,82 @@ priv struct RouterHistoryState[R] {
 }
 
 ///|
+/// Type-erased navigation handle automatically provided by `provide_router`, allowing generic
+/// components (toolbars, breadcrumbs, back/forward buttons) to interact with the active router
+/// without knowing the concrete route enum `R`.
+pub struct RouterNavigationHandle {
+  current_url : () -> String
+  navigate_url : (String) -> Bool
+  back : () -> Bool
+  forward : () -> Bool
+  can_go_back : () -> Bool
+  can_go_forward : () -> Bool
+}
+
+///|
+let nav_handle_ctx : @ui_reactive.Context[RouterNavigationHandle?] = @ui_reactive.create_context(
+  None,
+)
+
+///|
+/// Strongly-typed context token for sharing a `Router[R]` across a component subtree via
+/// `provide_router` and `use_router`.
+struct RouterContext[R] {
+  ctx : @ui_reactive.Context[Router[R]?]
+}
+
+///|
+/// Create a typed `RouterContext[R]` token (typically defined once at module scope per app route enum).
+pub fn[R] create_router_context() -> RouterContext[R] {
+  { ctx: @ui_reactive.create_context(None), }
+}
+
+///|
+/// Provide `router` to all descendants built inside `render` (also installing the type-erased
+/// `RouterNavigationHandle` for `use_navigation()`).
+pub fn[R : Eq, T] provide_router(
+  router_ctx : RouterContext[R],
+  router : Router[R],
+  render : () -> T,
+) -> T {
+  let handle : RouterNavigationHandle = {
+    current_url: fn() { router.current_url() },
+    navigate_url: fn(url) { router.navigate_url(url) },
+    back: fn() { router.back() },
+    forward: fn() { router.forward() },
+    can_go_back: fn() { router.can_go_back() },
+    can_go_forward: fn() { router.can_go_forward() },
+  }
+  @ui_reactive.provide(router_ctx.ctx, Some(router), fn() {
+    @ui_reactive.provide(nav_handle_ctx, Some(handle), render)
+  })
+}
+
+///|
+/// Read the nearest provided `Router[R]` from `router_ctx`.
+pub fn[R] use_router(router_ctx : RouterContext[R]) -> Router[R]? {
+  @ui_reactive.use_context(router_ctx.ctx)
+}
+
+///|
+/// Read the type-erased `RouterNavigationHandle` installed by the nearest `provide_router`.
+pub fn use_navigation() -> RouterNavigationHandle? {
+  @ui_reactive.use_context(nav_handle_ctx)
+}
+
+///|
 /// Strongly-typed ADT desktop router with HMR-retained history stack (via `HostStateStore`
-/// slot `"__kaguya_router__"`), navigation guards, Deep Link URL codec, and MCP helpers.
+/// slot `"__kaguya_router__"`), sync/async navigation guards, component-scoped `before_leave`,
+/// `after_each` hooks, history cap, Deep Link URL codec, and MCP helpers.
 pub struct Router[R] {
   priv history : @ui_reactive.Signal[RouterHistoryState[R]]
   codec : RouteCodec[R]?
   guards : Array[(R, R) -> GuardDecision[R]]
+  priv leave_guards : Array[(UInt32, (R, R) -> Bool)]
+  priv async_guards : Array[(R, R, (GuardDecision[R]) -> Unit) -> Unit]
+  priv after_hooks : Array[(R, R) -> Unit]
+  priv mut next_guard_id : UInt32
+  priv max_history : Int32
 }
 
 ///|
@@ -37,6 +107,7 @@ pub fn[R : ToJson + @json.FromJson] Router::new(
   initial : R,
   codec? : RouteCodec[R],
   store_key~ : String = "history",
+  max_history~ : Int32 = 128,
 ) -> Router[R] {
   let history = @ui_reactive.with_instance_path("__kaguya_router__", fn() {
     @ui_reactive.use_state(store_key, RouterHistoryState::{
@@ -44,7 +115,17 @@ pub fn[R : ToJson + @json.FromJson] Router::new(
       index: 0,
     })
   })
-  { history, codec, guards: [], }
+  let cap = if max_history < 2 { 2 } else { max_history }
+  {
+    history,
+    codec,
+    guards: [],
+    leave_guards: [],
+    async_guards: [],
+    after_hooks: [],
+    next_guard_id: 1U,
+    max_history: cap,
+  }
 }
 
 ///|
@@ -90,7 +171,7 @@ pub fn[R] Router::history_len(self : Router[R]) -> Int32 {
 }
 
 ///|
-/// Register a `before_each(from, to)` navigation guard.
+/// Register a synchronous `before_each(from, to)` navigation guard.
 pub fn[R] Router::before_each(
   self : Router[R],
   nav_guard : (R, R) -> GuardDecision[R],
@@ -99,7 +180,72 @@ pub fn[R] Router::before_each(
 }
 
 ///|
+/// Register an asynchronous `before_each_async(from, to, resolve)` navigation guard executed
+/// by `push_async`. During execution, `@ui_protocol.begin_async_task` / `end_async_task` keeps
+/// `HeadlessApp --settle` synchronized.
+pub fn[R] Router::before_each_async(
+  self : Router[R],
+  nav_guard : (R, R, (GuardDecision[R]) -> Unit) -> Unit,
+) -> Unit {
+  self.async_guards.push(nav_guard)
+}
+
+///|
+/// Register a component-scoped `before_leave(from, to) -> Bool` guard that automatically
+/// unregisters when the enclosing `ReactiveScope` disposes (ideal for unsaved-form checks via
+/// `ui_form.is_dirty()`). Returning `false` cancels the navigation.
+pub fn[R] Router::before_leave(
+  self : Router[R],
+  nav_guard : (R, R) -> Bool,
+) -> Unit {
+  let id = self.next_guard_id
+  self.next_guard_id = id + 1U
+  self.leave_guards.push((id, nav_guard))
+  @ui_reactive.on_cleanup(fn() {
+    let kept : Array[(UInt32, (R, R) -> Bool)] = []
+    for item in self.leave_guards {
+      if item.0 != id {
+        kept.push(item)
+      }
+    }
+    self.leave_guards.clear()
+    for item in kept {
+      self.leave_guards.push(item)
+    }
+  })
+}
+
+///|
+/// Register an `after_each(from, to)` post-navigation hook (window title sync, breadcrumbs,
+/// analytics).
+pub fn[R] Router::after_each(self : Router[R], hook : (R, R) -> Unit) -> Unit {
+  self.after_hooks.push(hook)
+}
+
+///|
+fn[R] Router::notify_after_each(self : Router[R], from : R, to : R) -> Unit {
+  let hooks = self.after_hooks.copy()
+  for h in hooks {
+    h(from, to)
+  }
+}
+
+///|
+fn[R] Router::check_leave_guards(self : Router[R], from : R, to : R) -> Bool {
+  let snapshot = self.leave_guards.copy()
+  for item in snapshot {
+    if !(item.1)(from, to) {
+      return false
+    }
+  }
+  true
+}
+
+///|
 fn[R] Router::resolve_guards(self : Router[R], from : R, to : R) -> R? {
+  if !self.check_leave_guards(from, to) {
+    return None
+  }
   let mut target = to
   let mut hops = 0
   while hops < 8 {
@@ -124,24 +270,121 @@ fn[R] Router::resolve_guards(self : Router[R], from : R, to : R) -> R? {
 }
 
 ///|
-/// Push `route` onto the navigation stack (truncating any forward history).
-/// Returns `true` if navigation succeeded, `false` if blocked by a guard.
+fn[R : Eq] Router::commit_push(
+  self : Router[R],
+  from : R,
+  resolved : R,
+) -> Unit {
+  let st = self.history.peek()
+  let next_entries : Array[R] = []
+  for i in 0..<=st.index {
+    next_entries.push(st.entries[i])
+  }
+  next_entries.push(resolved)
+  while next_entries.length() > self.max_history {
+    let _ = next_entries.remove(0)
+  }
+  self.history.set({ entries: next_entries, index: next_entries.length() - 1, })
+  self.notify_after_each(from, resolved)
+}
+
+///|
+/// Push `route` onto the navigation stack (truncating any forward history and enforcing
+/// `max_history`). Returns `true` if navigation succeeded, `false` if blocked by a guard.
 pub fn[R : Eq] Router::push(self : Router[R], route : R) -> Bool {
   let st = self.history.peek()
   let from = st.entries[st.index]
   match self.resolve_guards(from, route) {
     None => false
     Some(resolved) => {
-      let next_entries : Array[R] = []
-      for i in 0..<=st.index {
-        next_entries.push(st.entries[i])
-      }
-      next_entries.push(resolved)
-      self.history.set({
-        entries: next_entries,
-        index: next_entries.length() - 1,
-      })
+      self.commit_push(from, resolved)
       true
+    }
+  }
+}
+
+///|
+/// Push `route` asynchronously, running `before_leave`, synchronous `before_each`, and all
+/// registered `before_each_async` guards while bracketing flight time with
+/// `@ui_protocol.begin_async_task` / `end_async_task`.
+pub fn[R : Eq] Router::push_async(
+  self : Router[R],
+  route : R,
+  on_complete? : (Bool) -> Unit,
+) -> Unit {
+  @ui_protocol.begin_async_task()
+  let finish = fn(ok : Bool) {
+    @ui_protocol.end_async_task()
+    if on_complete is Some(cb) {
+      cb(ok)
+    }
+  }
+  let st = self.history.peek()
+  let from = st.entries[st.index]
+  match self.resolve_guards(from, route) {
+    None => finish(false)
+    Some(sync_target) => {
+      let guards_snapshot = self.async_guards.copy()
+      if guards_snapshot.is_empty() {
+        self.commit_push(from, sync_target)
+        finish(true)
+        return
+      }
+      fn run_step(
+        router : Router[R],
+        from_r : R,
+        target : R,
+        guard_idx : Int32,
+        hops : Int32,
+        guards : Array[(R, R, (GuardDecision[R]) -> Unit) -> Unit],
+        done : (Bool) -> Unit,
+      ) -> Unit {
+        if hops >= 8 {
+          done(false)
+          return
+        }
+        if guard_idx >= guards.length() {
+          router.commit_push(from_r, target)
+          done(true)
+          return
+        }
+        let settled = Ref(false)
+        guards[guard_idx](from_r, target, fn(decision) {
+          if settled.val {
+            return
+          }
+          settled.val = true
+          match decision {
+            Allow =>
+              run_step(
+                router,
+                from_r,
+                target,
+                guard_idx + 1,
+                hops,
+                guards,
+                done,
+              )
+            Deny => done(false)
+            Redirect(next_target) =>
+              match router.resolve_guards(from_r, next_target) {
+                None => done(false)
+                Some(re_resolved) =>
+                  run_step(
+                    router,
+                    from_r,
+                    re_resolved,
+                    0,
+                    hops + 1,
+                    guards,
+                    done,
+                  )
+              }
+          }
+        })
+      }
+
+      run_step(self, from, sync_target, 0, 0, guards_snapshot, finish)
     }
   }
 }
@@ -157,13 +400,15 @@ pub fn[R : Eq] Router::replace(self : Router[R], route : R) -> Bool {
       let next_entries = st.entries.copy()
       next_entries[st.index] = resolved
       self.history.set({ entries: next_entries, index: st.index, })
+      self.notify_after_each(from, resolved)
       true
     }
   }
 }
 
 ///|
-/// Navigate one step backward in history.
+/// Navigate one step backward in history. Honors `GuardDecision::Redirect(resolved)` by landing
+/// on `resolved` instead of silently ignoring the redirect target.
 pub fn[R : Eq] Router::back(self : Router[R]) -> Bool {
   let st = self.history.peek()
   if st.index <= 0 {
@@ -173,15 +418,22 @@ pub fn[R : Eq] Router::back(self : Router[R]) -> Bool {
   let target = st.entries[st.index - 1]
   match self.resolve_guards(from, target) {
     None => false
-    Some(_) => {
-      self.history.set({ entries: st.entries, index: st.index - 1, })
+    Some(resolved) => {
+      if resolved == target {
+        self.history.set({ entries: st.entries, index: st.index - 1, })
+      } else {
+        let next_entries = st.entries.copy()
+        next_entries[st.index - 1] = resolved
+        self.history.set({ entries: next_entries, index: st.index - 1, })
+      }
+      self.notify_after_each(from, resolved)
       true
     }
   }
 }
 
 ///|
-/// Navigate one step forward in history.
+/// Navigate one step forward in history. Honors `GuardDecision::Redirect(resolved)`.
 pub fn[R : Eq] Router::forward(self : Router[R]) -> Bool {
   let st = self.history.peek()
   if st.index + 1 >= st.entries.length() {
@@ -191,8 +443,15 @@ pub fn[R : Eq] Router::forward(self : Router[R]) -> Bool {
   let target = st.entries[st.index + 1]
   match self.resolve_guards(from, target) {
     None => false
-    Some(_) => {
-      self.history.set({ entries: st.entries, index: st.index + 1, })
+    Some(resolved) => {
+      if resolved == target {
+        self.history.set({ entries: st.entries, index: st.index + 1, })
+      } else {
+        let next_entries = st.entries.copy()
+        next_entries[st.index + 1] = resolved
+        self.history.set({ entries: next_entries, index: st.index + 1, })
+      }
+      self.notify_after_each(from, resolved)
       true
     }
   }
@@ -208,6 +467,33 @@ pub fn[R : Eq] Router::navigate_url(self : Router[R], url : String) -> Bool {
         None => false
       }
     None => false
+  }
+}
+
+///|
+/// Export the complete navigation history stack as JSON for persistence across app restarts.
+pub fn[R : ToJson] Router::export_history_json(self : Router[R]) -> String {
+  ToJson::to_json(self.history.peek()).stringify()
+}
+
+///|
+/// Restore a previously exported history stack from JSON (returns `true` if valid and applied).
+pub fn[R : Eq + @json.FromJson] Router::import_history_json(
+  self : Router[R],
+  raw : String,
+) -> Bool {
+  try {
+    let parsed = @json.parse(raw)
+    let restored : RouterHistoryState[R] = @json.from_json(parsed)
+    if restored.entries.is_empty() ||
+      restored.index < 0 ||
+      restored.index >= restored.entries.length() {
+      return false
+    }
+    self.history.set(restored)
+    true
+  } catch {
+    _ => false
   }
 }
 
@@ -239,15 +525,152 @@ pub fn[R : Eq] Router::navigate_undoable(
 }
 
 ///|
+/// Declarative navigation link with automatic active-state styling, 120Hz hover/active
+/// transitions, and reactive `A11Y_STATE_SELECTED` accessibility semantics.
+pub fn[R : Eq] router_link(
+  router : Router[R],
+  to~ : R,
+  label~ : String,
+  active_style? : @ui_dsl.Style,
+  style? : @ui_dsl.Style,
+  is_active_fn? : (R, R) -> Bool,
+  test_id? : String,
+) -> @ui_dsl.Node {
+  let pressed = @ui_reactive.use_signal(false)
+  let check_active = fn() {
+    let cur = router.current()
+    match is_active_fn {
+      Some(f) => f(cur, to)
+      None => cur == to
+    }
+  }
+  let transparent = @ui_protocol.Color::rgba(0, 0, 0, 0.0)
+  let default_active = @ui_dsl.Style::of([
+    @ui_dsl.bg_dyn(fn() {
+      let c = @ui_dsl.use_theme().accent_primary
+      { ..c, a: b'\x22', }
+    }),
+    @ui_dsl.border_dyn(fn() {
+      let c = @ui_dsl.use_theme().accent_primary
+      ((1.0 : Float), { ..c, a: b'\x88', })
+    }),
+  ])
+  let effective_active = match active_style {
+    Some(s) => s
+    None => default_active
+  }
+  let base_style = @ui_dsl.Style::of([
+    @ui_dsl.pad_xy(10.0, 6.0),
+    @ui_dsl.radius(6.0),
+    @ui_dsl.align(@ui_protocol.Align::Center),
+    @ui_dsl.animate(
+      @ui_protocol.Transition::Tween(
+        duration_ms=160.0,
+        easing=@ui_protocol.Easing::EaseOut,
+      ),
+    ),
+    @ui_dsl.bg_dyn(fn() {
+      let t = @ui_dsl.use_theme()
+      if pressed.get() {
+        t.bg_surface_secondary
+      } else {
+        transparent
+      }
+    }),
+    @ui_dsl.border(1.0, transparent),
+    @ui_dsl.when(check_active, effective_active),
+  ])
+  let final_style = match style {
+    Some(extra) => base_style.concat(extra)
+    None => base_style
+  }
+  let label_node = @ui_dsl.text(
+    label,
+    size=13.5,
+    weight=@ui_protocol.FontWeight::Medium,
+  )
+  @ui_dsl.bind_text_style(label_node, fn() {
+    let t = @ui_dsl.use_theme()
+    let active = check_active()
+    {
+      font_size: 13.5,
+      weight: if active {
+        @ui_protocol.FontWeight::SemiBold
+      } else {
+        @ui_protocol.FontWeight::Medium
+      },
+      color: if active {
+        t.accent_primary
+      } else {
+        t.text_primary
+      },
+      align: @ui_protocol.TextAlign::Left,
+    }
+  })
+  let link_node = @ui_dsl.row(style=final_style, test_id?, children=[label_node])
+  let _ = @ui_reactive.use_effect(fn() {
+    let state_bits = if check_active() {
+      @ui_protocol.A11Y_STATE_FOCUSABLE | @ui_protocol.A11Y_STATE_SELECTED
+    } else {
+      @ui_protocol.A11Y_STATE_FOCUSABLE
+    }
+    @ui_protocol.emit_set_semantics(link_node.id, {
+      role: Some(@ui_protocol.A11yRole::Link),
+      label: Some(label),
+      value: None,
+      description: None,
+      state_bits: Some(state_bits),
+    })
+  })
+  let down_hid = @ui_protocol.register_handler(fn(_) { pressed.set(true) })
+  let up_hid = @ui_protocol.register_handler(fn(_) { pressed.set(false) })
+  let click_hid = @ui_protocol.register_handler(fn(_) {
+    let _ = router.push(to)
+  })
+  @ui_protocol.emit_bind_event(
+    link_node.id,
+    @ui_protocol.EventKind::PointerDown,
+    down_hid,
+  )
+  @ui_protocol.emit_bind_event(
+    link_node.id,
+    @ui_protocol.EventKind::PointerUp,
+    up_hid,
+  )
+  @ui_protocol.emit_bind_event(
+    link_node.id,
+    @ui_protocol.EventKind::Click,
+    click_hid,
+  )
+  link_node
+}
+
+///|
 /// Stack navigation outlet: mounts the active route inside an isolated `ReactiveScope` and
-/// swaps subtrees on route changes, optionally playing a Phase 13 exit transition.
+/// swaps subtrees on route changes, properly deferring node removal & scope disposal through
+/// `@ui_dsl.schedule_exit_transition` when `exit_transition` is set.
 pub fn[R : Eq] stack_outlet(
   router : Router[R],
   render~ : (R) -> @ui_dsl.Node,
+  enter_transition? : @ui_protocol.Transition,
+  enter_tx~ : Float = 0.0,
+  enter_ty~ : Float = 8.0,
   exit_transition? : @ui_protocol.Transition,
 ) -> @ui_dsl.Node {
   let host_id = @ui_protocol.alloc_node_id()
-  @ui_protocol.emit_create_node(host_id, @ui_protocol.NodeKind::Group)
+  @ui_protocol.emit_create_node(host_id, @ui_protocol.NodeKind::Box)
+  @ui_protocol.emit_set_layout(host_id, {
+    ..@ui_protocol.LayoutStyle::empty(),
+    width: Some(@ui_protocol.Size::Fill),
+    height: Some(@ui_protocol.Size::Fill),
+    flex_grow: Some(1.0),
+    min_width: Some(@ui_protocol.Size::Px(0.0)),
+    min_height: Some(@ui_protocol.Size::Px(0.0)),
+  })
+  @ui_protocol.emit_set_visual(host_id, {
+    ..@ui_protocol.VisualStyle::empty(),
+    clip_overflow: Some(true),
+  })
   let captured_ctx = @ui_reactive.capture_context_snapshot()
   let current_route : Ref[R?] = Ref(None)
   let current_node : Ref[@ui_dsl.Node?] = Ref(None)
@@ -257,6 +680,7 @@ pub fn[R : Eq] stack_outlet(
     if current_route.val == Some(next_route) {
       return
     }
+    let is_first_mount = current_route.val is None
     current_route.val = Some(next_route)
     let prev_node_opt = current_node.val
     let prev_scope_opt = current_scope.val
@@ -267,19 +691,33 @@ pub fn[R : Eq] stack_outlet(
     })
     match (prev_node_opt, prev_scope_opt, exit_transition) {
       (Some(old_node), Some(old_scope), Some(tr)) => {
+        // Detach exiting subtree out of normal flex flow so the incoming page mounts
+        // immediately at (0, 0) filling 100% of the viewport without any top gap.
+        @ui_protocol.emit_set_layout(old_node.id, {
+          ..@ui_protocol.LayoutStyle::empty(),
+          position: Some(@ui_protocol.PositionMode::Absolute),
+          top: Some(0.0),
+          left: Some(0.0),
+          width: Some(@ui_protocol.Size::Fill),
+          height: Some(@ui_protocol.Size::Fill),
+        })
         @ui_protocol.emit_insert_child(host_id, next_node.id)
-        @ui_reactive.mark_scope_exiting(old_scope)
-        old_scope.pause()
-        @ui_dsl.animate_exit(old_node, transition=tr)
-        @ui_protocol.emit_remove_node(old_node.id)
-        old_scope.dispose()
-        @ui_reactive.finish_scope_exit(old_scope)
+        @ui_dsl.schedule_exit_transition(old_node, old_scope, tr, to_ty=-6.0)
       }
       (Some(old_node), Some(old_scope), None) => {
         old_scope.dispose()
         @ui_protocol.emit_replace_subtree(host_id, old_node.id, next_node.id)
       }
       _ => @ui_protocol.emit_insert_child(host_id, next_node.id)
+    }
+    if !is_first_mount && enter_transition is Some(etr) {
+      @ui_dsl.animate_enter(
+        next_node,
+        from_opacity=0.0,
+        from_tx=enter_tx,
+        from_ty=enter_ty,
+        transition=etr,
+      )
     }
     current_node.val = Some(next_node)
     current_scope.val = Some(next_scope)
@@ -296,14 +734,40 @@ pub fn[R : Eq] stack_outlet(
 ///|
 /// Master-detail nested outlet: keeps the enclosing layout mounted while swapping only the
 /// matched child branch `B` whenever `match_branch(router.current())` changes.
+/// Supports optional enter/exit transitions (detaching the exiting subtree to absolute positioning
+/// and deferring scope disposal through `@ui_dsl.schedule_exit_transition`).
 pub fn[R, B : Eq] nested_outlet(
   router : Router[R],
   match_branch~ : (R) -> B?,
   render~ : (B) -> @ui_dsl.Node,
   fallback~ : () -> @ui_dsl.Node = fn() { @ui_dsl.group() },
+  enter_transition? : @ui_protocol.Transition,
+  enter_tx~ : Float = 0.0,
+  enter_ty~ : Float = 0.0,
+  exit_transition? : @ui_protocol.Transition,
+  exit_tx~ : Float = 0.0,
+  exit_ty~ : Float = 0.0,
 ) -> @ui_dsl.Node {
   let host_id = @ui_protocol.alloc_node_id()
-  @ui_protocol.emit_create_node(host_id, @ui_protocol.NodeKind::Group)
+  let has_transitions = enter_transition is Some(_) ||
+    exit_transition is Some(_)
+  if has_transitions {
+    @ui_protocol.emit_create_node(host_id, @ui_protocol.NodeKind::Box)
+    @ui_protocol.emit_set_layout(host_id, {
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Fill),
+      height: Some(@ui_protocol.Size::Fill),
+      flex_grow: Some(1.0),
+      min_width: Some(@ui_protocol.Size::Px(0.0)),
+      min_height: Some(@ui_protocol.Size::Px(0.0)),
+    })
+    @ui_protocol.emit_set_visual(host_id, {
+      ..@ui_protocol.VisualStyle::empty(),
+      clip_overflow: Some(true),
+    })
+  } else {
+    @ui_protocol.emit_create_node(host_id, @ui_protocol.NodeKind::Group)
+  }
   let captured_ctx = @ui_reactive.capture_context_snapshot()
   let active_branch : Ref[B??] = Ref(None)
   let current_node : Ref[@ui_dsl.Node?] = Ref(None)
@@ -313,11 +777,10 @@ pub fn[R, B : Eq] nested_outlet(
     if active_branch.val == Some(matched) {
       return
     }
+    let is_first_mount = active_branch.val is None
     active_branch.val = Some(matched)
-    if current_scope.val is Some(old_sc) {
-      old_sc.dispose()
-      current_scope.val = None
-    }
+    let prev_node_opt = current_node.val
+    let prev_scope_opt = current_scope.val
     let (next_node, next_scope) = @ui_reactive.with_scope(fn() {
       @ui_reactive.with_context_snapshot(captured_ctx, fn() {
         match matched {
@@ -326,10 +789,40 @@ pub fn[R, B : Eq] nested_outlet(
         }
       })
     })
-    match current_node.val {
-      Some(old_node) =>
+    match (prev_node_opt, prev_scope_opt, exit_transition) {
+      (Some(old_node), Some(old_scope), Some(tr)) => {
+        @ui_protocol.emit_set_layout(old_node.id, {
+          ..@ui_protocol.LayoutStyle::empty(),
+          position: Some(@ui_protocol.PositionMode::Absolute),
+          top: Some(0.0),
+          left: Some(0.0),
+          width: Some(@ui_protocol.Size::Fill),
+          height: Some(@ui_protocol.Size::Fill),
+        })
+        @ui_protocol.emit_insert_child(host_id, next_node.id)
+        @ui_dsl.schedule_exit_transition(
+          old_node,
+          old_scope,
+          tr,
+          to_opacity=0.0,
+          to_tx=exit_tx,
+          to_ty=exit_ty,
+        )
+      }
+      (Some(old_node), Some(old_scope), None) => {
+        old_scope.dispose()
         @ui_protocol.emit_replace_subtree(host_id, old_node.id, next_node.id)
-      None => @ui_protocol.emit_insert_child(host_id, next_node.id)
+      }
+      _ => @ui_protocol.emit_insert_child(host_id, next_node.id)
+    }
+    if !is_first_mount && enter_transition is Some(etr) {
+      @ui_dsl.animate_enter(
+        next_node,
+        from_opacity=0.0,
+        from_tx=enter_tx,
+        from_ty=enter_ty,
+        transition=etr,
+      )
     }
     current_node.val = Some(next_node)
     current_scope.val = Some(next_scope)
@@ -344,40 +837,199 @@ pub fn[R, B : Eq] nested_outlet(
 }
 
 ///|
-/// Desktop multi-tab Keep-Alive workspace state with LRU eviction cap.
-pub struct TabWorkspace[R] {
-  tabs : @ui_reactive.Signal[Array[R]]
-  active_index : @ui_reactive.Signal[Int32]
-  max_kept_alive : Int32
+/// Keyed navigation outlet: mounts `render(key(router.current()))` inside an isolated
+/// `ReactiveScope` and ONLY unmounts/remounts and plays enter/exit transitions when
+/// `key(router.current())` actually changes. Ideal for top-level section shells whose
+/// persistent chrome (e.g. sidebars) must stay mounted while inner sub-routes change.
+pub fn[R, K : Eq] keyed_outlet(
+  router : Router[R],
+  key~ : (R) -> K,
+  enter_transition? : @ui_protocol.Transition,
+  enter_tx~ : Float = 0.0,
+  enter_ty~ : Float = 0.0,
+  exit_transition? : @ui_protocol.Transition,
+  exit_tx~ : Float = 0.0,
+  exit_ty~ : Float = 0.0,
+  render~ : (K) -> @ui_dsl.Node,
+) -> @ui_dsl.Node {
+  let host_id = @ui_protocol.alloc_node_id()
+  @ui_protocol.emit_create_node(host_id, @ui_protocol.NodeKind::Box)
+  @ui_protocol.emit_set_layout(host_id, {
+    ..@ui_protocol.LayoutStyle::empty(),
+    width: Some(@ui_protocol.Size::Fill),
+    height: Some(@ui_protocol.Size::Fill),
+    flex_grow: Some(1.0),
+    min_width: Some(@ui_protocol.Size::Px(0.0)),
+    min_height: Some(@ui_protocol.Size::Px(0.0)),
+  })
+  @ui_protocol.emit_set_visual(host_id, {
+    ..@ui_protocol.VisualStyle::empty(),
+    clip_overflow: Some(true),
+  })
+  let captured_ctx = @ui_reactive.capture_context_snapshot()
+  let current_key : Ref[K?] = Ref(None)
+  let current_node : Ref[@ui_dsl.Node?] = Ref(None)
+  let current_scope : Ref[@ui_reactive.ReactiveScope?] = Ref(None)
+  let _ = @ui_reactive.use_effect(fn() {
+    let next_key = key(router.current())
+    if current_key.val == Some(next_key) {
+      return
+    }
+    let is_first_mount = current_key.val is None
+    current_key.val = Some(next_key)
+    let prev_node_opt = current_node.val
+    let prev_scope_opt = current_scope.val
+    let (next_node, next_scope) = @ui_reactive.with_scope(fn() {
+      @ui_reactive.with_context_snapshot(captured_ctx, fn() { render(next_key) })
+    })
+    match (prev_node_opt, prev_scope_opt, exit_transition) {
+      (Some(old_node), Some(old_scope), Some(tr)) => {
+        @ui_protocol.emit_set_layout(old_node.id, {
+          ..@ui_protocol.LayoutStyle::empty(),
+          position: Some(@ui_protocol.PositionMode::Absolute),
+          top: Some(0.0),
+          left: Some(0.0),
+          width: Some(@ui_protocol.Size::Fill),
+          height: Some(@ui_protocol.Size::Fill),
+        })
+        @ui_protocol.emit_insert_child(host_id, next_node.id)
+        @ui_dsl.schedule_exit_transition(
+          old_node,
+          old_scope,
+          tr,
+          to_opacity=0.0,
+          to_tx=exit_tx,
+          to_ty=exit_ty,
+        )
+      }
+      (Some(old_node), Some(old_scope), None) => {
+        old_scope.dispose()
+        @ui_protocol.emit_replace_subtree(host_id, old_node.id, next_node.id)
+      }
+      _ => @ui_protocol.emit_insert_child(host_id, next_node.id)
+    }
+    if !is_first_mount && enter_transition is Some(etr) {
+      @ui_dsl.animate_enter(
+        next_node,
+        from_opacity=0.0,
+        from_tx=enter_tx,
+        from_ty=enter_ty,
+        transition=etr,
+      )
+    }
+    current_node.val = Some(next_node)
+    current_scope.val = Some(next_scope)
+  })
+  @ui_reactive.on_cleanup(fn() {
+    if current_scope.val is Some(sc) {
+      sc.dispose()
+      current_scope.val = None
+    }
+  })
+  @ui_dsl.node_from_id(host_id)
+}
+
+///|
+/// Metadata associated with an open tab inside `TabWorkspace[R]`.
+#derive(Eq, Debug, ToJson, @json.FromJson)
+pub(all) struct TabEntry[R] {
+  route : R
+  title : String
+  pinned : Bool
+  dirty : Bool
+}
+
+///|
+#derive(Eq, ToJson, @json.FromJson)
+priv struct PersistedTabsState[R] {
+  entries : Array[TabEntry[R]]
+  active_index : Int32
   lru_order : Array[Int32]
 }
 
 ///|
-/// Create a `TabWorkspace[R]` initialized with `initial_tabs`.
-pub fn[R] TabWorkspace::new(
+/// Desktop multi-tab Keep-Alive workspace state with HMR preservation (`"__kaguya_tabs__"`),
+/// pinned-tab protection, dirty tracking, close guards, reordering, and LRU eviction cap.
+pub struct TabWorkspace[R] {
+  tabs : @ui_reactive.Signal[Array[R]]
+  entries : @ui_reactive.Signal[Array[TabEntry[R]]]
+  active_index : @ui_reactive.Signal[Int32]
+  max_kept_alive : Int32
+  lru_order : Array[Int32]
+  priv persisted : @ui_reactive.Signal[PersistedTabsState[R]]
+  priv close_guards : Array[(UInt32, (Int32, TabEntry[R]) -> Bool)]
+  priv mut next_guard_id : UInt32
+}
+
+///|
+fn[R] extract_routes(entries : Array[TabEntry[R]]) -> Array[R] {
+  let out : Array[R] = []
+  for e in entries {
+    out.push(e.route)
+  }
+  out
+}
+
+///|
+/// Create a `TabWorkspace[R]` backed by HMR-retained `use_state` under `"__kaguya_tabs__"`.
+pub fn[R : ToJson + @json.FromJson] TabWorkspace::new(
   initial_tabs~ : Array[R] = [],
   max_kept_alive~ : Int32 = 16,
+  store_key~ : String = "workspace_tabs",
 ) -> TabWorkspace[R] {
-  let lru : Array[Int32] = []
+  let init_entries : Array[TabEntry[R]] = []
+  let init_lru : Array[Int32] = []
   for i in 0..<initial_tabs.length() {
-    lru.push(i)
+    init_entries.push({
+      route: initial_tabs[i],
+      title: "",
+      pinned: false,
+      dirty: false,
+    })
+    init_lru.push(i)
   }
+  let init_active = if initial_tabs.length() > 0 { 0 } else { -1 }
+  let persisted = @ui_reactive.with_instance_path("__kaguya_tabs__", fn() {
+    @ui_reactive.use_state(store_key, PersistedTabsState::{
+      entries: init_entries,
+      active_index: init_active,
+      lru_order: init_lru,
+    })
+  })
+  let restored = persisted.peek()
+  let lru_copy = restored.lru_order.copy()
   {
-    tabs: @ui_reactive.use_signal(initial_tabs),
-    active_index: @ui_reactive.use_signal(
-      if initial_tabs.length() > 0 {
-        0
-      } else {
-        -1
-      },
-    ),
+    tabs: @ui_reactive.use_signal(extract_routes(restored.entries)),
+    entries: @ui_reactive.use_signal(restored.entries.copy()),
+    active_index: @ui_reactive.use_signal(restored.active_index),
     max_kept_alive: if max_kept_alive < 1 {
       1
     } else {
       max_kept_alive
     },
-    lru_order: lru,
+    lru_order: lru_copy,
+    persisted,
+    close_guards: [],
+    next_guard_id: 1U,
   }
+}
+
+///|
+fn[R : Eq] TabWorkspace::sync_state(
+  self : TabWorkspace[R],
+  next_entries : Array[TabEntry[R]],
+  next_active : Int32,
+) -> Unit {
+  @ui_reactive.batch(fn() {
+    self.entries.set(next_entries)
+    self.tabs.set(extract_routes(next_entries))
+    self.active_index.set(next_active)
+    self.persisted.set({
+      entries: next_entries.copy(),
+      active_index: next_active,
+      lru_order: self.lru_order.copy(),
+    })
+  })
 }
 
 ///|
@@ -396,96 +1048,377 @@ fn[R] TabWorkspace::touch_lru(self : TabWorkspace[R], idx : Int32) -> Unit {
 }
 
 ///|
-/// Open a new tab (or focus an existing equal tab) and enforce `max_kept_alive` LRU eviction.
+fn[R] TabWorkspace::remove_lru_index(
+  self : TabWorkspace[R],
+  removed_idx : Int32,
+) -> Unit {
+  let kept : Array[Int32] = []
+  for item in self.lru_order {
+    if item < removed_idx {
+      kept.push(item)
+    } else if item > removed_idx {
+      kept.push(item - 1)
+    }
+  }
+  self.lru_order.clear()
+  for item in kept {
+    self.lru_order.push(item)
+  }
+}
+
+///|
+fn[R] TabWorkspace::can_close_entry(
+  self : TabWorkspace[R],
+  index : Int32,
+  entry : TabEntry[R],
+  force : Bool,
+) -> Bool {
+  if force {
+    return true
+  }
+  let guards = self.close_guards.copy()
+  for g in guards {
+    if !(g.1)(index, entry) {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// Register a close-confirmation guard `(index, entry) -> Bool`. Returning `false` blocks
+/// closing that tab (unless `force=true` is passed). Automatically unregisters on scope cleanup.
+pub fn[R] TabWorkspace::on_before_close(
+  self : TabWorkspace[R],
+  guard_fn : (Int32, TabEntry[R]) -> Bool,
+) -> Unit {
+  let id = self.next_guard_id
+  self.next_guard_id = id + 1U
+  self.close_guards.push((id, guard_fn))
+  @ui_reactive.on_cleanup(fn() {
+    let kept : Array[(UInt32, (Int32, TabEntry[R]) -> Bool)] = []
+    for g in self.close_guards {
+      if g.0 != id {
+        kept.push(g)
+      }
+    }
+    self.close_guards.clear()
+    for g in kept {
+      self.close_guards.push(g)
+    }
+  })
+}
+
+///|
+/// Return the metadata entry for tab at `index`.
+pub fn[R] TabWorkspace::entry_at(
+  self : TabWorkspace[R],
+  index : Int32,
+) -> TabEntry[R]? {
+  let list = self.entries.peek()
+  if index >= 0 && index < list.length() {
+    Some(list[index])
+  } else {
+    None
+  }
+}
+
+///|
+/// Open a new tab (or focus an existing equal tab) and enforce `max_kept_alive` LRU eviction
+/// while never evicting pinned tabs.
 pub fn[R : Eq] TabWorkspace::open_tab(
   self : TabWorkspace[R],
   route : R,
+  title~ : String = "",
 ) -> Int32 {
-  let cur = self.tabs.peek()
+  let cur = self.entries.peek()
   for i in 0..<cur.length() {
-    if cur[i] == route {
-      self.active_index.set(i)
+    if cur[i].route == route {
       self.touch_lru(i)
+      self.sync_state(cur, i)
       return i
     }
   }
   let next = cur.copy()
-  next.push(route)
+  next.push({ route, title, pinned: false, dirty: false, })
   if next.length() > self.max_kept_alive {
-    // Evict least-recently-used tab (index 0 in lru_order, skipping newly added).
-    let evict_idx = if self.lru_order.length() > 0 {
-      self.lru_order[0]
-    } else {
-      0
-    }
-    let trimmed : Array[R] = []
-    for i in 0..<next.length() {
-      if i != evict_idx {
-        trimmed.push(next[i])
+    // Evict least-recently-used UNPINNED tab (skipping newly added tab at last index).
+    let mut evict_idx = -1
+    for candidate in self.lru_order {
+      if candidate >= 0 &&
+        candidate < next.length() - 1 &&
+        !next[candidate].pinned {
+        evict_idx = candidate
+        break
       }
     }
-    self.lru_order.clear()
-    for i in 0..<trimmed.length() {
-      self.lru_order.push(i)
+    if evict_idx < 0 {
+      for i in 0..<(next.length() - 1) {
+        if !next[i].pinned {
+          evict_idx = i
+          break
+        }
+      }
     }
-    @ui_reactive.batch(fn() {
-      self.tabs.set(trimmed)
-      self.active_index.set(trimmed.length() - 1)
-    })
-    return trimmed.length() - 1
+    if evict_idx >= 0 {
+      let trimmed : Array[TabEntry[R]] = []
+      for i in 0..<next.length() {
+        if i != evict_idx {
+          trimmed.push(next[i])
+        }
+      }
+      self.remove_lru_index(evict_idx)
+      let new_idx = trimmed.length() - 1
+      self.touch_lru(new_idx)
+      self.sync_state(trimmed, new_idx)
+      return new_idx
+    }
   }
   let new_idx = next.length() - 1
   self.touch_lru(new_idx)
-  @ui_reactive.batch(fn() {
-    self.tabs.set(next)
-    self.active_index.set(new_idx)
-  })
+  self.sync_state(next, new_idx)
   new_idx
 }
 
 ///|
 /// Activate an existing tab by index.
-pub fn[R] TabWorkspace::activate_tab(
+pub fn[R : Eq] TabWorkspace::activate_tab(
   self : TabWorkspace[R],
   index : Int32,
 ) -> Bool {
-  let len = self.tabs.peek().length()
-  if index < 0 || index >= len {
+  let cur = self.entries.peek()
+  if index < 0 || index >= cur.length() {
     return false
   }
   self.touch_lru(index)
-  self.active_index.set(index)
+  self.sync_state(cur, index)
   true
 }
 
 ///|
-/// Close a tab by index, adjusting `active_index` to a valid neighbor.
-pub fn[R : Eq] TabWorkspace::close_tab(
+/// Pin a tab so it is exempt from LRU eviction, `close_other_tabs`, and `close_tabs_to_right`.
+pub fn[R : Eq] TabWorkspace::pin_tab(
   self : TabWorkspace[R],
   index : Int32,
 ) -> Bool {
-  let cur = self.tabs.peek()
+  let cur = self.entries.peek()
   if index < 0 || index >= cur.length() {
     return false
   }
-  let next : Array[R] = []
+  let next = cur.copy()
+  next[index] = { ..next[index], pinned: true, }
+  self.sync_state(next, self.active_index.peek())
+  true
+}
+
+///|
+/// Unpin a previously pinned tab.
+pub fn[R : Eq] TabWorkspace::unpin_tab(
+  self : TabWorkspace[R],
+  index : Int32,
+) -> Bool {
+  let cur = self.entries.peek()
+  if index < 0 || index >= cur.length() {
+    return false
+  }
+  let next = cur.copy()
+  next[index] = { ..next[index], pinned: false, }
+  self.sync_state(next, self.active_index.peek())
+  true
+}
+
+///|
+/// Return whether the tab at `index` is pinned.
+pub fn[R] TabWorkspace::is_pinned(
+  self : TabWorkspace[R],
+  index : Int32,
+) -> Bool {
+  match self.entry_at(index) {
+    Some(e) => e.pinned
+    None => false
+  }
+}
+
+///|
+/// Update the display title of the tab at `index`.
+pub fn[R : Eq] TabWorkspace::set_tab_title(
+  self : TabWorkspace[R],
+  index : Int32,
+  title : String,
+) -> Bool {
+  let cur = self.entries.peek()
+  if index < 0 || index >= cur.length() {
+    return false
+  }
+  let next = cur.copy()
+  next[index] = { ..next[index], title, }
+  self.sync_state(next, self.active_index.peek())
+  true
+}
+
+///|
+/// Mark or clear the unsaved (`dirty`) indicator on the tab at `index`.
+pub fn[R : Eq] TabWorkspace::set_tab_dirty(
+  self : TabWorkspace[R],
+  index : Int32,
+  dirty : Bool,
+) -> Bool {
+  let cur = self.entries.peek()
+  if index < 0 || index >= cur.length() {
+    return false
+  }
+  let next = cur.copy()
+  next[index] = { ..next[index], dirty, }
+  self.sync_state(next, self.active_index.peek())
+  true
+}
+
+///|
+/// Return whether the tab at `index` has unsaved (`dirty`) state.
+pub fn[R] TabWorkspace::is_tab_dirty(
+  self : TabWorkspace[R],
+  index : Int32,
+) -> Bool {
+  match self.entry_at(index) {
+    Some(e) => e.dirty
+    None => false
+  }
+}
+
+///|
+/// Close a tab by index, honoring `on_before_close` guards (unless `force=true`), preserving
+/// active tab selection, and accurately remapping `lru_order` indices.
+pub fn[R : Eq] TabWorkspace::close_tab(
+  self : TabWorkspace[R],
+  index : Int32,
+  force~ : Bool = false,
+) -> Bool {
+  let cur = self.entries.peek()
+  if index < 0 || index >= cur.length() {
+    return false
+  }
+  if !self.can_close_entry(index, cur[index], force) {
+    return false
+  }
+  let next : Array[TabEntry[R]] = []
   for i in 0..<cur.length() {
     if i != index {
       next.push(cur[i])
     }
   }
+  self.remove_lru_index(index)
   let prev_active = self.active_index.peek()
   let next_active = if next.length() == 0 {
     -1
+  } else if index < prev_active {
+    prev_active - 1
   } else if prev_active >= next.length() {
     next.length() - 1
   } else {
     prev_active
   }
-  @ui_reactive.batch(fn() {
-    self.tabs.set(next)
-    self.active_index.set(next_active)
-  })
+  self.sync_state(next, next_active)
+  true
+}
+
+///|
+/// Close all unpinned tabs other than `keep_index`, respecting `on_before_close` guards.
+/// Returns the number of tabs closed.
+pub fn[R : Eq] TabWorkspace::close_other_tabs(
+  self : TabWorkspace[R],
+  keep_index : Int32,
+  force~ : Bool = false,
+) -> Int32 {
+  let cur = self.entries.peek()
+  if keep_index < 0 || keep_index >= cur.length() {
+    return 0
+  }
+  let mut closed = 0
+  let mut target_keep = keep_index
+  let mut i = cur.length() - 1
+  while i >= 0 {
+    let entries_now = self.entries.peek()
+    if i != target_keep && i < entries_now.length() && !entries_now[i].pinned {
+      if self.close_tab(i, force~) {
+        closed += 1
+        if i < target_keep {
+          target_keep -= 1
+        }
+      }
+    }
+    i -= 1
+  }
+  closed
+}
+
+///|
+/// Close all unpinned tabs strictly to the right of `index`, respecting `on_before_close` guards.
+/// Returns the number of tabs closed.
+pub fn[R : Eq] TabWorkspace::close_tabs_to_right(
+  self : TabWorkspace[R],
+  index : Int32,
+  force~ : Bool = false,
+) -> Int32 {
+  let cur = self.entries.peek()
+  if index < 0 || index >= cur.length() {
+    return 0
+  }
+  let mut closed = 0
+  let mut i = cur.length() - 1
+  while i > index {
+    let entries_now = self.entries.peek()
+    if i < entries_now.length() && !entries_now[i].pinned {
+      if self.close_tab(i, force~) {
+        closed += 1
+      }
+    }
+    i -= 1
+  }
+  closed
+}
+
+///|
+/// Reorder a tab from `from_index` to `to_index` (pairs directly with `@ui_dsl.SortableList`),
+/// keeping the active tab selected and remapping `lru_order` indices.
+pub fn[R : Eq] TabWorkspace::reorder_tab(
+  self : TabWorkspace[R],
+  from_index : Int32,
+  to_index : Int32,
+) -> Bool {
+  let cur = self.entries.peek()
+  let len = cur.length()
+  if from_index < 0 ||
+    from_index >= len ||
+    to_index < 0 ||
+    to_index >= len ||
+    from_index == to_index {
+    return false
+  }
+  let next = cur.copy()
+  let moved = next.remove(from_index)
+  next.insert(to_index, moved)
+  let remap = fn(idx : Int32) -> Int32 {
+    if idx == from_index {
+      to_index
+    } else if from_index < to_index && idx > from_index && idx <= to_index {
+      idx - 1
+    } else if from_index > to_index && idx >= to_index && idx < from_index {
+      idx + 1
+    } else {
+      idx
+    }
+  }
+  let next_lru : Array[Int32] = []
+  for item in self.lru_order {
+    next_lru.push(remap(item))
+  }
+  self.lru_order.clear()
+  for item in next_lru {
+    self.lru_order.push(item)
+  }
+  let prev_active = self.active_index.peek()
+  let next_active = if prev_active >= 0 { remap(prev_active) } else { -1 }
+  self.sync_state(next, next_active)
   true
 }
 

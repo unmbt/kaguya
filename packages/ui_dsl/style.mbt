@@ -18,7 +18,10 @@ pub enum StyleProp {
   AlignSelf(@ui_protocol.Align)
   FlexGrow(Float)
   FlexShrink(Float)
+  Shrinkable
   FlexWrap(@ui_protocol.FlexWrap)
+  GridAutoFitMin(Float)
+  ScrollbarMode(@ui_protocol.ScrollbarMode)
   GridColumnSpan(UInt16)
   GridRowSpan(UInt16)
   Position(@ui_protocol.PositionMode)
@@ -51,6 +54,9 @@ pub enum StyleProp {
   AnimateLayout(Bool)
   SharedId(String)
   TransitionDelay(Float)
+  Cursor(@ui_protocol.CursorIcon)
+  TextOverflow(@ui_protocol.TextOverflow)
+  PointerEventsNone(Bool)
   Animate(@ui_protocol.Transition)
   BgDyn(() -> @ui_protocol.Color)
   BgOptDyn(() -> @ui_protocol.Color?)
@@ -183,7 +189,20 @@ pub fn Style::static_layout(self : Style) -> @ui_protocol.LayoutStyle {
       AlignSelf(a) => layout = { ..layout, align_self: Some(a), }
       FlexGrow(v) => layout = { ..layout, flex_grow: Some(v), }
       FlexShrink(v) => layout = { ..layout, flex_shrink: Some(v), }
+      Shrinkable =>
+        layout = {
+          ..layout,
+          flex_shrink: Some((1.0 : Float)),
+          min_width: Some(@ui_protocol.Size::Px((0.0 : Float))),
+        }
       FlexWrap(w) => layout = { ..layout, flex_wrap: Some(w), }
+      GridAutoFitMin(min_w) =>
+        layout = {
+          ..layout,
+          display: Some(@ui_protocol.DisplayMode::Grid),
+          grid_auto_fit_min: Some(min_w),
+        }
+      ScrollbarMode(sm) => layout = { ..layout, scrollbar_mode: Some(sm), }
       GridColumnSpan(c) => layout = { ..layout, grid_column_span: Some(c), }
       GridRowSpan(r) => layout = { ..layout, grid_row_span: Some(r), }
       Position(pos) => layout = { ..layout, position: Some(pos), }
@@ -230,6 +249,10 @@ pub fn Style::static_visual(self : Style) -> @ui_protocol.VisualStyle {
       AnimateLayout(al) => visual = { ..visual, animate_layout: Some(al), }
       SharedId(sid) => visual = { ..visual, shared_id: Some(sid), }
       TransitionDelay(d) => visual = { ..visual, transition_delay_ms: Some(d), }
+      Cursor(icon) => visual = { ..visual, cursor: Some(icon), }
+      TextOverflow(mode) => visual = { ..visual, text_overflow: Some(mode), }
+      PointerEventsNone(pe) =>
+        visual = { ..visual, pointer_events_none: Some(pe), }
       _ => ()
     }
   }
@@ -323,6 +346,18 @@ fn merge_visual_override(
       Some(d) => Some(d)
       None => base.transition_delay_ms
     },
+    cursor: match override_v.cursor {
+      Some(c) => Some(c)
+      None => base.cursor
+    },
+    text_overflow: match override_v.text_overflow {
+      Some(ov) => Some(ov)
+      None => base.text_overflow
+    },
+    pointer_events_none: match override_v.pointer_events_none {
+      Some(pe) => Some(pe)
+      None => base.pointer_events_none
+    },
   }
 }
 
@@ -344,7 +379,10 @@ fn has_any_visual(v : @ui_protocol.VisualStyle) -> Bool {
   v.window_control is Some(_) ||
   v.animate_layout is Some(_) ||
   v.shared_id is Some(_) ||
-  v.transition_delay_ms is Some(_)
+  v.transition_delay_ms is Some(_) ||
+  v.cursor is Some(_) ||
+  v.text_overflow is Some(_) ||
+  v.pointer_events_none is Some(_)
 }
 
 ///|
@@ -381,6 +419,9 @@ fn eval_style_visual(
       AnimateLayout(al) => vis = { ..vis, animate_layout: Some(al), }
       SharedId(sid) => vis = { ..vis, shared_id: Some(sid), }
       TransitionDelay(d) => vis = { ..vis, transition_delay_ms: Some(d), }
+      Cursor(icon) => vis = { ..vis, cursor: Some(icon), }
+      TextOverflow(mode) => vis = { ..vis, text_overflow: Some(mode), }
+      PointerEventsNone(pe) => vis = { ..vis, pointer_events_none: Some(pe), }
       BgDyn(f) => vis = { ..vis, bg_color: Some(f()), }
       BgOptDyn(f) => vis = { ..vis, bg_color: f(), }
       RadiusDyn(f) => vis = { ..vis, radius: Some(f()), }
@@ -518,6 +559,14 @@ fn merge_layout_override(
     z_index: match ov.z_index {
       Some(v) => Some(v)
       None => base.z_index
+    },
+    grid_auto_fit_min: match ov.grid_auto_fit_min {
+      Some(v) => Some(v)
+      None => base.grid_auto_fit_min
+    },
+    scrollbar_mode: match ov.scrollbar_mode {
+      Some(v) => Some(v)
+      None => base.scrollbar_mode
     },
   }
 }
@@ -704,9 +753,29 @@ pub fn flex_shrink(v : Float) -> StyleProp {
 }
 
 ///|
+/// Opt-in CSS-style shrinking for flex items (`flex_shrink: 1.0`, `min_width: Px(0.0)`),
+/// allowing text and nested containers to shrink cleanly inside narrow parents.
+pub fn shrinkable() -> StyleProp {
+  StyleProp::Shrinkable
+}
+
+///|
 /// Set flex wrap behavior.
 pub fn flex_wrap(v : @ui_protocol.FlexWrap) -> StyleProp {
   StyleProp::FlexWrap(v)
+}
+
+///|
+/// Configure an auto-fit CSS Grid container (`display: Grid`, `grid_auto_fit_min: min_col_width`),
+/// automatically fitting as many `1fr` columns of at least `min_col_width` px as available width permits.
+pub fn grid_auto_fit(min_col_width : Float) -> StyleProp {
+  StyleProp::GridAutoFitMin(min_col_width)
+}
+
+///|
+/// Configure scrollbar behavior (`Overlay`, `Fixed` reserved gutter, or `Hidden`) on `scroll_container`.
+pub fn scrollbar_mode(mode : @ui_protocol.ScrollbarMode) -> StyleProp {
+  StyleProp::ScrollbarMode(mode)
 }
 
 ///|
@@ -974,6 +1043,30 @@ pub fn shared_id(id : String) -> StyleProp {
 /// Configure a render-thread transition start delay in milliseconds (used for staggered list entrances).
 pub fn transition_delay(delay_ms : Float) -> StyleProp {
   StyleProp::TransitionDelay(delay_ms)
+}
+
+///|
+/// Set the native OS pointer cursor shape displayed when hovering this node.
+pub fn cursor(icon : @ui_protocol.CursorIcon) -> StyleProp {
+  StyleProp::Cursor(icon)
+}
+
+///|
+/// Set text line-wrapping and overflow truncation behavior (`Wrap`, `Clip`, or `Ellipsis`).
+pub fn text_overflow(mode : @ui_protocol.TextOverflow) -> StyleProp {
+  StyleProp::TextOverflow(mode)
+}
+
+///|
+/// Shorthand for `text_overflow(TextOverflow::Ellipsis)` (single-line truncation with `...`).
+pub fn ellipsis() -> StyleProp {
+  StyleProp::TextOverflow(@ui_protocol.TextOverflow::Ellipsis)
+}
+
+///|
+/// Make this node (and its subtree) transparent to pointer hit-testing (CSS `pointer-events: none`).
+pub fn pointer_events_none(enabled~ : Bool = true) -> StyleProp {
+  StyleProp::PointerEventsNone(enabled)
 }
 
 ///|

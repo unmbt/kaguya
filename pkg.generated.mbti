@@ -53,7 +53,7 @@ pub fn border_width(Float) -> @ui_dsl.StyleProp
 
 pub fn bottom(Float) -> @ui_dsl.StyleProp
 
-pub fn button(String, variant? : @ui_widgets.ButtonVariant, disabled? : Bool, destructive? : Bool, test_id? : String, on_click? : () -> Unit) -> @ui_dsl.Node
+pub fn button(String, variant? : @ui_widgets.ButtonVariant, disabled? : Bool, disabled_when? : () -> Bool, destructive? : Bool, test_id? : String, on_click? : () -> Unit) -> @ui_dsl.Node
 
 pub fn capture_context_snapshot() -> @ui_reactive.ContextSnapshot
 
@@ -91,7 +91,7 @@ pub fn flex_shrink(Float) -> @ui_dsl.StyleProp
 
 pub fn flex_wrap(@ui_protocol.FlexWrap) -> @ui_dsl.StyleProp
 
-pub fn[T, K : Eq + Hash] for_each(() -> Array[T], key~ : (T) -> K, (T) -> @ui_dsl.Node, direction? : @ui_protocol.Direction, gap? : Float, stagger_ms? : Float, enter_ty? : Float, enter_transition? : @ui_protocol.Transition, test_id? : String, key_id? : (K) -> String) -> @ui_dsl.Node
+pub fn[T, K : Eq + Hash] for_each(() -> Array[T], key~ : (T) -> K, (T) -> @ui_dsl.Node, direction? : @ui_protocol.Direction, gap? : Float, stagger_ms? : Float, enter_tx? : Float, enter_ty? : Float, enter_transition? : @ui_protocol.Transition, exit_tx? : Float, exit_ty? : Float, exit_transition? : @ui_protocol.Transition, test_id? : String, key_id? : (K) -> String) -> @ui_dsl.Node
 
 pub fn[T : Eq, K : Eq + Hash] for_each_reactive(() -> Array[T], key~ : (T) -> K, (K, @ui_reactive.Memo[T]) -> @ui_dsl.Node, direction? : @ui_protocol.Direction, gap? : Float, test_id? : String, key_id? : (K) -> String) -> @ui_dsl.Node
 
@@ -105,7 +105,7 @@ pub fn gap(Float) -> @ui_dsl.StyleProp
 
 pub fn glyph_rasterize_count() -> Int32
 
-pub fn grid(style? : @ui_dsl.Style, columns? : Array[@ui_protocol.GridTrack], rows? : Array[@ui_protocol.GridTrack], gap? : Float, row_gap? : Float, padding? : @ui_protocol.Edge, align? : @ui_protocol.Align, justify? : @ui_protocol.Justify, width? : @ui_protocol.Size, height? : @ui_protocol.Size, margin? : @ui_protocol.Edge, position? : @ui_protocol.PositionMode, top? : Float, right? : Float, bottom? : Float, left? : Float, z_index? : Int32, bg? : @ui_protocol.Color, radius? : Float, opacity? : Float, border_width? : Float, border_color? : @ui_protocol.Color, shadow? : @ui_protocol.BoxShadow, animate? : @ui_protocol.Transition, test_id? : String, children? : Array[@ui_dsl.Node]) -> @ui_dsl.Node
+pub fn grid(style? : @ui_dsl.Style, columns? : Array[@ui_protocol.GridTrack], rows? : Array[@ui_protocol.GridTrack], auto_fit_min? : Float, gap? : Float, row_gap? : Float, padding? : @ui_protocol.Edge, align? : @ui_protocol.Align, justify? : @ui_protocol.Justify, width? : @ui_protocol.Size, height? : @ui_protocol.Size, margin? : @ui_protocol.Edge, position? : @ui_protocol.PositionMode, top? : Float, right? : Float, bottom? : Float, left? : Float, z_index? : Int32, bg? : @ui_protocol.Color, radius? : Float, opacity? : Float, border_width? : Float, border_color? : @ui_protocol.Color, shadow? : @ui_protocol.BoxShadow, animate? : @ui_protocol.Transition, test_id? : String, children? : Array[@ui_dsl.Node]) -> @ui_dsl.Node
 
 pub fn grid_column_span(UInt16) -> @ui_dsl.StyleProp
 
@@ -145,7 +145,7 @@ pub fn min_height(@ui_protocol.Size) -> @ui_dsl.StyleProp
 
 pub fn min_width(@ui_protocol.Size) -> @ui_dsl.StyleProp
 
-pub fn modal(@ui_reactive.Signal[Bool], title? : String, width? : Float, animation? : @ui_widgets.ModalAnimation, close_on_backdrop? : Bool, test_id? : String, on_close? : () -> Unit, children? : () -> Array[@ui_dsl.Node]) -> @ui_dsl.Node
+pub fn modal(@ui_reactive.Signal[Bool], title? : String, width? : Float, animation? : @ui_widgets.ModalAnimation, draggable? : Bool, close_on_backdrop? : Bool, test_id? : String, on_close? : () -> Unit, children? : () -> Array[@ui_dsl.Node]) -> @ui_dsl.Node
 
 pub fn mount_headless_batched(@engine_core.HeadlessApp, () -> @ui_dsl.Node, diagnostics? : Bool) -> (@ui_dsl.Node, @ui_reactive.ReactiveScope)
 
@@ -187,7 +187,7 @@ pub fn right(Float) -> @ui_dsl.StyleProp
 
 pub fn row(style? : @ui_dsl.Style, gap? : Float, padding? : @ui_protocol.Edge, align? : @ui_protocol.Align, justify? : @ui_protocol.Justify, width? : @ui_protocol.Size, height? : @ui_protocol.Size, flex_grow? : Float, flex_shrink? : Float, flex_wrap? : @ui_protocol.FlexWrap, cross_gap? : Float, margin? : @ui_protocol.Edge, align_self? : @ui_protocol.Align, min_width? : @ui_protocol.Size, max_width? : @ui_protocol.Size, min_height? : @ui_protocol.Size, max_height? : @ui_protocol.Size, grid_column_span? : UInt16, grid_row_span? : UInt16, position? : @ui_protocol.PositionMode, top? : Float, right? : Float, bottom? : Float, left? : Float, z_index? : Int32, bg? : @ui_protocol.Color, radius? : Float, opacity? : Float, border_width? : Float, border_color? : @ui_protocol.Color, shadow? : @ui_protocol.BoxShadow, animate? : @ui_protocol.Transition, test_id? : String, children? : Array[@ui_dsl.Node]) -> @ui_dsl.Node
 
-pub fn scroll_view(width? : @ui_protocol.Size, height? : @ui_protocol.Size, test_id? : String, children? : Array[@ui_dsl.Node]) -> @ui_dsl.Node
+pub fn scroll_view(width? : @ui_protocol.Size, height? : @ui_protocol.Size, scrollbar_mode? : @ui_protocol.ScrollbarMode, test_id? : String, children? : Array[@ui_dsl.Node]) -> @ui_dsl.Node
 
 pub fn select(@ui_reactive.Signal[String], Array[(String, String)], placeholder? : String, width? : Float, disabled? : Bool, test_id? : String, on_change? : (String) -> Unit) -> @ui_dsl.Node
 
@@ -199,7 +199,7 @@ pub fn set_trace_enabled(Bool) -> Unit
 
 pub fn shadow(@ui_protocol.BoxShadow) -> @ui_dsl.StyleProp
 
-pub fn show(() -> Bool, fallback? : () -> @ui_dsl.Node, exit_transition? : @ui_protocol.Transition, () -> @ui_dsl.Node) -> @ui_dsl.Node
+pub fn show(() -> Bool, fallback? : () -> @ui_dsl.Node, exit_transition? : @ui_protocol.Transition, exit_opacity? : Float, exit_tx? : Float, exit_ty? : Float, exit_sx? : Float, exit_sy? : Float, () -> @ui_dsl.Node) -> @ui_dsl.Node
 
 pub fn slider(@ui_reactive.Signal[Float], min? : Float, max? : Float, step? : Float, width? : Float, label? : String, disabled? : Bool, test_id? : String, on_change? : (Float) -> Unit) -> @ui_dsl.Node
 
@@ -209,17 +209,17 @@ pub fn stitch_horizontal_strip(Array[@engine_core.Framebuffer], gap? : Int32, bg
 
 pub fn switch_toggle(@ui_reactive.Signal[Bool], label? : String, disabled? : Bool, test_id? : String, on_change? : (Bool) -> Unit) -> @ui_dsl.Node
 
-pub fn tabs(@ui_reactive.Signal[String], Array[@ui_widgets.TabItem], test_id? : String, on_change? : (String) -> Unit) -> @ui_dsl.Node
+pub fn tabs(@ui_reactive.Signal[String], Array[@ui_widgets.TabItem], animated? : Bool, test_id? : String, on_change? : (String) -> Unit) -> @ui_dsl.Node
 
 pub fn take_diagnostics() -> Array[@ui_reactive.ReactiveDiagnostic]
 
 pub fn take_trace_events() -> Array[@ui_reactive.SignalMutationEvent]
 
-pub fn text(String, size? : Float, weight? : @ui_protocol.FontWeight, color? : @ui_protocol.Color, align? : @ui_protocol.TextAlign, animate? : @ui_protocol.Transition, test_id? : String) -> @ui_dsl.Node
+pub fn text(String, size? : Float, weight? : @ui_protocol.FontWeight, color? : @ui_protocol.Color, align? : @ui_protocol.TextAlign, overflow? : @ui_protocol.TextOverflow, cursor? : @ui_protocol.CursorIcon, animate? : @ui_protocol.Transition, test_id? : String) -> @ui_dsl.Node
 
 pub fn text_area(@ui_reactive.Signal[String], placeholder? : String, disabled? : Bool, read_only? : Bool, width? : @ui_protocol.Size, height? : @ui_protocol.Size, font_size? : Float, test_id? : String, on_submit? : (String) -> Unit) -> @ui_dsl.Node
 
-pub fn text_dyn(() -> String, size? : Float, weight? : @ui_protocol.FontWeight, color? : @ui_protocol.Color, align? : @ui_protocol.TextAlign, animate? : @ui_protocol.Transition, test_id? : String) -> @ui_dsl.Node
+pub fn text_dyn(() -> String, size? : Float, weight? : @ui_protocol.FontWeight, color? : @ui_protocol.Color, align? : @ui_protocol.TextAlign, overflow? : @ui_protocol.TextOverflow, cursor? : @ui_protocol.CursorIcon, animate? : @ui_protocol.Transition, test_id? : String) -> @ui_dsl.Node
 
 pub fn text_input(@ui_reactive.Signal[String], placeholder? : String, disabled? : Bool, read_only? : Bool, secret? : Bool, width? : @ui_protocol.Size, test_id? : String, on_submit? : (String) -> Unit) -> @ui_dsl.Node
 
@@ -257,9 +257,9 @@ pub fn use_theme_peek() -> @ui_dsl.ThemeTokens
 
 pub fn use_theme_signal() -> @ui_reactive.Signal[@ui_dsl.ThemeTokens]?
 
-pub fn virtual_list(() -> Int32, item_height~ : Float, viewport_height~ : Float, width? : @ui_protocol.Size, overscan? : Int32, label? : String, test_id? : String, on_agent_query? : (String) -> Array[Int32], (Int32) -> @ui_dsl.Node) -> @ui_dsl.Node
+pub fn virtual_list(() -> Int32, item_height~ : Float, viewport_height~ : Float, width? : @ui_protocol.Size, overscan? : Int32, scrollbar_mode? : @ui_protocol.ScrollbarMode, label? : String, test_id? : String, on_agent_query? : (String) -> Array[Int32], (Int32) -> @ui_dsl.Node) -> @ui_dsl.Node
 
-pub fn virtual_list_dynamic(() -> Int32, state~ : @ui_widgets.VirtualListState, viewport_height~ : Float, width? : @ui_protocol.Size, overscan? : Int32, label? : String, test_id? : String, on_agent_query? : (String) -> Array[Int32], (Int32) -> @ui_dsl.Node) -> @ui_dsl.Node
+pub fn virtual_list_dynamic(() -> Int32, state~ : @ui_widgets.VirtualListState, viewport_height~ : Float, width? : @ui_protocol.Size, overscan? : Int32, scrollbar_mode? : @ui_protocol.ScrollbarMode, label? : String, test_id? : String, on_agent_query? : (String) -> Array[Int32], (Int32) -> @ui_dsl.Node) -> @ui_dsl.Node
 
 pub fn visual_dyn(() -> @ui_protocol.VisualStyle) -> @ui_dsl.StyleProp
 

@@ -1,0 +1,18 @@
+// Generated file, DON'T EDIT IT
+package "unmbt/kaguya/packages/kaguya_studio/pages/docs_visual"
+
+import {
+  "unmbt/kaguya/packages/kaguya_studio/core",
+  "unmbt/kaguya/packages/ui_dsl",
+}
+
+// Values
+pub fn render_visual_doc(@core.StudioContext, String) -> (@ui_dsl.Node, Array[(String, String)])?
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

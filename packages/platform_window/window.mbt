@@ -181,8 +181,8 @@ pub fn WindowConfig::default(
 pub(all) enum WindowEvent {
   Close
   Resize(width~ : Int32, height~ : Int32)
-  PointerDown(x~ : Float, y~ : Float, modifiers~ : Byte)
-  PointerUp(x~ : Float, y~ : Float, modifiers~ : Byte)
+  PointerDown(x~ : Float, y~ : Float, modifiers~ : Byte, button~ : Byte)
+  PointerUp(x~ : Float, y~ : Float, modifiers~ : Byte, button~ : Byte)
   PointerMove(x~ : Float, y~ : Float, modifiers~ : Byte)
   Scroll(dx~ : Float, dy~ : Float, modifiers~ : Byte)
   KeyDown(key_code~ : UInt32, modifiers~ : Byte)
@@ -247,6 +247,38 @@ extern "c" fn c_win_set_effect_quality(
   win : RawWindow,
   quality : Int32,
 ) -> Unit = "kaguya_win_set_effect_quality"
+
+///|
+#borrow(win)
+extern "c" fn c_win_set_cursor(win : RawWindow, icon : Int32) -> Unit = "kaguya_win_set_cursor"
+
+///|
+#borrow(win)
+extern "c" fn c_win_get_cursor(win : RawWindow) -> Int32 = "kaguya_win_get_cursor"
+
+///|
+#borrow(app_name_utf8, log_dir_utf8)
+extern "c" fn c_crash_install(
+  app_name_utf8 : Bytes,
+  log_dir_utf8 : Bytes,
+  show_dialog : Int32,
+) -> Unit = "kaguya_crash_install"
+
+///|
+#borrow(msg_utf8)
+extern "c" fn c_crash_record_breadcrumb(msg_utf8 : Bytes) -> Unit = "kaguya_crash_record_breadcrumb"
+
+///|
+extern "c" fn c_crash_set_gui_dialog(enabled : Int32) -> Unit = "kaguya_crash_set_gui_dialog"
+
+///|
+extern "c" fn c_crash_log_dir() -> Bytes = "kaguya_crash_log_dir"
+
+///|
+extern "c" fn c_crash_is_installed() -> Int32 = "kaguya_crash_is_installed"
+
+///|
+extern "c" fn c_crash_dump_breadcrumbs() -> Bytes = "kaguya_crash_dump_breadcrumbs"
 
 ///|
 #borrow(win)
@@ -767,6 +799,84 @@ pub fn clear_native_clipboard() -> Unit {
 }
 
 ///|
+/// Install the cross-platform native crash collector (Windows SEH/MiniDump + POSIX signal handler)
+/// with a zero-allocation breadcrumb ring buffer and optional GUI crash dialog.
+pub fn install_crash_handler(
+  app_name~ : String = "kaguya",
+  log_dir~ : String = "",
+  show_dialog~ : Bool = true,
+) -> Unit {
+  c_crash_install(
+    @utf8.encode(app_name),
+    @utf8.encode(log_dir),
+    if show_dialog {
+      1
+    } else {
+      0
+    },
+  )
+}
+
+///|
+/// Append a diagnostic breadcrumb message into the lock-free crash handler ring buffer.
+pub fn record_crash_breadcrumb(message : String) -> Unit {
+  c_crash_record_breadcrumb(@utf8.encode(message))
+}
+
+///|
+/// Enable or disable the native GUI crash dialog shown when a fatal crash occurs.
+pub fn set_crash_gui_dialog(enabled : Bool) -> Unit {
+  c_crash_set_gui_dialog(if enabled { 1 } else { 0 })
+}
+
+///|
+/// Return the directory path where native crash reports and minidumps are written.
+pub fn crash_log_dir() -> String {
+  let raw = c_crash_log_dir()
+  if raw.length() == 0 {
+    ""
+  } else {
+    @utf8.decode_lossy(raw[:])
+  }
+}
+
+///|
+/// Return whether the native crash handler has been installed in this process.
+pub fn is_crash_handler_installed() -> Bool {
+  c_crash_is_installed() != 0
+}
+
+///|
+/// Return all currently buffered crash breadcrumbs joined by newlines.
+pub fn dump_crash_breadcrumbs() -> String {
+  let raw = c_crash_dump_breadcrumbs()
+  if raw.length() == 0 {
+    ""
+  } else {
+    @utf8.decode_lossy(raw[:])
+  }
+}
+
+///|
+fn cursor_icon_from_int(v : Int32) -> @ui_protocol.CursorIcon {
+  match v {
+    0 => @ui_protocol.CursorIcon::Auto
+    1 => @ui_protocol.CursorIcon::Default
+    2 => @ui_protocol.CursorIcon::Pointer
+    3 => @ui_protocol.CursorIcon::Text
+    4 => @ui_protocol.CursorIcon::Grab
+    5 => @ui_protocol.CursorIcon::Grabbing
+    6 => @ui_protocol.CursorIcon::NotAllowed
+    7 => @ui_protocol.CursorIcon::Move
+    8 => @ui_protocol.CursorIcon::Crosshair
+    9 => @ui_protocol.CursorIcon::EwResize
+    10 => @ui_protocol.CursorIcon::NsResize
+    11 => @ui_protocol.CursorIcon::Wait
+    _ => @ui_protocol.CursorIcon::Default
+  }
+}
+
+///|
 /// Safe native OS window shell presenting `engine_core` scenes via hardware GPU 2D
 /// (with automatic CPU software rasterizer fallback) and routing input/IME events.
 pub struct NativeWindow {
@@ -774,6 +884,8 @@ pub struct NativeWindow {
   gpu_compiler : @engine_core.GpuSceneCompiler
   mut last_pointer_x : Float
   mut last_pointer_y : Float
+  mut last_cursor : @ui_protocol.CursorIcon
+  mut last_hit_region_epoch : Int32
 }
 
 ///|
@@ -801,6 +913,38 @@ pub fn NativeWindow::create(
     gpu_compiler: @engine_core.GpuSceneCompiler::new(),
     last_pointer_x: 0.0,
     last_pointer_y: 0.0,
+    last_cursor: @ui_protocol.CursorIcon::Default,
+    last_hit_region_epoch: -1,
+  }
+}
+
+///|
+/// Update the active OS mouse cursor icon (deduplicated against the last applied icon).
+pub fn NativeWindow::set_cursor(
+  self : NativeWindow,
+  icon : @ui_protocol.CursorIcon,
+) -> Unit {
+  let normalized = match icon {
+    @ui_protocol.CursorIcon::Auto => @ui_protocol.CursorIcon::Default
+    other => other
+  }
+  if self.last_cursor == normalized {
+    return
+  }
+  self.last_cursor = normalized
+  c_win_set_cursor(self.raw, normalized.to_int())
+}
+
+///|
+/// Return the currently active OS mouse cursor icon reported by the native window shell.
+pub fn NativeWindow::current_cursor(
+  self : NativeWindow,
+) -> @ui_protocol.CursorIcon {
+  let raw_code = c_win_get_cursor(self.raw)
+  if raw_code == 0 {
+    @ui_protocol.CursorIcon::Default
+  } else {
+    cursor_icon_from_int(raw_code)
   }
 }
 
@@ -942,6 +1086,7 @@ pub fn NativeWindow::force_cpu_fallback(
   if c_win_render_backend_id(self.raw) == 1 {
     @engine_core.set_gpu_custom_effects_active(false)
   }
+  record_crash_breadcrumb("renderer:cpu_fallback \{reason}")
   c_win_force_cpu_fallback(self.raw, @utf8.encode(reason))
   self.gpu_compiler.reset_atlas()
 }
@@ -997,7 +1142,11 @@ pub fn NativeWindow::render_and_present(
     app.viewport_height() <= 0 {
     return true
   }
-  self.sync_window_hit_regions(app)
+  let cur_layout_epoch = app.arena().layout_epoch()
+  if cur_layout_epoch != self.last_hit_region_epoch {
+    self.last_hit_region_epoch = cur_layout_epoch
+    self.sync_window_hit_regions(app)
+  }
   c_win_set_effect_quality(self.raw, app.resolved_effect_quality_tier())
   let ops = app.build_display_list()
   if self.is_gpu_accelerated() {
@@ -1007,6 +1156,7 @@ pub fn NativeWindow::render_and_present(
       ops,
       bg~,
       scale_factor=app.scale_factor(),
+      buffer_age=0,
     )
     let mut gpu_ok = true
     if batch.atlas_reset {
@@ -1120,6 +1270,7 @@ pub fn NativeWindow::render_and_present(
     }
     // GPU path failed at runtime (e.g. device lost / surface error): reset atlas and
     // immediately complete this frame on the CPU software rasterizer with zero blank frames.
+    record_crash_breadcrumb("renderer:cpu_fallback runtime_gpu_error")
     @engine_core.set_gpu_custom_effects_active(false)
     self.gpu_compiler.reset_atlas()
   }
@@ -1570,10 +1721,26 @@ pub fn NativeWindow::inject_event(
         0,
         empty,
       )
-    PointerDown(x~, y~, modifiers~) =>
-      c_win_inject_event(self.raw, 3, x, y, 0U, modifiers.to_int(), empty)
-    PointerUp(x~, y~, modifiers~) =>
-      c_win_inject_event(self.raw, 4, x, y, 0U, modifiers.to_int(), empty)
+    PointerDown(x~, y~, modifiers~, button~) =>
+      c_win_inject_event(
+        self.raw,
+        3,
+        x,
+        y,
+        button.to_int().reinterpret_as_uint(),
+        modifiers.to_int(),
+        empty,
+      )
+    PointerUp(x~, y~, modifiers~, button~) =>
+      c_win_inject_event(
+        self.raw,
+        4,
+        x,
+        y,
+        button.to_int().reinterpret_as_uint(),
+        modifiers.to_int(),
+        empty,
+      )
     PointerMove(x~, y~, modifiers~) =>
       c_win_inject_event(self.raw, 5, x, y, 0U, modifiers.to_int(), empty)
     Scroll(dx~, dy~, modifiers~) =>
@@ -1651,8 +1818,24 @@ pub fn NativeWindow::poll_event(self : NativeWindow) -> WindowEvent? {
   match kind {
     1 => Some(WindowEvent::Close)
     2 => Some(WindowEvent::Resize(width=a.to_int(), height=b.to_int()))
-    3 => Some(WindowEvent::PointerDown(x=a, y=b, modifiers=mods))
-    4 => Some(WindowEvent::PointerUp(x=a, y=b, modifiers=mods))
+    3 =>
+      Some(
+        WindowEvent::PointerDown(
+          x=a,
+          y=b,
+          modifiers=mods,
+          button=code.reinterpret_as_int().to_byte(),
+        ),
+      )
+    4 =>
+      Some(
+        WindowEvent::PointerUp(
+          x=a,
+          y=b,
+          modifiers=mods,
+          button=code.reinterpret_as_int().to_byte(),
+        ),
+      )
     5 => Some(WindowEvent::PointerMove(x=a, y=b, modifiers=mods))
     6 => Some(WindowEvent::Scroll(dx=a, dy=b, modifiers=mods))
     7 => Some(WindowEvent::KeyDown(key_code=code, modifiers=mods))
@@ -1803,6 +1986,7 @@ pub fn NativeWindow::run_loop(
   idle_wait_ms~ : Int32 = -1,
   on_external_tasks~ : () -> Bool = fn() { false },
   on_theme_change~ : (Bool) -> Unit = fn(_) {  },
+  on_resize~ : (Int32, Int32) -> Unit = fn(_, _) {  },
 ) -> Unit {
   let resolve_bg = fn() -> @ui_protocol.Color {
     match bg_provider {
@@ -1815,14 +1999,30 @@ pub fn NativeWindow::run_loop(
   let _ = self.render_and_present(app, bg=resolve_bg())
   @ui_reactive.set_ui_wake_hook(Some(fn() { self.wake() }))
   let mut pressed_window_control : @ui_protocol.WindowControl = @ui_protocol.WindowControl::None
+  let mut last_tick_ms = c_monotonic_ms()
+  let mut was_animating = app.active_animation_count() > 0 ||
+    @ui_protocol.has_active_frame_timers()
   while self.is_open() {
-    let wait_ms = if app.active_animation_count() > 0 ||
-      @ui_reactive.has_pending_ui_tasks() {
-      8
+    let has_timers = @ui_protocol.has_active_frame_timers()
+    let animating_now = app.active_animation_count() > 0 ||
+      @ui_reactive.has_pending_ui_tasks()
+    let wait_ms = if animating_now {
+      if self.is_gpu_accelerated() {
+        // DXGI/OpenGL swapchain Present(1, 0) already paces frames cleanly to hardware VSync.
+        // Never pass timeout=1 to Win32 MsgWaitForMultipleObjects (default 15.625ms kernel tick
+        // granularity would double frame time to ~32ms / 30fps!).
+        0
+      } else {
+        4
+      }
+    } else if has_timers {
+      16
     } else {
       idle_wait_ms
     }
-    self.wait_events(timeout_ms=wait_ms)
+    if wait_ms != 0 {
+      self.wait_events(timeout_ms=wait_ms)
+    }
     let mut keep_running = true
     let mut had_event = @ui_reactive.drain_ui_tasks() > 0
     if on_external_tasks() {
@@ -1833,18 +2033,45 @@ pub fn NativeWindow::run_loop(
       app.set_scale_factor(cur_scale)
       had_event = true
     }
+    let mut pending_move : (Float, Float)? = None
+    let flush_pending_move = fn() {
+      if pending_move is Some((mx, my)) {
+        pending_move = None
+        self.last_pointer_x = mx
+        self.last_pointer_y = my
+        if app.pointer_move(mx, my) || app.active_animation_count() > 0 {
+          had_event = true
+        }
+        self.set_cursor(app.resolved_cursor())
+        if app.inspector_config().enabled {
+          had_event = true
+          let _ = app.inspect_hover(mx, my)
+        }
+      }
+    }
     while true {
       match self.poll_event() {
         None => break
+        Some(WindowEvent::PointerMove(x~, y~, ..)) =>
+          // Coalesce consecutive PointerMove events into a single dispatch per frame.
+          pending_move = Some((x, y))
         Some(WindowEvent::Close) => {
+          flush_pending_move()
           self.close()
           keep_running = false
         }
         Some(WindowEvent::Resize(width~, height~)) => {
+          flush_pending_move()
           had_event = true
           app.resize(width, height)
+          record_crash_breadcrumb("window:resize \{width}x\{height}")
+          on_resize(width, height)
+          self.set_cursor(
+            app.cursor_at(self.last_pointer_x, self.last_pointer_y),
+          )
         }
-        Some(WindowEvent::PointerDown(x~, y~, modifiers~)) => {
+        Some(WindowEvent::PointerDown(x~, y~, modifiers~, button~)) => {
+          flush_pending_move()
           had_event = true
           self.last_pointer_x = x
           self.last_pointer_y = y
@@ -1862,28 +2089,32 @@ pub fn NativeWindow::run_loop(
             let _ = app.inspect_pick(x, y)
           } else {
             let (wreg, wctrl) = app.window_hit_at(x, y)
-            if wctrl != @ui_protocol.WindowControl::None {
+            if button == b'\x00' && wctrl != @ui_protocol.WindowControl::None {
               pressed_window_control = wctrl
-              let _ = app.pointer_down(x, y)
-            } else if wreg == @ui_protocol.WindowRegion::Drag {
+              let _ = app.pointer_down(x, y, button~)
+            } else if button == b'\x00' &&
+              wreg == @ui_protocol.WindowRegion::Drag {
               pressed_window_control = @ui_protocol.WindowControl::None
               self.start_drag()
             } else {
               pressed_window_control = @ui_protocol.WindowControl::None
-              let captured = app.pointer_down(x, y)
-              if !captured {
+              let captured = app.pointer_down(x, y, button~)
+              if !captured && button == b'\x00' {
                 let _ = app.click(x, y)
               }
             }
           }
+          self.set_cursor(app.resolved_cursor())
         }
-        Some(WindowEvent::PointerUp(x~, y~, ..)) => {
+        Some(WindowEvent::PointerUp(x~, y~, button~, ..)) => {
+          flush_pending_move()
           self.last_pointer_x = x
           self.last_pointer_y = y
-          if app.pointer_up(x, y) {
+          if app.pointer_up(x, y, button~) {
             had_event = true
           }
-          if pressed_window_control != @ui_protocol.WindowControl::None {
+          if button == b'\x00' &&
+            pressed_window_control != @ui_protocol.WindowControl::None {
             had_event = true
             let started = pressed_window_control
             pressed_window_control = @ui_protocol.WindowControl::None
@@ -1901,23 +2132,23 @@ pub fn NativeWindow::run_loop(
               }
             }
           }
-        }
-        Some(WindowEvent::PointerMove(x~, y~, ..)) => {
-          self.last_pointer_x = x
-          self.last_pointer_y = y
-          if app.pointer_move(x, y) || app.active_animation_count() > 0 {
-            had_event = true
-          }
-          if app.inspector_config().enabled {
-            had_event = true
-            let _ = app.inspect_hover(x, y)
-          }
+          self.set_cursor(app.resolved_cursor())
         }
         Some(WindowEvent::Scroll(dx~, dy~, ..)) => {
+          flush_pending_move()
           had_event = true
-          let _ = app.scroll(self.last_pointer_x, self.last_pointer_y, dx, dy)
+          let _ = app.smooth_scroll(
+            self.last_pointer_x,
+            self.last_pointer_y,
+            dx,
+            dy,
+          )
+          self.set_cursor(
+            app.cursor_at(self.last_pointer_x, self.last_pointer_y),
+          )
         }
         Some(WindowEvent::KeyDown(key_code~, modifiers~)) => {
+          flush_pending_move()
           had_event = true
           let mods_i = modifiers.to_int()
           let is_inspector_shortcut = key_code == @ui_protocol.KEY_F12 ||
@@ -1939,55 +2170,76 @@ pub fn NativeWindow::run_loop(
           } else if handle_inspector_tweak_key(app, key_code, modifiers) {
             ()
           } else {
-            let handled = app.press_key(key_code, modifiers~)
-            if !handled && key_code == @ui_protocol.KEY_TAB {
-              if (modifiers.to_int() & @ui_protocol.KEY_MOD_SHIFT.to_int()) != 0 {
-                let _ = app.focus_prev()
-              } else {
-                let _ = app.focus_next()
-              }
-            }
+            let _ = app.press_key(key_code, modifiers~)
           }
         }
         Some(WindowEvent::TextInput(content~)) => {
+          flush_pending_move()
           had_event = true
           let _ = app.type_text(content)
         }
         Some(WindowEvent::ImePreedit(preedit~)) => {
+          flush_pending_move()
           had_event = true
           if app.ime_preedit(preedit) is Some(comp) {
             self.set_ime_candidate_rect(comp.candidate_rect)
           }
         }
         Some(WindowEvent::ImeCommit(content~)) => {
+          flush_pending_move()
           had_event = true
           let _ = app.ime_commit(content)
         }
         Some(WindowEvent::ImeEnd) => {
+          flush_pending_move()
           had_event = true
           app.ime_cancel()
         }
         Some(WindowEvent::ThemeChanged(dark~)) => {
+          flush_pending_move()
           had_event = true
           on_theme_change(dark)
         }
         Some(WindowEvent::KeyUp(..)) => ()
       }
     }
+    flush_pending_move()
     if !keep_running {
       break
     }
     if self.drain_a11y_actions(app) {
       had_event = true
     }
-    if had_event || app.active_animation_count() > 0 {
-      let dt = if app.active_animation_count() > 0 { 8.333 } else { 16.666 }
+    let now_ms = c_monotonic_ms()
+    let has_timers_after = @ui_protocol.has_active_frame_timers()
+    if had_event || app.active_animation_count() > 0 || has_timers_after {
+      let dt = if was_animating {
+        let raw_dt = now_ms - last_tick_ms
+        if raw_dt < 1.0 {
+          1.0
+        } else if raw_dt > 50.0 {
+          50.0
+        } else {
+          raw_dt
+        }
+      } else {
+        8.333
+      }
+      last_tick_ms = now_ms
       app.advance(ms=dt)
+      was_animating = app.active_animation_count() > 0 ||
+        @ui_protocol.has_active_frame_timers()
       if app.ime_composition() is Some(comp) {
         self.set_ime_candidate_rect(comp.candidate_rect)
       }
-      let _ = self.sync_a11y(app)
+      // Only pay full A11y tree diff/JSON serialization cost when an OS assistive client is connected.
+      if c_win_a11y_active_clients(self.raw) {
+        let _ = self.sync_a11y(app)
+      }
       let _ = self.render_and_present(app, bg=resolve_bg())
+    } else {
+      last_tick_ms = now_ms
+      was_animating = false
     }
   }
   @ui_reactive.set_ui_wake_hook(None)
@@ -2014,35 +2266,42 @@ pub fn NativeWindow::pump_frame(
         self.close()
         keep_running = false
       }
-      Some(WindowEvent::Resize(width~, height~)) => app.resize(width, height)
-      Some(WindowEvent::PointerDown(x~, y~, modifiers~)) => {
+      Some(WindowEvent::Resize(width~, height~)) => {
+        app.resize(width, height)
+        self.set_cursor(app.cursor_at(self.last_pointer_x, self.last_pointer_y))
+      }
+      Some(WindowEvent::PointerDown(x~, y~, modifiers~, button~)) => {
         self.last_pointer_x = x
         self.last_pointer_y = y
         if app.inspector_config().enabled &&
           (modifiers.to_int() & @ui_protocol.KEY_MOD_ALT.to_int()) != 0 {
           let _ = app.inspect_pick(x, y)
         } else {
-          let captured = app.pointer_down(x, y)
-          if !captured {
+          let captured = app.pointer_down(x, y, button~)
+          if !captured && button == b'\x00' {
             let _ = app.click(x, y)
           }
         }
+        self.set_cursor(app.resolved_cursor())
       }
-      Some(WindowEvent::PointerUp(x~, y~, ..)) => {
+      Some(WindowEvent::PointerUp(x~, y~, button~, ..)) => {
         self.last_pointer_x = x
         self.last_pointer_y = y
-        let _ = app.pointer_up(x, y)
+        let _ = app.pointer_up(x, y, button~)
+        self.set_cursor(app.resolved_cursor())
       }
       Some(WindowEvent::PointerMove(x~, y~, ..)) => {
         self.last_pointer_x = x
         self.last_pointer_y = y
         let _ = app.pointer_move(x, y)
+        self.set_cursor(app.resolved_cursor())
         if app.inspector_config().enabled {
           let _ = app.inspect_hover(x, y)
         }
       }
       Some(WindowEvent::Scroll(dx~, dy~, ..)) => {
         let _ = app.scroll(self.last_pointer_x, self.last_pointer_y, dx, dy)
+        self.set_cursor(app.cursor_at(self.last_pointer_x, self.last_pointer_y))
       }
       Some(WindowEvent::KeyDown(key_code~, modifiers~)) =>
         if key_code == @ui_protocol.KEY_F12 {
@@ -2050,14 +2309,7 @@ pub fn NativeWindow::pump_frame(
         } else if handle_inspector_tweak_key(app, key_code, modifiers) {
           ()
         } else {
-          let handled = app.press_key(key_code, modifiers~)
-          if !handled && key_code == @ui_protocol.KEY_TAB {
-            if (modifiers.to_int() & @ui_protocol.KEY_MOD_SHIFT.to_int()) != 0 {
-              let _ = app.focus_prev()
-            } else {
-              let _ = app.focus_next()
-            }
-          }
+          let _ = app.press_key(key_code, modifiers~)
         }
       Some(WindowEvent::TextInput(content~)) => {
         let _ = app.type_text(content)
@@ -2115,6 +2367,9 @@ pub fn run_window(
   on_theme_change~ : (Bool) -> Unit = fn(_) {  },
   on_close~ : () -> Unit = fn() { () },
 ) -> Unit {
+  if !is_crash_handler_installed() {
+    install_crash_handler(app_name=title, show_dialog=!headless)
+  }
   install_native_text_renderer()
   install_native_clipboard()
   let engine = @engine_core.HeadlessApp::new(width~, height~)
@@ -2134,9 +2389,17 @@ pub fn run_window(
       window_backdrop~,
     ),
   )
+  record_crash_breadcrumb(
+    "window:created renderer=\{win.renderer_info().backend_name} \{width}x\{height}",
+  )
   let metrics_sig = @ui_reactive.use_signal(win.window_metrics())
+  let viewport_sig = @ui_reactive.use_signal(
+    (Float::from_int(width), Float::from_int(height)),
+  )
   let (_, scope) = @ui_reactive.with_scope(fn() {
-    @ui_dsl.provide_window_metrics(metrics_sig, app)
+    @ui_dsl.provide_viewport_size(viewport_sig, fn() {
+      @ui_dsl.provide_window_metrics(metrics_sig, app)
+    })
   })
   engine.advance()
   on_ready(win, engine)
@@ -2150,9 +2413,25 @@ pub fn run_window(
       if m != metrics_sig.peek() {
         metrics_sig.set(m)
       }
+      let vp = (
+        Float::from_int(engine.viewport_width()),
+        Float::from_int(engine.viewport_height()),
+      )
+      if vp != viewport_sig.peek() {
+        viewport_sig.set(vp)
+      }
       on_external_tasks(win, engine)
     },
     on_theme_change~,
+    on_resize=fn(_w, _h) {
+      let vp = (
+        Float::from_int(engine.viewport_width()),
+        Float::from_int(engine.viewport_height()),
+      )
+      if vp != viewport_sig.peek() {
+        viewport_sig.set(vp)
+      }
+    },
   )
   on_close()
   win.close()

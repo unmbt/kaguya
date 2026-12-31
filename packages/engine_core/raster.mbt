@@ -155,6 +155,7 @@ pub(all) enum DisplayOp {
     opacity~ : Float,
     scale_x~ : Float,
     scale_y~ : Float,
+    max_width~ : Float?,
   )
   PushClip(rect~ : Rect)
   PushRoundedClip(rect~ : Rect, radius~ : Float)
@@ -1788,6 +1789,7 @@ fn Framebuffer::draw_text(
   opacity : Float,
   scale_x : Float,
   scale_y : Float,
+  max_width : Float?,
   clip : Rect,
   dpi_scale : Float,
 ) -> Unit {
@@ -1800,7 +1802,7 @@ fn Framebuffer::draw_text(
   let line_h = phys_size * (1.25 : Float)
   let scale = fallback_5x7_scale(phys_size)
   let shaped = shape_text(content, effective_size, weight=style.weight)
-  let laid = break_shaped_lines(shaped, None, style.align)
+  let laid = break_shaped_lines(shaped, max_width, style.align)
   let has_native_raster = native_glyph_rasterizer.val is Some(_)
   let base_y_pad = (line_h - Float::from_int(scale * 7)) * (0.5 : Float)
   let is_scaled = scale_x != (1.0 : Float) || scale_y != (1.0 : Float)
@@ -2339,29 +2341,50 @@ fn NodeArena::emit_display_slot(
   }
   if self.node_kind[slot] == @ui_protocol.NodeKind::Text {
     let is_editable = (self.node_flags[slot] & NODE_FLAG_EDITABLE_TEXT) != 0U
-    let focused = is_editable && self.is_slot_focus_active(slot)
+    let is_read_only = (
+        self.slot_a11y_state_bits(slot) & @ui_protocol.A11Y_STATE_READ_ONLY
+      ) !=
+      0U
+    let focused = is_editable &&
+      !is_read_only &&
+      self.is_slot_focus_active(slot)
     let raw_s = self.selection_start[slot]
     let raw_e = self.selection_end[slot]
     let has_sel = is_editable && raw_s != raw_e
+    let wrap_w : Float? = if rect.width > (0.0 : Float) {
+      Some(rect.width)
+    } else {
+      None
+    }
+    let text_ov = visual.text_overflow
+    let is_ellipsis = text_ov == Some(@ui_protocol.TextOverflow::Ellipsis)
+    let is_clip = text_ov == Some(@ui_protocol.TextOverflow::Clip)
+    let display_content = if is_ellipsis && rect.width > (0.0 : Float) {
+      truncate_text_ellipsis(
+        self.text_content[slot],
+        self.text_style[slot],
+        rect.width,
+      )
+    } else {
+      self.text_content[slot]
+    }
+    let text_max_w : Float? = if is_ellipsis || is_clip { None } else { wrap_w }
+    let clip_text = (is_ellipsis || is_clip) &&
+      draw_rect.width > (0.0 : Float) &&
+      draw_rect.height > (0.0 : Float)
     let laid_opt : LaidOutText? = if has_sel || focused {
-      let max_w : Float? = match self.layout_style[slot].width {
-        Some(@ui_protocol.Size::Px(_)) | Some(@ui_protocol.Size::Fill) =>
-          if rect.width > (0.0 : Float) {
-            Some(rect.width)
-          } else {
-            None
-          }
-        _ => None
-      }
       Some(
         self.text_cache.get_or_layout(
-          self.text_content[slot],
+          display_content,
           self.text_style[slot],
-          max_w,
+          text_max_w,
         ),
       )
     } else {
       None
+    }
+    if clip_text {
+      ops.push(DisplayOp::PushClip(rect=draw_rect))
     }
     if has_sel && laid_opt is Some(laid) {
       let sel_lo = if raw_s < raw_e { raw_s } else { raw_e }
@@ -2433,11 +2456,12 @@ fn NodeArena::emit_display_slot(
       DisplayOp::DrawText(
         x=draw_rect.x,
         y=draw_rect.y,
-        content=self.text_content[slot],
+        content=display_content,
         style=self.text_style[slot],
         opacity~,
         scale_x=eff_sx,
         scale_y=eff_sy,
+        max_width=text_max_w,
       ),
     )
     if focused && laid_opt is Some(laid) {
@@ -2455,6 +2479,9 @@ fn NodeArena::emit_display_slot(
           opacity~,
         ),
       )
+    }
+    if clip_text {
+      ops.push(DisplayOp::PopClip)
     }
   }
   let is_scroll = self.node_kind[slot] == @ui_protocol.NodeKind::Scroll
@@ -2478,6 +2505,138 @@ fn NodeArena::emit_display_slot(
   }
   if do_clip {
     ops.push(DisplayOp::PopClip)
+  }
+  if is_scroll {
+    let sb_mode = self.layout_style[slot].scrollbar_mode.unwrap_or(
+      @ui_protocol.ScrollbarMode::Overlay,
+    )
+    if sb_mode != @ui_protocol.ScrollbarMode::Hidden {
+      let is_sb_hot = slot == self.hovered_scrollbar_slot ||
+        slot == self.dragging_scrollbar_slot
+      let is_sb_drag = slot == self.dragging_scrollbar_slot
+      let is_fixed_sb = sb_mode == @ui_protocol.ScrollbarMode::Fixed
+      let sb_alpha = if is_fixed_sb || is_sb_hot {
+        (1.0 : Float)
+      } else {
+        match self.scrollbar_alpha.get(slot) {
+          Some(a) => a
+          None => (0.0 : Float)
+        }
+      }
+      if sb_alpha > (0.01 : Float) {
+        let (_, content_h) = self.scroll_content_size_slot(slot)
+        let vp_h = rect.height.to_double()
+        if content_h > vp_h + 1.0 &&
+          vp_h > 24.0 &&
+          draw_rect.width > (14.0 : Float) {
+          let max_y = content_h - vp_h
+          let ratio = vp_h / content_h
+          let track_pad : Float = 4.0
+          let track_h = draw_rect.height - track_pad * (2.0 : Float)
+          let raw_thumb_h = Float::from_double(track_h.to_double() * ratio)
+          let thumb_h = if raw_thumb_h < (28.0 : Float) {
+            (28.0 : Float)
+          } else if raw_thumb_h > track_h {
+            track_h
+          } else {
+            raw_thumb_h
+          }
+          let progress = if max_y > 0.0 {
+            let p = self.scroll_y[slot] / max_y
+            if p < 0.0 {
+              0.0
+            } else if p > 1.0 {
+              1.0
+            } else {
+              p
+            }
+          } else {
+            0.0
+          }
+          let thumb_y = draw_rect.y +
+            track_pad +
+            Float::from_double((track_h - thumb_h).to_double() * progress)
+          if is_fixed_sb {
+            let gutter_w : Float = 12.0
+            let gutter_x = draw_rect.x + draw_rect.width - gutter_w
+            ops.push(
+              DisplayOp::FillRoundedRect(
+                rect={
+                  x: gutter_x,
+                  y: draw_rect.y,
+                  width: gutter_w,
+                  height: draw_rect.height,
+                },
+                radius=0.0,
+                color=@ui_protocol.Color::rgba(148, 163, 184, 0.09),
+                opacity~,
+              ),
+            )
+            let thumb_w : Float = if is_sb_hot { 8.0 } else { 7.0 }
+            let thumb_x = gutter_x + (gutter_w - thumb_w) * (0.5 : Float)
+            let thumb_col = if is_sb_drag {
+              @ui_protocol.Color::rgba(148, 163, 184, 0.85)
+            } else if is_sb_hot {
+              @ui_protocol.Color::rgba(148, 163, 184, 0.70)
+            } else {
+              @ui_protocol.Color::rgba(148, 163, 184, 0.45)
+            }
+            ops.push(
+              DisplayOp::FillRoundedRect(
+                rect={
+                  x: thumb_x,
+                  y: thumb_y,
+                  width: thumb_w,
+                  height: thumb_h,
+                },
+                radius=thumb_w * (0.5 : Float),
+                color=thumb_col,
+                opacity~,
+              ),
+            )
+          } else {
+            if is_sb_hot {
+              let track_w : Float = 10.0
+              ops.push(
+                DisplayOp::FillRoundedRect(
+                  rect={
+                    x: draw_rect.x + draw_rect.width - track_w - (2.0 : Float),
+                    y: draw_rect.y + track_pad,
+                    width: track_w,
+                    height: track_h,
+                  },
+                  radius=5.0,
+                  color=@ui_protocol.Color::rgba(148, 163, 184, 0.14),
+                  opacity=opacity * sb_alpha,
+                ),
+              )
+            }
+            let thumb_w : Float = if is_sb_hot { 7.5 } else { 5.5 }
+            let right_inset : Float = if is_sb_hot { 3.25 } else { 3.0 }
+            let thumb_col = if is_sb_drag {
+              @ui_protocol.Color::rgba(148, 163, 184, 0.88)
+            } else if is_sb_hot {
+              @ui_protocol.Color::rgba(148, 163, 184, 0.74)
+            } else {
+              @ui_protocol.Color::rgba(148, 163, 184, 0.55)
+            }
+            ops.push(
+              DisplayOp::FillRoundedRect(
+                rect={
+                  x: draw_rect.x + draw_rect.width - thumb_w - right_inset,
+                  y: thumb_y,
+                  width: thumb_w,
+                  height: thumb_h,
+                },
+                radius=thumb_w * (0.5 : Float),
+                color=thumb_col,
+                opacity=opacity * sb_alpha,
+              ),
+            )
+          }
+        }
+      }
+    }
   }
   if has_crt {
     ops.push(DisplayOp::EndContentCapture)
@@ -2538,6 +2697,52 @@ pub fn NodeArena::build_display_list(
       )
     }
   }
+  // Keyboard `:focus-visible` ring (only shown after Tab/Shift+Tab navigation, cleared on pointer down/click).
+  if self.keyboard_focus_visible {
+    let fslot = self.focused_slot
+    if fslot >= 0 &&
+      fslot < self.alive.length() &&
+      self.alive[fslot] &&
+      self.slot_rendered_opacity(fslot) > (0.05 : Float) {
+      let role = self.resolve_slot_a11y_role(fslot, fslot == self.root_slot)
+      let suppress_ring = role == @ui_protocol.A11yRole::TextInput ||
+        role == @ui_protocol.A11yRole::MultilineTextInput ||
+        role == @ui_protocol.A11yRole::Dialog ||
+        role == @ui_protocol.A11yRole::Alert ||
+        role == @ui_protocol.A11yRole::Window
+      if !suppress_ring {
+        let r = self.slot_screen_rect(fslot)
+        let in_viewport = r.width > (0.0 : Float) &&
+          r.height > (0.0 : Float) &&
+          r.x + r.width >= (0.0 : Float) &&
+          r.y + r.height >= (0.0 : Float) &&
+          r.x <= viewport_width &&
+          r.y <= viewport_height
+        if in_viewport {
+          let node_r = match self.visual_style[fslot].radius {
+            Some(rv) if rv >= (0.0 : Float) => rv
+            _ => (4.0 : Float)
+          }
+          let ring_r = min_f32(node_r + (2.0 : Float), (999.0 : Float))
+          let padded : Rect = {
+            x: r.x - (2.0 : Float),
+            y: r.y - (2.0 : Float),
+            width: r.width + (4.0 : Float),
+            height: r.height + (4.0 : Float),
+          }
+          ops.push(
+            DisplayOp::StrokeRoundedRect(
+              rect=padded,
+              radius=ring_r,
+              width=2.0,
+              color=@ui_protocol.Color::rgba(99, 102, 241, 0.85),
+              opacity=1.0,
+            ),
+          )
+        }
+      }
+    }
+  }
   if inspector is Some(cfg) && cfg.enabled {
     self.emit_inspector_overlay(
       viewport_width, viewport_height, cfg, stats, ops,
@@ -2576,6 +2781,7 @@ pub fn NodeArena::build_display_list(
         opacity=1.0,
         scale_x=1.0,
         scale_y=1.0,
+        max_width=None,
       ),
     )
   }
@@ -2650,6 +2856,7 @@ pub fn NodeArena::build_display_list(
         opacity=1.0,
         scale_x=1.0,
         scale_y=1.0,
+        max_width=None,
       ),
     )
     ops.push(
@@ -2666,6 +2873,7 @@ pub fn NodeArena::build_display_list(
         opacity=1.0,
         scale_x=1.0,
         scale_y=1.0,
+        max_width=None,
       ),
     )
     if err.location.length() > 0 {
@@ -2683,6 +2891,7 @@ pub fn NodeArena::build_display_list(
           opacity=1.0,
           scale_x=1.0,
           scale_y=1.0,
+          max_width=None,
         ),
       )
     }
@@ -2701,6 +2910,7 @@ pub fn NodeArena::build_display_list(
           opacity=1.0,
           scale_x=1.0,
           scale_y=1.0,
+          max_width=None,
         ),
       )
     }
@@ -2732,6 +2942,7 @@ pub fn NodeArena::build_display_list(
           opacity=1.0,
           scale_x=1.0,
           scale_y=1.0,
+          max_width=None,
         ),
       )
     }
@@ -3160,7 +3371,16 @@ pub fn rasterize_display_list(
           )
         }
       DrawCustomEffect(..) => ()
-      DrawText(x~, y~, content~, style~, opacity~, scale_x~, scale_y~) =>
+      DrawText(
+        x~,
+        y~,
+        content~,
+        style~,
+        opacity~,
+        scale_x~,
+        scale_y~,
+        max_width~,
+      ) =>
         active_fb.draw_text(
           x * s - content_ox,
           y * s - content_oy,
@@ -3169,6 +3389,7 @@ pub fn rasterize_display_list(
           opacity,
           scale_x,
           scale_y,
+          max_width,
           adj_clip,
           s,
         )

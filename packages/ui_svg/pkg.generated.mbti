@@ -11,11 +11,19 @@ import {
 // Values
 pub fn canvas(width~ : Float, height~ : Float, (VectorCanvas, Double) -> Bool, animate? : Bool, radius? : Float, label? : String, test_id? : String) -> @ui_dsl.Node
 
+pub fn clear_embedded_svgs() -> Unit
+
+pub fn clear_icon_markup_cache() -> Unit
+
 pub fn clear_static_svg_cache() -> Unit
+
+pub fn clear_svg_asset_backend() -> Unit
 
 pub fn dash_vector_path(VectorPath, Array[Double], Double) -> VectorPath
 
 pub fn eval_cubic_bezier(Double, Double, Double, Double, Double) -> Double
+
+pub fn icon(IconSource, size? : Float, width? : Float, height? : Float, color? : @ui_protocol.Color, color_fn? : (@ui_dsl.ThemeTokens) -> @ui_protocol.Color, follow_theme? : Bool, placeholder? : () -> @ui_dsl.Node, fallback? : (String) -> @ui_dsl.Node, label? : String, test_id? : String) -> @ui_dsl.Node
 
 pub fn icon_iconify_layers() -> String
 
@@ -45,21 +53,35 @@ pub fn icon_win_minimize() -> String
 
 pub fn icon_win_restore() -> String
 
+pub fn iconify_icon(String, size? : Float, width? : Float, height? : Float, color? : @ui_protocol.Color, color_fn? : (@ui_dsl.ThemeTokens) -> @ui_protocol.Color, follow_theme? : Bool, placeholder? : () -> @ui_dsl.Node, fallback? : (String) -> @ui_dsl.Node, label? : String, test_id? : String) -> @ui_dsl.Node
+
 pub fn parse_svg_paint(String) -> SvgPaint?
 
 pub fn parse_svg_path_d(String) -> VectorPath
 
 pub fn parse_svg_transform(String) -> Affine2D
 
+pub fn preload_iconify_icon(String) -> Unit
+
+pub fn register_embedded_svg(String, String) -> Unit
+
+pub fn set_iconify_api_base(String) -> Unit
+
+pub fn set_svg_asset_backend(SvgAssetBackend) -> Unit
+
 pub fn static_svg_cache_size() -> Int32
 
 pub fn subpath_length(Subpath) -> Double
 
-pub fn svg_animated(String, size? : Float, width? : Float, height? : Float, color? : @ui_protocol.Color, follow_theme? : Bool, playing? : @ui_reactive.Signal[Bool], replay_trigger? : @ui_reactive.Signal[Int32], speed? : Double, loop_override? : Bool, label? : String, test_id? : String) -> @ui_dsl.Node
+pub fn svg_animated(String, size? : Float, width? : Float, height? : Float, color? : @ui_protocol.Color, color_fn? : (@ui_dsl.ThemeTokens) -> @ui_protocol.Color, follow_theme? : Bool, playing? : @ui_reactive.Signal[Bool], replay_trigger? : @ui_reactive.Signal[Int32], speed? : Double, loop_override? : Bool, label? : String, test_id? : String) -> @ui_dsl.Node
 
-pub fn svg_icon(String, size? : Float, width? : Float, height? : Float, color? : @ui_protocol.Color, follow_theme? : Bool, label? : String, test_id? : String) -> @ui_dsl.Node
+pub fn svg_file_icon(String, size? : Float, width? : Float, height? : Float, color? : @ui_protocol.Color, color_fn? : (@ui_dsl.ThemeTokens) -> @ui_protocol.Color, follow_theme? : Bool, placeholder? : () -> @ui_dsl.Node, fallback? : (String) -> @ui_dsl.Node, label? : String, test_id? : String) -> @ui_dsl.Node
+
+pub fn svg_icon(String, size? : Float, width? : Float, height? : Float, color? : @ui_protocol.Color, color_fn? : (@ui_dsl.ThemeTokens) -> @ui_protocol.Color, follow_theme? : Bool, label? : String, test_id? : String) -> @ui_dsl.Node
 
 pub fn trim_vector_path(VectorPath, Double, Double, offset_frac? : Double) -> VectorPath
+
+pub fn use_icon(IconSource) -> @ui_reactive.ReadonlySignal[IconStatus]
 
 pub fn win11_window_controls(color? : @ui_protocol.Color, width? : Float, height? : Float, test_id_prefix? : String) -> @ui_dsl.Node
 
@@ -96,6 +118,20 @@ pub(all) enum FillRule {
 pub(all) struct GradientStop {
   offset : Double
   color : @ui_protocol.Color
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum IconSource {
+  Iconify(String)
+  File(String)
+  Inline(String)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum IconStatus {
+  Loading
+  Ready(String)
+  Failed(String)
 }
 
 #derive(Eq, @debug.Debug)
@@ -172,6 +208,12 @@ pub(all) struct Subpath {
   closed : Bool
 }
 
+pub(all) struct SvgAssetBackend {
+  read_file : (String) -> String?
+  cache_read : (String) -> String?
+  cache_write : (String, String) -> Bool
+}
+
 #derive(Eq, @debug.Debug)
 pub struct SvgDocument {
   view_x : Double
@@ -182,11 +224,14 @@ pub struct SvgDocument {
   animated : Bool
   indefinite : Bool
   duration_ms : Double
+  // private fields
 }
 pub fn SvgDocument::duration_ms(Self) -> Double
 pub fn SvgDocument::is_animated(Self) -> Bool
+pub fn SvgDocument::is_empty(Self) -> Bool
 pub fn SvgDocument::is_indefinite(Self) -> Bool
 pub fn SvgDocument::parse(String) -> Self
+pub fn SvgDocument::parse_checked(String) -> Self?
 pub fn SvgDocument::render_rgba(Self, Int32, Int32, time_ms? : Double, current_color? : @ui_protocol.Color) -> Bytes
 pub fn SvgDocument::render_to_canvas(Self, VectorCanvas, time_ms? : Double, current_color? : @ui_protocol.Color) -> Unit
 pub fn SvgDocument::view_box(Self) -> (Double, Double, Double, Double)
@@ -194,6 +239,7 @@ pub fn SvgDocument::view_box(Self) -> (Double, Double, Double, Double)
 #derive(Eq, @debug.Debug)
 pub(all) struct SvgNode {
   shape : SvgShape
+  color : SvgPaint?
   fill : SvgPaint?
   stroke : SvgPaint?
   stroke_width : Double?
@@ -215,6 +261,7 @@ pub(all) enum SvgPaint {
   None
   CurrentColor
   Color(@ui_protocol.Color)
+  Url(String)
 }
 
 #derive(Eq, @debug.Debug)

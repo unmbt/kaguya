@@ -210,6 +210,99 @@ test "taffy_justify_space_between_center_end" {
 }
 
 ///|
+test "taffy_justify_space_around_and_space_evenly" {
+  let arena = NodeArena::new()
+  let root = taffy_box(arena, 1U, "root", {
+    ..@ui_protocol.LayoutStyle::empty(),
+    direction: Some(@ui_protocol.Direction::Column),
+    width: Some(@ui_protocol.Size::Px(300.0)),
+    height: Some(@ui_protocol.Size::Px(120.0)),
+  })
+  // SpaceAround: container 300px, 3 items x 40px = 120px, leftover = 180px.
+  // step = 180 / 3 = 60px -> edges = 30px, gaps = 60px -> x = 30, 130, 230.
+  let r_around = taffy_box(arena, 2U, "r_around", {
+    ..@ui_protocol.LayoutStyle::empty(),
+    direction: Some(@ui_protocol.Direction::Row),
+    justify: Some(@ui_protocol.Justify::SpaceAround),
+    width: Some(@ui_protocol.Size::Px(300.0)),
+    height: Some(@ui_protocol.Size::Px(40.0)),
+  })
+  let a1 = taffy_box(arena, 3U, "a1", {
+    ..@ui_protocol.LayoutStyle::empty(),
+    width: Some(@ui_protocol.Size::Px(40.0)),
+    height: Some(@ui_protocol.Size::Px(20.0)),
+  })
+  let a2 = taffy_box(arena, 4U, "a2", {
+    ..@ui_protocol.LayoutStyle::empty(),
+    width: Some(@ui_protocol.Size::Px(40.0)),
+    height: Some(@ui_protocol.Size::Px(20.0)),
+  })
+  let a3 = taffy_box(arena, 5U, "a3", {
+    ..@ui_protocol.LayoutStyle::empty(),
+    width: Some(@ui_protocol.Size::Px(40.0)),
+    height: Some(@ui_protocol.Size::Px(20.0)),
+  })
+  // SpaceEvenly: container 300px, 2 items x 60px = 120px, leftover = 180px.
+  // step = 180 / 3 = 60px -> x = 60, 180.
+  let r_evenly = taffy_box(arena, 6U, "r_evenly", {
+    ..@ui_protocol.LayoutStyle::empty(),
+    direction: Some(@ui_protocol.Direction::Row),
+    justify: Some(@ui_protocol.Justify::SpaceEvenly),
+    width: Some(@ui_protocol.Size::Px(300.0)),
+    height: Some(@ui_protocol.Size::Px(40.0)),
+  })
+  let e1 = taffy_box(arena, 7U, "e1", {
+    ..@ui_protocol.LayoutStyle::empty(),
+    width: Some(@ui_protocol.Size::Px(60.0)),
+    height: Some(@ui_protocol.Size::Px(20.0)),
+  })
+  let e2 = taffy_box(arena, 8U, "e2", {
+    ..@ui_protocol.LayoutStyle::empty(),
+    width: Some(@ui_protocol.Size::Px(60.0)),
+    height: Some(@ui_protocol.Size::Px(20.0)),
+  })
+  taffy_attach(arena, r_around, [a1, a2, a3])
+  taffy_attach(arena, r_evenly, [e1, e2])
+  taffy_attach(arena, root, [r_around, r_evenly])
+  arena.compute_layout(300, 120)
+  assert_rect_approx(
+    arena.layout_rect[arena.slot_by_test_id("a1").unwrap()],
+    30,
+    0,
+    40,
+    20,
+  )
+  assert_rect_approx(
+    arena.layout_rect[arena.slot_by_test_id("a2").unwrap()],
+    130,
+    0,
+    40,
+    20,
+  )
+  assert_rect_approx(
+    arena.layout_rect[arena.slot_by_test_id("a3").unwrap()],
+    230,
+    0,
+    40,
+    20,
+  )
+  assert_rect_approx(
+    arena.layout_rect[arena.slot_by_test_id("e1").unwrap()],
+    60,
+    40,
+    60,
+    20,
+  )
+  assert_rect_approx(
+    arena.layout_rect[arena.slot_by_test_id("e2").unwrap()],
+    180,
+    40,
+    60,
+    20,
+  )
+}
+
+///|
 test "taffy_align_items_and_align_self_override" {
   let arena = NodeArena::new()
   let root = taffy_box(arena, 1U, "root", {

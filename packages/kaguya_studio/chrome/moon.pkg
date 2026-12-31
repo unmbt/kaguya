@@ -1,0 +1,13 @@
+import {
+  "unmbt/kaguya/packages/kaguya_studio/core",
+  "unmbt/kaguya/packages/platform_shell",
+  "unmbt/kaguya/packages/ui_dsl",
+  "unmbt/kaguya/packages/ui_protocol",
+  "unmbt/kaguya/packages/ui_reactive",
+  "unmbt/kaguya/packages/ui_router",
+  "unmbt/kaguya/packages/ui_widgets",
+  "unmbt/kaguya/packages/ui_editor",
+  "unmbt/kaguya/packages/ui_svg",
+}
+
+pkgtype(kind: "library")

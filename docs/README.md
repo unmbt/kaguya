@@ -18,9 +18,10 @@
 10. [Phase 7–9 架构审计与演进规划](spec/phase7-evolution-and-hardening.md)：基于 `0ce3afd` 基线的源码核验勘误清单、跨框架能力取舍矩阵、DX 降噪方案与 AI-Native 双闭环演进规范（已落地）。
 11. [Phase 10–12 架构优化、DX 跃升与 AI 原生演进方案](spec/phase10-evolution-and-ai-native-roadmap.md)：基于 `30e5e71` 核验后的 P0 安全与跨平台无障碍补齐、HMR 动态依赖镜像、无头 `ui_base` / `kaguya vet`、Dev MCP 13 工具闭环、`ui_mcp` 可撤销事务栈与 `ui_dynamic` GenUI 沙箱（Phase 10–12 `Implemented`）。
 12. [Phase 13–15 响应式完备化、应用生态拼图与工程闭环演进方案](spec/phase13-reactive-and-ecosystem-roadmap.md)：基于 `efb57e9` 核验后的响应式/生命周期地基（`use_watch`、`detached`/`pause` Scope、`Signal::lens`、`on_mounted`、退场过渡、`<keep_alive>`）与 7 大应用生态拼图（`ui_store`/`ui_net`/`ui_storage`/`ui_query`/`ui_router`/`ui_image`/`ui_form`/`ui_i18n`、浮层定位与 `kaguya bundle` 分发闭环，Phase 13–15 `Implemented`）。
-13. [Phase 16–18 视觉表现力跃升、着色器特效与图形管线演进方案](spec/phase16-gpu-effects-and-graphics-roadmap.md)：对照 Kaguya 五端渲染现状与 Skathi 6 大模板实证核验后的无边框沉浸窗口、96B 紧凑 Uber-Quad 升级（渐变/内阴影/真旋转/圆角裁剪）、按需多 Pass Dual Kawase Blur 与 `Backdrop`/`Content`/`History` 离屏帧图、可选 `packages/ui_shader` 受限 `EffectIR`、FLIP/手势速度弹簧与 `StreamingSurface`/`ExternalGpuTexture`/`packages/ui_gpu` 路线图（当前 `Proposed`）。
-14. [架构决策记录（ADR）](decisions/README.md)：关键架构选型与不可变约束（ADR-001 ~ ADR-014 均已落地）。
-15. [渲染与动画性能基准（`cmd/bench`）](benchmarks.md)：GPU 与多线程 Tile CPU 软光栅在 Windows（1080p / 4K）及 Linux（2K）下的压测参数、环境变量与实测基线。
+13. [Phase 16–18 视觉表现力跃升、着色器特效与图形管线演进方案](spec/phase16-gpu-effects-and-graphics-roadmap.md)：对照 Kaguya 五端渲染现状与 Skathi 6 大模板实证核验后的无边框沉浸窗口、96B 紧凑 Uber-Quad 升级（渐变/内阴影/真旋转/圆角裁剪）、按需多 Pass Dual Kawase Blur 与 `Backdrop`/`Content`/`History` 离屏帧图、可选 `packages/ui_shader` 受限 `EffectIR`、FLIP/手势速度弹簧与 `StreamingSurface`/`ExternalGpuTexture`/`packages/ui_gpu` 路线图（Phase 16–18 `Implemented`）。
+14. [Phase 19 `ui_store` 插件生态、`ui_router` 完备化、高频桌面组件与 `kaguya add` CLI 工程化](spec/phase19-store-plugins-widgets-cli-plan.md)：Pinia 风格 `StorePlugin` 与可选零膨胀 `packages/ui_store_persist`（Preferences/JSON File/Keychain/SQLite）、`ui_router` 延迟退场/守卫/URL 解析/`router_link`/桌面多标签增强、18 个带 Naive UI 120Hz 动效的高频桌面组件，以及 50 个零薄包装 Copy-Owned 模板的 `kaguya add` 注册表工程化（Phase 19 `Implemented`）。
+15. [架构决策记录（ADR）](decisions/README.md)：关键架构选型与不可变约束（ADR-001 ~ ADR-014 均已落地）。
+16. [渲染与动画性能基准（`cmd/bench`）](benchmarks.md)：GPU 与多线程 Tile CPU 软光栅在 Windows（1080p / 4K）及 Linux（2K）下的压测参数、环境变量与实测基线。
 
 ## 文档目录结构
 
@@ -42,7 +43,8 @@ docs/
 │   ├── phase7-evolution-and-hardening.md                  # Phase 7 ~ Phase 9 架构审计勘误、DX 优化与 AI-Native 演进规范
 │   ├── phase10-evolution-and-ai-native-roadmap.md         # [Phase 10-12 Implemented] Phase 10 ~ Phase 12 演进方案
 │   ├── phase13-reactive-and-ecosystem-roadmap.md          # [Implemented] Phase 13 ~ Phase 15 响应式完备化与桌面应用生态路线图
-│   └── phase16-gpu-effects-and-graphics-roadmap.md        # [Proposed] Phase 16 ~ Phase 18 视觉特效、多 Pass 离屏与图形管线路线图
+│   ├── phase16-gpu-effects-and-graphics-roadmap.md        # [Implemented] Phase 16 ~ Phase 18 视觉特效、多 Pass 离屏与图形管线路线图
+│   └── phase19-store-plugins-widgets-cli-plan.md          # [Implemented] Phase 19 ui_store 插件持久化、ui_router 完备化、18 高频组件与 CLI 注册表
 ├── llms.txt                                               # 自动生成的 LLM 紧凑包索引
 ├── llms-full.txt                                          # 自动生成的全量 .mbti 精确 API 签名参考
 └── decisions/

@@ -264,18 +264,19 @@ pub fn checkbox(
 ) -> @ui_dsl.Node {
   let t0 = @ui_dsl.use_theme_peek()
   let mark = @ui_dsl.text_dyn(
-    fn() { if checked.get() { "x" } else { "" } },
+    fn() { if checked.get() { "✓" } else { "" } },
     size=12.0,
     weight=@ui_protocol.FontWeight::Bold,
     color=t0.text_on_accent,
+    align=@ui_protocol.TextAlign::Center,
   )
   let box_node = @ui_dsl.row(
-    width=@ui_protocol.Size::Px(20.0),
-    height=@ui_protocol.Size::Px(20.0),
+    width=@ui_protocol.Size::Px(18.0),
+    height=@ui_protocol.Size::Px(18.0),
     align=@ui_protocol.Align::Center,
     justify=@ui_protocol.Justify::Center,
     bg=if checked.peek() { t0.accent_primary } else { t0.bg_surface },
-    radius=5.0,
+    radius=3.0,
     border_width=1.5,
     border_color=if checked.peek() { t0.accent_primary } else { t0.border },
     animate=@ui_protocol.Transition::spring_duration(
@@ -290,7 +291,7 @@ pub fn checkbox(
     {
       ..@ui_protocol.VisualStyle::empty(),
       bg_color: Some(if is_on { t.accent_primary } else { t.bg_surface }),
-      radius: Some(5.0),
+      radius: Some(3.0),
       border_width: Some(1.5),
       border_color: Some(if is_on { t.accent_primary } else { t.border }),
     }
@@ -398,6 +399,11 @@ pub fn switch_toggle(
     height=@ui_protocol.Size::Px(18.0),
     bg=@ui_protocol.Color::hex(0xFFFFFFU),
     radius=9.0,
+    shadow=@ui_protocol.BoxShadow::new(
+      offset_y=1.0,
+      blur=4.0,
+      color=@ui_protocol.Color::rgba(0, 0, 0, 0.32),
+    ),
     animate=@ui_protocol.Transition::spring_duration(
       duration_s=0.20,
       bounce=0.12,
@@ -684,7 +690,7 @@ pub fn slider(
     height=@ui_protocol.Size::Px(6.0),
     width=@ui_protocol.Size::Px(fill_width_for(ratio_of(value.peek()))),
     bg=t0.accent_primary,
-    radius=3.0,
+    radius=999.0,
     animate=slider_spring,
   )
   @ui_dsl.bind_layout_style(fill_bar, fn() {
@@ -699,14 +705,14 @@ pub fn slider(
     {
       ..@ui_protocol.VisualStyle::empty(),
       bg_color: Some(t.accent_primary),
-      radius: Some(3.0),
+      radius: Some(999.0),
     }
   })
   let track = @ui_dsl.row(
     width=@ui_protocol.Size::Px(track_w),
     height=@ui_protocol.Size::Px(6.0),
     bg=t0.bg_surface_secondary,
-    radius=3.0,
+    radius=999.0,
     animate=@ui_dsl.theme_transition(),
     children=[fill_bar],
   )
@@ -715,19 +721,25 @@ pub fn slider(
     {
       ..@ui_protocol.VisualStyle::empty(),
       bg_color: Some(t.bg_surface_secondary),
-      radius: Some(3.0),
+      radius: Some(999.0),
     }
   })
+  let thumb_shadow = @ui_protocol.BoxShadow::new(
+    offset_y=2.0,
+    blur=6.0,
+    color=@ui_protocol.Color::rgba(0, 0, 0, 0.35),
+  )
   let thumb = @ui_dsl.row(
     position=@ui_protocol.PositionMode::Absolute,
     left=0.0,
     top=4.0,
     width=@ui_protocol.Size::Px(thumb_size),
     height=@ui_protocol.Size::Px(thumb_size),
-    bg=t0.bg_surface,
-    radius=thumb_size * (0.5 : Float),
+    bg=@ui_protocol.Color::hex(0xFFFFFFU),
+    radius=999.0,
     border_width=2.0,
     border_color=t0.accent_primary,
+    shadow=thumb_shadow,
     animate=slider_spring,
   )
   @ui_dsl.bind_transform(thumb, fn() {
@@ -739,10 +751,11 @@ pub fn slider(
     let t = @ui_dsl.use_theme()
     {
       ..@ui_protocol.VisualStyle::empty(),
-      bg_color: Some(t.bg_surface),
-      radius: Some(thumb_size * (0.5 : Float)),
+      bg_color: Some(@ui_protocol.Color::hex(0xFFFFFFU)),
+      radius: Some(999.0),
       border_width: Some(2.0),
       border_color: Some(t.accent_primary),
+      shadow: Some(thumb_shadow),
     }
   })
   let node = @ui_dsl.row(

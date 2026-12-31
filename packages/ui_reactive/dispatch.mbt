@@ -6,10 +6,24 @@
 priv struct UiDispatchState {
   mut queue : Array[() -> Unit]
   mut wake_hook : (() -> Unit)?
+  pollers : Map[String, () -> Int32]
 }
 
 ///|
-let ui_dispatch : UiDispatchState = { queue: [], wake_hook: None, }
+let ui_dispatch : UiDispatchState = { queue: [], wake_hook: None, pollers: {}, }
+
+///|
+/// Register a main-thread poller invoked automatically during `drain_ui_tasks()`
+/// (used by native async backends such as `ui_net/native` to deliver completions on the UI thread).
+pub fn register_ui_poller(key : String, poller : () -> Int32) -> Unit {
+  ui_dispatch.pollers[key] = poller
+}
+
+///|
+/// Unregister a previously registered main-thread poller.
+pub fn unregister_ui_poller(key : String) -> Unit {
+  ui_dispatch.pollers.remove(key)
+}
 
 ///|
 /// Install or clear the host event-loop wake hook invoked whenever `schedule_on_ui`
@@ -44,8 +58,18 @@ pub fn has_pending_ui_tasks() -> Bool {
 /// Execute all currently queued UI tasks synchronously inside a single reactive `batch(...)`
 /// wave on the main thread, returning the number of tasks executed.
 pub fn drain_ui_tasks() -> Int32 {
+  let mut polled : Int32 = 0
+  if ui_dispatch.pollers.length() > 0 {
+    let fns : Array[() -> Int32] = []
+    for _, f in ui_dispatch.pollers {
+      fns.push(f)
+    }
+    for f in fns {
+      polled = polled + f()
+    }
+  }
   if ui_dispatch.queue.length() == 0 {
-    return 0
+    return polled
   }
   let tasks = ui_dispatch.queue
   ui_dispatch.queue = []
@@ -55,7 +79,7 @@ pub fn drain_ui_tasks() -> Int32 {
       task()
     }
   })
-  count
+  polled + count
 }
 
 ///|

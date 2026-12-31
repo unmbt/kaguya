@@ -170,6 +170,8 @@ typedef struct {
   int32_t announcement_count;
   uint32_t root_node_id;
   uint32_t focus_node_id;
+  uint32_t last_notified_focus_id;
+  uint64_t last_reorder_ms;
   KgyA11yNodeRecord *nodes;
   int32_t node_count;
   int32_t node_cap;
@@ -177,16 +179,20 @@ typedef struct {
   int32_t last_update_json_len;
   char last_announcement[512];
   void *platform_provider;
+  void *shared_state;
   void *accesskit_adapter;
   KgyA11yQueuedAction action_queue[KGY_A11Y_ACTION_QUEUE_CAP];
   int32_t aq_head;
   int32_t aq_tail;
   int32_t aq_count;
   int32_t aq_lock_ready;
+  int32_t nodes_lock_ready;
 #if defined(_WIN32)
   CRITICAL_SECTION aq_lock;
+  CRITICAL_SECTION nodes_lock;
 #else
   pthread_mutex_t aq_lock;
+  pthread_mutex_t nodes_lock;
 #endif
 } KgyA11yState;
 
@@ -234,6 +240,7 @@ typedef struct {
   KgyA11yState a11y;
   KgyCpuRasterState *cpu_rast;
   int32_t wake_count;
+  int32_t cursor_icon; /* 0=Auto/Default, 1=Default, 2=Pointer, 3=Text, 4=Grab, 5=Grabbing, 6=NotAllowed, 7=Move, 8=Crosshair, 9=EwResize, 10=NsResize, 11=Wait */
 #if defined(_WIN32)
   HWND hwnd;
   HANDLE wake_event;
@@ -242,6 +249,7 @@ typedef struct {
   HBITMAP win32_old_bmp;
   int32_t win32_dib_w;
   int32_t win32_dib_h;
+  HCURSOR win32_cursors[12];
 #elif defined(__linux__)
   void *x_display;
   unsigned long x_window;
@@ -263,6 +271,7 @@ typedef struct {
   int32_t x_shm_h;
   unsigned char x_shm_info[64];
   int wake_fd;
+  unsigned long x_cursors[12];
 #elif defined(__APPLE__)
   void *ns_window;
   void *ns_view;
@@ -382,6 +391,12 @@ void kgy_a11y_enqueue_action(
   int32_t value_len
 );
 void kgy_win_wake_internal(KgyNativeWindow *win);
+
+/* Cross-platform crash collector helpers (crash_handler.c) */
+void kgy_crash_install_internal(const char *app_name_utf8, const char *log_dir_utf8, int32_t show_dialog);
+void kgy_crash_record_breadcrumb_cstr(const char *msg_utf8);
+void kgy_crash_set_gui_dialog_internal(int32_t enabled);
+int32_t kgy_crash_is_installed_internal(void);
 #if defined(_WIN32)
 int kgy_a11y_win32_handle_getobject(
   KgyNativeWindow *win,
@@ -397,6 +412,7 @@ void kgy_macos_a11y_announce(KgyNativeWindow *win, const char *msg_utf8, int32_t
 void kgy_macos_win_minimize(KgyNativeWindow *win);
 void kgy_macos_win_toggle_maximize(KgyNativeWindow *win);
 void kgy_macos_win_start_drag(KgyNativeWindow *win);
+void kgy_macos_set_cursor(KgyNativeWindow *win, int32_t icon);
 #endif
 void kgy_gpu_resize(KgyNativeWindow *win, int32_t phys_w, int32_t phys_h);
 int32_t kgy_gpu_atlas_reset(KgyNativeWindow *win, int32_t atlas_w, int32_t atlas_h);

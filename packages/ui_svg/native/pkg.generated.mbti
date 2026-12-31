@@ -1,0 +1,15 @@
+// Generated file, DON'T EDIT IT
+package "unmbt/kaguya/packages/ui_svg/native"
+
+// Values
+pub fn install_native_svg_backend(cache_dir? : String, asset_roots? : Array[String]) -> Unit
+
+pub fn remove_cached_svg(String, cache_dir? : String) -> Bool
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

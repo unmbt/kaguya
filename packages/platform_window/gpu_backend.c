@@ -1773,10 +1773,10 @@ static int kgy_linux_load_gl_fns(KgyGlBackend *gl, int is_egl, char *err_out, si
   KGY_LOAD_LGL(glDrawArrays);
   KGY_LOAD_LGL(glDrawArraysInstanced);
   KGY_LOAD_LGL(glCopyTexSubImage2D);
-  *(void **)(&gl->fn.glGenFramebuffers) = get_proc("glGenFramebuffers");
-  *(void **)(&gl->fn.glDeleteFramebuffers) = get_proc("glDeleteFramebuffers");
-  *(void **)(&gl->fn.glBindFramebuffer) = get_proc("glBindFramebuffer");
-  *(void **)(&gl->fn.glFramebufferTexture2D) = get_proc("glFramebufferTexture2D");
+  *(void **)(&gl->fn.glGenFramebuffers) = kgy_linux_gl_sym(is_egl, "glGenFramebuffers");
+  *(void **)(&gl->fn.glDeleteFramebuffers) = kgy_linux_gl_sym(is_egl, "glDeleteFramebuffers");
+  *(void **)(&gl->fn.glBindFramebuffer) = kgy_linux_gl_sym(is_egl, "glBindFramebuffer");
+  *(void **)(&gl->fn.glFramebufferTexture2D) = kgy_linux_gl_sym(is_egl, "glFramebufferTexture2D");
   KGY_LOAD_LGL(glFinish);
   KGY_LOAD_LGL(glReadPixels);
   #undef KGY_LOAD_LGL

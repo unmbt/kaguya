@@ -1,0 +1,53 @@
+// Generated file, DON'T EDIT IT
+package "unmbt/kaguya/packages/ui_store_persist"
+
+import {
+  "moonbitlang/core/json",
+  "unmbt/kaguya/packages/ui_store",
+}
+
+// Values
+pub fn clear_json_file_backend() -> Unit
+
+pub fn create_persist_plugin(PersistDriver, options? : PersistOptions) -> @ui_store.StorePlugin
+
+pub fn json_file_persist_plugin(path~ : String, options? : PersistOptions) -> @ui_store.StorePlugin
+
+pub fn preferences_persist_plugin(options? : PersistOptions) -> @ui_store.StorePlugin
+
+pub fn secure_persist_plugin(service~ : String, options? : PersistOptions) -> @ui_store.StorePlugin
+
+pub fn set_json_file_backend(JsonFileBackend) -> Unit
+
+pub fn sqlite_persist_plugin(table? : String, options? : PersistOptions) -> @ui_store.StorePlugin
+
+// Errors
+
+// Types and methods
+pub(all) struct JsonFileBackend {
+  read : (String) -> String?
+  write : (String, String) -> Bool
+  remove : (String) -> Bool
+}
+
+pub(all) struct PersistDriver {
+  name : String
+  read : (String) -> String?
+  write : (String, String) -> Bool
+  remove : (String) -> Bool
+}
+
+pub(all) struct PersistOptions {
+  key : String?
+  paths : Array[String]?
+  version : Int32
+  migrate : ((Int32, @json.Json) -> @json.Json)?
+  serializer : ((@json.Json) -> String)?
+  deserializer : ((String) -> @json.Json?)?
+  opt_in_only : Bool
+}
+pub fn PersistOptions::default(key? : String, paths? : Array[String], version? : Int32, migrate? : (Int32, @json.Json) -> @json.Json, serializer? : (@json.Json) -> String, deserializer? : (String) -> @json.Json?, opt_in_only? : Bool) -> Self
+
+// Type aliases
+
+// Traits

@@ -715,6 +715,7 @@ test "Layout auditor detects text clipping, zero-size collapse, overlay occlusio
       @engine_core.LayoutAuditIssueKind::ZeroSizeCollapse => saw_zero = true
       @engine_core.LayoutAuditIssueKind::OverlayOcclusion => saw_occluded = true
       @engine_core.LayoutAuditIssueKind::LowContrast => saw_contrast = true
+      @engine_core.LayoutAuditIssueKind::ContainerOverflow => ()
     }
   }
   assert_eq(saw_clipped, true)

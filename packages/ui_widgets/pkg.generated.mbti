@@ -3,6 +3,7 @@ package "unmbt/kaguya/packages/ui_widgets"
 
 import {
   "moonbitlang/core/debug",
+  "unmbt/kaguya/packages/ui_base",
   "unmbt/kaguya/packages/ui_dsl",
   "unmbt/kaguya/packages/ui_protocol",
   "unmbt/kaguya/packages/ui_reactive",
@@ -11,37 +12,97 @@ import {
 // Values
 pub fn accordion(@ui_reactive.Signal[Bool], title? : String, test_id? : String, children? : () -> Array[@ui_dsl.Node]) -> @ui_dsl.Node
 
+pub fn alert(String, description? : String, variant? : AlertVariant, closable? : Bool, visible? : @ui_reactive.Signal[Bool], on_close? : () -> Unit, test_id? : String) -> @ui_dsl.Node
+
 pub fn alert_dialog(@ui_reactive.Signal[Bool], title~ : String, description~ : String, confirm_label? : String, cancel_label? : String, destructive? : Bool, test_id? : String, on_confirm~ : () -> Unit, on_cancel? : () -> Unit) -> @ui_dsl.Node
+
+pub fn attach_click_ripple(@ui_dsl.Node, color_fn? : (@ui_dsl.ThemeTokens) -> @ui_protocol.Color) -> (Float, Float) -> Unit
+
+pub fn avatar(String, image_rgba? : Bytes, img_width? : Int32, img_height? : Int32, size? : Float, round? : Bool, status? : AvatarStatus, bg_color? : @ui_protocol.Color, test_id? : String) -> @ui_dsl.Node
+
+pub fn back_top(@ui_reactive.Signal[Float], on_click? : () -> Unit, visibility_height? : Float, right? : Float, bottom? : Float, test_id? : String) -> @ui_dsl.Node
 
 pub fn badge(String, variant? : BadgeVariant, test_id? : String) -> @ui_dsl.Node
 
 pub fn breadcrumb(Array[(String, () -> Unit)], separator? : String, test_id? : String) -> @ui_dsl.Node
 
-pub fn button(String, variant? : ButtonVariant, disabled? : Bool, destructive? : Bool, test_id? : String, on_click? : () -> Unit) -> @ui_dsl.Node
+pub fn button(String, variant? : ButtonVariant, disabled? : Bool, disabled_when? : () -> Bool, destructive? : Bool, test_id? : String, on_click? : () -> Unit) -> @ui_dsl.Node
 
 pub fn card(padding? : @ui_protocol.Edge, gap? : Float, width? : @ui_protocol.Size, height? : @ui_protocol.Size, elevated? : Bool, test_id? : String, children? : Array[@ui_dsl.Node]) -> @ui_dsl.Node
 
+pub fn cascader(@ui_reactive.Signal[Array[String]], Array[CascaderOption], separator? : String, placeholder? : String, clearable? : Bool, disabled? : Bool, width? : Float, test_id? : String, on_change? : (Array[String]) -> Unit) -> @ui_dsl.Node
+
 pub fn checkbox(@ui_reactive.Signal[Bool], label? : String, disabled? : Bool, test_id? : String, on_change? : (Bool) -> Unit) -> @ui_dsl.Node
+
+pub fn collapse(Array[CollapseItem], expanded? : @ui_reactive.Signal[Array[String]], accordion? : Bool, on_change? : (Array[String]) -> Unit, test_id? : String) -> @ui_dsl.Node
+
+pub fn color_picker(@ui_reactive.Signal[@ui_protocol.Color], presets? : Array[@ui_protocol.Color], show_hex_input? : Bool, on_change? : (@ui_protocol.Color) -> Unit, test_id? : String) -> @ui_dsl.Node
 
 pub fn combobox(@ui_reactive.Signal[String], Array[(String, String)], placeholder? : String, test_id? : String, on_change? : (String) -> Unit) -> @ui_dsl.Node
 
 pub fn command_palette(@ui_reactive.Signal[Bool], Array[CommandItem], placeholder? : String, test_id? : String, on_close? : () -> Unit) -> @ui_dsl.Node
 
-pub fn context_menu(@ui_reactive.Signal[Bool], Array[MenuActionItem], anchor_x? : Float, anchor_y? : Float, test_id? : String) -> @ui_dsl.Node
+pub fn context_menu(@ui_reactive.Signal[Bool], Array[MenuActionItem], anchor_x? : Float, anchor_y? : Float, anchor_x_sig? : @ui_reactive.Signal[Float], anchor_y_sig? : @ui_reactive.Signal[Float], width? : Float, test_id? : String, on_select? : (String) -> Unit) -> @ui_dsl.Node
 
-pub fn date_picker(@ui_reactive.Signal[String], placeholder? : String, test_id? : String, on_change? : (String) -> Unit) -> @ui_dsl.Node
+pub fn context_menu_area(@ui_dsl.Node, Array[MenuActionItem], open? : @ui_reactive.Signal[Bool], width? : Float, test_id? : String, on_select? : (String) -> Unit) -> @ui_dsl.Node
+
+pub fn date_picker(@ui_reactive.Signal[String], mode? : DatePickerMode, placeholder? : String, disabled? : Bool, clearable? : Bool, width? : @ui_protocol.Size, test_id? : String, on_change? : (String) -> Unit) -> @ui_dsl.Node
+
+pub fn datetime_picker(@ui_reactive.Signal[String], placeholder? : String, disabled? : Bool, clearable? : Bool, width? : @ui_protocol.Size, test_id? : String, on_change? : (String) -> Unit) -> @ui_dsl.Node
+
+pub fn descriptions(Array[DescriptionItem], title? : String, columns? : Int32, bordered? : Bool, test_id? : String) -> @ui_dsl.Node
 
 pub fn divider(vertical? : Bool, thickness? : Float, test_id? : String) -> @ui_dsl.Node
 
-pub fn drawer(@ui_reactive.Signal[Bool], title? : String, side? : DrawerSide, size? : Float, test_id? : String, on_close? : () -> Unit, children? : () -> Array[@ui_dsl.Node]) -> @ui_dsl.Node
+pub fn drawer(@ui_reactive.Signal[Bool], title? : String, side? : DrawerSide, size? : Float, show_mask? : Bool, mask_closable? : Bool, close_on_esc? : Bool, test_id? : String, on_close? : () -> Unit, children? : () -> Array[@ui_dsl.Node]) -> @ui_dsl.Node
 
 pub fn dropdown_menu(String, Array[MenuActionItem], open? : @ui_reactive.Signal[Bool], test_id? : String) -> @ui_dsl.Node
 
-pub fn modal(@ui_reactive.Signal[Bool], title? : String, width? : Float, animation? : ModalAnimation, close_on_backdrop? : Bool, test_id? : String, on_close? : () -> Unit, children? : () -> Array[@ui_dsl.Node]) -> @ui_dsl.Node
+pub fn empty_state(String, description? : String, icon_text? : String, action_label? : String, on_action? : () -> Unit, test_id? : String) -> @ui_dsl.Node
+
+pub fn file_dropzone(@ui_reactive.Signal[Array[String]], accept_extensions? : Array[String], title? : String, hint? : String, multiple? : Bool, on_files? : (Array[String]) -> Unit, on_rejected? : (Array[String]) -> Unit, test_id? : String) -> @ui_dsl.Node
+
+pub fn format_hex_rgba(@ui_protocol.Color, include_alpha? : Bool) -> String
+
+pub fn hex_color_picker(@ui_reactive.Signal[String], show_alpha? : Bool, presets? : Array[String], disabled? : Bool, width? : Float, test_id? : String, on_change? : (String) -> Unit) -> @ui_dsl.Node
+
+pub fn hsv_to_rgb(Double, Double, Double) -> (Int32, Int32, Int32)
+
+pub fn image_preview(@ui_reactive.Signal[Bool], title? : String, src_label? : String, width? : Float, height? : Float, zoom_step? : Float, test_id? : String, on_close? : () -> Unit, content? : () -> @ui_dsl.Node) -> @ui_dsl.Node
+
+pub fn input_otp(@ui_reactive.Signal[String], length? : Int32, mask? : Bool, disabled? : Bool, on_change? : (String) -> Unit, on_complete? : (String) -> Unit, test_id? : String) -> @ui_dsl.Node
+
+pub fn kbd(Array[String], separator? : String, test_id? : String) -> @ui_dsl.Node
+
+pub fn menubar(Array[MenubarMenu], active_menu? : @ui_reactive.Signal[String], test_id? : String) -> @ui_dsl.Node
+
+pub fn message_host(ToastStore, top_offset? : Float, test_id? : String) -> @ui_dsl.Node
+
+pub fn modal(@ui_reactive.Signal[Bool], title? : String, width? : Float, animation? : ModalAnimation, draggable? : Bool, close_on_backdrop? : Bool, test_id? : String, on_close? : () -> Unit, children? : () -> Array[@ui_dsl.Node]) -> @ui_dsl.Node
+
+pub fn motion_color_transition() -> @ui_protocol.Transition
+
+pub fn motion_fade_down() -> @ui_protocol.Transition
+
+pub fn motion_fade_in_scale_up() -> @ui_protocol.Transition
+
+pub fn motion_height_expand() -> @ui_protocol.Transition
+
+pub fn motion_icon_switch() -> @ui_protocol.Transition
+
+pub fn motion_spring_pop() -> @ui_protocol.Transition
+
+pub fn multi_select(@ui_reactive.Signal[Array[String]], Array[(String, String)], placeholder? : String, searchable? : Bool, max_tag_count? : Int32, disabled? : Bool, width? : Float, test_id? : String, on_change? : (Array[String]) -> Unit) -> @ui_dsl.Node
 
 pub fn number_input(@ui_reactive.Signal[Double], min? : Double, max? : Double, step? : Double, test_id? : String, on_change? : (Double) -> Unit) -> @ui_dsl.Node
 
 pub fn pagination(@ui_reactive.Signal[Int32], Int32, test_id? : String, on_change? : (Int32) -> Unit) -> @ui_dsl.Node
+
+pub fn parse_hex_color(String) -> @ui_protocol.Color?
+
+pub fn parse_hex_rgba(String) -> @ui_protocol.Color?
+
+pub fn pin_input(@ui_reactive.Signal[String], length? : Int32, mask? : Bool, disabled? : Bool, on_change? : (String) -> Unit, on_complete? : (String) -> Unit, test_id? : String) -> @ui_dsl.Node
 
 pub fn popconfirm(String, String, confirm_label? : String, cancel_label? : String, test_id? : String, on_confirm~ : () -> Unit) -> @ui_dsl.Node
 
@@ -49,21 +110,41 @@ pub fn progress_bar(() -> Float, max? : Float, width? : Float, height? : Float, 
 
 pub fn radio_group(@ui_reactive.Signal[String], Array[(String, String)], direction? : @ui_protocol.Direction, disabled? : Bool, test_id? : String, on_change? : (String) -> Unit) -> @ui_dsl.Node
 
-pub fn scroll_view(width? : @ui_protocol.Size, height? : @ui_protocol.Size, test_id? : String, children? : Array[@ui_dsl.Node]) -> @ui_dsl.Node
+pub fn rate(@ui_reactive.Signal[Double], count? : Int32, allow_half? : Bool, allow_clear? : Bool, read_only? : Bool, size? : Float, color? : @ui_protocol.Color, test_id? : String, on_change? : (Double) -> Unit) -> @ui_dsl.Node
+
+pub fn result_view(ResultStatus, String, subtitle? : String, actions? : Array[@ui_dsl.Node], test_id? : String) -> @ui_dsl.Node
+
+pub fn rgb_to_hsv(Int32, Int32, Int32) -> (Double, Double, Double)
+
+pub fn scroll_view(width? : @ui_protocol.Size, height? : @ui_protocol.Size, scrollbar_mode? : @ui_protocol.ScrollbarMode, test_id? : String, children? : Array[@ui_dsl.Node]) -> @ui_dsl.Node
 
 pub fn segmented_control(@ui_reactive.Signal[String], Array[(String, String)], test_id? : String, on_change? : (String) -> Unit) -> @ui_dsl.Node
 
 pub fn select(@ui_reactive.Signal[String], Array[(String, String)], placeholder? : String, width? : Float, disabled? : Bool, test_id? : String, on_change? : (String) -> Unit) -> @ui_dsl.Node
 
+pub fn selectable_text(String, size? : Float, weight? : @ui_protocol.FontWeight, color? : @ui_protocol.Color, color_fn? : (@ui_dsl.ThemeTokens) -> @ui_protocol.Color, align? : @ui_protocol.TextAlign, test_id? : String) -> @ui_dsl.Node
+
+pub fn selectable_text_dyn(() -> String, size? : Float, weight? : @ui_protocol.FontWeight, color? : @ui_protocol.Color, color_fn? : (@ui_dsl.ThemeTokens) -> @ui_protocol.Color, align? : @ui_protocol.TextAlign, test_id? : String) -> @ui_dsl.Node
+
+pub fn sidebar(@ui_reactive.Signal[String], Array[SidebarItem], collapsed? : @ui_reactive.Signal[Bool], width? : Float, collapsed_width? : Float, header? : () -> @ui_dsl.Node, footer? : () -> @ui_dsl.Node, on_select? : (String) -> Unit, test_id? : String) -> @ui_dsl.Node
+
 pub fn skeleton(width? : @ui_protocol.Size, height? : @ui_protocol.Size, radius? : Float, test_id? : String) -> @ui_dsl.Node
 
 pub fn slider(@ui_reactive.Signal[Float], min? : Float, max? : Float, step? : Float, width? : Float, label? : String, disabled? : Bool, test_id? : String, on_change? : (Float) -> Unit) -> @ui_dsl.Node
 
+pub fn spinner(size? : SpinnerSize, label? : String, test_id? : String) -> @ui_dsl.Node
+
 pub fn split_pane(@ui_reactive.Signal[Float], () -> @ui_dsl.Node, () -> @ui_dsl.Node, vertical? : Bool, min_ratio? : Float, max_ratio? : Float, collapsed? : @ui_reactive.Signal[Bool], test_id? : String) -> @ui_dsl.Node
+
+pub fn stat_card(String, () -> String, trend? : String, trend_positive? : Bool, subtitle? : String, test_id? : String) -> @ui_dsl.Node
+
+pub fn status_bar(left? : Array[StatusBarItem], right? : Array[StatusBarItem], height? : Float, test_id? : String) -> @ui_dsl.Node
+
+pub fn steps(@ui_reactive.Signal[Int32], Array[StepItem], vertical? : Bool, on_step_click? : (Int32) -> Unit, test_id? : String) -> @ui_dsl.Node
 
 pub fn switch_toggle(@ui_reactive.Signal[Bool], label? : String, disabled? : Bool, test_id? : String, on_change? : (Bool) -> Unit) -> @ui_dsl.Node
 
-pub fn tabs(@ui_reactive.Signal[String], Array[TabItem], test_id? : String, on_change? : (String) -> Unit) -> @ui_dsl.Node
+pub fn tabs(@ui_reactive.Signal[String], Array[TabItem], animated? : Bool, test_id? : String, on_change? : (String) -> Unit) -> @ui_dsl.Node
 
 pub fn tag_input(@ui_reactive.Signal[Array[String]], placeholder? : String, test_id? : String, on_change? : (Array[String]) -> Unit) -> @ui_dsl.Node
 
@@ -71,17 +152,51 @@ pub fn text_area(@ui_reactive.Signal[String], placeholder? : String, disabled? :
 
 pub fn text_input(@ui_reactive.Signal[String], placeholder? : String, disabled? : Bool, read_only? : Bool, secret? : Bool, width? : @ui_protocol.Size, test_id? : String, on_submit? : (String) -> Unit) -> @ui_dsl.Node
 
-pub fn toast_host(ToastStore, test_id? : String) -> @ui_dsl.Node
+pub fn textarea(@ui_reactive.Signal[String], placeholder? : String, autosize? : Bool, min_rows? : Int32, max_rows? : Int32, max_length? : Int32, show_count? : Bool, disabled? : Bool, read_only? : Bool, width? : @ui_protocol.Size, font_size? : Float, test_id? : String, on_change? : (String) -> Unit, on_submit? : (String) -> Unit) -> @ui_dsl.Node
+
+pub fn time_picker(@ui_reactive.Signal[String], placeholder? : String, disabled? : Bool, clearable? : Bool, width? : @ui_protocol.Size, test_id? : String, on_change? : (String) -> Unit) -> @ui_dsl.Node
+
+pub fn timeline(Array[TimelineItem], stagger_ms? : Float, test_id? : String) -> @ui_dsl.Node
+
+pub fn toast_host(ToastStore, placement? : ToastPlacement, top_offset? : Float, test_id? : String) -> @ui_dsl.Node
+
+pub fn toolbar(left? : Array[@ui_dsl.Node], center? : Array[@ui_dsl.Node], right? : Array[@ui_dsl.Node], height? : Float, bordered? : Bool, test_id? : String) -> @ui_dsl.Node
 
 pub fn tooltip(String, @ui_dsl.Node, test_id? : String) -> @ui_dsl.Node
 
-pub fn virtual_list(() -> Int32, item_height~ : Float, viewport_height~ : Float, width? : @ui_protocol.Size, overscan? : Int32, label? : String, test_id? : String, on_agent_query? : (String) -> Array[Int32], (Int32) -> @ui_dsl.Node) -> @ui_dsl.Node
+pub fn tree_collect_all_ids(Array[@ui_base.HeadlessTreeItem]) -> Array[String]
 
-pub fn virtual_list_dynamic(() -> Int32, state~ : VirtualListState, viewport_height~ : Float, width? : @ui_protocol.Size, overscan? : Int32, label? : String, test_id? : String, on_agent_query? : (String) -> Array[Int32], (Int32) -> @ui_dsl.Node) -> @ui_dsl.Node
+pub fn tree_node_check_state(Array[@ui_base.HeadlessTreeItem], Array[String], String) -> TreeCheckState
+
+pub fn tree_view(Array[@ui_base.HeadlessTreeItem], selected? : @ui_reactive.Signal[String], expanded? : @ui_reactive.Signal[Array[String]], label? : String, indent_px? : Float, checkable? : Bool, checked? : @ui_reactive.Signal[Array[String]], on_check? : (Array[String]) -> Unit, filter_query? : @ui_reactive.Signal[String], on_select? : (String) -> Unit, on_toggle_expand? : (String, Bool) -> Unit, test_id? : String) -> @ui_dsl.Node
+
+pub fn upload_dropzone(@ui_reactive.Signal[Array[UploadFileItem]], title? : String, subtitle? : String, accept_hint? : String, max_files? : Int32, disabled? : Bool, test_id? : String, on_pick? : () -> Unit, on_remove? : (String) -> Unit, on_drop_paths? : (Array[String]) -> Unit) -> @ui_dsl.Node
+
+pub fn virtual_list(() -> Int32, item_height~ : Float, viewport_height~ : Float, width? : @ui_protocol.Size, overscan? : Int32, scrollbar_mode? : @ui_protocol.ScrollbarMode, label? : String, test_id? : String, on_agent_query? : (String) -> Array[Int32], (Int32) -> @ui_dsl.Node) -> @ui_dsl.Node
+
+pub fn virtual_list_dynamic(() -> Int32, state~ : VirtualListState, viewport_height~ : Float, width? : @ui_protocol.Size, overscan? : Int32, scrollbar_mode? : @ui_protocol.ScrollbarMode, label? : String, test_id? : String, on_agent_query? : (String) -> Array[Int32], (Int32) -> @ui_dsl.Node) -> @ui_dsl.Node
+
+pub fn watermark(String, Array[@ui_dsl.Node], font_size? : Float, opacity? : Float, rows? : Int32, columns? : Int32, gap_x? : Float, gap_y? : Float, test_id? : String) -> @ui_dsl.Node
 
 // Errors
 
 // Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum AlertVariant {
+  Info
+  Success
+  Warning
+  Danger
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum AvatarStatus {
+  Online
+  Offline
+  Busy
+  Away
+}
+
 #derive(Eq, @debug.Debug)
 pub(all) enum BadgeVariant {
   Neutral
@@ -99,6 +214,22 @@ pub(all) enum ButtonVariant {
   Danger
 }
 
+#derive(Eq, @debug.Debug)
+pub(all) struct CascaderOption {
+  value : String
+  label : String
+  children : Array[CascaderOption]
+  disabled : Bool
+}
+pub fn CascaderOption::new(value~ : String, label~ : String, children? : Array[Self], disabled? : Bool) -> Self
+
+pub(all) struct CollapseItem {
+  id : String
+  title : String
+  content : () -> @ui_dsl.Node
+}
+pub fn CollapseItem::new(id~ : String, title~ : String, () -> @ui_dsl.Node) -> Self
+
 pub(all) struct CommandItem {
   id : String
   label : String
@@ -109,9 +240,25 @@ pub(all) struct CommandItem {
 pub fn CommandItem::new(id~ : String, label~ : String, shortcut? : String, group? : String, () -> Unit) -> Self
 
 #derive(Eq, @debug.Debug)
+pub(all) enum DatePickerMode {
+  Date
+  Time
+  DateTime
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct DescriptionItem {
+  label : String
+  value : String
+  span : UInt16
+}
+pub fn DescriptionItem::new(label~ : String, value~ : String, span? : UInt16) -> Self
+
+#derive(Eq, @debug.Debug)
 pub(all) enum DrawerSide {
   Left
   Right
+  Top
   Bottom
 }
 
@@ -125,10 +272,68 @@ pub(all) struct MenuActionItem {
 }
 pub fn MenuActionItem::new(id~ : String, label~ : String, shortcut? : String, disabled? : Bool, destructive? : Bool, () -> Unit) -> Self
 
+pub(all) struct MenubarMenu {
+  id : String
+  label : String
+  items : Array[MenuActionItem]
+}
+pub fn MenubarMenu::new(id~ : String, label~ : String, Array[MenuActionItem]) -> Self
+
 #derive(Eq, @debug.Debug)
 pub(all) enum ModalAnimation {
   FromCursor
   FromCenter
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ResultStatus {
+  Success
+  Error
+  Warning
+  Info
+  Forbidden
+  NotFound
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct SidebarItem {
+  id : String
+  label : String
+  icon : String
+  badge : String
+  section : String
+}
+pub fn SidebarItem::new(id~ : String, label~ : String, icon? : String, badge? : String, section? : String) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum SpinnerSize {
+  Sm
+  Md
+  Lg
+}
+
+pub(all) struct StatusBarItem {
+  id : String
+  text : String
+  accent : Bool
+  on_click : (() -> Unit)?
+}
+pub fn StatusBarItem::new(id~ : String, text~ : String, accent? : Bool, on_click? : () -> Unit) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct StepItem {
+  title : String
+  description : String
+  status : StepStatus?
+}
+pub fn StepItem::new(title~ : String, description? : String, status? : StepStatus) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum StepStatus {
+  Pending
+  Active
+  Done
+  Error
 }
 
 pub(all) struct TabItem {
@@ -195,11 +400,38 @@ pub(all) enum TextKeyAction {
 }
 
 #derive(Eq, @debug.Debug)
+pub(all) struct TimelineItem {
+  title : String
+  description : String
+  timestamp : String
+  tone : TimelineTone
+}
+pub fn TimelineItem::new(title~ : String, description? : String, timestamp? : String, tone? : TimelineTone) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum TimelineTone {
+  Default
+  Info
+  Success
+  Warning
+  Danger
+}
+
+#derive(Eq, @debug.Debug)
 pub(all) struct ToastItem {
   id : Int32
   title : String
   description : String
   variant : ToastVariant
+  duration_ms : Double
+  closable : Bool
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ToastPlacement {
+  TopCenter
+  TopRight
+  BottomRight
 }
 
 pub struct ToastStore {
@@ -208,8 +440,9 @@ pub struct ToastStore {
 }
 pub fn ToastStore::clear(Self) -> Unit
 pub fn ToastStore::dismiss(Self, Int32) -> Unit
+pub fn ToastStore::items_signal(Self) -> @ui_reactive.Signal[Array[ToastItem]]
 pub fn ToastStore::new() -> Self
-pub fn ToastStore::push(Self, String, description? : String, variant? : ToastVariant) -> Int32
+pub fn ToastStore::push(Self, String, description? : String, variant? : ToastVariant, duration_ms? : Double, closable? : Bool) -> Int32
 
 #derive(Eq, @debug.Debug)
 pub(all) enum ToastVariant {
@@ -217,6 +450,32 @@ pub(all) enum ToastVariant {
   Success
   Warning
   Danger
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum TreeCheckState {
+  Unchecked
+  Indeterminate
+  Checked
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct UploadFileItem {
+  id : String
+  name : String
+  size_bytes : Int64
+  progress : Float
+  status : UploadFileStatus
+  error_msg : String
+}
+pub fn UploadFileItem::new(id~ : String, name~ : String, size_bytes? : Int64, progress? : Float, status? : UploadFileStatus, error_msg? : String) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum UploadFileStatus {
+  Pending
+  Uploading
+  Done
+  Error
 }
 
 pub struct VirtualListState {

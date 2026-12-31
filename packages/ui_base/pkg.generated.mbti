@@ -4,6 +4,7 @@ package "unmbt/kaguya/packages/ui_base"
 import {
   "moonbitlang/core/debug",
   "unmbt/kaguya/packages/ui_dsl",
+  "unmbt/kaguya/packages/ui_protocol",
   "unmbt/kaguya/packages/ui_reactive",
 }
 
@@ -16,9 +17,9 @@ pub fn headless_button(@ui_dsl.Node, String, disabled? : Bool, destructive? : Bo
 
 pub fn headless_dialog(@ui_reactive.Signal[Bool], title? : String, focus_trap? : FocusTrapState, on_close? : () -> Unit, render~ : (FocusTrapState, () -> Unit) -> @ui_dsl.Node) -> @ui_dsl.Node
 
-pub fn headless_menu(@ui_reactive.Signal[Bool], Array[HeadlessMenuItem], label? : String, on_select? : (String) -> Unit, render_item~ : (HeadlessMenuItem, () -> Bool) -> @ui_dsl.Node, render_container? : (Array[@ui_dsl.Node]) -> @ui_dsl.Node) -> @ui_dsl.Node
+pub fn headless_menu(@ui_reactive.Signal[Bool], Array[HeadlessMenuItem], label? : String, on_select? : (String) -> Unit, exit_transition? : @ui_protocol.Transition, exit_opacity? : Float, exit_tx? : Float, exit_ty? : Float, exit_sx? : Float, exit_sy? : Float, render_item~ : (HeadlessMenuItem, () -> Bool) -> @ui_dsl.Node, render_container? : (Array[@ui_dsl.Node]) -> @ui_dsl.Node) -> @ui_dsl.Node
 
-pub fn headless_popover(open? : @ui_reactive.Signal[Bool], default_open? : Bool, label? : String, on_open_change? : (Bool) -> Unit, render_trigger~ : (@ui_reactive.Signal[Bool], () -> Unit) -> @ui_dsl.Node, render_content~ : (() -> Unit) -> @ui_dsl.Node, test_id? : String) -> @ui_dsl.Node
+pub fn headless_popover(open? : @ui_reactive.Signal[Bool], default_open? : Bool, label? : String, on_open_change? : (Bool) -> Unit, exit_transition? : @ui_protocol.Transition, exit_opacity? : Float, exit_tx? : Float, exit_ty? : Float, exit_sx? : Float, exit_sy? : Float, render_trigger~ : (@ui_reactive.Signal[Bool], () -> Unit) -> @ui_dsl.Node, render_content~ : (() -> Unit) -> @ui_dsl.Node, test_id? : String) -> @ui_dsl.Node
 
 pub fn headless_select(selected? : @ui_reactive.Signal[String], default_value? : String, Array[(String, String)], label? : String, disabled? : Bool, on_change? : (String) -> Unit, render_trigger~ : (HeadlessSelectState) -> @ui_dsl.Node, render_menu~ : (HeadlessSelectState) -> @ui_dsl.Node, test_id? : String) -> @ui_dsl.Node
 

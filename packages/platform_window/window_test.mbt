@@ -103,7 +103,12 @@ test "native window shell pumps clicks, resize, IME preedit/commit, and reuses B
 
   // Inject click on button (x=40, y=25) -> focuses btn, then IME preedit + commit.
   win.inject_event(
-    @platform_window.WindowEvent::PointerDown(x=40.0, y=25.0, modifiers=b'\x00'),
+    @platform_window.WindowEvent::PointerDown(
+      x=40.0,
+      y=25.0,
+      modifiers=b'\x00',
+      button=b'\x00',
+    ),
   )
   win.inject_event(@platform_window.WindowEvent::ImePreedit(preedit="kaguya"))
   assert_true(win.pump_frame(app))
@@ -308,6 +313,7 @@ test "native clipboard hook roundtrips UTF-8 text and F12/Alt+Click drive Dev In
       x=40.0,
       y=20.0,
       modifiers=@ui_protocol.KEY_MOD_ALT,
+      button=b'\x00',
     ),
   )
   assert_eq(win.pump_frame(app), true)
@@ -593,6 +599,7 @@ test "native DirectWrite/HarfBuzz text shaping rasterizes Latin, CJK, and color 
       opacity=1.0,
       scale_x=1.0,
       scale_y=1.0,
+      max_width=None,
     ),
   ]
   let batch = compiler.compile(300, 80, ops)
@@ -662,6 +669,7 @@ test "macos Metal offscreen Uber-Quad matches CPU rasterizer and stays leak-free
       opacity=1.0,
       scale_x=1.0,
       scale_y=1.0,
+      max_width=None,
     ),
   ]
 
@@ -1464,4 +1472,129 @@ test "phase18: NativeWindow StreamingSurface CPU upload, ExternalGpuTexture regi
   win.close()
   @engine_core.clear_streaming_surfaces()
   @engine_core.clear_external_textures()
+}
+
+///|
+test "crash handler installation and lock-free breadcrumb ring buffer roundtrip" {
+  @platform_window.install_crash_handler(
+    app_name="kaguya_test",
+    show_dialog=false,
+  )
+  assert_eq(@platform_window.is_crash_handler_installed(), true)
+  assert_true(@platform_window.crash_log_dir().length() > 0)
+  @platform_window.set_crash_gui_dialog(false)
+  @platform_window.record_crash_breadcrumb("step-alpha")
+  @platform_window.record_crash_breadcrumb("step-beta")
+  let dumped = @platform_window.dump_crash_breadcrumbs()
+  assert_true(dumped.contains("step-alpha"))
+  assert_true(dumped.contains("step-beta"))
+}
+
+///|
+test "headless NativeWindow cursor switching and PointerMove over Button, TextInput, and background" {
+  let app = @engine_core.HeadlessApp::new(width=400, height=240)
+  let root = @ui_protocol.NodeId::new(1U)
+  let btn = @ui_protocol.NodeId::new(2U)
+  let input = @ui_protocol.NodeId::new(3U)
+
+  for id in [root, btn, input] {
+    app.apply_command(
+      @ui_protocol.Command::CreateNode(
+        id~,
+        kind=@ui_protocol.NodeKind::Box,
+        flags=b'\x00',
+        component_slot_id=0U,
+      ),
+    )
+  }
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=root, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      direction: Some(@ui_protocol.Direction::Column),
+      padding: Some(@ui_protocol.Edge::all(16.0)),
+      gap: Some(12.0),
+      width: Some(@ui_protocol.Size::Fill),
+      height: Some(@ui_protocol.Size::Fill),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=btn, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Px(140.0)),
+      height: Some(@ui_protocol.Size::Px(36.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetSemantics(id=btn, props={
+      ..@ui_protocol.A11yProps::empty(),
+      role: Some(@ui_protocol.A11yRole::Button),
+      label: Some("Primary Action"),
+      state_bits: Some(@ui_protocol.A11Y_STATE_FOCUSABLE),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=input, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Px(200.0)),
+      height: Some(@ui_protocol.Size::Px(36.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetSemantics(id=input, props={
+      ..@ui_protocol.A11yProps::empty(),
+      role: Some(@ui_protocol.A11yRole::TextInput),
+      label: Some("Search Box"),
+      state_bits: Some(@ui_protocol.A11Y_STATE_FOCUSABLE),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=btn, index=-1),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=input, index=-1),
+  )
+  app.advance()
+
+  let win = @platform_window.NativeWindow::create(
+    config=@platform_window.WindowConfig::default(
+      title="Cursor Switch Test",
+      width=400,
+      height=240,
+      headless=true,
+    ),
+  )
+
+  // Direct set_cursor / current_cursor round-trip and deduplication
+  assert_eq(win.current_cursor(), @ui_protocol.CursorIcon::Default)
+  win.set_cursor(@ui_protocol.CursorIcon::EwResize)
+  assert_eq(win.current_cursor(), @ui_protocol.CursorIcon::EwResize)
+  win.set_cursor(@ui_protocol.CursorIcon::Default)
+  assert_eq(win.current_cursor(), @ui_protocol.CursorIcon::Default)
+
+  // Hover over Button (x=16..156, y=16..52) -> Pointer
+  win.inject_event(
+    @platform_window.WindowEvent::PointerMove(x=50.0, y=30.0, modifiers=b'\x00'),
+  )
+  assert_eq(win.pump_frame(app), true)
+  assert_eq(win.current_cursor(), @ui_protocol.CursorIcon::Pointer)
+
+  // Hover over TextInput (x=16..216, y=64..100) -> Text
+  win.inject_event(
+    @platform_window.WindowEvent::PointerMove(x=80.0, y=80.0, modifiers=b'\x00'),
+  )
+  assert_eq(win.pump_frame(app), true)
+  assert_eq(win.current_cursor(), @ui_protocol.CursorIcon::Text)
+
+  // Hover over background area (x=320, y=200) -> Default
+  win.inject_event(
+    @platform_window.WindowEvent::PointerMove(
+      x=320.0,
+      y=200.0,
+      modifiers=b'\x00',
+    ),
+  )
+  assert_eq(win.pump_frame(app), true)
+  assert_eq(win.current_cursor(), @ui_protocol.CursorIcon::Default)
+
+  win.close()
 }

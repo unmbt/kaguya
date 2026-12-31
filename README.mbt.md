@@ -201,17 +201,17 @@ kaguya_ctl export-wbtest --name flow                  # Export session as compil
 kaguya_ctl mcp-stdio                                  # Expose unified Dev MCP Server to Claude/Cursor/Antigravity
 ```
 
-- **Operate Loop (Release Optional `packages/ui_mcp` + `packages/ui_mcp/native`, runnable example in [`cmd/mcp_todo_window`](./cmd/mcp_todo_window/main.mbt))**:
-  - **Single-binary dual role & CSPRNG tiered tokens**: The same Native Release binary runs either as the desktop GUI or as a thin `mcp_todo_window --mcp-stdio` proxy (zero window, zero GPU, zero `stdout` pollution), authenticated with OS CSPRNG `readonly_token` / `control_token` stored in `0600`/DACL registry files.
+- **Operate Loop (Release Optional `packages/ui_mcp` + `packages/ui_mcp/native`, runnable inside [`cmd/kaguya_studio`](./cmd/kaguya_studio/main.mbt))**:
+  - **Single-binary dual role & CSPRNG tiered tokens**: The same Native Release binary runs either as the desktop GUI or as a thin `kaguya_studio --mcp-stdio` proxy (zero window, zero GPU, zero `stdout` pollution), authenticated with OS CSPRNG `readonly_token` / `control_token` stored in `0600`/DACL registry files.
   - **ReactiveScope-bound dynamic tools & two-phase safety**: `use_mcp_tool` / `use_mcp_resource` automatically register when a route/modal mounts and unregister on `on_cleanup` (broadcasting `notifications/tools/list_changed`); high-risk Tier 1 tools and Tier 2 `button(..., destructive=true)` enforce two-phase `CONFIRM_REQUIRED` + one-time `confirm_token` with UI highlight.
   - **Offscreen virtual list reachability**: `virtual_list` exposes `window=start..end total=N can_scroll_y=true` and handles `scroll_to_index`, `scroll_page`, and `on_agent_query`.
   - **Docs-sync CI & Skill**: [AGENTS.md](./AGENTS.md) and [skills/kaguya/SKILL.md](./skills/kaguya/SKILL.md) (synced with `kaguya_ctl skill`) are continuously verified by `moonx scripts/check_docs_sync.mbtx` in CI.
 
 ```mbt nocheck
-// Full runnable example: cmd/mcp_todo_window/main.mbt
-// 1) Launch GUI: moon run --target native cmd/mcp_todo_window -- --instance work
+// Full runnable example: cmd/kaguya_studio/main.mbt (Labs -> MCP Agent Todo)
+// 1) Launch GUI: moon run --target native cmd/kaguya_studio -- --route /labs/mcp-todo
 // 2) MCP stdio proxy (connect live GUI or --headless):
-//    moon run --target native cmd/mcp_todo_window -- --mcp-stdio --instance work
+//    moon run --target native cmd/kaguya_studio -- --mcp-stdio
 let mcp = @ui_mcp.Server::new(app_id="kaguya-todo", name="kaguya-todo", version="0.1.0")
 if @ui_mcp_native.maybe_run_stdio_proxy(mcp) {
   return
@@ -259,7 +259,7 @@ Kaguya follows a pragmatic, gated delivery plan (**SDD**) — closing the hardes
 | **Phase 3** | **$O(\Delta)$ Hardening, Widgets, A11y & Inspector** | `NodeKind::Group`, `NODE_FLAG_TIGHT` (**3,000-row edit lays out 2 nodes**), analytical `erf` shadows + `ImageRGBA` + HiDPI two-edge snapping, HMR Epoch fencing + signal initial-value reset, `virtual_list` (100k rows `< 80` nodes), full `text_input`/`text_area`, Dev Inspector (`F12`), `SetSemantics` A11y tree + UIA/AT-SPI bridges | 🟢 `Done` |
 | **Phase 4A** | **Agent-Native Automation & `kaguya ctl`** | Unified `AutomationDispatcher` (`act`/`input`/`idle`), Rune-style headless batch CLI (`cmd/kaguya_headless`: `--tree`/`--snap`/`--strip`/`--script`), MyGo-style Dev JSONL IPC (`.unmbt/kaguya/` Named Pipe/UDS + `state`/`errors`/`hmr_wait`/`rewind`) & low-token `kaguya_ctl` CLI (`list`, `use`, `snapshot -i`, `@eN`, `--settle` diffs, `skill`) | 🟢 `Done` |
 | **Phase 4B** | **Release `ui_mcp` Runtime & Wake Primitives** | `NativeWindow::wake()` (0% idle CPU + GC-safe C byte queue) & `run_window`, optional `packages/ui_mcp` + `packages/ui_mcp/native` single-binary `--mcp-stdio` proxy ↔ live GUI IPC, multi-account disambiguation (`AMBIGUOUS_INSTANCE` + `kaguya_list_instances`/`kaguya_select_instance`), Tier 1 Signal Tools/Resources + `Effect` push, opt-in Tier 2 UI Tools (default `Off`), Dev V8 Guest Tool bridge | 🟢 `Done` |
-| **Phase 5 & 5.5** | **Overlays, OS-Synced Theme, Widgets & 120Hz Motion** | `PositionMode::{Relative, Absolute, Fixed}` + global `z_index` stacking, OS dark/light detection & live `ThemePreference::System` sync (+ Win32 dark titlebar), 120Hz paint-only theme cross-fades (`nodes_laid_out == 0`, `texts_shaped == 0`), pointer-captured slider dragging, full dual-target desktop widget kit with 120Hz enter/spring transitions, and `cmd/showcase_window` | 🟢 `Done` |
+| **Phase 5 & 5.5** | **Overlays, OS-Synced Theme, Widgets & 120Hz Motion** | `PositionMode::{Relative, Absolute, Fixed}` + global `z_index` stacking, OS dark/light detection & live `ThemePreference::System` sync (+ Win32 dark titlebar), 120Hz paint-only theme cross-fades (`nodes_laid_out == 0`, `texts_shaped == 0`), pointer-captured slider dragging, full dual-target desktop widget kit with 120Hz enter/spring transitions, and `cmd/kaguya_studio` | 🟢 `Done` |
 | **Phase 6A & 6B** | **Optional `ui_svg` (Iconify / `line-md`), `ui_lottie` & `canvas`** | Optional pure-MoonBit SVG vector engine (Iconify 200k+ icons, `currentColor` 0-relayout theming, `line-md` SMIL `stroke-dashoffset` 120Hz render-thread animations with in-place GPU atlas reuse), shared-core `packages/ui_lottie` JSON player (Trim Path, Bezier keyframes, scrubbing), and declarative custom vector `canvas(...)` over `NodeKind::Custom` (0B when unused) | 🟢 `Done` |
 | **Phase 7A / 7B / 7C** | **Hardening, Modern Text/Damage, 1M List & macOS Metal** | Stable-key `for_each` LIS + full Context snapshot, chunked `V8Buffer` tx + 256 KiB events, monotonic `@eN` + `[redacted]`, CPU/GPU shelf LRU, DirectWrite/HarfBuzz/CoreText + Color Emoji, Swapchain Damage `Ages`, Analytic Spring, 1M-row `Double` `virtual_list`, native Cocoa/`CAMetalLayer` macOS backend & zero-wake idle loop | 🟢 `Done (Win + Linux + macOS)` |
 | **Phase 8** | **Zero-Noise DX, `--trace`, `--preview` & Desktop Shell** | Native `param? : T` (0 `Some(...)` style noise), composable `Style::of([...])` / `.merge` (0 extra `Effect`s), `#derive(ToJson, @json.FromJson)` + `use_state`, `--trace` file:line causal commit log, Dev Inspector live tweak/export (`Alt+C`), `--preview <pkg>:<fn>`, optional `packages/platform_shell` & Windows UIA / `accesskit_c` A11y provider bridge | 🟢 `Done` |

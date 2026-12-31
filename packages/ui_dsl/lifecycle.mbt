@@ -22,10 +22,18 @@ priv struct ExitingBranch {
 }
 
 ///|
+priv struct FrameStepListener {
+  id : UInt32
+  cb : (Double) -> Unit
+}
+
+///|
 priv struct LifecycleRuntime {
   mut post_layout_queue : Array[PendingPostLayout]
   mut hmr_restore_queue : Array[PendingPostLayout]
   mut exiting_branches : Array[ExitingBranch]
+  mut frame_listeners : Array[FrameStepListener]
+  mut next_listener_id : UInt32
   mut hooks_installed : Bool
 }
 
@@ -34,6 +42,8 @@ let lifecycle_runtime : LifecycleRuntime = {
   post_layout_queue: [],
   hmr_restore_queue: [],
   exiting_branches: [],
+  frame_listeners: [],
+  next_listener_id: 1U,
   hooks_installed: false,
 }
 
@@ -45,7 +55,10 @@ fn ensure_lifecycle_hooks_installed() -> Unit {
       Some(fn() { let _ = flush_post_layout() }),
     )
     @ui_protocol.set_frame_step_hook(
-      Some(fn(dt_ms) { let _ = tick_exiting_transitions(dt_ms) }),
+      Some(fn(dt_ms) {
+        let _ = tick_exiting_transitions(dt_ms)
+        let _ = dispatch_frame_step_listeners(dt_ms)
+      }),
     )
   }
 }
@@ -59,7 +72,42 @@ fn reset_lifecycle_runtime() -> Unit {
     @ui_reactive.finish_scope_exit(entry.scope)
   }
   lifecycle_runtime.exiting_branches.clear()
+  lifecycle_runtime.frame_listeners.clear()
   lifecycle_runtime.hooks_installed = false
+}
+
+///|
+/// Register a scoped per-frame step listener (`dt_ms`) that coexists safely with exit
+/// transitions and automatically unregisters when the enclosing `ReactiveScope` disposes.
+pub fn on_frame_step(cb : (Double) -> Unit) -> Unit {
+  ensure_lifecycle_hooks_installed()
+  let id = lifecycle_runtime.next_listener_id
+  lifecycle_runtime.next_listener_id = id + 1U
+  lifecycle_runtime.frame_listeners.push({ id, cb, })
+  @ui_reactive.on_cleanup(fn() {
+    let kept : Array[FrameStepListener] = []
+    for item in lifecycle_runtime.frame_listeners {
+      if item.id != id {
+        kept.push(item)
+      }
+    }
+    lifecycle_runtime.frame_listeners = kept
+  })
+}
+
+///|
+/// Dispatch all registered `on_frame_step` listeners inside an `untracked` barrier.
+pub fn dispatch_frame_step_listeners(dt_ms : Double) -> Int32 {
+  if lifecycle_runtime.frame_listeners.length() == 0 {
+    return 0
+  }
+  let snapshot = lifecycle_runtime.frame_listeners.copy()
+  let mut ran = 0
+  for item in snapshot {
+    @ui_reactive.untracked(fn() { (item.cb)(dt_ms) })
+    ran = ran + 1
+  }
+  ran
 }
 
 ///|
@@ -157,12 +205,35 @@ pub fn use_node_rect(node : Node) -> @ui_reactive.ReadonlySignal[NodeRect] {
 }
 
 ///|
-/// Trigger an exit visual transition on `node` (fading opacity and optionally translating with `delay_ms`).
+/// Observe a specific container `node`'s layout width via `use_node_rect(node)` and classify it
+/// into a discretized `Breakpoint` (`Compact`, `Medium`, or `Expanded`).
+/// Falls back to `Breakpoint::Expanded` while `rect.width <= 0.0` (before first layout).
+/// Memoized so downstream subscribers only fire when crossing a breakpoint boundary.
+pub fn use_container_breakpoint(
+  node : Node,
+  compact_max~ : Float = 480.0,
+  medium_max~ : Float = 820.0,
+) -> @ui_reactive.Memo[Breakpoint] {
+  let rect_sig = use_node_rect(node)
+  @ui_reactive.use_memo(fn() {
+    let r = rect_sig.get()
+    if r.width <= (0.0 : Float) {
+      Breakpoint::Expanded
+    } else {
+      classify_breakpoint(r.width, compact_max~, medium_max~)
+    }
+  })
+}
+
+///|
+/// Trigger an exit visual transition on `node` (fading opacity and optionally translating/scaling with `delay_ms`).
 pub fn animate_exit(
   node : Node,
   to_opacity~ : Float = (0.0 : Float),
   to_tx~ : Float = (0.0 : Float),
   to_ty~ : Float = (0.0 : Float),
+  to_sx~ : Float = (1.0 : Float),
+  to_sy~ : Float = (1.0 : Float),
   delay_ms~ : Float = (0.0 : Float),
   transition~ : @ui_protocol.Transition = @ui_protocol.Transition::snappy(),
 ) -> Unit {
@@ -170,16 +241,20 @@ pub fn animate_exit(
   @ui_protocol.emit_set_visual(node.id, {
     ..@ui_protocol.VisualStyle::empty(),
     opacity: Some(to_opacity),
+    pointer_events_none: Some(true),
     transition_delay_ms: if delay_ms > (0.0 : Float) {
       Some(delay_ms)
     } else {
       None
     },
   })
-  if to_tx != (0.0 : Float) || to_ty != (0.0 : Float) {
+  if to_tx != (0.0 : Float) ||
+    to_ty != (0.0 : Float) ||
+    to_sx != (1.0 : Float) ||
+    to_sy != (1.0 : Float) {
     @ui_protocol.emit_set_transform_with_velocity(
       node.id,
-      @ui_protocol.Transform2D::translate(to_tx, to_ty),
+      @ui_protocol.Transform2D::translate_scale(to_tx, to_ty, to_sx, to_sy),
       delay_ms~,
     )
   }
@@ -214,6 +289,11 @@ fn enqueue_exiting_branch(
   node : Node,
   scope : @ui_reactive.ReactiveScope,
   tr : @ui_protocol.Transition,
+  to_opacity~ : Float = 0.0,
+  to_tx~ : Float = 0.0,
+  to_ty~ : Float = 0.0,
+  to_sx~ : Float = 1.0,
+  to_sy~ : Float = 1.0,
 ) -> Unit {
   ensure_lifecycle_hooks_installed()
   let duration_ms = transition_exit_duration_ms(tr)
@@ -224,12 +304,39 @@ fn enqueue_exiting_branch(
   }
   @ui_reactive.mark_scope_exiting(scope)
   scope.pause()
-  animate_exit(node, transition=tr)
+  animate_exit(node, to_opacity~, to_tx~, to_ty~, to_sx~, to_sy~, transition=tr)
+  @ui_protocol.begin_frame_timer()
   lifecycle_runtime.exiting_branches.push({
     node_id: node.id,
     scope,
     remaining_ms: duration_ms,
   })
+}
+
+///|
+/// Schedule a delayed exit transition for `node` and its owning `ReactiveScope`, pausing the
+/// scope during the 120Hz exit animation and removing the node + disposing the scope once
+/// `tick_exiting_transitions` settles (shared by `show` and `ui_router::stack_outlet`).
+pub fn schedule_exit_transition(
+  node : Node,
+  scope : @ui_reactive.ReactiveScope,
+  transition : @ui_protocol.Transition,
+  to_opacity~ : Float = 0.0,
+  to_tx~ : Float = 0.0,
+  to_ty~ : Float = 0.0,
+  to_sx~ : Float = 1.0,
+  to_sy~ : Float = 1.0,
+) -> Unit {
+  enqueue_exiting_branch(
+    node,
+    scope,
+    transition,
+    to_opacity~,
+    to_tx~,
+    to_ty~,
+    to_sx~,
+    to_sy~,
+  )
 }
 
 ///|
@@ -244,6 +351,7 @@ pub fn tick_exiting_transitions(dt_ms : Double) -> Int32 {
   for entry in lifecycle_runtime.exiting_branches {
     entry.remaining_ms = entry.remaining_ms - dt_ms
     if entry.remaining_ms <= 0.0 {
+      @ui_protocol.end_frame_timer()
       @ui_protocol.emit_remove_node(entry.node_id)
       entry.scope.dispose()
       @ui_reactive.finish_scope_exit(entry.scope)

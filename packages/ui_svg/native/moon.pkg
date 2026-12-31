@@ -1,0 +1,17 @@
+import {
+  "moonbitlang/core/encoding/utf8",
+  "unmbt/kaguya/packages/ui_svg",
+}
+
+import {
+  "unmbt/kaguya/packages/ui_net",
+  "unmbt/kaguya/packages/ui_reactive",
+} for "test"
+
+pkgtype(kind: "library")
+
+supported_targets = "native"
+
+options(
+  "native-stub": [ "svg_io_stub.c" ],
+)

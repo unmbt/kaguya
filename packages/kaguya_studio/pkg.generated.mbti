@@ -1,0 +1,20 @@
+// Generated file, DON'T EDIT IT
+package "unmbt/kaguya/packages/kaguya_studio"
+
+import {
+  "unmbt/kaguya/packages/kaguya_studio/core",
+  "unmbt/kaguya/packages/ui_dsl",
+}
+
+// Values
+pub fn studio_app(initial_route? : @core.StudioRoute, initial_pref? : @ui_dsl.ThemePreference, system_dark? : Bool, skip_splash? : Bool, initial_locale? : String) -> (@ui_dsl.Node, @core.StudioContext)
+
+pub fn studio_app_node(initial_route? : @core.StudioRoute, initial_pref? : @ui_dsl.ThemePreference, system_dark? : Bool, skip_splash? : Bool, initial_locale? : String) -> @ui_dsl.Node
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

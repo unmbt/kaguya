@@ -84,6 +84,24 @@ pub const ANIM_PROP_EFFECT_TINT_B : Byte = b'\x1A'
 pub const ANIM_PROP_EFFECT_TINT_A : Byte = b'\x1B'
 
 ///|
+pub const ANIM_PROP_SHADOW_BLUR : Byte = b'\x1C'
+
+///|
+pub const ANIM_PROP_SHADOW_SPREAD : Byte = b'\x1D'
+
+///|
+pub const ANIM_PROP_SHADOW_R : Byte = b'\x1E'
+
+///|
+pub const ANIM_PROP_SHADOW_G : Byte = b'\x1F'
+
+///|
+pub const ANIM_PROP_SHADOW_B : Byte = b'\x20'
+
+///|
+pub const ANIM_PROP_SHADOW_A : Byte = b'\x21'
+
+///|
 /// Bitmask bits matching `SetTransition(id, prop_bits, transition)`.
 pub const ANIM_BIT_TX : UInt32 = 1U << 0
 
@@ -122,6 +140,9 @@ pub const ANIM_BIT_HEIGHT : UInt32 = 1U << 11
 
 ///|
 pub const ANIM_BIT_EFFECT : UInt32 = 1U << 12
+
+///|
+pub const ANIM_BIT_SHADOW : UInt32 = 1U << 13
 
 ///|
 /// Default bitmask enabling transitions across all supported transform and visual properties.
@@ -440,6 +461,27 @@ pub fn AnimationTrackArena::upsert(
     initial_velocity=0.0,
     delay_ms=0.0,
   )
+}
+
+///|
+/// Cancel and deactivate any running animation track for `(slot, gen, prop)`.
+pub fn AnimationTrackArena::cancel_prop(
+  self : AnimationTrackArena,
+  slot : Int32,
+  gen : UInt32,
+  prop : Byte,
+) -> Unit {
+  let mut i = 0
+  while i < self.active_indices.length() {
+    let tid = self.active_indices[i]
+    if self.node_slot[tid] == slot &&
+      self.node_gen[tid] == gen &&
+      self.prop_tag[tid] == prop {
+      self.deactivate_active_pos(i)
+      return
+    }
+    i = i + 1
+  }
 }
 
 ///|
@@ -793,6 +835,43 @@ fn NodeArena::apply_animated_value(
         self.mark_dirty(slot, DIRTY_PAINT | anim_flag)
       }
     }
+    ANIM_PROP_SHADOW_BLUR
+    | ANIM_PROP_SHADOW_SPREAD
+    | ANIM_PROP_SHADOW_R
+    | ANIM_PROP_SHADOW_G
+    | ANIM_PROP_SHADOW_B
+    | ANIM_PROP_SHADOW_A => {
+      let vs = self.visual_style[slot]
+      let base = match vs.shadow {
+        Some(sh) => sh
+        None =>
+          @ui_protocol.BoxShadow::new(
+            offset_x=0.0,
+            offset_y=0.0,
+            blur=0.0,
+            spread=0.0,
+            color=@ui_protocol.Color::rgba(0, 0, 0, 0.0),
+          )
+      }
+      let clamped_pos = if value < (0.0 : Float) {
+        (0.0 : Float)
+      } else {
+        value
+      }
+      let next_sh : @ui_protocol.BoxShadow = match prop {
+        ANIM_PROP_SHADOW_BLUR => { ..base, blur: clamped_pos, }
+        ANIM_PROP_SHADOW_SPREAD => { ..base, spread: clamped_pos, }
+        ANIM_PROP_SHADOW_R =>
+          { ..base, color: { ..base.color, r: clamp_byte_f32(value), }, }
+        ANIM_PROP_SHADOW_G =>
+          { ..base, color: { ..base.color, g: clamp_byte_f32(value), }, }
+        ANIM_PROP_SHADOW_B =>
+          { ..base, color: { ..base.color, b: clamp_byte_f32(value), }, }
+        _ => { ..base, color: { ..base.color, a: clamp_byte_f32(value), }, }
+      }
+      self.visual_style[slot] = { ..vs, shadow: Some(next_sh), }
+      self.mark_dirty(slot, DIRTY_PAINT | anim_flag)
+    }
     _ => ()
   }
 }
@@ -887,13 +966,23 @@ pub fn NodeArena::step_animations(self : NodeArena, dt_ms : Double) -> Int32 {
       i = i + 1
     }
   }
-  stepped + self.step_custom_animators(dt_ms)
+  stepped + self.step_custom_animators(dt_ms) + self.step_smooth_scroll(dt_ms)
 }
 
 ///|
 /// Return the number of currently active animation tracks on this arena.
 pub fn NodeArena::active_animation_count(self : NodeArena) -> Int32 {
-  self.animations.active_count() + self.active_custom_animator_count()
+  let mut fading_scrollbars = 0
+  self.scrollbar_alpha.each(fn(slot, _) {
+    if slot != self.hovered_scrollbar_slot &&
+      slot != self.dragging_scrollbar_slot {
+      fading_scrollbars = fading_scrollbars + 1
+    }
+  })
+  self.animations.active_count() +
+  self.active_custom_animator_count() +
+  self.smooth_scroll_targets.length() +
+  fading_scrollbars
 }
 
 ///|

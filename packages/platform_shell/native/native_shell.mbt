@@ -53,6 +53,10 @@ extern "c" fn c_shell_file_dialog(
 extern "c" fn c_shell_poll_event() -> Bytes = "kaguya_shell_poll_event"
 
 ///|
+#borrow(url_utf8)
+extern "c" fn c_shell_open_url(url_utf8 : Bytes) -> Int32 = "kaguya_shell_open_url"
+
+///|
 /// Query the host OS native desktop shell capabilities without linking heavy external SDKs.
 pub fn native_shell_capabilities() -> @platform_shell.ShellCapabilities {
   let mask = c_shell_capabilities_mask()
@@ -63,6 +67,7 @@ pub fn native_shell_capabilities() -> @platform_shell.ShellCapabilities {
     file_dialogs: (mask & 4) != 0,
     notifications: (mask & 8) != 0,
     global_hotkeys: (mask & 16) != 0,
+    open_url: (mask & 32) != 0,
   }
 }
 
@@ -151,6 +156,7 @@ pub fn native_shell_backend() -> @platform_shell.ShellBackend {
         _ => None
       }
     },
+    open_external_url: fn(url) { c_shell_open_url(@utf8.encode(url)) != 0 },
   }
 }
 

@@ -164,3 +164,137 @@ test "headless primitives emit zero visual styles while wiring A11y and keyboard
   scope.dispose()
   @ui_protocol.clear_direct_sink()
 }
+
+///|
+test "headless_tree hides collapsed descendants, reveals them on expand, and roves visible items only" {
+  @ui_protocol.reset_bridge()
+  let mut visual_cmds = 0
+  let node_handlers : Map[UInt32, Array[@ui_protocol.HandlerId]] = Map([])
+  @ui_protocol.set_direct_sink(fn(cmd) {
+    match cmd {
+      @ui_protocol.Command::SetVisualStyle(..) => visual_cmds = visual_cmds + 1
+      @ui_protocol.Command::BindEvent(id~, handler_id~, ..) =>
+        match node_handlers.get(id.value) {
+          Some(arr) => arr.push(handler_id)
+          None => node_handlers[id.value] = [handler_id]
+        }
+      _ => ()
+    }
+  })
+
+  let sel = @ui_reactive.use_signal("root")
+  let exp : @ui_reactive.Signal[Array[String]] = @ui_reactive.use_signal([])
+  let mounted : Map[String, Bool] = Map([])
+  let item_node_ids : Map[String, UInt32] = Map([])
+
+  let items : Array[@ui_base.HeadlessTreeItem] = [
+    { id: "root", label: "Root", depth: 0, has_children: true, },
+    { id: "branch", label: "Branch", depth: 1, has_children: true, },
+    { id: "leaf", label: "Leaf", depth: 2, has_children: false, },
+    { id: "sibling", label: "Sibling", depth: 0, has_children: false, },
+  ]
+
+  let (_, scope) = @ui_reactive.with_scope(fn() {
+    let _ = @ui_base.headless_tree(items, selected=sel, expanded=exp, render_item=fn(
+      item,
+      _,
+      _,
+    ) {
+      mounted[item.id] = true
+      @ui_reactive.on_cleanup(fn() { mounted[item.id] = false })
+      let row = @ui_dsl.row(children=[@ui_dsl.text(item.label)])
+      item_node_ids[item.id] = row.id().value
+      row
+    })
+  })
+
+  // Collapsed children must NOT be mounted at all, and zero visual styles emitted.
+  assert_eq(visual_cmds, 0)
+  assert_eq(mounted.get("root"), Some(true))
+  assert_eq(mounted.get("sibling"), Some(true))
+  assert_eq(mounted.get("branch"), None)
+  assert_eq(mounted.get("leaf"), None)
+
+  let dispatch_item_key = fn(item_id : String, key_code : UInt32) -> Bool {
+    match item_node_ids.get(item_id) {
+      Some(nid) =>
+        match node_handlers.get(nid) {
+          Some(hids) =>
+            if hids.length() > 0 {
+              @ui_protocol.dispatch_event(
+                hids[0],
+                @ui_protocol.EventFrame::Key(
+                  kind=@ui_protocol.EventKind::KeyDown,
+                  key_code~,
+                  modifiers=b'\x00',
+                  repeat=false,
+                ),
+              )
+            } else {
+              false
+            }
+          None => false
+        }
+      None => false
+    }
+  }
+  let dispatch_item_click = fn(item_id : String) -> Bool {
+    match item_node_ids.get(item_id) {
+      Some(nid) =>
+        match node_handlers.get(nid) {
+          Some(hids) =>
+            if hids.length() > 0 {
+              @ui_protocol.dispatch_event(
+                hids[0],
+                @ui_protocol.EventFrame::Pointer(
+                  kind=@ui_protocol.EventKind::Click,
+                  x=0.0,
+                  y=0.0,
+                  local_x=0.0,
+                  local_y=0.0,
+                  button=b'\x00',
+                  modifiers=b'\x00',
+                ),
+              )
+            } else {
+              false
+            }
+          None => false
+        }
+      None => false
+    }
+  }
+
+  // ArrowDown from root skips collapsed branch & leaf and lands directly on sibling.
+  assert_true(dispatch_item_key("root", @ui_protocol.KEY_DOWN))
+  assert_eq(sel.peek(), "sibling")
+  assert_true(dispatch_item_key("sibling", @ui_protocol.KEY_UP))
+  assert_eq(sel.peek(), "root")
+
+  // Expanding root reveals branch, while leaf stays hidden because branch is collapsed.
+  assert_true(dispatch_item_click("root"))
+  assert_eq(mounted.get("branch"), Some(true))
+  assert_eq(mounted.get("leaf"), None)
+  assert_eq(visual_cmds, 0)
+
+  // ArrowDown from root now visits newly visible branch.
+  assert_true(dispatch_item_key("root", @ui_protocol.KEY_DOWN))
+  assert_eq(sel.peek(), "branch")
+
+  // Expanding branch via ArrowRight reveals leaf.
+  assert_true(dispatch_item_key("branch", @ui_protocol.KEY_RIGHT))
+  assert_eq(mounted.get("leaf"), Some(true))
+
+  // ArrowEnd jumps to last visible item (sibling).
+  assert_true(dispatch_item_key("root", @ui_protocol.KEY_END))
+  assert_eq(sel.peek(), "sibling")
+
+  // Collapsing root unmounts BOTH branch and leaf (even though branch is still in expanded list).
+  assert_true(dispatch_item_key("root", @ui_protocol.KEY_LEFT))
+  assert_eq(mounted.get("branch"), Some(false))
+  assert_eq(mounted.get("leaf"), Some(false))
+  assert_eq(visual_cmds, 0)
+
+  scope.dispose()
+  @ui_protocol.clear_direct_sink()
+}

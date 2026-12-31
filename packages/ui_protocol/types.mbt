@@ -96,6 +96,12 @@ pub const LAYOUT_MASK_INSET : UInt32 = 1U << 22
 pub const LAYOUT_MASK_Z_INDEX : UInt32 = 1U << 23
 
 ///|
+pub const LAYOUT_MASK_GRID_AUTO_FIT : UInt32 = 1U << 24
+
+///|
+pub const LAYOUT_MASK_SCROLLBAR_MODE : UInt32 = 1U << 25
+
+///|
 /// Visual style bitmask flags (paint-only, never triggers layout).
 pub const VISUAL_MASK_BG_COLOR : UInt32 = 1U << 0
 
@@ -146,6 +152,15 @@ pub const VISUAL_MASK_SHARED_ID : UInt32 = 1U << 15
 
 ///|
 pub const VISUAL_MASK_TRANSITION_DELAY : UInt32 = 1U << 16
+
+///|
+pub const VISUAL_MASK_CURSOR : UInt32 = 1U << 17
+
+///|
+pub const VISUAL_MASK_TEXT_OVERFLOW : UInt32 = 1U << 18
+
+///|
+pub const VISUAL_MASK_POINTER_EVENTS : UInt32 = 1U << 19
 
 ///|
 /// Maximum float32 uniform parameter slots per custom shader effect (`32 * 4B = 128B`).
@@ -933,6 +948,47 @@ pub(all) struct LayoutStyle {
   bottom : Float?
   left : Float?
   z_index : Int32?
+  grid_auto_fit_min : Float?
+  scrollbar_mode : ScrollbarMode?
+}
+
+///|
+/// Scrollbar presentation and layout mode for `NodeKind::Scroll` containers.
+#derive(Eq, Debug)
+pub(all) enum ScrollbarMode {
+  /// Floating overlay scrollbar that auto-hides when idle, reveals on hover/scroll, and is draggable.
+  Overlay
+  /// Reserves a fixed gutter width (12px) on the right edge; always visible when scrollable and draggable.
+  Fixed
+  /// Hides the visual scrollbar while still permitting wheel/programmatic scrolling.
+  Hidden
+}
+
+///|
+/// Encode scrollbar mode to wire byte (`0x00`..`0x02`).
+pub fn ScrollbarMode::to_byte(self : ScrollbarMode) -> Byte {
+  match self {
+    Overlay => b'\x00'
+    Fixed => b'\x01'
+    Hidden => b'\x02'
+  }
+}
+
+///|
+/// Decode scrollbar mode from wire byte.
+pub fn ScrollbarMode::from_byte(
+  tag : Byte,
+) -> ScrollbarMode raise ProtocolError {
+  match tag {
+    b'\x00' => Overlay
+    b'\x01' => Fixed
+    b'\x02' => Hidden
+    _ =>
+      raise ProtocolError::InvalidEnumTag(
+        kind="ScrollbarMode",
+        tag=tag.to_int(),
+      )
+  }
 }
 
 ///|
@@ -967,6 +1023,8 @@ pub fn LayoutStyle::empty() -> LayoutStyle {
     bottom: None,
     left: None,
     z_index: None,
+    grid_auto_fit_min: None,
+    scrollbar_mode: None,
   }
 }
 
@@ -1253,6 +1311,114 @@ pub fn WindowMetrics::default(
 }
 
 ///|
+/// Native OS pointer cursor shape for interactive widgets and resize handles.
+#derive(Eq, Debug)
+pub(all) enum CursorIcon {
+  Auto
+  Default
+  Pointer
+  Text
+  Grab
+  Grabbing
+  NotAllowed
+  Move
+  Crosshair
+  EwResize
+  NsResize
+  Wait
+}
+
+///|
+/// Encode cursor icon to wire byte (`0x00`..`0x0B`).
+pub fn CursorIcon::to_byte(self : CursorIcon) -> Byte {
+  match self {
+    Auto => b'\x00'
+    Default => b'\x01'
+    Pointer => b'\x02'
+    Text => b'\x03'
+    Grab => b'\x04'
+    Grabbing => b'\x05'
+    NotAllowed => b'\x06'
+    Move => b'\x07'
+    Crosshair => b'\x08'
+    EwResize => b'\x09'
+    NsResize => b'\x0A'
+    Wait => b'\x0B'
+  }
+}
+
+///|
+/// Decode cursor icon from wire byte.
+pub fn CursorIcon::from_byte(tag : Byte) -> CursorIcon raise ProtocolError {
+  match tag {
+    b'\x00' => Auto
+    b'\x01' => Default
+    b'\x02' => Pointer
+    b'\x03' => Text
+    b'\x04' => Grab
+    b'\x05' => Grabbing
+    b'\x06' => NotAllowed
+    b'\x07' => Move
+    b'\x08' => Crosshair
+    b'\x09' => EwResize
+    b'\x0A' => NsResize
+    b'\x0B' => Wait
+    _ =>
+      raise ProtocolError::InvalidEnumTag(kind="CursorIcon", tag=tag.to_int())
+  }
+}
+
+///|
+/// Convert cursor icon to numeric integer code (`0`..`11`).
+pub fn CursorIcon::to_int(self : CursorIcon) -> Int32 {
+  match self {
+    Auto => 0
+    Default => 1
+    Pointer => 2
+    Text => 3
+    Grab => 4
+    Grabbing => 5
+    NotAllowed => 6
+    Move => 7
+    Crosshair => 8
+    EwResize => 9
+    NsResize => 10
+    Wait => 11
+  }
+}
+
+///|
+/// Text line-wrapping and overflow truncation mode.
+#derive(Eq, Debug)
+pub(all) enum TextOverflow {
+  Wrap
+  Clip
+  Ellipsis
+}
+
+///|
+/// Encode text overflow mode to wire byte (`0x00`..`0x02`).
+pub fn TextOverflow::to_byte(self : TextOverflow) -> Byte {
+  match self {
+    Wrap => b'\x00'
+    Clip => b'\x01'
+    Ellipsis => b'\x02'
+  }
+}
+
+///|
+/// Decode text overflow mode from wire byte.
+pub fn TextOverflow::from_byte(tag : Byte) -> TextOverflow raise ProtocolError {
+  match tag {
+    b'\x00' => Wrap
+    b'\x01' => Clip
+    b'\x02' => Ellipsis
+    _ =>
+      raise ProtocolError::InvalidEnumTag(kind="TextOverflow", tag=tag.to_int())
+  }
+}
+
+///|
 /// Paint-only visual properties (never trigger layout).
 #derive(Eq, Debug)
 pub(all) struct VisualStyle {
@@ -1273,6 +1439,9 @@ pub(all) struct VisualStyle {
   animate_layout : Bool?
   shared_id : String?
   transition_delay_ms : Float?
+  cursor : CursorIcon?
+  text_overflow : TextOverflow?
+  pointer_events_none : Bool?
 }
 
 ///|
@@ -1296,6 +1465,9 @@ pub fn VisualStyle::empty() -> VisualStyle {
     animate_layout: None,
     shared_id: None,
     transition_delay_ms: None,
+    cursor: None,
+    text_overflow: None,
+    pointer_events_none: None,
   }
 }
 
@@ -1512,6 +1684,8 @@ pub(all) enum EventKind {
   WindowResize
   LayoutChanged
   FileDrop
+  PointerEnter
+  PointerLeave
 }
 
 ///|
@@ -1531,6 +1705,8 @@ pub fn EventKind::to_byte(self : EventKind) -> Byte {
     WindowResize => b'\x0B'
     LayoutChanged => b'\x0C'
     FileDrop => b'\x0D'
+    PointerEnter => b'\x0E'
+    PointerLeave => b'\x0F'
   }
 }
 
@@ -1551,6 +1727,8 @@ pub fn EventKind::from_byte(tag : Byte) -> EventKind raise ProtocolError {
     b'\x0B' => WindowResize
     b'\x0C' => LayoutChanged
     b'\x0D' => FileDrop
+    b'\x0E' => PointerEnter
+    b'\x0F' => PointerLeave
     _ => raise ProtocolError::InvalidEnumTag(kind="EventKind", tag=tag.to_int())
   }
 }

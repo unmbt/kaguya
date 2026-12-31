@@ -137,7 +137,15 @@ pub struct NodeArena {
   last_reported_layout : Map[Int32, Rect]
   scroll_x : Array[Double]
   scroll_y : Array[Double]
+  smooth_scroll_targets : Map[Int32, (Double, Double)]
+  user_scrolled_slots : Map[Int32, Bool]
+  scrollbar_alpha : Map[Int32, Float]
+  pending_scroll_events : Array[
+    (@ui_protocol.HandlerId, @ui_protocol.EventFrame),
+  ]
   layout_rect : Array[Rect]
+  overflow_right : Array[Float]
+  overflow_bottom : Array[Float]
   transition_bits : Array[UInt32]
   transition_cfg : Array[@ui_protocol.Transition]
   transition_delay_ms : Array[Float]
@@ -149,7 +157,12 @@ pub struct NodeArena {
   free_list : Array[Int32]
   mut root_slot : Int32
   mut focused_slot : Int32
+  mut keyboard_focus_visible : Bool
   mut hovered_slot : Int32
+  mut hovered_scrollbar_slot : Int32
+  mut dragging_scrollbar_slot : Int32
+  mut scrollbar_drag_start_y : Float
+  mut scrollbar_drag_start_scroll_y : Double
   mut pressed_slot : Int32
   mut captured_slot : Int32
   mut confirmation_highlight_slot : Int32
@@ -206,7 +219,13 @@ pub fn NodeArena::new() -> NodeArena {
     last_reported_layout: {},
     scroll_x: [],
     scroll_y: [],
+    smooth_scroll_targets: Map([]),
+    user_scrolled_slots: Map([]),
+    scrollbar_alpha: Map([]),
+    pending_scroll_events: [],
     layout_rect: [],
+    overflow_right: [],
+    overflow_bottom: [],
     transition_bits: [],
     transition_cfg: [],
     transition_delay_ms: [],
@@ -218,7 +237,12 @@ pub fn NodeArena::new() -> NodeArena {
     free_list: [],
     root_slot: -1,
     focused_slot: -1,
+    keyboard_focus_visible: false,
     hovered_slot: -1,
+    hovered_scrollbar_slot: -1,
+    dragging_scrollbar_slot: -1,
+    scrollbar_drag_start_y: 0.0,
+    scrollbar_drag_start_scroll_y: 0.0,
     pressed_slot: -1,
     captured_slot: -1,
     confirmation_highlight_slot: -1,
@@ -304,7 +328,13 @@ pub fn NodeArena::clone_snapshot(self : NodeArena) -> NodeArena {
     last_reported_layout: self.last_reported_layout.copy(),
     scroll_x: self.scroll_x.copy(),
     scroll_y: self.scroll_y.copy(),
+    smooth_scroll_targets: self.smooth_scroll_targets.copy(),
+    user_scrolled_slots: self.user_scrolled_slots.copy(),
+    scrollbar_alpha: self.scrollbar_alpha.copy(),
+    pending_scroll_events: [],
     layout_rect: self.layout_rect.copy(),
+    overflow_right: self.overflow_right.copy(),
+    overflow_bottom: self.overflow_bottom.copy(),
     transition_bits: self.transition_bits.copy(),
     transition_cfg: self.transition_cfg.copy(),
     transition_delay_ms: self.transition_delay_ms.copy(),
@@ -316,7 +346,12 @@ pub fn NodeArena::clone_snapshot(self : NodeArena) -> NodeArena {
     free_list: self.free_list.copy(),
     root_slot: self.root_slot,
     focused_slot: self.focused_slot,
+    keyboard_focus_visible: self.keyboard_focus_visible,
     hovered_slot: self.hovered_slot,
+    hovered_scrollbar_slot: -1,
+    dragging_scrollbar_slot: -1,
+    scrollbar_drag_start_y: 0.0,
+    scrollbar_drag_start_scroll_y: 0.0,
     pressed_slot: self.pressed_slot,
     captured_slot: self.captured_slot,
     confirmation_highlight_slot: self.confirmation_highlight_slot,
@@ -479,9 +514,24 @@ pub fn NodeArena::restore_from(self : NodeArena, snap : NodeArena) -> Unit {
   for v in snap.scroll_y {
     self.scroll_y.push(v)
   }
+  self.smooth_scroll_targets.clear()
+  snap.smooth_scroll_targets.each(fn(k, v) { self.smooth_scroll_targets[k] = v })
+  self.user_scrolled_slots.clear()
+  snap.user_scrolled_slots.each(fn(k, v) { self.user_scrolled_slots[k] = v })
+  self.scrollbar_alpha.clear()
+  snap.scrollbar_alpha.each(fn(k, v) { self.scrollbar_alpha[k] = v })
+  self.pending_scroll_events.clear()
   self.layout_rect.clear()
   for v in snap.layout_rect {
     self.layout_rect.push(v)
+  }
+  self.overflow_right.clear()
+  for v in snap.overflow_right {
+    self.overflow_right.push(v)
+  }
+  self.overflow_bottom.clear()
+  for v in snap.overflow_bottom {
+    self.overflow_bottom.push(v)
   }
   self.transition_bits.clear()
   for v in snap.transition_bits {
@@ -512,6 +562,7 @@ pub fn NodeArena::restore_from(self : NodeArena, snap : NodeArena) -> Unit {
   }
   self.root_slot = snap.root_slot
   self.focused_slot = snap.focused_slot
+  self.keyboard_focus_visible = snap.keyboard_focus_visible
   self.hovered_slot = snap.hovered_slot
   self.pressed_slot = snap.pressed_slot
   self.confirmation_highlight_slot = snap.confirmation_highlight_slot
@@ -576,6 +627,104 @@ pub fn NodeArena::layout_rect_of(
 }
 
 ///|
+/// Return the computed container overflow `(overflow_right, overflow_bottom)` in logical pixels
+/// from the most recent layout pass (`(0.0, 0.0)` when within bounds or not alive).
+pub fn NodeArena::overflow_of(
+  self : NodeArena,
+  id : @ui_protocol.NodeId,
+) -> (Float, Float) {
+  match self.slot_of(id) {
+    Some(slot) => (self.overflow_right[slot], self.overflow_bottom[slot])
+    None => ((0.0 : Float), (0.0 : Float))
+  }
+}
+
+///|
+fn NodeArena::cursor_for_slot_chain(
+  self : NodeArena,
+  start_slot : Int32,
+  is_captured : Bool,
+) -> @ui_protocol.CursorIcon {
+  let mut cur = start_slot
+  while cur >= 0 && cur < self.alive.length() && self.alive[cur] {
+    if self.visual_style[cur].cursor is Some(c) &&
+      c != @ui_protocol.CursorIcon::Auto {
+      return c
+    }
+    if self.a11y_props.get(cur) is Some(p) {
+      let is_disabled = match p.state_bits {
+        Some(b) => (b & @ui_protocol.A11Y_STATE_DISABLED) != 0U
+        None => false
+      }
+      let is_ro = match p.state_bits {
+        Some(b) => (b & @ui_protocol.A11Y_STATE_READ_ONLY) != 0U
+        None => false
+      }
+      if is_disabled &&
+        (p.role is Some(_) || self.event_handlers[cur].length() > 0) {
+        return @ui_protocol.CursorIcon::NotAllowed
+      }
+      match p.role {
+        Some(
+          @ui_protocol.A11yRole::TextInput
+          | @ui_protocol.A11yRole::MultilineTextInput,
+        ) => return @ui_protocol.CursorIcon::Text
+        Some(@ui_protocol.A11yRole::Slider) =>
+          return if is_captured {
+            @ui_protocol.CursorIcon::Grabbing
+          } else {
+            @ui_protocol.CursorIcon::Grab
+          }
+        Some(
+          @ui_protocol.A11yRole::Button
+          | @ui_protocol.A11yRole::Link
+          | @ui_protocol.A11yRole::CheckBox
+          | @ui_protocol.A11yRole::Switch
+          | @ui_protocol.A11yRole::RadioButton
+          | @ui_protocol.A11yRole::Tab
+          | @ui_protocol.A11yRole::ComboBox
+          | @ui_protocol.A11yRole::MenuItem,
+        ) => return @ui_protocol.CursorIcon::Pointer
+        _ =>
+          if is_ro &&
+            self.event_handlers[cur].contains(
+              @ui_protocol.EventKind::PointerDown.to_byte(),
+            ) {
+            return @ui_protocol.CursorIcon::Text
+          }
+      }
+    }
+    if self.event_handlers[cur].contains(
+        @ui_protocol.EventKind::Click.to_byte(),
+      ) {
+      return @ui_protocol.CursorIcon::Pointer
+    }
+    cur = self.parent[cur]
+  }
+  @ui_protocol.CursorIcon::Default
+}
+
+///|
+/// Resolve the semantic OS pointer cursor at logical viewport coordinates `(x, y)`,
+/// honoring active pointer capture, explicit `VisualStyle.cursor` overrides, `A11yProps`
+/// roles/disabled states, and bound `Click` handlers up the ancestor chain.
+pub fn NodeArena::resolve_cursor_at(
+  self : NodeArena,
+  x : Float,
+  y : Float,
+) -> @ui_protocol.CursorIcon {
+  if self.captured_slot >= 0 &&
+    self.captured_slot < self.alive.length() &&
+    self.alive[self.captured_slot] {
+    return self.cursor_for_slot_chain(self.captured_slot, true)
+  }
+  match self.hit_test_top_slot(x, y) {
+    Some(s) => self.cursor_for_slot_chain(s, false)
+    None => @ui_protocol.CursorIcon::Default
+  }
+}
+
+///|
 /// Return the currently focused node identifier, if any.
 pub fn NodeArena::focused_node_id(self : NodeArena) -> @ui_protocol.NodeId? {
   if self.focused_slot >= 0 && self.alive[self.focused_slot] {
@@ -616,6 +765,13 @@ pub fn NodeArena::clear_focus(self : NodeArena) -> Unit {
     self.set_inter_state_mask(self.focused_slot, INTER_FOCUSED, false)
   }
   self.focused_slot = -1
+  self.keyboard_focus_visible = false
+}
+
+///|
+/// Return whether the keyboard `:focus-visible` ring is currently active.
+pub fn NodeArena::is_keyboard_focus_visible(self : NodeArena) -> Bool {
+  self.keyboard_focus_visible
 }
 
 ///|
@@ -962,6 +1118,8 @@ pub fn NodeArena::set_scroll_offset_f64(
   y : Double,
 ) -> Unit {
   if self.slot_of(id) is Some(slot) {
+    self.smooth_scroll_targets.remove(slot)
+    self.user_scrolled_slots.remove(slot)
     self.scroll_x[slot] = x
     self.scroll_y[slot] = y
     let extra = if self.has_deferred_offscreen_child(slot) {
@@ -974,6 +1132,308 @@ pub fn NodeArena::set_scroll_offset_f64(
       DIRTY_SCROLL | DIRTY_TRANSFORM | DIRTY_HIT_TEST | DIRTY_PAINT | extra,
     )
   }
+}
+
+///|
+fn NodeArena::collect_scroll_extent_recursive(
+  self : NodeArena,
+  slot : Int32,
+  max_r : Ref[Float],
+  max_b : Ref[Float],
+  has_child : Ref[Bool],
+) -> Unit {
+  let mut c = self.first_child[slot]
+  while c != -1 {
+    if self.alive[c] {
+      let cs = self.layout_style[c]
+      if cs.display != Some(@ui_protocol.DisplayMode::None) {
+        if self.node_kind[c] == @ui_protocol.NodeKind::Group {
+          self.collect_scroll_extent_recursive(c, max_r, max_b, has_child)
+        } else if cs.position != Some(@ui_protocol.PositionMode::Fixed) {
+          has_child.val = true
+          let cr = self.layout_rect[c]
+          let cm = match cs.margin {
+            Some(m) => m
+            None => @ui_protocol.Edge::all(0.0)
+          }
+          let right_e = cr.x + cr.width + cm.right
+          let bot_e = cr.y + cr.height + cm.bottom
+          if right_e > max_r.val {
+            max_r.val = right_e
+          }
+          if bot_e > max_b.val {
+            max_b.val = bot_e
+          }
+        }
+      }
+    }
+    c = self.next_sibling[c]
+  }
+}
+
+///|
+/// Return the computed scrollable content dimensions `(content_w, content_h)` for a `Scroll` slot.
+pub fn NodeArena::scroll_content_size_slot(
+  self : NodeArena,
+  slot : Int32,
+) -> (Double, Double) {
+  if slot < 0 || slot >= self.alive.length() || !self.alive[slot] {
+    return (0.0, 0.0)
+  }
+  let rect = self.layout_rect[slot]
+  let pad = match self.layout_style[slot].padding {
+    Some(p) => p
+    None => @ui_protocol.Edge::all(0.0)
+  }
+  let max_r : Ref[Float] = Ref(rect.x)
+  let max_b : Ref[Float] = Ref(rect.y)
+  let has_child : Ref[Bool] = Ref(false)
+  self.collect_scroll_extent_recursive(slot, max_r, max_b, has_child)
+  if !has_child.val {
+    return (rect.width.to_double(), rect.height.to_double())
+  }
+  let cw = (max_r.val + pad.right - rect.x).to_double()
+  let ch = (max_b.val + pad.bottom - rect.y).to_double()
+  (
+    if cw > rect.width.to_double() {
+      cw
+    } else {
+      rect.width.to_double()
+    },
+    if ch > rect.height.to_double() {
+      ch
+    } else {
+      rect.height.to_double()
+    },
+  )
+}
+
+///|
+/// Return the maximum valid scroll offsets `(max_scroll_x, max_scroll_y)` for a `Scroll` slot.
+pub fn NodeArena::max_scroll_bounds_slot(
+  self : NodeArena,
+  slot : Int32,
+) -> (Double, Double) {
+  if slot < 0 || slot >= self.alive.length() || !self.alive[slot] {
+    return (0.0, 0.0)
+  }
+  let rect = self.layout_rect[slot]
+  let (cw, ch) = self.scroll_content_size_slot(slot)
+  let mx = cw - rect.width.to_double()
+  let my = ch - rect.height.to_double()
+  (if mx > 0.0 { mx } else { 0.0 }, if my > 0.0 { my } else { 0.0 })
+}
+
+///|
+/// Clamp all live `Scroll` containers (and active smooth-scroll targets) to their laid-out bounds.
+fn NodeArena::clamp_scroll_offsets_after_layout(self : NodeArena) -> Unit {
+  let n = self.alive.length()
+  for slot in 0..<n {
+    if self.alive[slot] && self.node_kind[slot] == @ui_protocol.NodeKind::Scroll {
+      let cur_x = self.scroll_x[slot]
+      let cur_y = self.scroll_y[slot]
+      let has_target = self.smooth_scroll_targets.contains(slot)
+      let is_user_scrolled = self.user_scrolled_slots.contains(slot)
+      if has_target || is_user_scrolled {
+        let (max_x, max_y) = self.max_scroll_bounds_slot(slot)
+        let cx = if cur_x < 0.0 {
+          0.0
+        } else if cur_x > max_x {
+          max_x
+        } else {
+          cur_x
+        }
+        let cy = if cur_y < 0.0 {
+          0.0
+        } else if cur_y > max_y {
+          max_y
+        } else {
+          cur_y
+        }
+        if cx != cur_x || cy != cur_y {
+          self.scroll_x[slot] = cx
+          self.scroll_y[slot] = cy
+          self.mark_dirty(
+            slot,
+            DIRTY_SCROLL | DIRTY_TRANSFORM | DIRTY_HIT_TEST | DIRTY_PAINT,
+          )
+        }
+        if self.smooth_scroll_targets.get(slot) is Some((tx, ty)) {
+          let ntx = if tx < 0.0 { 0.0 } else if tx > max_x { max_x } else { tx }
+          let nty = if ty < 0.0 { 0.0 } else if ty > max_y { max_y } else { ty }
+          self.smooth_scroll_targets[slot] = (ntx, nty)
+        }
+      }
+    }
+  }
+}
+
+///|
+/// Accumulate a smooth-scroll wheel delta `(dx, dy)` onto `slot`, clamping the target to content bounds.
+fn NodeArena::enqueue_smooth_scroll(
+  self : NodeArena,
+  slot : Int32,
+  dx : Double,
+  dy : Double,
+) -> Bool {
+  if slot < 0 || slot >= self.alive.length() || !self.alive[slot] {
+    return false
+  }
+  let (max_x, max_y) = self.max_scroll_bounds_slot(slot)
+  let (base_x, base_y) = match self.smooth_scroll_targets.get(slot) {
+    Some(pair) => pair
+    None => (self.scroll_x[slot], self.scroll_y[slot])
+  }
+  let raw_x = base_x + dx
+  let raw_y = base_y + dy
+  let tx = if raw_x < 0.0 { 0.0 } else if raw_x > max_x { max_x } else { raw_x }
+  let ty = if raw_y < 0.0 { 0.0 } else if raw_y > max_y { max_y } else { raw_y }
+  if max_x > 0.5 || max_y > 0.5 {
+    self.scrollbar_alpha[slot] = (1.0 : Float)
+  }
+  self.user_scrolled_slots[slot] = true
+  let delta_x = tx - self.scroll_x[slot]
+  let delta_y = ty - self.scroll_y[slot]
+  if delta_x > 0.05 || delta_x < -0.05 || delta_y > 0.05 || delta_y < -0.05 {
+    self.smooth_scroll_targets[slot] = (tx, ty)
+    self.mark_dirty(slot, DIRTY_ANIMATION | DIRTY_PAINT)
+    true
+  } else {
+    self.smooth_scroll_targets.remove(slot)
+    if max_x > 0.5 || max_y > 0.5 {
+      self.mark_dirty(slot, DIRTY_PAINT)
+    }
+    false
+  }
+}
+
+///|
+/// Advance all active smooth-scroll interpolations and fading overlay scrollbars by `dt_ms`.
+fn NodeArena::step_smooth_scroll(self : NodeArena, dt_ms : Double) -> Int32 {
+  let eff_dt = if dt_ms < 0.0 {
+    0.0
+  } else if dt_ms > 50.0 {
+    50.0
+  } else {
+    dt_ms
+  }
+  let mut stepped = 0
+  if self.smooth_scroll_targets.length() > 0 {
+    // Exponential smoothing (~52ms time constant) gives crisp, browser-grade smooth wheel motion
+    // that stays frame-rate independent across 60Hz, 120Hz, 144Hz, and 240Hz displays.
+    let alpha = if eff_dt <= 0.0 {
+      0.0
+    } else {
+      1.0 - @math.exp(-eff_dt / 52.0)
+    }
+    let done : Array[Int32] = []
+    self.smooth_scroll_targets.each(fn(slot, target) {
+      if slot < 0 ||
+        slot >= self.alive.length() ||
+        !self.alive[slot] ||
+        self.node_kind[slot] != @ui_protocol.NodeKind::Scroll {
+        done.push(slot)
+        return
+      }
+      stepped = stepped + 1
+      let (max_x, max_y) = self.max_scroll_bounds_slot(slot)
+      let tx = if target.0 < 0.0 {
+        0.0
+      } else if target.0 > max_x {
+        max_x
+      } else {
+        target.0
+      }
+      let ty = if target.1 < 0.0 {
+        0.0
+      } else if target.1 > max_y {
+        max_y
+      } else {
+        target.1
+      }
+      let prev_x = self.scroll_x[slot]
+      let prev_y = self.scroll_y[slot]
+      let diff_x = tx - prev_x
+      let diff_y = ty - prev_y
+      let abs_dx = if diff_x < 0.0 { -diff_x } else { diff_x }
+      let abs_dy = if diff_y < 0.0 { -diff_y } else { diff_y }
+      let (nx, ny, finished) = if abs_dx < 0.25 && abs_dy < 0.25 {
+        (tx, ty, true)
+      } else {
+        (prev_x + diff_x * alpha, prev_y + diff_y * alpha, false)
+      }
+      self.scroll_x[slot] = nx
+      self.scroll_y[slot] = ny
+      if max_x > 0.5 || max_y > 0.5 {
+        self.scrollbar_alpha[slot] = (1.0 : Float)
+      }
+      let extra = if self.has_deferred_offscreen_child(slot) {
+        DIRTY_LAYOUT
+      } else {
+        DIRTY_NONE
+      }
+      let anim_flag = if finished { DIRTY_NONE } else { DIRTY_ANIMATION }
+      self.mark_dirty(
+        slot,
+        DIRTY_SCROLL |
+        DIRTY_TRANSFORM |
+        DIRTY_HIT_TEST |
+        DIRTY_PAINT |
+        extra |
+        anim_flag,
+      )
+      if self.event_handlers[slot].get(@ui_protocol.EventKind::Scroll.to_byte())
+        is Some(hid) {
+        let evt = @ui_protocol.EventFrame::Scroll(
+          dx=Float::from_double(nx - prev_x),
+          dy=Float::from_double(ny - prev_y),
+          scroll_x=Float::from_double(nx),
+          scroll_y=Float::from_double(ny),
+        )
+        self.pending_scroll_events.push((@ui_protocol.HandlerId::new(hid), evt))
+      }
+      if finished {
+        done.push(slot)
+      }
+    })
+    for s in done {
+      self.smooth_scroll_targets.remove(s)
+    }
+  }
+  if self.scrollbar_alpha.length() > 0 && eff_dt > 0.0 {
+    let faded : Array[Int32] = []
+    let decay = Float::from_double(eff_dt / 700.0)
+    self.scrollbar_alpha.each(fn(slot, a) {
+      if slot < 0 || slot >= self.alive.length() || !self.alive[slot] {
+        faded.push(slot)
+        return
+      }
+      if self.smooth_scroll_targets.contains(slot) ||
+        slot == self.hovered_scrollbar_slot ||
+        slot == self.dragging_scrollbar_slot {
+        return
+      }
+      stepped = stepped + 1
+      let next_a = a - decay
+      if next_a <= (0.005 : Float) {
+        faded.push(slot)
+        self.mark_dirty(slot, DIRTY_PAINT)
+      } else {
+        self.scrollbar_alpha[slot] = next_a
+        self.mark_dirty(slot, DIRTY_PAINT | DIRTY_ANIMATION)
+      }
+    })
+    for s in faded {
+      self.scrollbar_alpha.remove(s)
+    }
+  }
+  stepped
+}
+
+///|
+/// Return the monotonically increasing layout computation epoch (used by native shells to skip redundant hit-region syncs).
+pub fn NodeArena::layout_epoch(self : NodeArena) -> Int32 {
+  self.layout_epoch
 }
 
 ///|
@@ -1063,7 +1523,12 @@ pub fn NodeArena::create_node(
       self.a11y_props.remove(reused)
       self.scroll_x[reused] = 0.0
       self.scroll_y[reused] = 0.0
+      self.smooth_scroll_targets.remove(reused)
+      self.user_scrolled_slots.remove(reused)
+      self.scrollbar_alpha.remove(reused)
       self.layout_rect[reused] = Rect::zero()
+      self.overflow_right[reused] = 0.0
+      self.overflow_bottom[reused] = 0.0
       self.transition_bits[reused] = 0U
       self.transition_cfg[reused] = @ui_protocol.Transition::Instant
       self.transition_delay_ms[reused] = 0.0
@@ -1106,6 +1571,8 @@ pub fn NodeArena::create_node(
       self.scroll_x.push(0.0)
       self.scroll_y.push(0.0)
       self.layout_rect.push(Rect::zero())
+      self.overflow_right.push(0.0)
+      self.overflow_bottom.push(0.0)
       self.transition_bits.push(0U)
       self.transition_cfg.push(@ui_protocol.Transition::Instant)
       self.transition_delay_ms.push(0.0)
@@ -1400,6 +1867,17 @@ fn NodeArena::recycle_subtree(self : NodeArena, slot : Int32) -> Unit {
   self.a11y_props.remove(slot)
   self.scroll_x[slot] = 0.0
   self.scroll_y[slot] = 0.0
+  self.overflow_right[slot] = 0.0
+  self.overflow_bottom[slot] = 0.0
+  self.smooth_scroll_targets.remove(slot)
+  self.user_scrolled_slots.remove(slot)
+  self.scrollbar_alpha.remove(slot)
+  if self.hovered_scrollbar_slot == slot {
+    self.hovered_scrollbar_slot = -1
+  }
+  if self.dragging_scrollbar_slot == slot {
+    self.dragging_scrollbar_slot = -1
+  }
   self.transition_bits[slot] = 0U
   self.transition_cfg[slot] = @ui_protocol.Transition::Instant
   self.transition_delay_ms[slot] = 0.0
@@ -1556,6 +2034,11 @@ pub fn NodeArena::flush_retired(self : NodeArena) -> Int32 {
     self.a11y_props.remove(slot)
     self.scroll_x[slot] = 0.0
     self.scroll_y[slot] = 0.0
+    self.overflow_right[slot] = 0.0
+    self.overflow_bottom[slot] = 0.0
+    self.smooth_scroll_targets.remove(slot)
+    self.user_scrolled_slots.remove(slot)
+    self.scrollbar_alpha.remove(slot)
     self.transition_bits[slot] = 0U
     self.transition_cfg[slot] = @ui_protocol.Transition::Instant
     self.animations.reap_node(slot)
@@ -1833,6 +2316,14 @@ fn merge_layout(
       Some(_) => delta.z_index
       None => dst.z_index
     },
+    grid_auto_fit_min: match delta.grid_auto_fit_min {
+      Some(_) => delta.grid_auto_fit_min
+      None => dst.grid_auto_fit_min
+    },
+    scrollbar_mode: match delta.scrollbar_mode {
+      Some(_) => delta.scrollbar_mode
+      None => dst.scrollbar_mode
+    },
   }
 }
 
@@ -1910,6 +2401,18 @@ fn merge_visual(
     transition_delay_ms: match delta.transition_delay_ms {
       Some(_) => delta.transition_delay_ms
       None => dst.transition_delay_ms
+    },
+    cursor: match delta.cursor {
+      Some(_) => delta.cursor
+      None => dst.cursor
+    },
+    text_overflow: match delta.text_overflow {
+      Some(_) => delta.text_overflow
+      None => dst.text_overflow
+    },
+    pointer_events_none: match delta.pointer_events_none {
+      Some(_) => delta.pointer_events_none
+      None => dst.pointer_events_none
     },
   }
 }
@@ -2254,10 +2757,28 @@ pub fn NodeArena::apply_command(
         let cfg = self.transition_cfg[slot]
         let bits = self.transition_bits[slot]
         let delay = self.transition_delay_ms[slot]
+        let extra_dirty = (if style.text_overflow is Some(_) {
+            DIRTY_LAYOUT
+          } else {
+            DIRTY_NONE
+          }) |
+          (if style.cursor is Some(_) { DIRTY_HIT_TEST } else { DIRTY_NONE })
         if cfg == @ui_protocol.Transition::Instant || bits == 0U {
+          let gen = self.generations[slot]
+          if style.shadow is Some(_) {
+            self.animations.cancel_prop(slot, gen, ANIM_PROP_SHADOW_BLUR)
+            self.animations.cancel_prop(slot, gen, ANIM_PROP_SHADOW_SPREAD)
+            self.animations.cancel_prop(slot, gen, ANIM_PROP_SHADOW_R)
+            self.animations.cancel_prop(slot, gen, ANIM_PROP_SHADOW_G)
+            self.animations.cancel_prop(slot, gen, ANIM_PROP_SHADOW_B)
+            self.animations.cancel_prop(slot, gen, ANIM_PROP_SHADOW_A)
+          }
+          if style.opacity is Some(_) {
+            self.animations.cancel_prop(slot, gen, ANIM_PROP_OPACITY)
+          }
           self.visual_style[slot] = merge_visual(self.visual_style[slot], style)
-          // Paint-only mutation never sets DIRTY_LAYOUT.
-          self.mark_dirty(slot, DIRTY_PAINT)
+          // Paint-only mutation never sets DIRTY_LAYOUT (unless text_overflow changed).
+          self.mark_dirty(slot, DIRTY_PAINT | extra_dirty)
         } else {
           let cur = self.visual_style[slot]
           let gen = self.generations[slot]
@@ -2421,6 +2942,104 @@ pub fn NodeArena::apply_command(
               next_effect = Some(target_eff)
             }
           }
+          let mut next_shadow = cur.shadow
+          if style.shadow is Some(target_sh) {
+            if (bits & ANIM_BIT_SHADOW) != 0U {
+              let old_sh = match cur.shadow {
+                Some(existing) =>
+                  if existing.color.a == b'\x00' && target_sh.color.a != b'\x00' {
+                    {
+                      ..existing,
+                      offset_x: target_sh.offset_x,
+                      offset_y: target_sh.offset_y,
+                      color: { ..target_sh.color, a: b'\x00', },
+                    }
+                  } else {
+                    existing
+                  }
+                None =>
+                  {
+                    offset_x: target_sh.offset_x,
+                    offset_y: target_sh.offset_y,
+                    blur: 0.0,
+                    spread: 0.0,
+                    color: { ..target_sh.color, a: b'\x00', },
+                  }
+              }
+              let eff_target_color = if target_sh.color.a == b'\x00' &&
+                old_sh.color.a != b'\x00' {
+                { ..old_sh.color, a: b'\x00', }
+              } else {
+                target_sh.color
+              }
+              let s_blur = self.animations.upsert_with_velocity(
+                slot,
+                gen,
+                ANIM_PROP_SHADOW_BLUR,
+                old_sh.blur,
+                target_sh.blur,
+                cfg,
+                delay_ms=delay,
+              )
+              let s_spread = self.animations.upsert_with_velocity(
+                slot,
+                gen,
+                ANIM_PROP_SHADOW_SPREAD,
+                old_sh.spread,
+                target_sh.spread,
+                cfg,
+                delay_ms=delay,
+              )
+              let s_r = self.animations.upsert_with_velocity(
+                slot,
+                gen,
+                ANIM_PROP_SHADOW_R,
+                Float::from_int(old_sh.color.r.to_int()),
+                Float::from_int(eff_target_color.r.to_int()),
+                cfg,
+                delay_ms=delay,
+              )
+              let s_g = self.animations.upsert_with_velocity(
+                slot,
+                gen,
+                ANIM_PROP_SHADOW_G,
+                Float::from_int(old_sh.color.g.to_int()),
+                Float::from_int(eff_target_color.g.to_int()),
+                cfg,
+                delay_ms=delay,
+              )
+              let s_b = self.animations.upsert_with_velocity(
+                slot,
+                gen,
+                ANIM_PROP_SHADOW_B,
+                Float::from_int(old_sh.color.b.to_int()),
+                Float::from_int(eff_target_color.b.to_int()),
+                cfg,
+                delay_ms=delay,
+              )
+              let s_a = self.animations.upsert_with_velocity(
+                slot,
+                gen,
+                ANIM_PROP_SHADOW_A,
+                Float::from_int(old_sh.color.a.to_int()),
+                Float::from_int(eff_target_color.a.to_int()),
+                cfg,
+                delay_ms=delay,
+              )
+              if s_blur || s_spread || s_r || s_g || s_b || s_a {
+                spawned = true
+                next_shadow = Some({
+                  ..old_sh,
+                  offset_x: target_sh.offset_x,
+                  offset_y: target_sh.offset_y,
+                })
+              } else {
+                next_shadow = Some(target_sh)
+              }
+            } else {
+              next_shadow = Some(target_sh)
+            }
+          }
           self.visual_style[slot] = {
             bg_color: next_bg,
             radius: next_radius,
@@ -2430,10 +3049,7 @@ pub fn NodeArena::apply_command(
               None => cur.border_width
             },
             border_color: next_border_color,
-            shadow: match style.shadow {
-              Some(_) => style.shadow
-              None => cur.shadow
-            },
+            shadow: next_shadow,
             bg_gradient: match style.bg_gradient {
               Some(_) => style.bg_gradient
               None => cur.bg_gradient
@@ -2475,10 +3091,22 @@ pub fn NodeArena::apply_command(
               Some(_) => style.transition_delay_ms
               None => cur.transition_delay_ms
             },
+            cursor: match style.cursor {
+              Some(_) => style.cursor
+              None => cur.cursor
+            },
+            text_overflow: match style.text_overflow {
+              Some(_) => style.text_overflow
+              None => cur.text_overflow
+            },
+            pointer_events_none: match style.pointer_events_none {
+              Some(_) => style.pointer_events_none
+              None => cur.pointer_events_none
+            },
           }
           let anim_flag = if spawned { DIRTY_ANIMATION } else { DIRTY_NONE }
-          // Paint-only mutation never sets DIRTY_LAYOUT.
-          self.mark_dirty(slot, DIRTY_PAINT | anim_flag)
+          // Paint-only mutation never sets DIRTY_LAYOUT (unless text_overflow changed).
+          self.mark_dirty(slot, DIRTY_PAINT | anim_flag | extra_dirty)
         }
       }
     SetTransform(id~, transform~) =>

@@ -36,6 +36,7 @@ pub struct HeadlessApp {
   mut hovered_wc_gen : UInt32
   mut pressed_wc_slot : Int32
   mut pressed_wc_gen : UInt32
+  mut current_cursor : @ui_protocol.CursorIcon
   desktop_mocks : HeadlessDesktopMocks
   causal_traces : Array[CausalFrameTrace]
   mut event_dispatcher : (@ui_protocol.HandlerId, @ui_protocol.EventFrame) -> Unit
@@ -90,6 +91,7 @@ pub fn HeadlessApp::new(
     hovered_wc_gen: 0U,
     pressed_wc_slot: -1,
     pressed_wc_gen: 0U,
+    current_cursor: @ui_protocol.CursorIcon::Default,
     desktop_mocks: HeadlessDesktopMocks::new(),
     causal_traces: [],
     event_dispatcher: fn(hid, evt) {
@@ -100,8 +102,161 @@ pub fn HeadlessApp::new(
     Some(fn() { app.begin_async_task() }),
     Some(fn() { app.end_async_task() }),
   )
-  @ui_protocol.set_focus_hook(Some(fn(nid) { app.arena.set_focus(nid) }))
+  @ui_protocol.set_focus_hook(Some(fn(nid) { app.set_focus_and_notify(nid) }))
+  @ui_protocol.set_scroll_to_hook(
+    Some(fn(nid, x, y, smooth) {
+      match app.arena.slot_of(nid) {
+        Some(slot) =>
+          if app.arena.node_kind[slot] == @ui_protocol.NodeKind::Scroll {
+            let (max_x, max_y) = app.arena.max_scroll_bounds_slot(slot)
+            let cx = if x.to_double() < 0.0 {
+              0.0
+            } else if x.to_double() > max_x {
+              max_x
+            } else {
+              x.to_double()
+            }
+            let cy = if y.to_double() < 0.0 {
+              0.0
+            } else if y.to_double() > max_y {
+              max_y
+            } else {
+              y.to_double()
+            }
+            app.arena.user_scrolled_slots[slot] = true
+            if max_x > 0.5 || max_y > 0.5 {
+              app.arena.scrollbar_alpha[slot] = (1.0 : Float)
+            }
+            if smooth {
+              app.arena.smooth_scroll_targets[slot] = (cx, cy)
+              app.arena.mark_dirty(
+                slot,
+                DIRTY_SCROLL |
+                DIRTY_TRANSFORM |
+                DIRTY_HIT_TEST |
+                DIRTY_PAINT |
+                DIRTY_ANIMATION,
+              )
+            } else {
+              app.arena.smooth_scroll_targets.remove(slot)
+              let prev_x = app.arena.scroll_x[slot]
+              let prev_y = app.arena.scroll_y[slot]
+              app.arena.scroll_x[slot] = cx
+              app.arena.scroll_y[slot] = cy
+              let extra = if app.arena.has_deferred_offscreen_child(slot) {
+                DIRTY_LAYOUT
+              } else {
+                DIRTY_NONE
+              }
+              app.arena.mark_dirty(
+                slot,
+                DIRTY_SCROLL |
+                DIRTY_TRANSFORM |
+                DIRTY_HIT_TEST |
+                DIRTY_PAINT |
+                extra,
+              )
+              if app.arena.event_handlers[slot].get(
+                  @ui_protocol.EventKind::Scroll.to_byte(),
+                )
+                is Some(hid) {
+                let evt = @ui_protocol.EventFrame::Scroll(
+                  dx=Float::from_double(cx - prev_x),
+                  dy=Float::from_double(cy - prev_y),
+                  scroll_x=Float::from_double(cx),
+                  scroll_y=Float::from_double(cy),
+                )
+                (app.event_dispatcher)(@ui_protocol.HandlerId::new(hid), evt)
+              }
+            }
+          }
+        None => ()
+      }
+    }),
+  )
+  @ui_protocol.set_text_hit_test_hook(
+    Some(fn(nid, lx, ly) {
+      match app.arena.slot_of(nid) {
+        Some(slot) => {
+          if app.arena.node_kind[slot] != @ui_protocol.NodeKind::Text {
+            return None
+          }
+          let rect = app.arena.layout_rect[slot]
+          let wrap_w : Float? = if rect.width > (0.0 : Float) {
+            Some(rect.width)
+          } else {
+            None
+          }
+          let text_ov = app.arena.visual_style[slot].text_overflow
+          let is_no_wrap = text_ov == Some(@ui_protocol.TextOverflow::Ellipsis) ||
+            text_ov == Some(@ui_protocol.TextOverflow::Clip)
+          let text_max_w : Float? = if is_no_wrap { None } else { wrap_w }
+          let laid = app.arena.text_cache.get_or_layout(
+            app.arena.text_content[slot],
+            app.arena.text_style[slot],
+            text_max_w,
+          )
+          Some(laid.hit_test_index(lx, ly))
+        }
+        None => None
+      }
+    }),
+  )
   app
+}
+
+///|
+fn HeadlessApp::dispatch_focus_transition(
+  self : HeadlessApp,
+  prev_slot : Int32,
+  next_slot : Int32,
+) -> Unit {
+  if prev_slot == next_slot {
+    return
+  }
+  if prev_slot >= 0 &&
+    prev_slot < self.arena.alive.length() &&
+    self.arena.alive[prev_slot] {
+    if self.arena.event_handlers[prev_slot].get(
+        @ui_protocol.EventKind::FocusChange.to_byte(),
+      )
+      is Some(hid) {
+      (self.event_dispatcher)(
+        @ui_protocol.HandlerId::new(hid),
+        @ui_protocol.EventFrame::Focus(focused=false),
+      )
+    }
+  }
+  if next_slot >= 0 &&
+    next_slot < self.arena.alive.length() &&
+    self.arena.alive[next_slot] {
+    if self.arena.event_handlers[next_slot].get(
+        @ui_protocol.EventKind::FocusChange.to_byte(),
+      )
+      is Some(hid) {
+      (self.event_dispatcher)(
+        @ui_protocol.HandlerId::new(hid),
+        @ui_protocol.EventFrame::Focus(focused=true),
+      )
+    }
+  }
+}
+
+///|
+fn HeadlessApp::set_focus_and_notify(
+  self : HeadlessApp,
+  id : @ui_protocol.NodeId,
+) -> Unit {
+  let prev = self.arena.focused_slot
+  self.arena.set_focus(id)
+  self.dispatch_focus_transition(prev, self.arena.focused_slot)
+}
+
+///|
+fn HeadlessApp::clear_focus_and_notify(self : HeadlessApp) -> Unit {
+  let prev = self.arena.focused_slot
+  self.arena.clear_focus()
+  self.dispatch_focus_transition(prev, self.arena.focused_slot)
 }
 
 ///|
@@ -425,6 +580,15 @@ pub fn HeadlessApp::set_inspector_enabled(
 }
 
 ///|
+/// Enable or disable Flutter-style Dev Inspector overflow hazard stripe overlays.
+pub fn HeadlessApp::set_overflow_indicators(
+  self : HeadlessApp,
+  enabled : Bool,
+) -> Unit {
+  self.inspector = { ..self.inspector, show_overflow_indicators: enabled, }
+}
+
+///|
 /// Toggle the built-in Kaguya Dev Inspector overlay and return its new enabled state.
 pub fn HeadlessApp::toggle_inspector(self : HeadlessApp) -> Bool {
   let next = !self.inspector.enabled
@@ -607,6 +771,84 @@ pub fn HeadlessApp::a11y_flush_update(self : HeadlessApp) -> A11yTreeUpdate {
 }
 
 ///|
+fn HeadlessApp::scroll_slot_into_view_if_needed(
+  self : HeadlessApp,
+  slot : Int32,
+) -> Unit {
+  if slot < 0 || slot >= self.arena.alive.length() || !self.arena.alive[slot] {
+    return
+  }
+  let target_rect = self.arena.layout_rect[slot]
+  if self.arena.layout_style[slot].position ==
+    Some(@ui_protocol.PositionMode::Fixed) {
+    return
+  }
+  let mut anc = self.arena.parent[slot]
+  let mut depth = 0
+  while anc != -1 &&
+        anc < self.arena.alive.length() &&
+        self.arena.alive[anc] &&
+        depth < 256 {
+    if self.arena.node_kind[anc] == @ui_protocol.NodeKind::Scroll {
+      let sr = self.arena.layout_rect[anc]
+      let vp_h = sr.height.to_double()
+      let (_, max_y) = self.arena.max_scroll_bounds_slot(anc)
+      if vp_h > 0.0 && max_y > 0.5 {
+        let cur_y = self.arena.scroll_y[anc]
+        let rel_top = (target_rect.y - sr.y).to_double()
+        let rel_bottom = (target_rect.y + target_rect.height - sr.y).to_double()
+        let margin = 12.0
+        let desired_y : Double? = if rel_top < cur_y {
+          let v = rel_top - margin
+          Some(if v < 0.0 { 0.0 } else { v })
+        } else if rel_bottom > cur_y + vp_h {
+          let v = rel_bottom - vp_h + margin
+          Some(if v > max_y { max_y } else { v })
+        } else {
+          None
+        }
+        if desired_y is Some(next_y) && (next_y - cur_y).abs() > 0.5 {
+          let prev_y = self.arena.scroll_y[anc]
+          self.arena.smooth_scroll_targets.remove(anc)
+          self.arena.scroll_y[anc] = next_y
+          let extra = if self.arena.has_deferred_offscreen_child(anc) {
+            DIRTY_LAYOUT
+          } else {
+            DIRTY_NONE
+          }
+          self.arena.mark_dirty(
+            anc,
+            DIRTY_SCROLL |
+            DIRTY_TRANSFORM |
+            DIRTY_HIT_TEST |
+            DIRTY_PAINT |
+            extra,
+          )
+          if self.arena.event_handlers[anc].get(
+              @ui_protocol.EventKind::Scroll.to_byte(),
+            )
+            is Some(hid) {
+            let evt = @ui_protocol.EventFrame::Scroll(
+              dx=0.0,
+              dy=Float::from_double(next_y - prev_y),
+              scroll_x=Float::from_double(self.arena.scroll_x[anc]),
+              scroll_y=Float::from_double(next_y),
+            )
+            (self.event_dispatcher)(@ui_protocol.HandlerId::new(hid), evt)
+          }
+        }
+      }
+    }
+    if self.arena.layout_style[anc].position ==
+      Some(@ui_protocol.PositionMode::Fixed) {
+      break
+    }
+    anc = self.arena.parent[anc]
+    depth = depth + 1
+  }
+}
+
+///|
 /// Move keyboard focus to the next focusable accessibility node (`Tab` traversal).
 pub fn HeadlessApp::focus_next(self : HeadlessApp) -> @ui_protocol.NodeId? {
   let ids = self.arena.focusable_node_ids()
@@ -630,7 +872,15 @@ pub fn HeadlessApp::focus_next(self : HeadlessApp) -> @ui_protocol.NodeId? {
       }
     }
   }
-  self.arena.set_focus(next_id)
+  let was_visible = self.arena.keyboard_focus_visible
+  self.arena.keyboard_focus_visible = true
+  self.set_focus_and_notify(next_id)
+  if self.arena.focused_slot >= 0 && self.arena.alive[self.arena.focused_slot] {
+    if !was_visible {
+      self.arena.mark_dirty(self.arena.focused_slot, DIRTY_PAINT)
+    }
+    self.scroll_slot_into_view_if_needed(self.arena.focused_slot)
+  }
   Some(next_id)
 }
 
@@ -658,7 +908,15 @@ pub fn HeadlessApp::focus_prev(self : HeadlessApp) -> @ui_protocol.NodeId? {
       }
     }
   }
-  self.arena.set_focus(prev_id)
+  let was_visible = self.arena.keyboard_focus_visible
+  self.arena.keyboard_focus_visible = true
+  self.set_focus_and_notify(prev_id)
+  if self.arena.focused_slot >= 0 && self.arena.alive[self.arena.focused_slot] {
+    if !was_visible {
+      self.arena.mark_dirty(self.arena.focused_slot, DIRTY_PAINT)
+    }
+    self.scroll_slot_into_view_if_needed(self.arena.focused_slot)
+  }
   Some(prev_id)
 }
 
@@ -683,12 +941,12 @@ pub fn HeadlessApp::dispatch_a11y_action(
       if disabled {
         return false
       }
-      self.arena.set_focus(id)
+      self.set_focus_and_notify(id)
       true
     }
     @ui_protocol.A11yAction::Blur =>
       if self.arena.focused_slot == slot {
-        self.arena.clear_focus()
+        self.clear_focus_and_notify()
         true
       } else {
         false
@@ -697,7 +955,7 @@ pub fn HeadlessApp::dispatch_a11y_action(
       if disabled {
         return false
       }
-      self.arena.set_focus(id)
+      self.set_focus_and_notify(id)
       match
         self.arena.event_handlers[slot].get(
           @ui_protocol.EventKind::Click.to_byte(),
@@ -725,7 +983,7 @@ pub fn HeadlessApp::dispatch_a11y_action(
       if disabled || read_only {
         return false
       }
-      self.arena.set_focus(id)
+      self.set_focus_and_notify(id)
       let _ = self.press_key(
         @ui_protocol.KEY_A,
         modifiers=@ui_protocol.KEY_MOD_CTRL,
@@ -740,7 +998,7 @@ pub fn HeadlessApp::dispatch_a11y_action(
       if disabled || read_only {
         return false
       }
-      self.arena.set_focus(id)
+      self.set_focus_and_notify(id)
       if text.length() == 0 {
         true
       } else {
@@ -806,7 +1064,10 @@ pub fn HeadlessApp::dispatch_a11y_action(
       while anc != -1 && self.arena.alive[anc] {
         if self.arena.node_kind[anc] == @ui_protocol.NodeKind::Scroll {
           let sr = self.arena.layout_rect[anc]
-          let next_y = max_f32((0.0 : Float), target_rect.y - sr.y).to_double()
+          let (_, max_y) = self.arena.max_scroll_bounds_slot(anc)
+          let raw_y = max_f32((0.0 : Float), target_rect.y - sr.y).to_double()
+          let next_y = if raw_y > max_y { max_y } else { raw_y }
+          self.arena.smooth_scroll_targets.remove(anc)
           self.arena.scroll_y[anc] = next_y
           let extra = if self.arena.has_deferred_offscreen_child(anc) {
             DIRTY_LAYOUT
@@ -950,15 +1211,43 @@ pub fn HeadlessApp::advance(self : HeadlessApp, ms~ : Double = 16.666) -> Unit {
     if self.inspector.enabled {
       self.arena.decay_dirty_heatmap()
     }
-    let stats = FrameStats::empty()
-    stats.skipped_subtrees = if self.arena.root_slot != -1 { 1 } else { 0 }
-    stats.total_applied_commands = self.applied_commands
-    stats.idle_skipped = true
-    self.last_stats = stats
-    return
+    if @ui_protocol.has_active_frame_timers() {
+      @ui_protocol.notify_frame_step(ms)
+      let post_root_dirty = if self.arena.root_slot != -1 {
+        let r = self.arena.root_slot
+        self.arena.dirty_self[r] | self.arena.dirty_subtree[r]
+      } else {
+        DIRTY_NONE
+      }
+      if self.arena.active_animation_count() == 0 &&
+        post_root_dirty == DIRTY_NONE &&
+        self.arena.tight_dirty.length() == 0 &&
+        self.arena.retired.length() == 0 {
+        let stats = FrameStats::empty()
+        stats.skipped_subtrees = if self.arena.root_slot != -1 { 1 } else { 0 }
+        stats.total_applied_commands = self.applied_commands
+        stats.idle_skipped = true
+        self.last_stats = stats
+        return
+      }
+    } else {
+      let stats = FrameStats::empty()
+      stats.skipped_subtrees = if self.arena.root_slot != -1 { 1 } else { 0 }
+      stats.total_applied_commands = self.applied_commands
+      stats.idle_skipped = true
+      self.last_stats = stats
+      return
+    }
   }
 
   let _ = self.arena.step_animations(ms)
+  if self.arena.pending_scroll_events.length() > 0 {
+    let scroll_evts = self.arena.pending_scroll_events.copy()
+    self.arena.pending_scroll_events.clear()
+    for entry in scroll_evts {
+      (self.event_dispatcher)(entry.0, entry.1)
+    }
+  }
   let mut laid_out = 0
   if self.arena.root_slot != -1 {
     let root = self.arena.root_slot
@@ -1346,26 +1635,308 @@ fn HeadlessApp::animate_window_control_state(
 }
 
 ///|
-/// Move pointer to `(x, y)`, updating native engine `INTER_HOVER` bits (paint-only, zero layout).
-/// Only invokes `event_dispatcher` if a hit node explicitly subscribed to `EventKind::PointerMove`.
+fn collect_ancestor_chain(
+  arena : NodeArena,
+  start_slot : Int32,
+) -> Array[Int32] {
+  let chain : Array[Int32] = []
+  let mut cur = start_slot
+  let mut depth = 0
+  while cur >= 0 &&
+        cur < arena.alive.length() &&
+        arena.alive[cur] &&
+        depth < 256 {
+    chain.push(cur)
+    cur = arena.parent[cur]
+    depth = depth + 1
+  }
+  chain
+}
+
+///|
+fn slot_in_chain(chain : Array[Int32], target : Int32) -> Bool {
+  for s in chain {
+    if s == target {
+      return true
+    }
+  }
+  false
+}
+
+///|
+priv struct ScrollbarGeom {
+  track_rect : Rect
+  thumb_rect : Rect
+  max_y : Double
+}
+
+///|
+fn NodeArena::scrollbar_geometry(
+  self : NodeArena,
+  slot : Int32,
+) -> ScrollbarGeom? {
+  if slot < 0 ||
+    slot >= self.alive.length() ||
+    !self.alive[slot] ||
+    self.node_kind[slot] != @ui_protocol.NodeKind::Scroll ||
+    self.is_slot_hidden_for_hit(slot) {
+    return None
+  }
+  let mode = self.layout_style[slot].scrollbar_mode.unwrap_or(
+    @ui_protocol.ScrollbarMode::Overlay,
+  )
+  if mode == @ui_protocol.ScrollbarMode::Hidden {
+    return None
+  }
+  let (_, content_h) = self.scroll_content_size_slot(slot)
+  let srect = self.slot_screen_rect(slot)
+  let vp_h = srect.height.to_double()
+  if content_h <= vp_h + 1.0 || vp_h <= 24.0 || srect.width <= (14.0 : Float) {
+    return None
+  }
+  let max_y = content_h - vp_h
+  let ratio = vp_h / content_h
+  let track_pad : Float = 4.0
+  let track_h = srect.height - track_pad * (2.0 : Float)
+  let raw_thumb_h = Float::from_double(track_h.to_double() * ratio)
+  let thumb_h = if raw_thumb_h < (28.0 : Float) {
+    (28.0 : Float)
+  } else if raw_thumb_h > track_h {
+    track_h
+  } else {
+    raw_thumb_h
+  }
+  let progress = if max_y > 0.0 {
+    let p = self.scroll_y[slot] / max_y
+    if p < 0.0 {
+      0.0
+    } else if p > 1.0 {
+      1.0
+    } else {
+      p
+    }
+  } else {
+    0.0
+  }
+  let thumb_y = srect.y +
+    track_pad +
+    Float::from_double((track_h - thumb_h).to_double() * progress)
+  let is_fixed = mode == @ui_protocol.ScrollbarMode::Fixed
+  let strip_w : Float = if is_fixed { 12.0 } else { 14.0 }
+  let strip_x = srect.x + srect.width - strip_w
+  Some({
+    track_rect: {
+      x: strip_x,
+      y: srect.y + track_pad,
+      width: strip_w,
+      height: track_h,
+    },
+    thumb_rect: { x: strip_x, y: thumb_y, width: strip_w, height: thumb_h, },
+    max_y,
+  })
+}
+
+///|
+fn NodeArena::hit_test_scrollbar_slot(
+  self : NodeArena,
+  x : Float,
+  y : Float,
+) -> (Int32, ScrollbarGeom)? {
+  match self.hit_test_top_slot(x, y) {
+    Some(top) => {
+      let mut cur = top
+      let mut depth = 0
+      while cur >= 0 &&
+            cur < self.alive.length() &&
+            self.alive[cur] &&
+            depth < 256 {
+        if self.node_kind[cur] == @ui_protocol.NodeKind::Scroll {
+          if self.scrollbar_geometry(cur) is Some(geom) {
+            if geom.track_rect.contains(x, y) {
+              return Some((cur, geom))
+            }
+          }
+        }
+        cur = self.parent[cur]
+        depth = depth + 1
+      }
+      None
+    }
+    None => None
+  }
+}
+
+///|
+fn HeadlessApp::apply_scrollbar_scroll_y(
+  self : HeadlessApp,
+  slot : Int32,
+  target_y : Double,
+  max_y : Double,
+) -> Unit {
+  let prev_y = self.arena.scroll_y[slot]
+  let clamped_y = if target_y < 0.0 {
+    0.0
+  } else if target_y > max_y {
+    max_y
+  } else {
+    target_y
+  }
+  self.arena.scroll_y[slot] = clamped_y
+  self.arena.scrollbar_alpha[slot] = (1.0 : Float)
+  let extra = if self.arena.has_deferred_offscreen_child(slot) {
+    DIRTY_LAYOUT
+  } else {
+    DIRTY_NONE
+  }
+  self.arena.mark_dirty(
+    slot,
+    DIRTY_SCROLL | DIRTY_TRANSFORM | DIRTY_HIT_TEST | DIRTY_PAINT | extra,
+  )
+  if self.arena.event_handlers[slot].get(
+      @ui_protocol.EventKind::Scroll.to_byte(),
+    )
+    is Some(hid) {
+    let evt = @ui_protocol.EventFrame::Scroll(
+      dx=0.0,
+      dy=Float::from_double(clamped_y - prev_y),
+      scroll_x=Float::from_double(self.arena.scroll_x[slot]),
+      scroll_y=Float::from_double(clamped_y),
+    )
+    (self.event_dispatcher)(@ui_protocol.HandlerId::new(hid), evt)
+  }
+}
+
+///|
+/// Clear all hovered ancestor states when the OS pointer exits the window viewport.
+pub fn HeadlessApp::pointer_leave_window(self : HeadlessApp) -> Bool {
+  self.pointer_move(-10000.0, -10000.0)
+}
+
+///|
+/// Move pointer to `(x, y)`, updating native engine `INTER_HOVER` bits (paint-only, zero layout)
+/// and dispatching ancestor-diffed `PointerLeave` / `PointerEnter` events.
+/// Only invokes `PointerMove` handlers if a hit node explicitly subscribed to `EventKind::PointerMove`.
 pub fn HeadlessApp::pointer_move(
   self : HeadlessApp,
   x : Float,
   y : Float,
 ) -> Bool {
   self.record_pointer_sample(x, y)
+  if self.arena.dragging_scrollbar_slot >= 0 {
+    let dslot = self.arena.dragging_scrollbar_slot
+    match self.arena.scrollbar_geometry(dslot) {
+      Some(g) => {
+        let usable = (g.track_rect.height - g.thumb_rect.height).to_double()
+        let denom = if usable > 1.0 { usable } else { 1.0 }
+        let dy_px = (y - self.arena.scrollbar_drag_start_y).to_double()
+        let next_y = self.arena.scrollbar_drag_start_scroll_y +
+          dy_px * g.max_y / denom
+        self.apply_scrollbar_scroll_y(dslot, next_y, g.max_y)
+        self.current_cursor = @ui_protocol.CursorIcon::Grabbing
+        return true
+      }
+      None => self.arena.dragging_scrollbar_slot = -1
+    }
+  }
+  // O(1) active pointer-capture fast path (dragging Modal, Slider, Text Selection):
+  // skip all 3 full-tree hit-test walks and route directly to the captured slot!
+  let cap_fast = self.arena.captured_slot
+  if cap_fast >= 0 &&
+    cap_fast < self.arena.alive.length() &&
+    self.arena.alive[cap_fast] {
+    if self.arena.event_handlers[cap_fast].get(
+        @ui_protocol.EventKind::PointerMove.to_byte(),
+      )
+      is Some(hid) {
+      let r = self.arena.slot_screen_rect(cap_fast)
+      let evt = @ui_protocol.EventFrame::Pointer(
+        kind=@ui_protocol.EventKind::PointerMove,
+        x~,
+        y~,
+        local_x=x - r.x,
+        local_y=y - r.y,
+        button=b'\x00',
+        modifiers=b'\x00',
+      )
+      (self.event_dispatcher)(@ui_protocol.HandlerId::new(hid), evt)
+      if self.arena.visual_style[cap_fast].cursor is Some(cur) &&
+        cur != @ui_protocol.CursorIcon::Auto {
+        self.current_cursor = cur
+      }
+      return true
+    }
+  }
+  let mut sb_changed = false
+  let next_sb = match self.arena.hit_test_scrollbar_slot(x, y) {
+    Some((s, _)) => s
+    None => -1
+  }
+  let prev_sb = self.arena.hovered_scrollbar_slot
+  if prev_sb != next_sb {
+    if prev_sb >= 0 &&
+      prev_sb < self.arena.alive.length() &&
+      self.arena.alive[prev_sb] {
+      self.arena.scrollbar_alpha[prev_sb] = (1.0 : Float)
+      self.arena.mark_dirty(prev_sb, DIRTY_PAINT)
+    }
+    self.arena.hovered_scrollbar_slot = next_sb
+    if next_sb >= 0 {
+      self.arena.scrollbar_alpha[next_sb] = (1.0 : Float)
+      self.arena.mark_dirty(next_sb, DIRTY_PAINT)
+    }
+    sb_changed = true
+  } else if next_sb >= 0 {
+    self.arena.scrollbar_alpha[next_sb] = (1.0 : Float)
+  }
   let prev = self.arena.hovered_slot
   let next = match self.arena.hit_test_top_slot(x, y) {
     Some(s) => s
     None => -1
   }
+  let mut hover_dispatched = false
   if prev != next {
-    if prev >= 0 {
-      self.arena.set_inter_state_mask(prev, INTER_HOVER, false)
-    }
+    let prev_chain = collect_ancestor_chain(self.arena, prev)
+    let next_chain = collect_ancestor_chain(self.arena, next)
     self.arena.hovered_slot = next
-    if next >= 0 {
-      self.arena.set_inter_state_mask(next, INTER_HOVER, true)
+    let leave_byte = @ui_protocol.EventKind::PointerLeave.to_byte()
+    let enter_byte = @ui_protocol.EventKind::PointerEnter.to_byte()
+    for s in prev_chain {
+      if !slot_in_chain(next_chain, s) {
+        self.arena.set_inter_state_mask(s, INTER_HOVER, false)
+        if self.arena.event_handlers[s].get(leave_byte) is Some(hid) {
+          let r = self.arena.slot_screen_rect(s)
+          let evt = @ui_protocol.EventFrame::Pointer(
+            kind=@ui_protocol.EventKind::PointerLeave,
+            x~,
+            y~,
+            local_x=x - r.x,
+            local_y=y - r.y,
+            button=b'\x00',
+            modifiers=b'\x00',
+          )
+          (self.event_dispatcher)(@ui_protocol.HandlerId::new(hid), evt)
+          hover_dispatched = true
+        }
+      }
+    }
+    for s in next_chain {
+      if !slot_in_chain(prev_chain, s) {
+        self.arena.set_inter_state_mask(s, INTER_HOVER, true)
+        if self.arena.event_handlers[s].get(enter_byte) is Some(hid) {
+          let r = self.arena.slot_screen_rect(s)
+          let evt = @ui_protocol.EventFrame::Pointer(
+            kind=@ui_protocol.EventKind::PointerEnter,
+            x~,
+            y~,
+            local_x=x - r.x,
+            local_y=y - r.y,
+            button=b'\x00',
+            modifiers=b'\x00',
+          )
+          (self.event_dispatcher)(@ui_protocol.HandlerId::new(hid), evt)
+          hover_dispatched = true
+        }
+      }
     }
   }
   let prev_wc_valid = self.hovered_wc_slot >= 0 &&
@@ -1405,6 +1976,7 @@ pub fn HeadlessApp::pointer_move(
     self.arena.set_inter_state_mask(next_wc, INTER_HOVER, true)
   }
   let cap = self.arena.captured_slot
+  let mut handled = false
   if cap >= 0 && cap < self.arena.alive.length() && self.arena.alive[cap] {
     if self.arena.event_handlers[cap].get(
         @ui_protocol.EventKind::PointerMove.to_byte(),
@@ -1421,25 +1993,33 @@ pub fn HeadlessApp::pointer_move(
         modifiers=b'\x00',
       )
       (self.event_dispatcher)(@ui_protocol.HandlerId::new(hid), evt)
-      return true
+      handled = true
     }
   }
-  match self.arena.hit_test(x, y, @ui_protocol.EventKind::PointerMove) {
-    Some(hit) => {
-      let evt = @ui_protocol.EventFrame::Pointer(
-        kind=@ui_protocol.EventKind::PointerMove,
-        x~,
-        y~,
-        local_x=hit.local_x,
-        local_y=hit.local_y,
-        button=b'\x00',
-        modifiers=b'\x00',
-      )
-      (self.event_dispatcher)(hit.handler_id, evt)
-      true
+  if !handled {
+    match self.arena.hit_test(x, y, @ui_protocol.EventKind::PointerMove) {
+      Some(hit) => {
+        let evt = @ui_protocol.EventFrame::Pointer(
+          kind=@ui_protocol.EventKind::PointerMove,
+          x~,
+          y~,
+          local_x=hit.local_x,
+          local_y=hit.local_y,
+          button=b'\x00',
+          modifiers=b'\x00',
+        )
+        (self.event_dispatcher)(hit.handler_id, evt)
+        handled = true
+      }
+      None => ()
     }
-    None => false
   }
+  self.current_cursor = if next_sb >= 0 {
+    @ui_protocol.CursorIcon::Pointer
+  } else {
+    self.arena.resolve_cursor_at(x, y)
+  }
+  handled || hover_dispatched || sb_changed
 }
 
 ///|
@@ -1452,7 +2032,45 @@ pub fn HeadlessApp::pointer_down(
   y : Float,
   button~ : Byte = b'\x00',
 ) -> Bool {
+  if self.arena.keyboard_focus_visible {
+    self.arena.keyboard_focus_visible = false
+    if self.arena.focused_slot >= 0 &&
+      self.arena.focused_slot < self.arena.alive.length() &&
+      self.arena.alive[self.arena.focused_slot] {
+      self.arena.mark_dirty(self.arena.focused_slot, DIRTY_PAINT)
+    }
+  }
   self.record_pointer_sample(x, y, reset=true)
+  if button == b'\x00' {
+    if self.arena.hit_test_scrollbar_slot(x, y) is Some((sb_slot, g)) {
+      self.arena.smooth_scroll_targets.remove(sb_slot)
+      self.arena.user_scrolled_slots[sb_slot] = true
+      self.arena.hovered_scrollbar_slot = sb_slot
+      self.arena.scrollbar_alpha[sb_slot] = (1.0 : Float)
+      let on_thumb = y >= g.thumb_rect.y &&
+        y <= g.thumb_rect.y + g.thumb_rect.height
+      if !on_thumb {
+        let usable = (g.track_rect.height - g.thumb_rect.height).to_double()
+        let denom = if usable > 1.0 { usable } else { 1.0 }
+        let raw_top = (y - g.track_rect.y - g.thumb_rect.height * (0.5 : Float)).to_double()
+        let clamped_top = if raw_top < 0.0 {
+          0.0
+        } else if raw_top > denom {
+          denom
+        } else {
+          raw_top
+        }
+        let target_y = clamped_top / denom * g.max_y
+        self.apply_scrollbar_scroll_y(sb_slot, target_y, g.max_y)
+      }
+      self.arena.dragging_scrollbar_slot = sb_slot
+      self.arena.scrollbar_drag_start_y = y
+      self.arena.scrollbar_drag_start_scroll_y = self.arena.scroll_y[sb_slot]
+      self.arena.mark_dirty(sb_slot, DIRTY_PAINT)
+      self.current_cursor = @ui_protocol.CursorIcon::Grabbing
+      return true
+    }
+  }
   let prev = self.arena.pressed_slot
   let next = match self.arena.hit_test_top_slot(x, y) {
     Some(s) => s
@@ -1503,10 +2121,11 @@ pub fn HeadlessApp::pointer_down(
   } else if next_wc >= 0 {
     self.arena.set_inter_state_mask(next_wc, INTER_PRESSED, true)
   }
-  match self.arena.hit_test(x, y, @ui_protocol.EventKind::PointerDown) {
+  let handled = match
+    self.arena.hit_test(x, y, @ui_protocol.EventKind::PointerDown) {
     Some(hit) => {
       self.arena.captured_slot = hit.slot
-      self.arena.set_focus(hit.node_id)
+      self.set_focus_and_notify(hit.node_id)
       let evt = @ui_protocol.EventFrame::Pointer(
         kind=@ui_protocol.EventKind::PointerDown,
         x~,
@@ -1524,6 +2143,8 @@ pub fn HeadlessApp::pointer_down(
       false
     }
   }
+  self.current_cursor = self.arena.resolve_cursor_at(x, y)
+  handled
 }
 
 ///|
@@ -1536,6 +2157,19 @@ pub fn HeadlessApp::pointer_up(
   button~ : Byte = b'\x00',
 ) -> Bool {
   self.record_pointer_sample(x, y)
+  if self.arena.dragging_scrollbar_slot >= 0 {
+    let dslot = self.arena.dragging_scrollbar_slot
+    self.arena.dragging_scrollbar_slot = -1
+    if dslot < self.arena.alive.length() && self.arena.alive[dslot] {
+      self.arena.scrollbar_alpha[dslot] = (1.0 : Float)
+      self.arena.mark_dirty(dslot, DIRTY_PAINT)
+    }
+    self.current_cursor = match self.arena.hit_test_scrollbar_slot(x, y) {
+      Some(_) => @ui_protocol.CursorIcon::Pointer
+      None => self.arena.resolve_cursor_at(x, y)
+    }
+    return true
+  }
   if self.arena.pressed_slot >= 0 {
     self.arena.set_inter_state_mask(
       self.arena.pressed_slot,
@@ -1562,6 +2196,7 @@ pub fn HeadlessApp::pointer_up(
   }
   let cap = self.arena.captured_slot
   self.arena.captured_slot = -1
+  let mut handled = false
   if cap >= 0 && cap < self.arena.alive.length() && self.arena.alive[cap] {
     if self.arena.event_handlers[cap].get(
         @ui_protocol.EventKind::PointerUp.to_byte(),
@@ -1578,34 +2213,64 @@ pub fn HeadlessApp::pointer_up(
         modifiers=b'\x00',
       )
       (self.event_dispatcher)(@ui_protocol.HandlerId::new(hid), evt)
-      return true
+      handled = true
     }
   }
-  match self.arena.hit_test(x, y, @ui_protocol.EventKind::PointerUp) {
-    Some(hit) => {
-      let evt = @ui_protocol.EventFrame::Pointer(
-        kind=@ui_protocol.EventKind::PointerUp,
-        x~,
-        y~,
-        local_x=hit.local_x,
-        local_y=hit.local_y,
-        button~,
-        modifiers=b'\x00',
-      )
-      (self.event_dispatcher)(hit.handler_id, evt)
-      true
+  if !handled {
+    match self.arena.hit_test(x, y, @ui_protocol.EventKind::PointerUp) {
+      Some(hit) => {
+        let evt = @ui_protocol.EventFrame::Pointer(
+          kind=@ui_protocol.EventKind::PointerUp,
+          x~,
+          y~,
+          local_x=hit.local_x,
+          local_y=hit.local_y,
+          button~,
+          modifiers=b'\x00',
+        )
+        (self.event_dispatcher)(hit.handler_id, evt)
+        handled = true
+      }
+      None => ()
     }
-    None => false
   }
+  self.current_cursor = self.arena.resolve_cursor_at(x, y)
+  handled
+}
+
+///|
+/// Return the most recently resolved OS pointer cursor icon from pointer interactions.
+pub fn HeadlessApp::resolved_cursor(
+  self : HeadlessApp,
+) -> @ui_protocol.CursorIcon {
+  self.current_cursor
+}
+
+///|
+/// Query the resolved OS pointer cursor icon at logical viewport coordinates `(x, y)`.
+pub fn HeadlessApp::cursor_at(
+  self : HeadlessApp,
+  x : Float,
+  y : Float,
+) -> @ui_protocol.CursorIcon {
+  self.arena.resolve_cursor_at(x, y)
 }
 
 ///|
 /// Perform hit-testing at `(x, y)` and dispatch a `Click` event to the matched handler.
 /// Updates keyboard focus and native `INTER_FOCUSED` bit on the hit node.
 pub fn HeadlessApp::click(self : HeadlessApp, x : Float, y : Float) -> Bool {
+  if self.arena.keyboard_focus_visible {
+    self.arena.keyboard_focus_visible = false
+    if self.arena.focused_slot >= 0 &&
+      self.arena.focused_slot < self.arena.alive.length() &&
+      self.arena.alive[self.arena.focused_slot] {
+      self.arena.mark_dirty(self.arena.focused_slot, DIRTY_PAINT)
+    }
+  }
   match self.arena.hit_test(x, y, @ui_protocol.EventKind::Click) {
     Some(hit) => {
-      self.arena.set_focus(hit.node_id)
+      self.set_focus_and_notify(hit.node_id)
       let evt = @ui_protocol.EventFrame::Pointer(
         kind=@ui_protocol.EventKind::Click,
         x~,
@@ -1618,7 +2283,10 @@ pub fn HeadlessApp::click(self : HeadlessApp, x : Float, y : Float) -> Bool {
       (self.event_dispatcher)(hit.handler_id, evt)
       true
     }
-    None => false
+    None => {
+      self.clear_focus_and_notify()
+      false
+    }
   }
 }
 
@@ -1809,22 +2477,157 @@ pub fn HeadlessApp::ime_cancel(self : HeadlessApp) -> Unit {
 }
 
 ///|
-/// Dispatch a `KeyDown` event to the currently focused node's handler.
+/// Dispatch a `KeyDown` event, handling `Tab`/`Shift+Tab` form focus traversal,
+/// topmost overlay `Escape` dismissal with ancestor bubbling, and normal key bubbling.
 pub fn HeadlessApp::press_key(
   self : HeadlessApp,
   key_code : UInt32,
   modifiers~ : Byte = b'\x00',
   repeat~ : Bool = false,
 ) -> Bool {
-  let slot = self.arena.focused_slot
-  if slot < 0 || !self.arena.alive[slot] {
-    return false
+  let key_down_byte = @ui_protocol.EventKind::KeyDown.to_byte()
+  if key_code == @ui_protocol.KEY_TAB {
+    let mods_i = modifiers.to_int()
+    let has_ctrl_or_alt = (mods_i & @ui_protocol.KEY_MOD_CTRL.to_int()) != 0 ||
+      (mods_i & @ui_protocol.KEY_MOD_ALT.to_int()) != 0
+    let slot = self.arena.focused_slot
+    if !has_ctrl_or_alt &&
+      slot >= 0 &&
+      slot < self.arena.alive.length() &&
+      self.arena.alive[slot] {
+      let role = self.arena.resolve_slot_a11y_role(
+        slot,
+        slot == self.arena.root_slot,
+      )
+      if role == @ui_protocol.A11yRole::MultilineTextInput {
+        if self.arena.event_handlers[slot].get(key_down_byte) is Some(hid) {
+          let evt = @ui_protocol.EventFrame::Key(
+            kind=@ui_protocol.EventKind::KeyDown,
+            key_code~,
+            modifiers~,
+            repeat~,
+          )
+          (self.event_dispatcher)(@ui_protocol.HandlerId::new(hid), evt)
+          return true
+        }
+      }
+    }
+    let moved = if (mods_i & @ui_protocol.KEY_MOD_SHIFT.to_int()) != 0 {
+      self.focus_prev()
+    } else {
+      self.focus_next()
+    }
+    return moved is Some(_)
   }
-  match
-    self.arena.event_handlers[slot].get(
-      @ui_protocol.EventKind::KeyDown.to_byte(),
-    ) {
-    Some(hid) => {
+  if key_code == @ui_protocol.KEY_ESCAPE {
+    let evt = @ui_protocol.EventFrame::Key(
+      kind=@ui_protocol.EventKind::KeyDown,
+      key_code~,
+      modifiers~,
+      repeat~,
+    )
+    let fslot = self.arena.focused_slot
+    match self.arena.find_topmost_active_key_overlay() {
+      Some((overlay_root, overlay_handler_slot)) => {
+        let focus_inside = fslot >= 0 &&
+          fslot < self.arena.alive.length() &&
+          self.arena.alive[fslot] &&
+          self.arena.slot_is_descendant_of(fslot, overlay_root)
+        if !focus_inside {
+          if self.arena.event_handlers[overlay_handler_slot].get(key_down_byte)
+            is Some(hid) {
+            (self.event_dispatcher)(@ui_protocol.HandlerId::new(hid), evt)
+            return true
+          }
+          return false
+        }
+        let mut dispatched = false
+        let mut cur = fslot
+        let mut depth = 0
+        while cur >= 0 &&
+              cur < self.arena.alive.length() &&
+              self.arena.alive[cur] &&
+              depth < 256 {
+          if !self.arena.alive[overlay_root] ||
+            self.arena.slot_active_opacity(overlay_root) <= (0.05 : Float) {
+            break
+          }
+          if self.arena.event_handlers[cur].get(key_down_byte) is Some(hid) {
+            (self.event_dispatcher)(@ui_protocol.HandlerId::new(hid), evt)
+            dispatched = true
+            if !self.arena.alive[overlay_root] ||
+              self.arena.slot_active_opacity(overlay_root) <= (0.05 : Float) {
+              break
+            }
+            if cur == overlay_root || cur == overlay_handler_slot {
+              break
+            }
+            let cur_role = self.arena.resolve_slot_a11y_role(
+              cur,
+              cur == self.arena.root_slot,
+            )
+            if cur_role == @ui_protocol.A11yRole::Dialog ||
+              cur_role == @ui_protocol.A11yRole::Alert {
+              break
+            }
+          }
+          if cur == overlay_root {
+            break
+          }
+          cur = self.arena.parent[cur]
+          depth = depth + 1
+        }
+        if !dispatched &&
+          self.arena.alive[overlay_root] &&
+          self.arena.slot_active_opacity(overlay_root) > (0.05 : Float) &&
+          self.arena.alive[overlay_handler_slot] {
+          if self.arena.event_handlers[overlay_handler_slot].get(key_down_byte)
+            is Some(hid) {
+            (self.event_dispatcher)(@ui_protocol.HandlerId::new(hid), evt)
+            dispatched = true
+          }
+        }
+        return dispatched
+      }
+      None => {
+        let mut dispatched = false
+        let mut cur = fslot
+        let mut depth = 0
+        while cur >= 0 &&
+              cur < self.arena.alive.length() &&
+              self.arena.alive[cur] &&
+              depth < 256 {
+          if self.arena.event_handlers[cur].get(key_down_byte) is Some(hid) {
+            (self.event_dispatcher)(@ui_protocol.HandlerId::new(hid), evt)
+            dispatched = true
+            if !self.arena.alive[cur] ||
+              self.arena.slot_active_opacity(cur) <= (0.05 : Float) {
+              break
+            }
+            let cur_role = self.arena.resolve_slot_a11y_role(
+              cur,
+              cur == self.arena.root_slot,
+            )
+            if cur != fslot ||
+              cur_role == @ui_protocol.A11yRole::Dialog ||
+              cur_role == @ui_protocol.A11yRole::Alert {
+              break
+            }
+          }
+          cur = self.arena.parent[cur]
+          depth = depth + 1
+        }
+        return dispatched
+      }
+    }
+  }
+  let mut cur = self.arena.focused_slot
+  let mut depth = 0
+  while cur >= 0 &&
+        cur < self.arena.alive.length() &&
+        self.arena.alive[cur] &&
+        depth < 256 {
+    if self.arena.event_handlers[cur].get(key_down_byte) is Some(hid) {
       let evt = @ui_protocol.EventFrame::Key(
         kind=@ui_protocol.EventKind::KeyDown,
         key_code~,
@@ -1832,14 +2635,54 @@ pub fn HeadlessApp::press_key(
         repeat~,
       )
       (self.event_dispatcher)(@ui_protocol.HandlerId::new(hid), evt)
-      true
+      return true
     }
-    None => false
+    cur = self.arena.parent[cur]
+    depth = depth + 1
+  }
+  false
+}
+
+///|
+/// Find the best `Scroll` container slot at `(x, y)` that can consume `(dx, dy)` (chaining
+/// up to ancestor `Scroll` containers when an inner scroll area is already at its boundary).
+fn HeadlessApp::resolve_scroll_target_slot(
+  self : HeadlessApp,
+  x : Float,
+  y : Float,
+  dx : Float,
+  dy : Float,
+) -> Int32? {
+  match self.arena.hit_test_scroll_slot(x, y) {
+    None => None
+    Some(deepest) => {
+      let mut cur = deepest
+      while cur != -1 && self.arena.alive[cur] {
+        if self.arena.node_kind[cur] == @ui_protocol.NodeKind::Scroll {
+          let (max_x, max_y) = self.arena.max_scroll_bounds_slot(cur)
+          let (base_x, base_y) = match
+            self.arena.smooth_scroll_targets.get(cur) {
+            Some(pair) => pair
+            None => (self.arena.scroll_x[cur], self.arena.scroll_y[cur])
+          }
+          let can_y = (dy > (0.0 : Float) && base_y < max_y - 0.5) ||
+            (dy < (0.0 : Float) && base_y > 0.5)
+          let can_x = (dx > (0.0 : Float) && base_x < max_x - 0.5) ||
+            (dx < (0.0 : Float) && base_x > 0.5)
+          if can_y || can_x {
+            return Some(cur)
+          }
+        }
+        cur = self.arena.parent[cur]
+      }
+      Some(deepest)
+    }
   }
 }
 
 ///|
-/// Scroll the deepest `Scroll` container at `(x, y)` by `(dx, dy)` and emit a `Scroll` event if bound.
+/// Scroll the deepest scrollable `Scroll` container at `(x, y)` by `(dx, dy)` immediately
+/// (clamped to laid-out content bounds with nested scroll chaining) and emit a `Scroll` event if bound.
 pub fn HeadlessApp::scroll(
   self : HeadlessApp,
   x : Float,
@@ -1847,14 +2690,32 @@ pub fn HeadlessApp::scroll(
   dx : Float,
   dy : Float,
 ) -> Bool {
-  match self.arena.hit_test_scroll_slot(x, y) {
+  match self.resolve_scroll_target_slot(x, y, dx, dy) {
     Some(slot) => {
+      self.arena.smooth_scroll_targets.remove(slot)
+      self.arena.user_scrolled_slots[slot] = true
+      let (max_x, max_y) = self.arena.max_scroll_bounds_slot(slot)
       let raw_x = self.arena.scroll_x[slot] + dx.to_double()
       let raw_y = self.arena.scroll_y[slot] + dy.to_double()
-      let next_x = if raw_x < 0.0 { 0.0 } else { raw_x }
-      let next_y = if raw_y < 0.0 { 0.0 } else { raw_y }
+      let next_x = if raw_x < 0.0 {
+        0.0
+      } else if raw_x > max_x {
+        max_x
+      } else {
+        raw_x
+      }
+      let next_y = if raw_y < 0.0 {
+        0.0
+      } else if raw_y > max_y {
+        max_y
+      } else {
+        raw_y
+      }
       self.arena.scroll_x[slot] = next_x
       self.arena.scroll_y[slot] = next_y
+      if max_x > 0.5 || max_y > 0.5 {
+        self.arena.scrollbar_alpha[slot] = (1.0 : Float)
+      }
       let extra = if self.arena.has_deferred_offscreen_child(slot) {
         DIRTY_LAYOUT
       } else {
@@ -1878,6 +2739,23 @@ pub fn HeadlessApp::scroll(
       }
       true
     }
+    None => false
+  }
+}
+
+///|
+/// Accumulate a smooth 120Hz wheel/trackpad scroll delta `(dx, dy)` at `(x, y)` with
+/// clamped bounds, nested scroll chaining, and auto-fading overlay scrollbar feedback.
+pub fn HeadlessApp::smooth_scroll(
+  self : HeadlessApp,
+  x : Float,
+  y : Float,
+  dx : Float,
+  dy : Float,
+) -> Bool {
+  match self.resolve_scroll_target_slot(x, y, dx, dy) {
+    Some(slot) =>
+      self.arena.enqueue_smooth_scroll(slot, dx.to_double(), dy.to_double())
     None => false
   }
 }

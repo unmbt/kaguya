@@ -229,6 +229,7 @@ pub struct GpuSceneCompiler {
   priv uploaded_effect_tex_ids : Map[UInt32, Bool]
   priv text_cache : TextLayoutCache
   priv ascii_glyph_cache : Map[UInt64, FixedArray[AtlasGlyphSlot?]]
+  priv unicode_glyph_cache : Map[UInt64, AtlasGlyphSlot]
   priv mut has_color_glyphs : Bool
   priv mut quad_buf : FixedArray[Byte]
   priv mut prev_quad_buf : FixedArray[Byte]
@@ -274,8 +275,9 @@ pub fn GpuSceneCompiler::new(
     streaming_revisions: Map([]),
     uploaded_effect_ids: Map([]),
     uploaded_effect_tex_ids: Map([]),
-    text_cache: TextLayoutCache::new(max_entries=1024),
+    text_cache: TextLayoutCache::new(max_entries=4096),
     ascii_glyph_cache: Map([]),
+    unicode_glyph_cache: Map([]),
     has_color_glyphs: false,
     quad_buf: FixedArray::make(GPU_QUAD_STRIDE_BYTES * 256, b'\x00'),
     prev_quad_buf: FixedArray::make(0, b'\x00'),
@@ -302,6 +304,7 @@ pub fn GpuSceneCompiler::reset_atlas(self : GpuSceneCompiler) -> Unit {
   self.rgba_atlas_dirty_reset = true
   self.text_cache.clear()
   self.ascii_glyph_cache.clear()
+  self.unicode_glyph_cache.clear()
   self.uploaded_effect_ids.clear()
   self.uploaded_effect_tex_ids.clear()
   self.has_color_glyphs = false
@@ -653,6 +656,7 @@ fn GpuSceneCompiler::alloc_atlas_slot(
         self.entries.remove(old_k)
       }
       self.ascii_glyph_cache.clear()
+      self.unicode_glyph_cache.clear()
       victim.keys.clear()
       victim.cursor_x = 1
       victim.last_used_frame = self.frame_seq
@@ -662,6 +666,7 @@ fn GpuSceneCompiler::alloc_atlas_slot(
       // Extreme fallback: every shelf was touched in the current frame -> reset page.
       self.entries.clear()
       self.ascii_glyph_cache.clear()
+      self.unicode_glyph_cache.clear()
       self.shelves.clear()
       uploads.clear()
       self.next_shelf_y = 1
@@ -968,10 +973,28 @@ fn union_damage_rect(a : DamageRect, b : DamageRect) -> DamageRect {
 
 ///|
 /// Merge overlapping/adjacent damage rects into at most `max_rects` disjoint scissor boxes.
+/// Bounds worst-case runtime to O(N) when many disjoint rects change (e.g. scrolling, modal drag,
+/// or animated layout shifts) by collapsing directly to a tight union bounding box.
 fn coalesce_damage_rects(
   raw : Array[DamageRect],
   max_rects : Int32,
 ) -> Array[DamageRect] {
+  if raw.length() > 48 {
+    let mut has_any = false
+    let mut acc : DamageRect = { x: 0, y: 0, width: 0, height: 0, }
+    for r in raw {
+      if r.width <= 0 || r.height <= 0 {
+        continue
+      }
+      if !has_any {
+        acc = r
+        has_any = true
+      } else {
+        acc = union_damage_rect(acc, r)
+      }
+    }
+    return if has_any { [acc] } else { [] }
+  }
   let out : Array[DamageRect] = []
   for r in raw {
     if r.width <= 0 || r.height <= 0 {
@@ -993,6 +1016,13 @@ fn coalesce_damage_rects(
       }
     }
     out.push(cur)
+  }
+  if out.length() > 32 {
+    let mut acc = out[0]
+    for i in 1..<out.length() {
+      acc = union_damage_rect(acc, out[i])
+    }
+    return [acc]
   }
   while out.length() > max_rects {
     // Greedily merge the pair causing the smallest bounding-box area increase.
@@ -1032,6 +1062,10 @@ fn GpuSceneCompiler::compute_swapchain_damage(
   buffer_age : Int32,
 ) -> (Array[DamageRect], Bool) {
   let full_rect : DamageRect = { x: 0, y: 0, width: phys_w, height: phys_h, }
+  if buffer_age <= 0 {
+    self.has_prev_frame = false
+    return ([full_rect], true)
+  }
   let force_full = !self.has_prev_frame ||
     atlas_reset ||
     rgba_atlas_reset ||
@@ -1775,7 +1809,16 @@ pub fn GpuSceneCompiler::compile(
           )
         }
       }
-      DrawText(x~, y~, content~, style~, opacity~, scale_x~, scale_y~) => {
+      DrawText(
+        x~,
+        y~,
+        content~,
+        style~,
+        opacity~,
+        scale_x~,
+        scale_y~,
+        max_width~,
+      ) => {
         let effective_size = if style.font_size < (6.0 : Float) {
           (6.0 : Float)
         } else {
@@ -1792,7 +1835,20 @@ pub fn GpuSceneCompiler::compile(
         } else {
           { ..style, font_size: effective_size, }
         }
-        let laid = self.text_cache.get_or_layout(content, eff_style, None)
+        let sx = x * s
+        let sy = y * s
+        let unrotated = cur_rot <= (0.0001 : Float) &&
+          cur_rot >= (-0.0001 : Float)
+        // Viewport clip culling: skip off-screen unrotated text completely before get_or_layout & quad emission!
+        if unrotated &&
+          sy > cur_clip.y + cur_clip.height + phys_size * (2.0 : Float) {
+          continue
+        }
+        let laid = self.text_cache.get_or_layout(content, eff_style, max_width)
+        let total_text_h = laid.total_height * s * scale_y
+        if unrotated && sy + total_text_h < cur_clip.y - phys_size {
+          continue
+        }
         let ascii_table : FixedArray[AtlasGlyphSlot?]? = if has_native_raster {
           let ak = ascii_table_key(phys_size, style.weight)
           match self.ascii_glyph_cache.get(ak) {
@@ -1809,24 +1865,45 @@ pub fn GpuSceneCompiler::compile(
         } else {
           None
         }
-        let sx = x * s
-        let sy = y * s
         let is_scaled = scale_x != (1.0 : Float) || scale_y != (1.0 : Float)
         for line in laid.lines {
           let mut rel_x : Float = 0.0
           let mut cursor_x = sx + line.x_offset * s
           let line_y = sy + line.y_offset * s * scale_y
+          if unrotated &&
+            (
+              line_y > cur_clip.y + cur_clip.height ||
+              line_y + line_h * scale_y < cur_clip.y
+            ) {
+            continue
+          }
           for cluster in line.clusters {
             let mut slot_opt : AtlasGlyphSlot? = None
             let mut color_slot_opt : (AtlasImageSlot, Int32, Int32)? = None
             if has_native_raster {
-              // Zero-allocation ASCII fast lookup (skip String key creation & HashMap probing)
+              // Zero-allocation ASCII + single-codepoint Unicode/CJK fast lookup (0 String allocs/frame)
               let mut ascii_idx = -1
-              if ascii_table is Some(atab) && cluster.text.length() == 1 {
+              let mut uni_key : UInt64 = 0UL
+              if cluster.text.length() == 1 {
                 let cu = cluster.text[0].to_int()
-                if cu >= 0x20 && cu <= 0x7E {
+                if ascii_table is Some(atab) && cu >= 0x20 && cu <= 0x7E {
                   ascii_idx = cu - 0x20
                   if atab[ascii_idx] is Some(cached_slot) {
+                    if cached_slot.shelf_idx >= 0 &&
+                      cached_slot.shelf_idx < self.shelves.length() {
+                      self.shelves[cached_slot.shelf_idx].last_used_frame = self.frame_seq
+                    }
+                    slot_opt = Some(cached_slot)
+                  }
+                } else if cu >= 0x80 && (cu < 0xD800 || cu > 0xDFFF) {
+                  let sz_q = (phys_size * (10.0 : Float) + (0.5 : Float))
+                    .to_int()
+                    .to_uint64()
+                  let w_q = style.weight.to_u16().to_int().to_uint64()
+                  uni_key = (cu.to_uint64() << 32) |
+                    (sz_q << 12) |
+                    (w_q & 0xFFFUL)
+                  if self.unicode_glyph_cache.get(uni_key) is Some(cached_slot) {
                     if cached_slot.shelf_idx >= 0 &&
                       cached_slot.shelf_idx < self.shelves.length() {
                       self.shelves[cached_slot.shelf_idx].last_used_frame = self.frame_seq
@@ -1867,6 +1944,8 @@ pub fn GpuSceneCompiler::compile(
                       }
                       if ascii_idx >= 0 && ascii_table is Some(atab) {
                         atab[ascii_idx] = Some(existing)
+                      } else if uni_key != 0UL {
+                        self.unicode_glyph_cache[uni_key] = existing
                       }
                       slot_opt = Some(existing)
                     }
@@ -1897,6 +1976,8 @@ pub fn GpuSceneCompiler::compile(
                           )
                           if ascii_idx >= 0 && ascii_table is Some(atab) {
                             atab[ascii_idx] = Some(alloc_slot)
+                          } else if uni_key != 0UL {
+                            self.unicode_glyph_cache[uni_key] = alloc_slot
                           }
                           slot_opt = Some(alloc_slot)
                         }

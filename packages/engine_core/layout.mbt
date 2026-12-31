@@ -282,6 +282,43 @@ fn NodeArena::place_grid_children(
 }
 
 ///|
+/// Resolve effective Grid column track definitions, supporting responsive `grid_auto_fit_min`
+/// (`repeat(auto-fit, minmax(min_px, 1fr))`) identically across `measure_slot` and `layout_grid_children`.
+fn resolve_effective_grid_columns(
+  style : @ui_protocol.LayoutStyle,
+  avail_w : Float,
+  col_gap : Float,
+) -> Array[@ui_protocol.GridTrack] {
+  match style.grid_auto_fit_min {
+    Some(min_px) if min_px > (0.0 : Float) =>
+      if avail_w > (0.0 : Float) {
+        let denom = min_px + col_gap
+        let cols = if denom > (0.0 : Float) {
+          let raw = ((avail_w + col_gap + (0.001 : Float)) / denom).to_int()
+          if raw < 1 {
+            1
+          } else {
+            raw
+          }
+        } else {
+          1
+        }
+        Array::make(cols, @ui_protocol.GridTrack::Fr(1.0))
+      } else {
+        match style.grid_columns {
+          Some(cols) if cols.length() > 0 => cols
+          _ => [@ui_protocol.GridTrack::Fr(1.0)]
+        }
+      }
+    _ =>
+      match style.grid_columns {
+        Some(cols) if cols.length() > 0 => cols
+        _ => [@ui_protocol.GridTrack::Fr(1.0)]
+      }
+  }
+}
+
+///|
 /// Resolve a 1D array of `GridTrack` definitions into concrete pixel sizes.
 fn resolve_grid_tracks(
   defs : Array[@ui_protocol.GridTrack],
@@ -511,6 +548,33 @@ fn NodeArena::measure_slot(
     return ((0.0 : Float), (0.0 : Float))
   }
   if self.node_kind[slot] == @ui_protocol.NodeKind::Text {
+    let text_ov = self.visual_style[slot].text_overflow
+    if text_ov == Some(@ui_protocol.TextOverflow::Clip) ||
+      text_ov == Some(@ui_protocol.TextOverflow::Ellipsis) {
+      let shaped = self.text_cache.get_or_shape(
+        self.text_content[slot],
+        self.text_style[slot],
+      )
+      let clamped_w = if avail_w > (0.0 : Float) &&
+        shaped.natural_width > avail_w {
+        avail_w
+      } else {
+        shaped.natural_width
+      }
+      let w = clamp_min_max(
+        resolve_size_dim(style.width, clamped_w, avail_w),
+        style.min_width,
+        style.max_width,
+        avail_w,
+      )
+      let h = clamp_min_max(
+        resolve_size_dim(style.height, shaped.line_height, avail_h),
+        style.min_height,
+        style.max_height,
+        avail_h,
+      )
+      return (w, h)
+    }
     let wrap_limit : Float? = match style.width {
       Some(@ui_protocol.Size::Px(px)) if px > (0.0 : Float) => Some(px)
       _ =>
@@ -579,8 +643,26 @@ fn NodeArena::measure_slot(
   let pad = resolve_padding(style)
   let pad_h = pad.left + pad.right
   let pad_v = pad.top + pad.bottom
-  let inner_avail_w = max_f32((0.0 : Float), avail_w - pad_h)
-  let inner_avail_h = max_f32((0.0 : Float), avail_h - pad_v)
+  let mut eff_avail_w = match style.width {
+    Some(@ui_protocol.Size::Px(px)) if px >= (0.0 : Float) => px
+    _ => avail_w
+  }
+  match style.max_width {
+    Some(@ui_protocol.Size::Px(mx)) if mx >= (0.0 : Float) &&
+      (eff_avail_w <= (0.0 : Float) || eff_avail_w > mx) => eff_avail_w = mx
+    _ => ()
+  }
+  let mut eff_avail_h = match style.height {
+    Some(@ui_protocol.Size::Px(px)) if px >= (0.0 : Float) => px
+    _ => avail_h
+  }
+  match style.max_height {
+    Some(@ui_protocol.Size::Px(mx)) if mx >= (0.0 : Float) &&
+      (eff_avail_h <= (0.0 : Float) || eff_avail_h > mx) => eff_avail_h = mx
+    _ => ()
+  }
+  let inner_avail_w = max_f32((0.0 : Float), eff_avail_w - pad_h)
+  let inner_avail_h = max_f32((0.0 : Float), eff_avail_h - pad_v)
 
   // Fast O(1) short-circuit: when both width and height are fully determined by explicit Px or
   // Fill (with positive available space), intrinsic child measurement is unused and can be skipped.
@@ -614,17 +696,18 @@ fn NodeArena::measure_slot(
   if resolve_display(style) == @ui_protocol.DisplayMode::Grid {
     let children : Array[Int32] = []
     self.collect_flow_children(slot, children)
-    let col_defs = match style.grid_columns {
-      Some(cols) if cols.length() > 0 => cols
-      _ => [@ui_protocol.GridTrack::Fr(1.0)]
+    let col_gap = resolve_gap(style)
+    let row_gap = resolve_cross_gap(style)
+    let grid_avail_w = match style.width {
+      Some(@ui_protocol.Size::Px(px)) => max_f32((0.0 : Float), px - pad_h)
+      _ => inner_avail_w
     }
+    let col_defs = resolve_effective_grid_columns(style, grid_avail_w, col_gap)
     let row_defs = match style.grid_rows {
       Some(rows) => rows
       None => []
     }
     let col_count = col_defs.length()
-    let col_gap = resolve_gap(style)
-    let row_gap = resolve_cross_gap(style)
     let (placements, used_rows) = self.place_grid_children(children, col_count)
     let row_count = if used_rows > row_defs.length() {
       used_rows
@@ -637,19 +720,34 @@ fn NodeArena::measure_slot(
     let auto_row_h = Array::make(row_count, (0.0 : Float))
     for p in placements {
       let cm = resolve_margin(self.layout_style[p.slot])
-      let (cw, ch) = self.measure_slot(p.slot, inner_avail_w, inner_avail_h)
+      let (cw, _) = self.measure_slot(p.slot, grid_avail_w, inner_avail_h)
       let outer_w = cw + cm.left + cm.right
-      let outer_h = ch + cm.top + cm.bottom
       if p.col_span == 1 && outer_w > auto_col_w[p.col] {
         auto_col_w[p.col] = outer_w
       }
+    }
+    let col_sizes = resolve_grid_tracks(
+      col_defs, col_count, auto_col_w, grid_avail_w, col_gap,
+    )
+    // Re-measure heights against resolved column widths so wrapped flex/text children
+    // report exact Auto row heights (matching `layout_grid_children`).
+    for p in placements {
+      let cm = resolve_margin(self.layout_style[p.slot])
+      let mut span_w : Float = if p.col_span > 1 {
+        col_gap * Float::from_int(p.col_span - 1)
+      } else {
+        (0.0 : Float)
+      }
+      for dc in 0..<p.col_span {
+        span_w = span_w + col_sizes[p.col + dc]
+      }
+      let avail_cw = max_f32((0.0 : Float), span_w - cm.left - cm.right)
+      let (_, ch) = self.measure_slot(p.slot, avail_cw, inner_avail_h)
+      let outer_h = ch + cm.top + cm.bottom
       if p.row_span == 1 && outer_h > auto_row_h[p.row] {
         auto_row_h[p.row] = outer_h
       }
     }
-    let col_sizes = resolve_grid_tracks(
-      col_defs, col_count, auto_col_w, inner_avail_w, col_gap,
-    )
     let row_sizes = resolve_grid_tracks(
       row_defs, row_count, auto_row_h, inner_avail_h, row_gap,
     )
@@ -773,11 +871,24 @@ fn NodeArena::measure_slot(
   let flow_children : Array[Int32] = []
   self.collect_flow_children(slot, flow_children)
   let count = flow_children.length()
+  let child_outer_w : Array[Float] = Array(capacity=count)
+  let child_grow : Array[Float] = Array(capacity=count)
+  let child_shrink : Array[Float] = Array(capacity=count)
+  let mut total_grow : Float = 0.0
+  let mut total_shrink : Float = 0.0
   for child in flow_children {
-    let cm = resolve_margin(self.layout_style[child])
+    let cs = self.layout_style[child]
+    let cm = resolve_margin(cs)
     let (cw, ch) = self.measure_slot(child, inner_avail_w, inner_avail_h)
     let outer_w = cw + cm.left + cm.right
     let outer_h = ch + cm.top + cm.bottom
+    let fg = resolve_flex_grow(cs)
+    let fs = resolve_flex_shrink(cs)
+    child_outer_w.push(outer_w)
+    child_grow.push(fg)
+    child_shrink.push(fs)
+    total_grow = total_grow + fg
+    total_shrink = total_shrink + fs
     match dir {
       @ui_protocol.Direction::Column => {
         main_sum = main_sum + outer_h
@@ -791,6 +902,53 @@ fn NodeArena::measure_slot(
   }
   if count > 1 {
     main_sum = main_sum + gap * Float::from_int(count - 1)
+  }
+  // Second-pass cross-axis re-measurement for FlexRow when children share width via
+  // flex_grow / flex_shrink so wrapped text & flex_wrap children report accurate height.
+  if dir == @ui_protocol.Direction::Row &&
+    count > 1 &&
+    inner_avail_w > (0.0 : Float) &&
+    (total_grow > (0.0 : Float) || main_sum > inner_avail_w + (0.5 : Float)) {
+    let total_gaps = gap * Float::from_int(count - 1)
+    let mut fixed_sum : Float = 0.0
+    for i in 0..<count {
+      if child_grow[i] <= (0.0 : Float) {
+        fixed_sum = fixed_sum + child_outer_w[i]
+      }
+    }
+    let avail_for_grow = max_f32(
+      (0.0 : Float),
+      inner_avail_w - total_gaps - fixed_sum,
+    )
+    let overflow = main_sum - inner_avail_w
+    let mut refined_cross : Float = 0.0
+    for i in 0..<count {
+      let child = flow_children[i]
+      let cs = self.layout_style[child]
+      let cm = resolve_margin(cs)
+      let target_outer_w = if total_grow > (0.0 : Float) &&
+        child_grow[i] > (0.0 : Float) {
+        avail_for_grow * (child_grow[i] / total_grow)
+      } else if overflow > (0.5 : Float) &&
+        total_shrink > (0.0 : Float) &&
+        child_shrink[i] > (0.0 : Float) {
+        max_f32(
+          (0.0 : Float),
+          child_outer_w[i] - overflow * (child_shrink[i] / total_shrink),
+        )
+      } else {
+        child_outer_w[i]
+      }
+      let target_w = max_f32((0.0 : Float), target_outer_w - cm.left - cm.right)
+      let (_, ch2) = if target_w > (0.0 : Float) &&
+        target_w < inner_avail_w - (0.5 : Float) {
+        self.measure_slot(child, target_w, inner_avail_h)
+      } else {
+        self.measure_slot(child, inner_avail_w, inner_avail_h)
+      }
+      refined_cross = max_f32(refined_cross, ch2 + cm.top + cm.bottom)
+    }
+    cross_max = refined_cross
   }
   let (content_w, content_h) = match dir {
     @ui_protocol.Direction::Column => (cross_max + pad_h, main_sum + pad_v)
@@ -829,17 +987,14 @@ fn NodeArena::layout_grid_children(
     return
   }
 
-  let col_defs = match style.grid_columns {
-    Some(cols) if cols.length() > 0 => cols
-    _ => [@ui_protocol.GridTrack::Fr(1.0)]
-  }
+  let col_gap = resolve_gap(style)
+  let row_gap = resolve_cross_gap(style)
+  let col_defs = resolve_effective_grid_columns(style, content_w, col_gap)
   let row_defs = match style.grid_rows {
     Some(rows) => rows
     None => []
   }
   let col_count = col_defs.length()
-  let col_gap = resolve_gap(style)
-  let row_gap = resolve_cross_gap(style)
   // Per CSS Grid / Taffy spec, Grid items stretch to fill their track area by default.
   let align = match style.align {
     Some(a) => a
@@ -1169,6 +1324,15 @@ fn NodeArena::layout_flex_line(
             cstyle.height == Some(@ui_protocol.Size::Auto)
           ) {
           avail_cross
+        } else if (
+            cstyle.height is None ||
+            cstyle.height == Some(@ui_protocol.Size::Auto)
+          ) &&
+          cm_val > (0.0 : Float) &&
+          cm_val < container_main - (0.5 : Float) &&
+          (child_grow[k] > (0.0 : Float) || child_shrink[k] > (0.0 : Float)) {
+          let (_, re_h) = self.measure_slot(cslot, cm_val, avail_cross)
+          re_h
         } else {
           child_h[i]
         }
@@ -1263,6 +1427,75 @@ fn NodeArena::layout_flex_line(
 }
 
 ///|
+fn NodeArena::collect_in_flow_child_bounds(
+  self : NodeArena,
+  slot : Int32,
+  max_r : Ref[Float],
+  max_b : Ref[Float],
+  found : Ref[Bool],
+) -> Unit {
+  let mut cur = self.first_child[slot]
+  while cur != -1 {
+    if self.alive[cur] &&
+      !is_display_none(self.layout_style[cur]) &&
+      !self.slot_a11y_hidden(cur) {
+      if self.node_kind[cur] == @ui_protocol.NodeKind::Group {
+        self.collect_in_flow_child_bounds(cur, max_r, max_b, found)
+      } else if !is_out_of_flow_position(self.layout_style[cur]) {
+        let cr = self.layout_rect[cur]
+        let r_edge = cr.x + cr.width
+        let b_edge = cr.y + cr.height
+        if !found.val || r_edge > max_r.val {
+          max_r.val = r_edge
+        }
+        if !found.val || b_edge > max_b.val {
+          max_b.val = b_edge
+        }
+        found.val = true
+      }
+    }
+    cur = self.next_sibling[cur]
+  }
+}
+
+///|
+fn NodeArena::compute_container_overflow(
+  self : NodeArena,
+  slot : Int32,
+  x : Float,
+  y : Float,
+  width : Float,
+  height : Float,
+  pad : @ui_protocol.Edge,
+) -> Unit {
+  if self.node_kind[slot] == @ui_protocol.NodeKind::Scroll ||
+    self.node_kind[slot] == @ui_protocol.NodeKind::Group ||
+    width <= (1.0 : Float) ||
+    height <= (1.0 : Float) {
+    return
+  }
+  let max_r : Ref[Float] = Ref(x)
+  let max_b : Ref[Float] = Ref(y)
+  let found : Ref[Bool] = Ref(false)
+  self.collect_in_flow_child_bounds(slot, max_r, max_b, found)
+  if !found.val {
+    return
+  }
+  let limit_r = if x + width - pad.right > x {
+    x + width - pad.right
+  } else {
+    x + width
+  }
+  let limit_b = if y + height - pad.bottom > y {
+    y + height - pad.bottom
+  } else {
+    y + height
+  }
+  self.overflow_right[slot] = max_f32((0.0 : Float), max_r.val - limit_r)
+  self.overflow_bottom[slot] = max_f32((0.0 : Float), max_b.val - limit_b)
+}
+
+///|
 /// Place `slot` at `(x, y)` with assigned `(width, height)` and lay out all descendants.
 fn NodeArena::layout_slot(
   self : NodeArena,
@@ -1275,6 +1508,8 @@ fn NodeArena::layout_slot(
   if slot < 0 || !self.alive[slot] {
     return
   }
+  self.overflow_right[slot] = (0.0 : Float)
+  self.overflow_bottom[slot] = (0.0 : Float)
   self.last_layout_count = self.last_layout_count + 1
   self.layout_rect[slot] = { x, y, width, height, }
   if self.is_tight_eligible(slot) {
@@ -1296,13 +1531,24 @@ fn NodeArena::layout_slot(
     return
   }
   let pad = resolve_padding(style)
+  let fixed_sb_gutter : Float = if self.node_kind[slot] ==
+    @ui_protocol.NodeKind::Scroll &&
+    style.scrollbar_mode == Some(@ui_protocol.ScrollbarMode::Fixed) {
+    (12.0 : Float)
+  } else {
+    (0.0 : Float)
+  }
   let content_x = x + pad.left
   let content_y = y + pad.top
-  let content_w = max_f32((0.0 : Float), width - pad.left - pad.right)
+  let content_w = max_f32(
+    (0.0 : Float),
+    width - pad.left - pad.right - fixed_sb_gutter,
+  )
   let content_h = max_f32((0.0 : Float), height - pad.top - pad.bottom)
 
   if resolve_display(style) == @ui_protocol.DisplayMode::Grid {
     self.layout_grid_children(slot, content_x, content_y, content_w, content_h)
+    self.compute_container_overflow(slot, x, y, width, height, pad)
     self.layout_overlay_children(slot, x, y, width, height)
     return
   }
@@ -1388,6 +1634,7 @@ fn NodeArena::layout_slot(
       dir, gap, align, justify, content_x, content_y, container_main, container_cross,
       children, child_w, child_h, 0, n,
     )
+    self.compute_container_overflow(slot, x, y, width, height, pad)
     self.layout_overlay_children(slot, x, y, width, height)
     return
   }
@@ -1438,6 +1685,7 @@ fn NodeArena::layout_slot(
     )
     cross_cursor = cross_cursor + lcross + cross_gap
   }
+  self.compute_container_overflow(slot, x, y, width, height, pad)
   self.layout_overlay_children(slot, x, y, width, height)
 }
 
@@ -1636,6 +1884,7 @@ pub fn NodeArena::compute_layout(
     viewport_height,
   )
   self.layout_slot(root, 0.0, 0.0, root_w, root_h)
+  self.clamp_scroll_offsets_after_layout()
   self.apply_flip_animations(old_flip_rects)
 }
 
@@ -1661,6 +1910,7 @@ pub fn NodeArena::compute_tight_layouts(self : NodeArena) -> Int32 {
       }
     }
   }
+  self.clamp_scroll_offsets_after_layout()
   self.apply_flip_animations(old_flip_rects)
   self.last_layout_count
 }

@@ -35,6 +35,7 @@ pub fn agent_settings_panel(
 
   let panel_style = @ui_dsl.Style::of([
     @ui_dsl.w_fill(),
+    @ui_dsl.align(@ui_protocol.Align::Stretch),
     @ui_dsl.pad(16.0),
     @ui_dsl.gap(12.0),
     @ui_dsl.radius(10.0),
@@ -45,6 +46,7 @@ pub fn agent_settings_panel(
 
   let section_style = @ui_dsl.Style::of([
     @ui_dsl.w_fill(),
+    @ui_dsl.align(@ui_protocol.Align::Stretch),
     @ui_dsl.pad(12.0),
     @ui_dsl.gap(8.0),
     @ui_dsl.radius(8.0),
@@ -53,32 +55,48 @@ pub fn agent_settings_panel(
     @ui_dsl.border_color_dyn(fn() { @ui_dsl.use_theme().border_subtle }),
   ])
 
+  let status_subtitle = @ui_dsl.text_dyn(
+    fn() {
+      ignore(server.governance_revision())
+      "Server: \{server.name()} · Mode: \{access_level_badge(server.access_level())}"
+    },
+    size=12.0,
+    color=@ui_dsl.use_theme_peek().text_secondary,
+  )
+  @ui_dsl.bind_text_style(status_subtitle, fn() {
+    {
+      font_size: 12.0,
+      weight: @ui_protocol.FontWeight::Regular,
+      color: @ui_dsl.use_theme().text_secondary,
+      align: @ui_protocol.TextAlign::Left,
+    }
+  })
+
   @ui_dsl.column(style=panel_style, test_id~, children=[
     // 1. Header & Access Mode Switcher
-    @ui_dsl.row(
-      style=@ui_dsl.Style::of([
-        @ui_dsl.w_fill(),
-        @ui_dsl.justify(@ui_protocol.Justify::SpaceBetween),
-        @ui_dsl.align(@ui_protocol.Align::Center),
-        @ui_dsl.gap(8.0),
-      ]),
+    @ui_dsl.wrap(
+      justify=@ui_protocol.Justify::SpaceBetween,
+      align=@ui_protocol.Align::Center,
+      gap=8.0,
+      cross_gap=8.0,
       children=[
-        @ui_dsl.column(style=@ui_dsl.Style::of([@ui_dsl.gap(2.0)]), children=[
-          @ui_dsl.text(
-            "AI Agent Control & Audit Center",
-            size=16.0,
-            weight=@ui_protocol.FontWeight::Bold,
-          ),
-          @ui_dsl.text_dyn(
-            fn() {
-              ignore(server.governance_revision())
-              "Server: \{server.name()} · Mode: \{access_level_badge(server.access_level())}"
-            },
-            size=12.0,
-            color=@ui_dsl.use_theme().text_secondary,
-          ),
-        ]),
-        @ui_dsl.row(style=@ui_dsl.Style::of([@ui_dsl.gap(6.0)]), children=[
+        @ui_dsl.column(
+          style=@ui_dsl.Style::of([
+            @ui_dsl.gap(2.0),
+            @ui_dsl.flex_grow(1.0),
+            @ui_dsl.flex_shrink(1.0),
+            @ui_dsl.min_width(@ui_protocol.Size::Px(180.0)),
+          ]),
+          children=[
+            @ui_dsl.text(
+              "AI Agent Control & Audit Center",
+              size=16.0,
+              weight=@ui_protocol.FontWeight::Bold,
+            ),
+            status_subtitle,
+          ],
+        ),
+        @ui_dsl.wrap(width=@ui_protocol.Size::Auto, gap=6.0, cross_gap=6.0, children=[
           @ui_widgets.button(
             "Pause",
             test_id="agent-mode-paused",
@@ -113,8 +131,9 @@ pub fn agent_settings_panel(
         size=13.0,
         weight=@ui_protocol.FontWeight::SemiBold,
       ),
-      @ui_dsl.row(
-        style=@ui_dsl.Style::of([@ui_dsl.gap(6.0), @ui_dsl.w_fill()]),
+      @ui_dsl.wrap(
+        gap=6.0,
+        cross_gap=6.0,
         children=clients.map(fn(c) {
           @ui_widgets.button(
             c.label(),
@@ -130,6 +149,7 @@ pub fn agent_settings_panel(
       @ui_dsl.column(
         style=@ui_dsl.Style::of([
           @ui_dsl.w_fill(),
+          @ui_dsl.shrinkable(),
           @ui_dsl.pad(10.0),
           @ui_dsl.radius(6.0),
           @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface_secondary }),
@@ -144,36 +164,30 @@ pub fn agent_settings_panel(
           ),
         ],
       ),
-      @ui_dsl.row(
-        style=@ui_dsl.Style::of([
-          @ui_dsl.gap(8.0),
-          @ui_dsl.align(@ui_protocol.Align::Center),
-        ]),
-        children=[
-          @ui_widgets.button(
-            "Copy MCP Config",
-            test_id="agent-copy-config",
-            variant=@ui_widgets.ButtonVariant::Primary,
-            on_click=fn() {
-              let cfg = server.export_client_config(
-                selected_client.peek(),
-                binary_path,
-              )
-              ignore(@ui_protocol.clipboard_set_text(cfg))
-              copied_notice.set(
-                "Copied \{selected_client.peek().label()} config to clipboard",
-              )
-            },
-          ),
-          @ui_dsl.show(fn() { copied_notice.get().length() > 0 }, fn() {
-            @ui_dsl.text_dyn(
-              fn() { copied_notice.get() },
-              size=12.0,
-              test_id="agent-copy-status",
+      @ui_dsl.wrap(gap=8.0, cross_gap=6.0, align=@ui_protocol.Align::Center, children=[
+        @ui_widgets.button(
+          "Copy MCP Config",
+          test_id="agent-copy-config",
+          variant=@ui_widgets.ButtonVariant::Primary,
+          on_click=fn() {
+            let cfg = server.export_client_config(
+              selected_client.peek(),
+              binary_path,
             )
-          }),
-        ],
-      ),
+            ignore(@ui_protocol.clipboard_set_text(cfg))
+            copied_notice.set(
+              "Copied \{selected_client.peek().label()} config to clipboard",
+            )
+          },
+        ),
+        @ui_dsl.show(fn() { copied_notice.get().length() > 0 }, fn() {
+          @ui_dsl.text_dyn(
+            fn() { copied_notice.get() },
+            size=12.0,
+            test_id="agent-copy-status",
+          )
+        }),
+      ]),
     ]),
     // 3. Pending Destructive Confirmations (`CONFIRM_REQUIRED`)
     @ui_dsl.column(style=section_style, test_id="agent-confirmations-section", children=[
@@ -192,34 +206,45 @@ pub fn agent_settings_panel(
         },
         key=fn(item) { item.token },
         fn(item) {
-          @ui_dsl.row(
-            style=@ui_dsl.Style::of([
-              @ui_dsl.w_fill(),
-              @ui_dsl.justify(@ui_protocol.Justify::SpaceBetween),
-              @ui_dsl.align(@ui_protocol.Align::Center),
-              @ui_dsl.gap(8.0),
-            ]),
+          @ui_dsl.wrap(
+            justify=@ui_protocol.Justify::SpaceBetween,
+            align=@ui_protocol.Align::Center,
+            gap=8.0,
+            cross_gap=6.0,
             test_id="agent-confirm-\{item.token}",
             children=[
-              @ui_dsl.text("\{item.tool_name}: \{item.impact}", size=12.0),
-              @ui_dsl.row(style=@ui_dsl.Style::of([@ui_dsl.gap(6.0)]), children=[
-                @ui_widgets.button(
-                  "Approve",
-                  test_id="agent-approve-\{item.token}",
-                  variant=@ui_widgets.ButtonVariant::Primary,
-                  on_click=fn() {
-                    ignore(server.approve_confirmation(item.token))
-                  },
-                ),
-                @ui_widgets.button(
-                  "Reject",
-                  test_id="agent-reject-\{item.token}",
-                  variant=@ui_widgets.ButtonVariant::Danger,
-                  on_click=fn() {
-                    ignore(server.reject_confirmation(item.token))
-                  },
-                ),
-              ]),
+              @ui_dsl.column(
+                style=@ui_dsl.Style::of([
+                  @ui_dsl.flex_grow(1.0),
+                  @ui_dsl.shrinkable(),
+                ]),
+                children=[
+                  @ui_dsl.text("\{item.tool_name}: \{item.impact}", size=12.0),
+                ],
+              ),
+              @ui_dsl.wrap(
+                width=@ui_protocol.Size::Auto,
+                gap=6.0,
+                cross_gap=6.0,
+                children=[
+                  @ui_widgets.button(
+                    "Approve",
+                    test_id="agent-approve-\{item.token}",
+                    variant=@ui_widgets.ButtonVariant::Primary,
+                    on_click=fn() {
+                      ignore(server.approve_confirmation(item.token))
+                    },
+                  ),
+                  @ui_widgets.button(
+                    "Reject",
+                    test_id="agent-reject-\{item.token}",
+                    variant=@ui_widgets.ButtonVariant::Danger,
+                    on_click=fn() {
+                      ignore(server.reject_confirmation(item.token))
+                    },
+                  ),
+                ],
+              ),
             ],
           )
         },
@@ -227,20 +252,27 @@ pub fn agent_settings_panel(
     ]),
     // 4. Reversible Transactions (`AgentActionJournal` Source-Filtered Undo)
     @ui_dsl.column(style=section_style, test_id="agent-journal-section", children=[
-      @ui_dsl.row(
-        style=@ui_dsl.Style::of([
-          @ui_dsl.w_fill(),
-          @ui_dsl.justify(@ui_protocol.Justify::SpaceBetween),
-          @ui_dsl.align(@ui_protocol.Align::Center),
-        ]),
+      @ui_dsl.wrap(
+        justify=@ui_protocol.Justify::SpaceBetween,
+        align=@ui_protocol.Align::Center,
+        gap=8.0,
+        cross_gap=6.0,
         children=[
-          @ui_dsl.text_dyn(
-            fn() {
-              ignore(server.governance_revision())
-              "Undoable AI Changes (\{server.journal().active_count()})"
-            },
-            size=13.0,
-            weight=@ui_protocol.FontWeight::SemiBold,
+          @ui_dsl.column(
+            style=@ui_dsl.Style::of([
+              @ui_dsl.flex_grow(1.0),
+              @ui_dsl.shrinkable(),
+            ]),
+            children=[
+              @ui_dsl.text_dyn(
+                fn() {
+                  ignore(server.governance_revision())
+                  "Undoable AI Changes (\{server.journal().active_count()})"
+                },
+                size=13.0,
+                weight=@ui_protocol.FontWeight::SemiBold,
+              ),
+            ],
           ),
           @ui_widgets.button(
             "Undo Last AI Action",
@@ -257,18 +289,24 @@ pub fn agent_settings_panel(
         },
         key=fn(e) { "journal-\{e.id}" },
         fn(entry) {
-          @ui_dsl.row(
-            style=@ui_dsl.Style::of([
-              @ui_dsl.w_fill(),
-              @ui_dsl.justify(@ui_protocol.Justify::SpaceBetween),
-              @ui_dsl.align(@ui_protocol.Align::Center),
-              @ui_dsl.gap(8.0),
-            ]),
+          @ui_dsl.wrap(
+            justify=@ui_protocol.Justify::SpaceBetween,
+            align=@ui_protocol.Align::Center,
+            gap=8.0,
+            cross_gap=6.0,
             test_id="agent-journal-row-\{entry.id}",
             children=[
-              @ui_dsl.text(
-                "[\{entry.actor_session_id}] \{entry.tool_name}: \{entry.summary}",
-                size=12.0,
+              @ui_dsl.column(
+                style=@ui_dsl.Style::of([
+                  @ui_dsl.flex_grow(1.0),
+                  @ui_dsl.shrinkable(),
+                ]),
+                children=[
+                  @ui_dsl.text(
+                    "[\{entry.actor_session_id}] \{entry.tool_name}: \{entry.summary}",
+                    size=12.0,
+                  ),
+                ],
               ),
               @ui_widgets.button(
                 "Undo",
@@ -303,10 +341,15 @@ pub fn agent_settings_panel(
         },
         key=fn(item) { "act-\{item.seq}" },
         fn(item) {
-          @ui_dsl.text(
-            "#\{item.seq} [\{item.actor_session_id}] \{item.kind} \{item.target}: \{item.summary}",
-            size=11.0,
-            test_id="agent-activity-\{item.seq}",
+          @ui_dsl.column(
+            style=@ui_dsl.Style::of([@ui_dsl.w_fill(), @ui_dsl.shrinkable()]),
+            children=[
+              @ui_dsl.text(
+                "#\{item.seq} [\{item.actor_session_id}] \{item.kind} \{item.target}: \{item.summary}",
+                size=11.0,
+                test_id="agent-activity-\{item.seq}",
+              ),
+            ],
           )
         },
       ),

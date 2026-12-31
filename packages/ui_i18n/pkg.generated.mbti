@@ -8,6 +8,11 @@ import {
 }
 
 // Values
+pub fn format_number(Double, decimals? : Int32, thousands_sep? : String, decimal_sep? : String) -> String
+
+pub fn[T] provide_i18n(I18nCatalog, () -> T) -> T
+
+pub fn use_i18n() -> I18nCatalog?
 
 // Errors
 
@@ -20,10 +25,12 @@ pub struct I18nCatalog {
 pub fn I18nCatalog::add_messages(Self, String, Map[String, String]) -> Unit
 pub fn I18nCatalog::current_locale(Self) -> String
 pub fn I18nCatalog::find_missing_keys(Self, reference_locale? : String) -> Array[(String, String)]
+pub fn I18nCatalog::format_currency(Self, Double, currency? : String) -> String
 pub fn I18nCatalog::new(locale? : String, fallback_locale? : String) -> Self
 pub fn I18nCatalog::set_locale(Self, String) -> Unit
 pub fn I18nCatalog::t(Self, String, params? : Map[String, String]) -> String
 pub fn I18nCatalog::t_node(Self, String, params? : Map[String, String], size? : Float, weight? : @ui_protocol.FontWeight, color? : @ui_protocol.Color, test_id? : String) -> @ui_dsl.Node
+pub fn I18nCatalog::t_plural(Self, String, Int32, params? : Map[String, String]) -> String
 
 // Type aliases
 

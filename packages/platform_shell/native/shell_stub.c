@@ -11,6 +11,14 @@
 #include <commdlg.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#elif defined(__APPLE__) || defined(__linux__)
+#include <spawn.h>
+#include <unistd.h>
+#if defined(__APPLE__)
+#include <crt_externs.h>
+#else
+extern char **environ;
+#endif
 #endif
 
 #define KGY_SHELL_MAX_HOTKEYS 64
@@ -84,6 +92,7 @@ typedef void(WINAPI *KgyCoTaskMemFreeFn)(LPVOID);
 typedef BOOL(WINAPI *KgyRegisterHotKeyFn)(HWND, int, UINT, UINT);
 typedef BOOL(WINAPI *KgyUnregisterHotKeyFn)(HWND, int);
 typedef BOOL(WINAPI *KgyPeekMessageWFn)(LPMSG, HWND, UINT, UINT, UINT);
+typedef HINSTANCE(WINAPI *KgyShellExecuteWFn)(HWND, LPCWSTR, LPCWSTR, LPCWSTR, LPCWSTR, INT);
 
 static HMODULE g_user32 = NULL;
 static HMODULE g_comdlg32 = NULL;
@@ -98,6 +107,7 @@ static KgyShellNotifyIconWFn g_notify_icon_fn = NULL;
 static KgySHBrowseForFolderWFn g_browse_folder_fn = NULL;
 static KgySHGetPathFromIDListWFn g_get_path_fn = NULL;
 static KgyCoTaskMemFreeFn g_cotask_free_fn = NULL;
+static KgyShellExecuteWFn g_shell_exec_fn = NULL;
 static int g_win_shell_probed = 0;
 
 static void kgy_probe_win32_shell(void) {
@@ -119,6 +129,7 @@ static void kgy_probe_win32_shell(void) {
     g_notify_icon_fn = (KgyShellNotifyIconWFn)(void *)GetProcAddress(g_shell32, "Shell_NotifyIconW");
     g_browse_folder_fn = (KgySHBrowseForFolderWFn)(void *)GetProcAddress(g_shell32, "SHBrowseForFolderW");
     g_get_path_fn = (KgySHGetPathFromIDListWFn)(void *)GetProcAddress(g_shell32, "SHGetPathFromIDListW");
+    g_shell_exec_fn = (KgyShellExecuteWFn)(void *)GetProcAddress(g_shell32, "ShellExecuteW");
   }
   g_ole32 = LoadLibraryA("ole32.dll");
   if (g_ole32) {
@@ -169,17 +180,18 @@ moonbit_bytes_t kaguya_shell_backend_name(void) {
 
 MOONBIT_FFI_EXPORT
 int32_t kaguya_shell_capabilities_mask(void) {
-  /* bit0=menus, bit1=tray, bit2=file_dialogs, bit3=notifications, bit4=global_hotkeys */
+  /* bit0=menus, bit1=tray, bit2=file_dialogs, bit3=notifications, bit4=global_hotkeys, bit5=open_url */
 #if defined(_WIN32)
   kgy_probe_win32_shell();
   int32_t mask = 1 | 16; /* menus + RegisterHotKey */
   if (g_notify_icon_fn) mask |= (2 | 8); /* tray + toast/balloon */
   if (g_get_open_fn && g_get_save_fn) mask |= 4;
+  if (g_shell_exec_fn) mask |= 32;
   return mask;
 #elif defined(__APPLE__)
-  return 1 | 2 | 4 | 8 | 16;
+  return 1 | 2 | 4 | 8 | 16 | 32;
 #elif defined(__linux__)
-  return 1 | 2 | 4 | 8 | 16;
+  return 1 | 2 | 4 | 8 | 16 | 32;
 #else
   return 0;
 #endif
@@ -444,4 +456,50 @@ moonbit_bytes_t kaguya_shell_poll_event(void) {
   ((uint8_t *)out)[0] = (uint8_t)e.kind;
   if (id_len > 0) memcpy((char *)out + 1, e.id, (size_t)id_len);
   return out;
+}
+
+MOONBIT_FFI_EXPORT
+int32_t kaguya_shell_open_url(moonbit_bytes_t url_utf8) {
+  int32_t len = (int32_t)Moonbit_array_length(url_utf8);
+  if (len <= 0) return 0;
+  for (int32_t i = 0; i < len; i++) {
+    unsigned char c = ((const unsigned char *)url_utf8)[i];
+    if (c < 0x20 || c == 0x7F) return 0;
+  }
+#if defined(_WIN32)
+  kgy_probe_win32_shell();
+  if (!g_shell_exec_fn) return 0;
+  wchar_t *wurl = kgy_utf8_to_wide_alloc((const char *)url_utf8, len);
+  if (!wurl || wurl[0] == L'\0') {
+    if (wurl) free(wurl);
+    return 0;
+  }
+  HINSTANCE r = g_shell_exec_fn(NULL, L"open", wurl, NULL, NULL, SW_SHOWNORMAL);
+  free(wurl);
+  return ((intptr_t)r > 32) ? 1 : 0;
+#elif defined(__APPLE__)
+  char *url_buf = (char *)malloc((size_t)len + 1);
+  if (!url_buf) return 0;
+  memcpy(url_buf, (const char *)url_utf8, (size_t)len);
+  url_buf[len] = '\0';
+  pid_t pid = 0;
+  char cmd[] = "open";
+  char *argv[] = { cmd, url_buf, NULL };
+  int rc = posix_spawn(&pid, "/usr/bin/open", NULL, NULL, argv, *_NSGetEnviron());
+  free(url_buf);
+  return (rc == 0) ? 1 : 0;
+#elif defined(__linux__)
+  char *url_buf = (char *)malloc((size_t)len + 1);
+  if (!url_buf) return 0;
+  memcpy(url_buf, (const char *)url_utf8, (size_t)len);
+  url_buf[len] = '\0';
+  pid_t pid = 0;
+  char cmd[] = "xdg-open";
+  char *argv[] = { cmd, url_buf, NULL };
+  int rc = posix_spawnp(&pid, "xdg-open", NULL, NULL, argv, environ);
+  free(url_buf);
+  return (rc == 0) ? 1 : 0;
+#else
+  return 0;
+#endif
 }

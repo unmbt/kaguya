@@ -6,6 +6,7 @@ pub(all) enum LayoutAuditIssueKind {
   ZeroSizeCollapse
   OverlayOcclusion
   LowContrast
+  ContainerOverflow
 }
 
 ///|
@@ -16,6 +17,7 @@ pub fn LayoutAuditIssueKind::name(self : LayoutAuditIssueKind) -> String {
     ZeroSizeCollapse => "zero_size_collapse"
     OverlayOcclusion => "overlay_occlusion"
     LowContrast => "low_contrast"
+    ContainerOverflow => "container_overflow"
   }
 }
 
@@ -248,11 +250,12 @@ fn NodeArena::is_slot_interactive_for_audit(
 }
 
 ///|
-/// Scan the retained `NodeArena` for 4 classes of layout and visual defects:
+/// Scan the retained `NodeArena` for 5 classes of layout and visual defects:
 /// 1. `TextClipped` — text overflows its own or an explicit-size ancestor's bounds;
 /// 2. `ZeroSizeCollapse` — visible content/interactive node collapsed to `width <= 0` or `height <= 0`;
 /// 3. `OverlayOcclusion` — an interactive control is covered by a higher-layer/later-painted non-ancestor overlay;
-/// 4. `LowContrast` — text foreground/background fails WCAG 2.1 AA contrast (`4.5:1` normal / `3.0:1` large text).
+/// 4. `LowContrast` — text foreground/background fails WCAG 2.1 AA contrast (`4.5:1` normal / `3.0:1` large text);
+/// 5. `ContainerOverflow` — in-flow children spill past a non-scrollable container's right or bottom edge.
 pub fn NodeArena::audit_layout(
   self : NodeArena,
   default_bg~ : @ui_protocol.Color = @ui_protocol.Color::hex(0xF8FAFCU),
@@ -335,16 +338,68 @@ pub fn NodeArena::audit_layout(
       }
     }
 
+    // 1b. ContainerOverflow check (skip Scroll, Group, TextInput/MultilineTextInput, and collapsed boxes <= 1px)
+    if kind != @ui_protocol.NodeKind::Scroll &&
+      kind != @ui_protocol.NodeKind::Group &&
+      screen.width > (1.0 : Float) &&
+      screen.height > (1.0 : Float) {
+      let mut is_text_input_role = false
+      let mut check_anc = slot
+      let mut hops = 0
+      while check_anc != -1 && self.alive[check_anc] && hops < 3 {
+        match self.a11y_props.get(check_anc) {
+          Some(p) =>
+            match p.role {
+              Some(
+                @ui_protocol.A11yRole::TextInput
+                | @ui_protocol.A11yRole::MultilineTextInput,
+              ) => {
+                is_text_input_role = true
+                break
+              }
+              _ => ()
+            }
+          None => ()
+        }
+        check_anc = self.parent[check_anc]
+        hops = hops + 1
+      }
+      if !is_text_input_role {
+        let ov_r = self.overflow_right[slot]
+        let ov_b = self.overflow_bottom[slot]
+        if ov_r > (1.5 : Float) || ov_b > (1.5 : Float) {
+          let key_note = if tid.length() > 0 { " (key=\{tid})" } else { "" }
+          issues.push({
+            kind: LayoutAuditIssueKind::ContainerOverflow,
+            severity: "warning",
+            node_id: nid,
+            test_id: tid,
+            component_id: comp_id,
+            instance_path: inst_path,
+            message: "Container #\{nid.value} overflows by +\{ov_r}px right / +\{ov_b}px bottom",
+            fix_hint: "Container #\{nid.value}\{key_note} overflows its bounds (+\{ov_r}px right, +\{ov_b}px bottom); use @ui_dsl.wrap(...), @ui_dsl.grid(auto_fit_min=...), TextOverflow::Ellipsis, or wrap inside scroll_container.",
+            bounds: screen,
+            contrast_ratio: None,
+          })
+        }
+      }
+    }
+
     // 2. TextClipped & LowContrast checks for Text nodes
     if kind == @ui_protocol.NodeKind::Text &&
       self.text_content[slot].length() > 0 {
       let content = self.text_content[slot]
       let tstyle = self.text_style[slot]
       let shaped = shape_text(content, tstyle.font_size, weight=tstyle.weight)
+      let intentional_truncation = vstyle.text_overflow ==
+        Some(@ui_protocol.TextOverflow::Ellipsis) ||
+        vstyle.text_overflow == Some(@ui_protocol.TextOverflow::Clip)
       // Check against own rect (when non-zero) and nearest fixed/constrained non-scroll ancestor
       let mut clipped = false
       let mut clip_reason = ""
-      if screen.width > (0.0 : Float) && screen.height > (0.0 : Float) {
+      if !intentional_truncation &&
+        screen.width > (0.0 : Float) &&
+        screen.height > (0.0 : Float) {
         let wrapped = self.text_cache.get_or_layout(
           content,
           tstyle,
@@ -356,7 +411,7 @@ pub fn NodeArena::audit_layout(
           clip_reason = "text '\{content}' needs \{wrapped.total_width}x\{wrapped.total_height}px but box is \{screen.width}x\{screen.height}px"
         }
       }
-      if !clipped {
+      if !intentional_truncation && !clipped {
         let mut anc = self.parent[slot]
         while anc != -1 && self.alive[anc] {
           if self.node_kind[anc] == @ui_protocol.NodeKind::Scroll {

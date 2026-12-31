@@ -541,15 +541,35 @@ pub fn render_markdown_block(block : MarkdownBlock) -> @ui_dsl.Node {
         style=@ui_dsl.Style::of([
           @ui_dsl.w_fill(),
           @ui_dsl.pad_xy(12.0, 8.0),
+          @ui_dsl.gap(10.0),
+          @ui_dsl.align(@ui_protocol.Align::Stretch),
           @ui_dsl.radius(t0.radius_sm),
           @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface_secondary }),
-          @ui_dsl.border_dyn(fn() { (2.0, @ui_dsl.use_theme().accent_primary) }),
+          @ui_dsl.border_dyn(fn() {
+            ((1.0 : Float), @ui_dsl.use_theme().border_subtle)
+          }),
         ]),
         children=[
-          render_inlines_row(
-            inlines,
-            t0.font_md,
-            @ui_protocol.FontWeight::Regular,
+          @ui_dsl.column(
+            style=@ui_dsl.Style::of([
+              @ui_dsl.w(3.0),
+              @ui_dsl.min_height(@ui_protocol.Size::Px(18.0)),
+              @ui_dsl.radius(2.0),
+              @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().accent_primary }),
+            ]),
+          ),
+          @ui_dsl.column(
+            style=@ui_dsl.Style::of([
+              @ui_dsl.flex_grow(1.0),
+              @ui_dsl.justify(@ui_protocol.Justify::Center),
+            ]),
+            children=[
+              render_inlines_row(
+                inlines,
+                t0.font_md,
+                @ui_protocol.FontWeight::Regular,
+              ),
+            ],
           ),
         ],
       )

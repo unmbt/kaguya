@@ -622,8 +622,260 @@ pub fn NodeArena::build_a11y_tree(self : NodeArena) -> A11yTreeSnapshot {
 }
 
 ///|
+fn NodeArena::slot_local_active_opacity(
+  self : NodeArena,
+  slot : Int32,
+) -> Float {
+  let gen = self.generations[slot]
+  for tid in self.animations.active_indices {
+    if self.animations.node_slot[tid] == slot &&
+      self.animations.node_gen[tid] == gen &&
+      self.animations.prop_tag[tid] == ANIM_PROP_OPACITY {
+      return clamp_f32(self.animations.target[tid], 0.0, 1.0)
+    }
+  }
+  match self.visual_style[slot].opacity {
+    Some(o) => clamp_f32(o, 0.0, 1.0)
+    None => (1.0 : Float)
+  }
+}
+
+///|
+fn NodeArena::slot_active_opacity(self : NodeArena, slot : Int32) -> Float {
+  let mut eff : Float = 1.0
+  let mut cur = slot
+  let mut depth = 0
+  while cur >= 0 && cur < self.alive.length() && self.alive[cur] && depth < 256 {
+    if self.slot_a11y_hidden(cur) {
+      return 0.0
+    }
+    eff = eff * self.slot_local_active_opacity(cur)
+    if eff <= (0.05 : Float) {
+      return eff
+    }
+    cur = self.parent[cur]
+    depth = depth + 1
+  }
+  if cur >= 0 && (cur >= self.alive.length() || !self.alive[cur]) {
+    return 0.0
+  }
+  eff
+}
+
+///|
+fn NodeArena::slot_rendered_opacity(self : NodeArena, slot : Int32) -> Float {
+  let mut eff : Float = 1.0
+  let mut cur = slot
+  let mut depth = 0
+  while cur >= 0 && cur < self.alive.length() && self.alive[cur] && depth < 256 {
+    if self.slot_a11y_hidden(cur) {
+      return 0.0
+    }
+    match self.visual_style[cur].opacity {
+      Some(o) => eff = eff * clamp_f32(o, 0.0, 1.0)
+      None => ()
+    }
+    if eff <= (0.05 : Float) {
+      return eff
+    }
+    cur = self.parent[cur]
+    depth = depth + 1
+  }
+  if cur >= 0 && (cur >= self.alive.length() || !self.alive[cur]) {
+    return 0.0
+  }
+  eff
+}
+
+///|
+fn NodeArena::slot_is_descendant_of(
+  self : NodeArena,
+  slot : Int32,
+  ancestor : Int32,
+) -> Bool {
+  if slot < 0 || ancestor < 0 {
+    return false
+  }
+  let mut cur = slot
+  let mut depth = 0
+  while cur >= 0 && cur < self.alive.length() && self.alive[cur] && depth < 256 {
+    if cur == ancestor {
+      return true
+    }
+    cur = self.parent[cur]
+    depth = depth + 1
+  }
+  false
+}
+
+///|
+fn NodeArena::find_direct_key_handler_child(
+  self : NodeArena,
+  slot : Int32,
+  parent_opacity : Float,
+) -> Int32 {
+  let key_down_byte = @ui_protocol.EventKind::KeyDown.to_byte()
+  let mut fallback = -1
+  let mut child = self.first_child[slot]
+  while child != -1 {
+    if self.alive[child] && !self.slot_a11y_hidden(child) {
+      let child_op = parent_opacity * self.slot_local_active_opacity(child)
+      if child_op > (0.05 : Float) {
+        if self.node_kind[child] == @ui_protocol.NodeKind::Group {
+          let nested = self.find_direct_key_handler_child(child, child_op)
+          if nested != -1 {
+            if self.resolve_slot_a11y_role(nested, false) ==
+              @ui_protocol.A11yRole::Dialog {
+              return nested
+            }
+            if fallback == -1 {
+              fallback = nested
+            }
+          }
+        } else if self.event_handlers[child].contains(key_down_byte) {
+          if self.resolve_slot_a11y_role(child, false) ==
+            @ui_protocol.A11yRole::Dialog {
+            return child
+          }
+          if fallback == -1 {
+            fallback = child
+          }
+        }
+      }
+    }
+    child = self.next_sibling[child]
+  }
+  fallback
+}
+
+///|
+/// Find the topmost visible active overlay (`z_index > 0`) with a `KeyDown` handler
+/// on itself or a direct child, ordered by highest `(z_index, tree_order)`.
+/// Returns `Some((overlay_root_slot, handler_slot))`.
+fn NodeArena::find_topmost_active_key_overlay(
+  self : NodeArena,
+) -> (Int32, Int32)? {
+  if self.root_slot == -1 || !self.alive[self.root_slot] {
+    return None
+  }
+  let key_down_byte = @ui_protocol.EventKind::KeyDown.to_byte()
+  let mut best_root : Int32 = -1
+  let mut best_handler : Int32 = -1
+  let mut best_z : Int32 = -1
+  let mut best_order : Int32 = -1
+  let mut order : Int32 = 0
+  fn walk(slot : Int32, acc_opacity : Float) -> Unit {
+    if slot < 0 || !self.alive[slot] || self.slot_a11y_hidden(slot) {
+      return
+    }
+    let next_op = acc_opacity * self.slot_local_active_opacity(slot)
+    if next_op <= (0.05 : Float) {
+      return
+    }
+    let my_order = order
+    order = order + 1
+    if self.layout_style[slot].z_index is Some(z) && z > 0 {
+      let child_handler = self.find_direct_key_handler_child(slot, next_op)
+      let handler_slot = if child_handler != -1 {
+        child_handler
+      } else if self.event_handlers[slot].contains(key_down_byte) {
+        slot
+      } else {
+        -1
+      }
+      if handler_slot != -1 &&
+        (
+          best_root == -1 ||
+          z > best_z ||
+          (z == best_z && my_order >= best_order)
+        ) {
+        best_root = slot
+        best_handler = handler_slot
+        best_z = z
+        best_order = my_order
+      }
+    }
+    let mut c = self.first_child[slot]
+    while c != -1 {
+      walk(c, next_op)
+      c = self.next_sibling[c]
+    }
+  }
+  walk(self.root_slot, 1.0)
+  if best_root != -1 {
+    Some((best_root, best_handler))
+  } else {
+    None
+  }
+}
+
+///|
+/// Find the topmost visible active `A11yRole::Dialog` slot for Focus Trap scoping,
+/// ordered by highest effective `(z_index, tree_order)`.
+fn NodeArena::find_topmost_active_dialog_slot(self : NodeArena) -> Int32 {
+  if self.root_slot == -1 || !self.alive[self.root_slot] {
+    return -1
+  }
+  let mut best_slot : Int32 = -1
+  let mut best_z : Int32 = -1
+  let mut best_order : Int32 = -1
+  let mut order : Int32 = 0
+  fn walk(slot : Int32, cur_z : Int32, acc_opacity : Float) -> Unit {
+    if slot < 0 || !self.alive[slot] || self.slot_a11y_hidden(slot) {
+      return
+    }
+    let next_op = acc_opacity * self.slot_local_active_opacity(slot)
+    if next_op <= (0.05 : Float) {
+      return
+    }
+    let my_order = order
+    order = order + 1
+    let eff_z = match self.layout_style[slot].z_index {
+      Some(z) if z > cur_z => z
+      _ => cur_z
+    }
+    let role = self.resolve_slot_a11y_role(slot, slot == self.root_slot)
+    if role == @ui_protocol.A11yRole::Dialog {
+      if best_slot == -1 ||
+        eff_z > best_z ||
+        (eff_z == best_z && my_order >= best_order) {
+        best_slot = slot
+        best_z = eff_z
+        best_order = my_order
+      }
+    }
+    let mut c = self.first_child[slot]
+    while c != -1 {
+      walk(c, eff_z, next_op)
+      c = self.next_sibling[c]
+    }
+  }
+  walk(self.root_slot, 0, 1.0)
+  best_slot
+}
+
+///|
+fn is_interactive_focus_role(role : @ui_protocol.A11yRole) -> Bool {
+  match role {
+    @ui_protocol.A11yRole::Button
+    | @ui_protocol.A11yRole::Link
+    | @ui_protocol.A11yRole::TextInput
+    | @ui_protocol.A11yRole::MultilineTextInput
+    | @ui_protocol.A11yRole::CheckBox
+    | @ui_protocol.A11yRole::Switch
+    | @ui_protocol.A11yRole::ComboBox
+    | @ui_protocol.A11yRole::Slider
+    | @ui_protocol.A11yRole::Tab
+    | @ui_protocol.A11yRole::RadioButton
+    | @ui_protocol.A11yRole::MenuItem => true
+    _ => false
+  }
+}
+
+///|
 /// Return all live, visible, non-disabled focusable node IDs in document pre-order
 /// for keyboard accessibility (`Tab` / `Shift+Tab`) traversal.
+/// When a visible modal `Dialog` is open, scopes traversal strictly to that dialog's subtree (Focus Trap).
 pub fn NodeArena::focusable_node_ids(
   self : NodeArena,
 ) -> Array[@ui_protocol.NodeId] {
@@ -631,18 +883,37 @@ pub fn NodeArena::focusable_node_ids(
   if self.root_slot == -1 || !self.alive[self.root_slot] {
     return out
   }
-  fn walk(slot : Int32) -> Unit {
+  let top_dialog = self.find_topmost_active_dialog_slot()
+  let start_slot = if top_dialog != -1 { top_dialog } else { self.root_slot }
+  fn walk(slot : Int32, acc_opacity : Float) -> Unit {
     if slot < 0 || !self.alive[slot] || self.slot_a11y_hidden(slot) {
+      return
+    }
+    let next_op = acc_opacity * self.slot_local_active_opacity(slot)
+    if next_op <= (0.05 : Float) {
       return
     }
     let bits = self.slot_a11y_state_bits(slot)
     let disabled = (bits & @ui_protocol.A11Y_STATE_DISABLED) != 0U ||
       (self.inter_state[slot].to_int() & INTER_DISABLED.to_int()) != 0
+    let explicit_role = match self.a11y_props.get(slot) {
+      Some(p) => p.role
+      None => None
+    }
     let role = self.resolve_slot_a11y_role(slot, slot == self.root_slot)
     let has_click = self.event_handlers[slot].contains(
       @ui_protocol.EventKind::Click.to_byte(),
     )
+    let is_backdrop_overlay = explicit_role is None &&
+      (bits & @ui_protocol.A11Y_STATE_FOCUSABLE) == 0U &&
+      self.layout_style[slot].position == Some(@ui_protocol.PositionMode::Fixed) &&
+      (match self.layout_style[slot].z_index {
+        Some(z) => z > 0
+        None => false
+      })
     let focusable = !disabled &&
+      !is_backdrop_overlay &&
+      is_interactive_focus_role(role) &&
       (
         (bits & @ui_protocol.A11Y_STATE_FOCUSABLE) != 0U ||
         has_click ||
@@ -654,11 +925,19 @@ pub fn NodeArena::focusable_node_ids(
     }
     let mut c = self.first_child[slot]
     while c != -1 {
-      walk(c)
+      walk(c, next_op)
       c = self.next_sibling[c]
     }
   }
-  walk(self.root_slot)
+  walk(start_slot, 1.0)
+  if top_dialog != -1 && out.length() == 0 {
+    let bits = self.slot_a11y_state_bits(top_dialog)
+    let disabled = (bits & @ui_protocol.A11Y_STATE_DISABLED) != 0U ||
+      (self.inter_state[top_dialog].to_int() & INTER_DISABLED.to_int()) != 0
+    if !disabled {
+      out.push(@ui_protocol.NodeId::new(self.slot_to_id[top_dialog]))
+    }
+  }
   out
 }
 

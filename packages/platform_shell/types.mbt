@@ -245,6 +245,7 @@ pub(all) struct ShellCapabilities {
   file_dialogs : Bool
   notifications : Bool
   global_hotkeys : Bool
+  open_url : Bool
 }
 
 ///|
@@ -257,5 +258,6 @@ pub fn ShellCapabilities::none() -> ShellCapabilities {
     file_dialogs: false,
     notifications: false,
     global_hotkeys: false,
+    open_url: false,
   }
 }

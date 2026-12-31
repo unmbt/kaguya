@@ -19,11 +19,19 @@ pub fn clipboard_get_native() -> String
 
 pub fn clipboard_set_native(String) -> Unit
 
+pub fn crash_log_dir() -> String
+
+pub fn dump_crash_breadcrumbs() -> String
+
+pub fn install_crash_handler(app_name? : String, log_dir? : String, show_dialog? : Bool) -> Unit
+
 pub fn install_native_clipboard() -> Unit
 
 pub fn install_native_text_measurer() -> Unit
 
 pub fn install_native_text_renderer() -> Unit
+
+pub fn is_crash_handler_installed() -> Bool
 
 pub fn measure_cluster_native(String, Float, @ui_protocol.FontWeight) -> Float
 
@@ -41,7 +49,11 @@ pub fn read_file_bytes(String) -> Bytes
 
 pub fn read_utf8_file(String) -> String?
 
+pub fn record_crash_breadcrumb(String) -> Unit
+
 pub fn run_window(app~ : () -> @ui_dsl.Node, title? : String, width? : Int32, height? : Int32, headless? : Bool, renderer? : RenderBackendPreference, title_bar_style? : TitleBarStyle, transparent? : Bool, window_backdrop? : WindowBackdrop, bg? : @ui_protocol.Color, bg_provider? : (() -> @ui_protocol.Color)?, idle_wait_ms? : Int32, on_ready? : (NativeWindow, @engine_core.HeadlessApp) -> Unit, on_external_tasks? : (NativeWindow, @engine_core.HeadlessApp) -> Bool, on_theme_change? : (Bool) -> Unit, on_close? : () -> Unit) -> Unit
+
+pub fn set_crash_gui_dialog(Bool) -> Unit
 
 pub fn system_prefers_dark_theme() -> Bool
 
@@ -80,6 +92,8 @@ pub struct NativeWindow {
   gpu_compiler : @engine_core.GpuSceneCompiler
   mut last_pointer_x : Float
   mut last_pointer_y : Float
+  mut last_cursor : @ui_protocol.CursorIcon
+  mut last_hit_region_epoch : Int32
 }
 pub fn NativeWindow::a11y_announce(Self, String, assertive? : Bool) -> Unit
 pub fn NativeWindow::a11y_focused_provider_summary(Self) -> String
@@ -91,6 +105,7 @@ pub fn NativeWindow::capture_framebuffer(Self) -> @engine_core.Framebuffer?
 pub fn NativeWindow::capture_png_bytes(Self) -> Bytes?
 pub fn NativeWindow::close(Self) -> Unit
 pub fn NativeWindow::create(config? : WindowConfig) -> Self
+pub fn NativeWindow::current_cursor(Self) -> @ui_protocol.CursorIcon
 pub fn NativeWindow::device_generation(Self) -> UInt64
 pub fn NativeWindow::force_cpu_fallback(Self, reason? : String) -> Unit
 pub fn NativeWindow::inject_a11y_action(Self, @ui_protocol.NodeId, @ui_protocol.A11yAction) -> Unit
@@ -106,8 +121,9 @@ pub fn NativeWindow::pump_frame(Self, @engine_core.HeadlessApp, dt_ms? : Double,
 pub fn NativeWindow::register_external_texture(Self, native_handle~ : UInt64, width~ : Int32, height~ : Int32) -> (UInt64, UInt64)
 pub fn NativeWindow::render_and_present(Self, @engine_core.HeadlessApp, bg? : @ui_protocol.Color) -> Bool
 pub fn NativeWindow::renderer_info(Self) -> RendererInfo
-pub fn NativeWindow::run_loop(Self, @engine_core.HeadlessApp, bg? : @ui_protocol.Color, bg_provider? : (() -> @ui_protocol.Color)?, idle_wait_ms? : Int32, on_external_tasks? : () -> Bool, on_theme_change? : (Bool) -> Unit) -> Unit
+pub fn NativeWindow::run_loop(Self, @engine_core.HeadlessApp, bg? : @ui_protocol.Color, bg_provider? : (() -> @ui_protocol.Color)?, idle_wait_ms? : Int32, on_external_tasks? : () -> Bool, on_theme_change? : (Bool) -> Unit, on_resize? : (Int32, Int32) -> Unit) -> Unit
 pub fn NativeWindow::scale_factor(Self) -> Double
+pub fn NativeWindow::set_cursor(Self, @ui_protocol.CursorIcon) -> Unit
 pub fn NativeWindow::set_dark_titlebar(Self, Bool) -> Unit
 pub fn NativeWindow::set_effect_quality(Self, @ui_protocol.EffectQuality) -> Unit
 pub fn NativeWindow::set_ime_candidate_rect(Self, @engine_core.Rect) -> Unit
@@ -184,8 +200,8 @@ pub fn WindowConfig::default(title? : String, width? : Int32, height? : Int32, h
 pub(all) enum WindowEvent {
   Close
   Resize(width~ : Int32, height~ : Int32)
-  PointerDown(x~ : Float, y~ : Float, modifiers~ : Byte)
-  PointerUp(x~ : Float, y~ : Float, modifiers~ : Byte)
+  PointerDown(x~ : Float, y~ : Float, modifiers~ : Byte, button~ : Byte)
+  PointerUp(x~ : Float, y~ : Float, modifiers~ : Byte, button~ : Byte)
   PointerMove(x~ : Float, y~ : Float, modifiers~ : Byte)
   Scroll(dx~ : Float, dy~ : Float, modifiers~ : Byte)
   KeyDown(key_code~ : UInt32, modifiers~ : Byte)

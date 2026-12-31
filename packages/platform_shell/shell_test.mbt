@@ -9,7 +9,8 @@ test "MockShellBackend exercises menus, trays, file dialogs, notifications, and 
     caps.tray &&
     caps.file_dialogs &&
     caps.notifications &&
-    caps.global_hotkeys,
+    caps.global_hotkeys &&
+    caps.open_url,
   )
 
   // Menus & context menu
@@ -222,5 +223,48 @@ test "phase12: platform_shell surfaces active file dialog and tray into Automati
     @platform_shell.open_file_dialog(),
     @platform_shell.FileDialogResult::Selected(["/tmp/injected.md"]),
   )
+  @platform_shell.clear_shell_backend()
+}
+
+///|
+test "open_external_url enforces allowed schemes, rejects unsafe inputs, and records opened_urls in MockShellBackend" {
+  // Without an installed backend, even valid URLs return false.
+  @platform_shell.clear_shell_backend()
+  assert_eq(@platform_shell.shell_capabilities().open_url, false)
+  assert_eq(@platform_shell.open_external_url("https://kaguya.dev"), false)
+
+  let mock = @platform_shell.MockShellBackend::new()
+  mock.install()
+  assert_true(@platform_shell.shell_capabilities().open_url)
+
+  // Allowed schemes: https://, http://, mailto:
+  assert_true(@platform_shell.open_external_url("https://kaguya.dev/docs"))
+  assert_true(@platform_shell.open_external_url("http://localhost:8080/health"))
+  assert_true(@platform_shell.open_external_url("mailto:hello@kaguya.dev"))
+  assert_eq(mock.opened_urls, [
+    "https://kaguya.dev/docs", "http://localhost:8080/health", "mailto:hello@kaguya.dev",
+  ])
+
+  // Rejected schemes and malformed/control-char inputs must never reach the backend
+  assert_eq(@platform_shell.open_external_url(""), false)
+  assert_eq(@platform_shell.open_external_url("https://"), false)
+  assert_eq(@platform_shell.open_external_url("http://"), false)
+  assert_eq(@platform_shell.open_external_url("mailto:"), false)
+  assert_eq(@platform_shell.open_external_url("file:///etc/passwd"), false)
+  assert_eq(@platform_shell.open_external_url("javascript:alert(1)"), false)
+  assert_eq(@platform_shell.open_external_url("cmd"), false)
+  assert_eq(@platform_shell.open_external_url("cmd /c calc.exe"), false)
+  assert_eq(
+    @platform_shell.open_external_url("https://kaguya.dev/\nSet-Cookie: a=b"),
+    false,
+  )
+  assert_eq(
+    @platform_shell.open_external_url("https://kaguya.dev/\rInjected"),
+    false,
+  )
+  let nul_url = @utf8.decode_lossy(b"https://kaguya.dev/\x00evil"[:])
+  assert_eq(@platform_shell.open_external_url(nul_url), false)
+
+  assert_eq(mock.opened_urls.length(), 3)
   @platform_shell.clear_shell_backend()
 }

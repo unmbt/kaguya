@@ -38,6 +38,9 @@ priv struct BridgeState {
   mut async_task_end_hook : (() -> Unit)?
   mut post_layout_hook : (() -> Unit)?
   mut frame_step_hook : ((Double) -> Unit)?
+  mut text_hit_test_hook : ((NodeId, Float, Float) -> Int32?)?
+  mut scroll_to_hook : ((NodeId, Float, Float, Bool) -> Unit)?
+  mut active_frame_timers : Int32
 }
 
 ///|
@@ -67,6 +70,9 @@ let bridge_state : BridgeState = transport_shared_bridge_state({
   async_task_end_hook: None,
   post_layout_hook: None,
   frame_step_hook: None,
+  text_hit_test_hook: None,
+  scroll_to_hook: None,
+  active_frame_timers: 0,
 })
 
 ///|
@@ -82,6 +88,7 @@ pub fn reset_bridge() -> Unit {
   bridge_state.clipboard_text = ""
   bridge_state.clipboard_image = None
   bridge_state.has_last_pointer = false
+  bridge_state.active_frame_timers = 0
 }
 
 ///|
@@ -207,6 +214,69 @@ pub fn set_frame_step_hook(hook : ((Double) -> Unit)?) -> Unit {
 pub fn notify_frame_step(dt_ms : Double) -> Unit {
   if bridge_state.frame_step_hook is Some(f) {
     f(dt_ms)
+  }
+}
+
+///|
+/// Increment the count of active frame-step timers (keeps native event loop awake until timers settle).
+pub fn begin_frame_timer() -> Unit {
+  bridge_state.active_frame_timers = bridge_state.active_frame_timers + 1
+}
+
+///|
+/// Decrement the count of active frame-step timers (returns native event loop to 0% idle CPU at 0).
+pub fn end_frame_timer() -> Unit {
+  if bridge_state.active_frame_timers > 0 {
+    bridge_state.active_frame_timers = bridge_state.active_frame_timers - 1
+  }
+}
+
+///|
+/// Return whether any timed widget (e.g. toast/message auto-dismiss) requires periodic frame ticks.
+pub fn has_active_frame_timers() -> Bool {
+  bridge_state.active_frame_timers > 0
+}
+
+///|
+/// Register the engine-backed exact shaped-text hit-test hook `(node_id, local_x, local_y) -> char_index?`.
+pub fn set_text_hit_test_hook(
+  hook : ((NodeId, Float, Float) -> Int32?)?,
+) -> Unit {
+  bridge_state.text_hit_test_hook = hook
+}
+
+///|
+/// Register the engine-backed programmatic scroll hook `(scroll_node_id, x, y, smooth)`.
+pub fn set_scroll_to_hook(
+  hook : ((NodeId, Float, Float, Bool) -> Unit)?,
+) -> Unit {
+  bridge_state.scroll_to_hook = hook
+}
+
+///|
+/// Scroll a `NodeKind::Scroll` container to `(x, y)` (optionally smoothly at 120Hz).
+pub fn scroll_to(
+  node_id : NodeId,
+  x : Float,
+  y : Float,
+  smooth~ : Bool = true,
+) -> Unit {
+  if bridge_state.scroll_to_hook is Some(f) {
+    f(node_id, x, y, smooth)
+  }
+}
+
+///|
+/// Query the exact logical character index at `(local_x, local_y)` inside a `Text` node using the
+/// active engine's shaped/wrapped glyph layout, or `None` when running without a host engine.
+pub fn hit_test_text(
+  node_id : NodeId,
+  local_x : Float,
+  local_y : Float,
+) -> Int32? {
+  match bridge_state.text_hit_test_hook {
+    Some(f) => f(node_id, local_x, local_y)
+    None => None
   }
 }
 

@@ -1,0 +1,160 @@
+// Generated file, DON'T EDIT IT
+package "unmbt/kaguya/packages/kaguya_studio/core"
+
+import {
+  "moonbitlang/core/debug",
+  "moonbitlang/core/json",
+  "unmbt/kaguya/packages/ui_dsl",
+  "unmbt/kaguya/packages/ui_i18n",
+  "unmbt/kaguya/packages/ui_mcp",
+  "unmbt/kaguya/packages/ui_protocol",
+  "unmbt/kaguya/packages/ui_reactive",
+  "unmbt/kaguya/packages/ui_router",
+  "unmbt/kaguya/packages/ui_store",
+  "unmbt/kaguya/packages/ui_widgets",
+}
+
+// Values
+pub const KAGUYA_GITHUB_URL : String = "https://github.com/unmbt/kaguya"
+
+pub const KAGUYA_REPO_LABEL : String = "unmbt/kaguya"
+
+pub const KAGUYA_VERSION : String = "0.1.0"
+
+pub fn all_nav_items() -> Array[NavItem]
+
+pub fn component_nav_groups() -> Array[NavGroup]
+
+pub fn create_studio_i18n() -> @ui_i18n.I18nCatalog
+
+pub fn doc_nav_groups() -> Array[NavGroup]
+
+pub fn find_nav_item(StudioRoute) -> NavItem?
+
+pub fn lab_nav_groups() -> Array[NavGroup]
+
+pub fn provide_studio(StudioContext, () -> @ui_dsl.Node) -> @ui_dsl.Node
+
+pub fn resolve_studio_theme(@ui_dsl.ThemePreference, Bool, StudioPreset, Float) -> @ui_dsl.ThemeTokens
+
+pub fn search_nav_items(String) -> Array[NavItem]
+
+pub fn studio_route_codec() -> @ui_router.RouteCodec[StudioRoute]
+
+pub fn use_studio() -> StudioContext
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct NavGroup {
+  id : String
+  title_zh : String
+  title_en : String
+  items : Array[NavItem]
+}
+pub fn NavGroup::title(Self, Bool) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) struct NavItem {
+  slug : String
+  title_zh : String
+  title_en : String
+  subtitle_zh : String
+  subtitle_en : String
+  route : StudioRoute
+  badge : String
+  keywords : String
+}
+pub fn NavItem::subtitle(Self, Bool) -> String
+pub fn NavItem::title(Self, Bool) -> String
+
+pub struct StudioContext {
+  router : @ui_router.Router[StudioRoute]
+  i18n : @ui_i18n.I18nCatalog
+  theme_pref : @ui_reactive.Signal[@ui_dsl.ThemePreference]
+  system_dark : @ui_reactive.Signal[Bool]
+  preset : @ui_reactive.Signal[StudioPreset]
+  radius_scale : @ui_reactive.Signal[Float]
+  effect_quality : @ui_reactive.Signal[@ui_protocol.EffectQuality]
+  sidebar_collapsed : @ui_reactive.Signal[Bool]
+  search_open : @ui_reactive.Signal[Bool]
+  theme_drawer_open : @ui_reactive.Signal[Bool]
+  splash_done : @ui_reactive.Signal[Bool]
+  toast : @ui_widgets.ToastStore
+  messages : @ui_widgets.ToastStore
+  mcp : StudioMcpState
+  theme_sig : @ui_reactive.Signal[@ui_dsl.ThemeTokens]
+  nav_transition_seq : @ui_reactive.Signal[Int32]
+  action_logs : @ui_reactive.Signal[Array[String]]
+  demo_counter_store_tt : @ui_store.TimeTravelController
+  demo_counter_value : @ui_reactive.Signal[Int32]
+}
+pub fn StudioContext::bump_demo_counter(Self, Int32) -> Unit
+pub fn StudioContext::cycle_theme_pref(Self) -> Unit
+pub fn StudioContext::is_dark(Self) -> Bool
+pub fn StudioContext::is_zh(Self) -> Bool
+pub fn StudioContext::is_zh_peek(Self) -> Bool
+pub fn StudioContext::message(Self, String, variant? : @ui_widgets.ToastVariant) -> Unit
+pub fn StudioContext::navigate(Self, StudioRoute) -> Unit
+pub fn StudioContext::new(initial_route? : StudioRoute, initial_pref? : @ui_dsl.ThemePreference, system_dark? : Bool, skip_splash? : Bool, initial_locale? : String) -> Self
+pub fn StudioContext::notify(Self, String, description? : String, variant? : @ui_widgets.ToastVariant) -> Unit
+pub fn StudioContext::reset_theme(Self) -> Unit
+pub fn StudioContext::set_effect_quality(Self, @ui_protocol.EffectQuality) -> Unit
+pub fn StudioContext::set_preset(Self, StudioPreset) -> Unit
+pub fn StudioContext::set_radius_scale(Self, Float) -> Unit
+pub fn StudioContext::set_system_dark(Self, Bool) -> Unit
+pub fn StudioContext::set_theme_pref(Self, @ui_dsl.ThemePreference) -> Unit
+pub fn StudioContext::sync_theme(Self) -> Unit
+pub fn StudioContext::t(Self, String) -> String
+pub fn StudioContext::toggle_locale(Self) -> Unit
+
+pub struct StudioMcpState {
+  server : @ui_mcp.Server
+  todos : @ui_reactive.Signal[Array[StudioTodoItem]]
+  next_id : @ui_reactive.Signal[Int32]
+  filter : @ui_reactive.Signal[String]
+  profile : @ui_reactive.Signal[String]
+  agent_log : @ui_reactive.Signal[Array[String]]
+}
+pub fn StudioMcpState::add_todo_local(Self, String, tag? : String) -> StudioTodoItem
+pub fn StudioMcpState::append_log(Self, String) -> Unit
+pub fn StudioMcpState::clear_completed_local(Self) -> Int32
+pub fn StudioMcpState::new(@ui_router.Router[StudioRoute]) -> Self
+pub fn StudioMcpState::remove_todo_local(Self, Int32) -> StudioTodoItem?
+pub fn StudioMcpState::toggle_todo_local(Self, Int32) -> StudioTodoItem?
+
+#derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
+pub(all) enum StudioPreset {
+  Emerald
+  Ocean
+  Violet
+  Amber
+}
+pub fn StudioPreset::accent_hex(Self, Bool) -> UInt32
+pub fn StudioPreset::all() -> Array[Self]
+pub fn StudioPreset::id(Self) -> String
+pub fn StudioPreset::label(Self, Bool) -> String
+
+#derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
+pub(all) enum StudioRoute {
+  Home
+  Doc(String)
+  Component(String)
+  Lab(String)
+}
+pub fn StudioRoute::section(Self) -> String
+pub fn StudioRoute::slug(Self) -> String
+pub fn StudioRoute::to_path(Self) -> String
+
+#derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
+pub(all) struct StudioTodoItem {
+  id : Int32
+  title : String
+  done : Bool
+  tag : String
+}
+
+// Type aliases
+
+// Traits

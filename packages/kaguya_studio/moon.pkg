@@ -1,0 +1,20 @@
+import {
+  "unmbt/kaguya/packages/kaguya_studio/core",
+  "unmbt/kaguya/packages/kaguya_studio/chrome",
+  "unmbt/kaguya/packages/kaguya_studio/pages/home",
+  "unmbt/kaguya/packages/kaguya_studio/pages/docs_core",
+  "unmbt/kaguya/packages/kaguya_studio/pages/docs_visual",
+  "unmbt/kaguya/packages/kaguya_studio/pages/comp_inputs",
+  "unmbt/kaguya/packages/kaguya_studio/pages/comp_display",
+  "unmbt/kaguya/packages/kaguya_studio/pages/labs",
+  "unmbt/kaguya/packages/ui_dsl",
+  "unmbt/kaguya/packages/ui_protocol",
+  "unmbt/kaguya/packages/ui_reactive",
+  "unmbt/kaguya/packages/ui_router",
+  "unmbt/kaguya/packages/ui_widgets",
+}
+
+import {
+  "unmbt/kaguya/packages/engine_core",
+  "unmbt/kaguya/packages/platform_shell",
+} for "wbtest"

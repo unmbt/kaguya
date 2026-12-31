@@ -3,17 +3,28 @@ package "unmbt/kaguya/packages/ui_store"
 
 import {
   "moonbitlang/core/debug",
+  "moonbitlang/core/json",
   "unmbt/kaguya/packages/ui_reactive",
 }
 
 // Values
-pub fn[T] define_store(String, () -> T) -> StoreDefinition[T]
+pub fn clear_store_plugins() -> Unit
+
+pub fn[T] define_store(String, plugins? : Array[StorePlugin], () -> T) -> StoreDefinition[T]
+
+pub fn logger_plugin(on_log~ : (String) -> Unit) -> StorePlugin
 
 pub fn peek_store_actions() -> Array[StoreActionEvent]
+
+pub fn register_store_plugin(StorePlugin) -> Unit
+
+pub fn register_store_snapshot(serialize~ : () -> @json.Json, hydrate~ : (@json.Json) -> Bool) -> Unit
 
 pub fn reset_all_stores() -> Unit
 
 pub fn set_store_action_observer(((StoreActionEvent) -> Unit)?) -> Unit
+
+pub fn set_store_meta(String, String) -> Unit
 
 pub fn set_store_undo_hook(((String, String, () -> Unit) -> Unit)?) -> Unit
 
@@ -22,6 +33,10 @@ pub fn[R] store_action(String, String, () -> R) -> R
 pub fn[R] store_undoable_action(String, String, () -> R, () -> Unit) -> R
 
 pub fn take_store_actions() -> Array[StoreActionEvent]
+
+pub fn time_travel_plugin(max_snapshots? : Int32) -> (StorePlugin, TimeTravelController)
+
+pub fn[T : Eq + @json.ToJson + @json.FromJson] use_store_field(String, T) -> @ui_reactive.Signal[T]
 
 // Errors
 
@@ -35,6 +50,7 @@ pub(all) struct StoreActionEvent {
 
 pub struct StoreDefinition[T] {
   id : String
+  plugins : Array[StorePlugin]
   setup : () -> T
   mut instance : T?
   mut scope : @ui_reactive.ReactiveScope?
@@ -43,6 +59,30 @@ pub fn[T] StoreDefinition::id(Self[T]) -> String
 pub fn[T] StoreDefinition::is_initialized(Self[T]) -> Bool
 pub fn[T] StoreDefinition::reset(Self[T]) -> Unit
 pub fn[T] StoreDefinition::use_store(Self[T]) -> T
+
+pub(all) struct StorePlugin {
+  name : String
+  on_init : (StorePluginContext) -> Unit
+  on_before_action : ((StoreActionEvent, StorePluginContext) -> Unit)?
+  on_after_action : ((StoreActionEvent, StorePluginContext) -> Unit)?
+  on_reset : ((StorePluginContext) -> Unit)?
+}
+
+pub struct StorePluginContext {
+  store_id : String
+  snapshot : (Array[String]?) -> @json.Json
+  hydrate : (@json.Json, Array[String]?) -> Bool
+  on_state_change : ((String, @json.Json) -> Unit) -> Unit
+  get_meta : (String) -> String?
+  on_dispose : (() -> Unit) -> Unit
+}
+
+type TimeTravelController
+pub fn TimeTravelController::can_redo(Self, store_id? : String) -> Bool
+pub fn TimeTravelController::can_undo(Self, store_id? : String) -> Bool
+pub fn TimeTravelController::redo(Self, store_id? : String) -> Bool
+pub fn TimeTravelController::snapshot_count(Self, store_id? : String) -> Int32
+pub fn TimeTravelController::undo(Self, store_id? : String) -> Bool
 
 // Type aliases
 
