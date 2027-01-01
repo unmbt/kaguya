@@ -1401,87 +1401,65 @@ fn render_cascader_page(
     ]),
   ]
 
-  let basic_code =
-    #|let path = @ui_reactive.use_signal(["kaguya", "engine", "d3d11"])
-    #|let options = [
-    #|  @ui_widgets.CascaderOption::new(value="kaguya", label="Kaguya", children=[
-    #|    @ui_widgets.CascaderOption::new(value="engine", label="Engine", children=[
-    #|      @ui_widgets.CascaderOption::new(value="d3d11", label="D3D11"),
-    #|      @ui_widgets.CascaderOption::new(value="metal", label="Metal"),
-    #|    ]),
-    #|  ]),
-    #|]
-    #|@ui_widgets.cascader(path, options, separator=" / ", clearable=true, width=260.0)
-  let basic_card = @chrome.demo_card(
+  // 1. Single (with 4 live Naive UI switches)
+  let s_child_only = @ui_reactive.use_signal(true)
+  let s_strategy = @ui_reactive.use_signal(
+    @ui_widgets.CascaderCheckStrategy::Child,
+  )
+  let _ = @ui_reactive.use_effect(fn() {
+    s_strategy.set(
+      if s_child_only.get() {
+        @ui_widgets.CascaderCheckStrategy::Child
+      } else {
+        @ui_widgets.CascaderCheckStrategy::All
+      },
+    )
+  })
+  let s_show_path = @ui_reactive.use_signal(true)
+  let s_hover = @ui_reactive.use_signal(false)
+  let s_filter = @ui_reactive.use_signal(false)
+  let single_card = @chrome.demo_card(
     ctx,
-    title=ci_pick(
-      zh, "多列层级联选与禁用选项", "Multi-Column Hierarchy & Disabled Option",
-    ),
+    title=ci_pick(zh, "单选", "Single"),
     description=ci_pick(
-      zh, "点击父级展开子列、点击叶子节点回显完整路径面包屑（Targets 下 Wasm-GC 标记为 disabled=true），支持一键清空。",
-      "Click parent nodes to reveal child columns and leaves to commit a breadcrumb path (includes disabled Wasm-GC entry under Targets) with clearable button.",
+      zh, "实时切换 Child Check Strategy、Show Path、Hover Trigger、Filterable 四项属性。",
+      "Live switches for Child Check Strategy, Show Path, Hover Trigger, and Filterable.",
     ),
-    code=basic_code,
+    code="#|@ui_widgets.cascader(path, options, check_strategy_signal=..., show_path_signal=..., expand_on_hover_signal=..., filterable_signal=...)",
     test_id="demo-cascader",
     fn() {
-      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=12.0, children=[
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=10.0, children=[
+        ci_wrap_row(
+          [
+            @ui_widgets.switch_toggle(
+              s_child_only,
+              label="Child Check Strategy",
+            ),
+            @ui_widgets.switch_toggle(s_show_path, label="Show Path"),
+            @ui_widgets.switch_toggle(s_hover, label="Hover Trigger"),
+            @ui_widgets.switch_toggle(s_filter, label="Filterable"),
+          ],
+          gap=10.0,
+        ),
         @ui_widgets.cascader(
           cascader_path,
           cascader_options,
-          separator=" / ",
-          placeholder=ci_pick(
-            zh, "请选择层级路径...", "Select hierarchy path...",
-          ),
+          check_strategy_signal=s_strategy,
+          show_path_signal=s_show_path,
+          expand_on_hover_signal=s_hover,
+          filterable_signal=s_filter,
           clearable=true,
-          width=260.0,
+          width=280.0,
           test_id="sel-demo-cascader",
-          on_change=fn(p) {
-            let joined = ci_join_strings(p, " / ")
-            ctx.message(
-              ci_pick(
-                ctx.is_zh_peek(),
-                "级联路径：\{joined}",
-                "Cascader path: \{joined}",
-              ),
-              variant=@ui_widgets.ToastVariant::Success,
-            )
-          },
-        ),
-        ci_wrap_row(
-          [
-            @ui_widgets.button(
-              "Engine / D3D11",
-              variant=@ui_widgets.ButtonVariant::Secondary,
-              test_id="sel-demo-cascader-d3d11",
-              on_click=fn() { cascader_path.set(["kaguya", "engine", "d3d11"]) },
-            ),
-            @ui_widgets.button(
-              "Widgets / Form",
-              variant=@ui_widgets.ButtonVariant::Secondary,
-              test_id="sel-demo-cascader-form",
-              on_click=fn() { cascader_path.set(["kaguya", "widgets", "form"]) },
-            ),
-            @ui_widgets.button(
-              ci_pick(zh, "清空", "Clear"),
-              variant=@ui_widgets.ButtonVariant::Ghost,
-              test_id="sel-demo-cascader-clear",
-              on_click=fn() { cascader_path.set([]) },
-            ),
-          ],
-          gap=8.0,
         ),
         ci_readout_chip(
           fn() {
             let cur = cascader_path.get()
             if cur.is_empty() {
-              if ctx.is_zh() {
-                "当前路径：未选择"
-              } else {
-                "Path: (empty)"
-              }
+              "path = []"
             } else {
               let joined = ci_join_strings(cur, " / ")
-              "path=[\{joined}]"
+              "path = [\{joined}]"
             }
           },
           test_id="sel-demo-cascader-readout",
@@ -1490,112 +1468,489 @@ fn render_cascader_page(
     },
   )
 
-  let sep_code =
-    #|@ui_widgets.cascader(path, options, separator=" › ", clearable=false, width=260.0)
-    #|@ui_widgets.cascader(locked, options, disabled=true, width=260.0)
-  let sep_card = @chrome.demo_card(
+  // 2. Multiple (with ALL 7 live Naive UI switches!)
+  let m_child_only = @ui_reactive.use_signal(true)
+  let m_strategy = @ui_reactive.use_signal(
+    @ui_widgets.CascaderCheckStrategy::Child,
+  )
+  let _ = @ui_reactive.use_effect(fn() {
+    m_strategy.set(
+      if m_child_only.get() {
+        @ui_widgets.CascaderCheckStrategy::Child
+      } else {
+        @ui_widgets.CascaderCheckStrategy::All
+      },
+    )
+  })
+  let m_cascade = @ui_reactive.use_signal(true)
+  let m_show_path = @ui_reactive.use_signal(true)
+  let m_hover = @ui_reactive.use_signal(false)
+  let m_filter = @ui_reactive.use_signal(false)
+  let m_resp_tag = @ui_reactive.use_signal(true)
+  let m_max_tag : @ui_reactive.Signal[Int32?] = @ui_reactive.use_signal(Some(2))
+  let _ = @ui_reactive.use_effect(fn() {
+    m_max_tag.set(if m_resp_tag.get() { Some(2) } else { None })
+  })
+  let m_clear_filter = @ui_reactive.use_signal(true)
+  let multi_sel : @ui_reactive.Signal[Array[Array[String]]] = @ui_reactive.use_signal([
+      ["kaguya", "engine", "d3d11"],
+      ["kaguya", "widgets", "form"],
+    ],
+  )
+  let multiple_card = @chrome.demo_card(
     ctx,
     title=ci_pick(
-      zh, "自定义路径分隔符与禁用态", "Custom Separator & Disabled",
+      zh, "多项 (7 项实时属性开关)", "Multiple (7 Live Controls)",
     ),
     description=ci_pick(
-      zh, "自定义路径分隔符（如 ' › '）并关闭清空按钮，或设置 disabled=true 锁定当前选中路径。",
-      "Customize the breadcrumb separator (e.g. ' › ') with clearable=false, or lock the picker via disabled=true.",
+      zh, "严格对标 Naive UI 多选级联：实时切换 Child Check Strategy、Cascade、Show Path、Hover Trigger、Filterable、Responsive MaxTagCount 与 clearFilterAfterSelect。",
+      "Full 7-switch Naive UI Multiple Cascader playground with reactive strategy, cascade, showPath, hover, filterable, maxTagCount, and clearFilterAfterSelect.",
     ),
-    code=sep_code,
+    code="#|@ui_widgets.cascader(path, options, multiple=true, selected_paths=multi, cascade_signal=..., check_strategy_signal=...)",
     test_id="demo-cascader-states",
     fn() {
-      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=12.0, children=[
-        ci_text(
-          ci_pick(
-            zh, "自定义分隔符 (separator=\" › \")", "Custom separator (separator=\" › \")",
-          ),
-          size=12.0,
-          weight=@ui_protocol.FontWeight::Medium,
-          tone=CiTone::Secondary,
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=10.0, children=[
+        ci_wrap_row(
+          [
+            @ui_widgets.switch_toggle(
+              m_child_only,
+              label="Child Check Strategy",
+            ),
+            @ui_widgets.switch_toggle(m_cascade, label="Cascade"),
+            @ui_widgets.switch_toggle(m_show_path, label="Show Path"),
+            @ui_widgets.switch_toggle(m_hover, label="Hover Trigger"),
+            @ui_widgets.switch_toggle(m_filter, label="Filterable"),
+            @ui_widgets.switch_toggle(
+              m_resp_tag,
+              label="Responsive MaxTagCount",
+            ),
+            @ui_widgets.switch_toggle(
+              m_clear_filter,
+              label="clearFilterAfterSelect",
+            ),
+          ],
+          gap=10.0,
         ),
         @ui_widgets.cascader(
           sep_path,
           cascader_options,
-          separator=" › ",
-          clearable=false,
-          width=260.0,
+          multiple=true,
+          selected_paths=multi_sel,
+          cascade_signal=m_cascade,
+          check_strategy_signal=m_strategy,
+          show_path_signal=m_show_path,
+          expand_on_hover_signal=m_hover,
+          filterable_signal=m_filter,
+          max_tag_count_signal=m_max_tag,
+          clear_filter_after_select_signal=m_clear_filter,
+          placeholder=ci_pick(zh, "没啥用的值", "Select multiple..."),
+          width=320.0,
           test_id="sel-demo-cascader-sep",
-        ),
-        ci_text(
-          ci_pick(
-            zh, "禁用级联选择器 (disabled=true)", "Disabled Cascader (disabled=true)",
-          ),
-          size=12.0,
-          weight=@ui_protocol.FontWeight::Medium,
-          tone=CiTone::Secondary,
-        ),
-        @ui_widgets.cascader(
-          locked_path,
-          cascader_options,
-          disabled=true,
-          width=260.0,
-          test_id="sel-demo-cascader-disabled",
         ),
       ])
     },
   )
 
-  let api = @chrome.api_table(ctx, title="cascader & CascaderOption API", [
+  // 3. Size
+  let sz_sm : @ui_reactive.Signal[Array[String]] = @ui_reactive.use_signal([])
+  let sz_md : @ui_reactive.Signal[Array[String]] = @ui_reactive.use_signal([])
+  let sz_lg : @ui_reactive.Signal[Array[String]] = @ui_reactive.use_signal([])
+  let size_card = @chrome.demo_card(
+    ctx,
+    title=ci_pick(zh, "尺寸", "Size"),
+    description=ci_pick(
+      zh, "支持 Small / Medium / Large 三种触发框尺寸。", "Small, Medium, and Large cascader trigger heights.",
+    ),
+    code="#|@ui_widgets.cascader(v, opts, size=@ui_dsl.ControlSize::Small)",
+    test_id="demo-cascader-size",
+    fn() {
+      @ui_dsl.column(gap=8.0, children=[
+        @ui_widgets.cascader(
+          sz_sm,
+          cascader_options,
+          size=@ui_dsl.ControlSize::Small,
+          width=260.0,
+        ),
+        @ui_widgets.cascader(
+          sz_md,
+          cascader_options,
+          size=@ui_dsl.ControlSize::Medium,
+          width=260.0,
+        ),
+        @ui_widgets.cascader(
+          sz_lg,
+          cascader_options,
+          size=@ui_dsl.ControlSize::Large,
+          width=260.0,
+        ),
+      ])
+    },
+  )
+
+  // 4. Single Lazy Load
+  let lazy_opts = @ui_reactive.use_signal([
+    @ui_widgets.CascaderOption::new(
+      value="cn",
+      label=ci_pick(zh, "中国", "China"),
+      is_leaf=false,
+    ),
+    @ui_widgets.CascaderOption::new(
+      value="jp",
+      label=ci_pick(zh, "日本", "Japan"),
+      is_leaf=false,
+    ),
+  ])
+  let lazy_loading : @ui_reactive.Signal[Array[String]] = @ui_reactive.use_signal([],
+  )
+  let lazy_p : @ui_reactive.Signal[Array[String]] = @ui_reactive.use_signal([])
+  let single_lazy_card = @chrome.demo_card(
+    ctx,
+    title=ci_pick(zh, "单选（异步）", "Single (Async Lazy)"),
+    description=ci_pick(
+      zh, "点击非叶节点触发 on_load 动态拉取子节点，支持 loading_values 行内加载指示。",
+      "Dynamically load child columns on expand with `is_leaf=false` and `on_load`.",
+    ),
+    code="#|@ui_widgets.cascader(path, [], options_signal=opts, loading_values=loading, on_load=fn(p) { ... })",
+    test_id="demo-cascader-single-lazy",
+    fn() {
+      @ui_widgets.cascader(
+        lazy_p,
+        [],
+        options_signal=lazy_opts,
+        loading_values=lazy_loading,
+        on_load=fn(p) {
+          if p.length() == 1 {
+            let root_v = p[0]
+            lazy_opts.update(fn(arr) {
+              let out : Array[@ui_widgets.CascaderOption] = []
+              for o in arr {
+                if o.value == root_v && o.children.is_empty() {
+                  let kids = if root_v == "cn" {
+                    [
+                      @ui_widgets.CascaderOption::new(
+                        value="sh",
+                        label=ci_pick(zh, "上海", "Shanghai"),
+                      ),
+                      @ui_widgets.CascaderOption::new(
+                        value="sz",
+                        label=ci_pick(zh, "深圳", "Shenzhen"),
+                      ),
+                    ]
+                  } else {
+                    [
+                      @ui_widgets.CascaderOption::new(
+                        value="tyo",
+                        label=ci_pick(zh, "东京", "Tokyo"),
+                      ),
+                      @ui_widgets.CascaderOption::new(
+                        value="osa",
+                        label=ci_pick(zh, "大阪", "Osaka"),
+                      ),
+                    ]
+                  }
+                  out.push(
+                    @ui_widgets.CascaderOption::new(
+                      value=o.value,
+                      label=o.label,
+                      children=kids,
+                      is_leaf=false,
+                    ),
+                  )
+                } else {
+                  out.push(o)
+                }
+              }
+              out
+            })
+          }
+        },
+        width=260.0,
+      )
+    },
+  )
+
+  // 5. Multiple Lazy Load
+  let mlazy_p : @ui_reactive.Signal[Array[String]] = @ui_reactive.use_signal([])
+  let mlazy_multi : @ui_reactive.Signal[Array[Array[String]]] = @ui_reactive.use_signal([],
+  )
+  let multiple_lazy_card = @chrome.demo_card(
+    ctx,
+    title=ci_pick(zh, "多选（异步）", "Multiple (Async Lazy)"),
+    description=ci_pick(
+      zh, "异步懒加载与多选级联复选框组合使用。", "Combines lazy child loading with multi-select cascade checkboxes.",
+    ),
+    code="#|@ui_widgets.cascader(path, [], options_signal=opts, multiple=true, on_load=...)",
+    test_id="demo-cascader-multiple-lazy",
+    fn() {
+      @ui_widgets.cascader(
+        mlazy_p,
+        [],
+        options_signal=lazy_opts,
+        multiple=true,
+        selected_paths=mlazy_multi,
+        width=260.0,
+      )
+    },
+  )
+
+  // 6. Action Slot
+  let act_p : @ui_reactive.Signal[Array[String]] = @ui_reactive.use_signal([])
+  let action_card = @chrome.demo_card(
+    ctx,
+    title=ci_pick(zh, "插槽 (Action)", "Action Slot"),
+    description=ci_pick(
+      zh, "通过 action 插槽在级联菜单底部嵌入自定义操作区。",
+      "Render a custom footer inside the cascader popover via `action`.",
+    ),
+    code="#|@ui_widgets.cascader(path, opts, action=fn() { ... })",
+    test_id="demo-cascader-action",
+    fn() {
+      @ui_widgets.cascader(
+        act_p,
+        cascader_options,
+        action=fn() {
+          ci_text(
+            ci_pick(
+              zh, "站在能分割世界的桥 · 底部操作区", "Custom footer action slot",
+            ),
+            size=12.0,
+            tone=CiTone::Secondary,
+          )
+        },
+        width=260.0,
+        test_id="sel-demo-cascader-hover",
+      )
+    },
+  )
+
+  // 7. Virtual / Large
+  let big_opts : Array[@ui_widgets.CascaderOption] = []
+  for i in 1..<=24 {
+    let kids : Array[@ui_widgets.CascaderOption] = []
+    for j in 1..<=8 {
+      kids.push(
+        @ui_widgets.CascaderOption::new(
+          value="v-\{i}-\{j}",
+          label="Item \{i}-\{j}",
+        ),
+      )
+    }
+    big_opts.push(
+      @ui_widgets.CascaderOption::new(
+        value="v-\{i}",
+        label="Group \{i}",
+        children=kids,
+      ),
+    )
+  }
+  let big_p : @ui_reactive.Signal[Array[String]] = @ui_reactive.use_signal([])
+  let virtual_card = @chrome.demo_card(
+    ctx,
+    title=ci_pick(zh, "大量数据滚动", "Large Dataset"),
+    description=ci_pick(
+      zh, "24×8 多级大数据集平滑滚动与快速检索。", "Smooth scrollable columns for 24×8 hierarchical datasets.",
+    ),
+    code="#|@ui_widgets.cascader(path, large_options, filterable=true)",
+    test_id="demo-cascader-virtual",
+    fn() { @ui_widgets.cascader(big_p, big_opts, filterable=true, width=260.0) },
+  )
+
+  // 8. Check Strategy
+  let cs_mode = @ui_reactive.use_signal("all")
+  let cs_sig = @ui_reactive.use_signal(@ui_widgets.CascaderCheckStrategy::All)
+  let _ = @ui_reactive.use_effect(fn() {
+    cs_sig.set(
+      match cs_mode.get() {
+        "parent" => @ui_widgets.CascaderCheckStrategy::Parent
+        "child" => @ui_widgets.CascaderCheckStrategy::Child
+        _ => @ui_widgets.CascaderCheckStrategy::All
+      },
+    )
+  })
+  let cs_p : @ui_reactive.Signal[Array[String]] = @ui_reactive.use_signal([])
+  let cs_multi : @ui_reactive.Signal[Array[Array[String]]] = @ui_reactive.use_signal([],
+  )
+  let strategy_card = @chrome.demo_card(
+    ctx,
+    title=ci_pick(zh, "指定勾选策略", "Check Strategy"),
+    description=ci_pick(
+      zh, "切换 All / Parent / Child 三种回显策略。", "Switch between All, Parent, and Child checked value strategies.",
+    ),
+    code="#|@ui_widgets.cascader(p, opts, multiple=true, check_strategy_signal=cs)",
+    test_id="demo-cascader-strategy",
+    fn() {
+      @ui_dsl.column(gap=10.0, children=[
+        @ui_widgets.segmented_control(cs_mode, [
+          ("all", "All"),
+          ("parent", "Parent"),
+          ("child", "Child"),
+        ]),
+        @ui_widgets.cascader(
+          cs_p,
+          cascader_options,
+          multiple=true,
+          selected_paths=cs_multi,
+          check_strategy_signal=cs_sig,
+          width=280.0,
+        ),
+      ])
+    },
+  )
+
+  // 9. Custom Field / Separator
+  let cf_p = @ui_reactive.use_signal(["kaguya", "widgets", "form"])
+  let custom_field_card = @chrome.demo_card(
+    ctx,
+    title=ci_pick(zh, "自定义分隔符与路径", "Custom Separator & Path"),
+    description=ci_pick(
+      zh, "自定义路径分隔符（` › `）或仅显示叶节点标签（show_path=false）。",
+      "Customize path separator or show leaf label only (`show_path=false`).",
+    ),
+    code="#|@ui_widgets.cascader(path, opts, separator=\" › \", show_path=false)",
+    test_id="demo-cascader-custom-field",
+    fn() {
+      @ui_dsl.column(gap=8.0, children=[
+        @ui_widgets.cascader(
+          cf_p,
+          cascader_options,
+          separator=" › ",
+          width=260.0,
+        ),
+        @ui_widgets.cascader(
+          cf_p,
+          cascader_options,
+          show_path=false,
+          width=260.0,
+        ),
+      ])
+    },
+  )
+
+  // 10. Custom Render Label
+  let cr_p : @ui_reactive.Signal[Array[String]] = @ui_reactive.use_signal([])
+  let custom_render_card = @chrome.demo_card(
+    ctx,
+    title=ci_pick(zh, "自定义节点渲染", "Custom Render"),
+    description=ci_pick(
+      zh, "通过 render_label 为级联选项渲染图标与标签徽章。", "Customize option rows with icons and badges via `render_label`.",
+    ),
+    code="#|@ui_widgets.cascader(path, opts, render_label=fn(opt, active) { ... })",
+    test_id="demo-cascader-custom-render",
+    fn() {
+      @ui_widgets.cascader(
+        cr_p,
+        cascader_options,
+        render_label=fn(opt, active) {
+          ci_text(
+            if opt.children.is_empty() {
+              "• \{opt.label}"
+            } else {
+              "▸ \{opt.label}"
+            },
+            size=12.5,
+            tone=if active { CiTone::Accent } else { CiTone::Primary },
+          )
+        },
+        width=260.0,
+      )
+    },
+  )
+
+  // 11. Disabled
+  let disabled_card = @chrome.demo_card(
+    ctx,
+    title=ci_pick(zh, "禁用状态", "Disabled"),
+    description=ci_pick(
+      zh, "支持整体 disabled=true 以及单个选项 disabled=true。", "Supports whole-control and per-option disabled states.",
+    ),
+    code="#|@ui_widgets.cascader(locked, opts, disabled=true)",
+    test_id="demo-cascader-disabled",
+    fn() {
+      @ui_widgets.cascader(
+        locked_path,
+        cascader_options,
+        disabled=true,
+        width=260.0,
+        test_id="sel-demo-cascader-disabled",
+      )
+    },
+  )
+
+  // 12. Status (Warning & Error)
+  let st_w : @ui_reactive.Signal[Array[String]] = @ui_reactive.use_signal([])
+  let st_e : @ui_reactive.Signal[Array[String]] = @ui_reactive.use_signal([])
+  let status_card = @chrome.demo_card(
+    ctx,
+    title=ci_pick(zh, "验证状态 (Status)", "Validation Status"),
+    description=ci_pick(
+      zh, "展示 Warning 与 Error 表单验证边框状态。", "Warning and Error validation border styles.",
+    ),
+    code="#|@ui_widgets.cascader(v, opts, status=@ui_widgets.InputStatus::Warning)",
+    test_id="demo-cascader-status",
+    fn() {
+      @ui_dsl.column(gap=8.0, children=[
+        @ui_widgets.cascader(
+          st_w,
+          cascader_options,
+          status=@ui_widgets.InputStatus::Warning,
+          width=260.0,
+        ),
+        @ui_widgets.cascader(
+          st_e,
+          cascader_options,
+          status=@ui_widgets.InputStatus::Error,
+          width=260.0,
+        ),
+      ])
+    },
+  )
+
+  let api = @chrome.api_table(ctx, title="cascader API", [
     (
-      "path",
-      "Signal[Array[String]]",
+      "selected_path / selected_paths",
+      "Signal",
       "-",
+      ci_pick(zh, "单选/多选路径信号", "Single/multiple path signal"),
+    ),
+    (
+      "multiple / cascade / check_strategy",
+      "Bool / Enum",
+      "false / true / Child",
       ci_pick(
-        zh, "受控路径值数组信号（从根到叶）", "Controlled path array signal from root to leaf",
+        zh, "多选、级联联动与回显策略（均支持 *_signal 动态切换）",
+        "Multi-select, cascade, and strategy (all support reactive signals)",
       ),
     ),
     (
-      "options",
-      "Array[CascaderOption]",
-      "-",
+      "show_path / max_tag_count / clear_filter_after_select",
+      "Bool / Int32?",
+      "true / None / true",
       ci_pick(
-        zh, "树形选项节点数组", "Hierarchical tree of CascaderOption items",
+        zh, "路径回显、折叠标签数与选中后清空过滤词", "Path display, tag collapse, and clear-filter-after-select",
       ),
     ),
     (
-      "separator",
-      "String",
-      "\" / \"",
+      "expand_on_hover / filterable",
+      "Bool",
+      "false / false",
       ci_pick(
-        zh, "选中路径文本连接分隔符", "Delimiter between path segment labels",
+        zh, "悬浮展开与关键词过滤", "Hover trigger and searchable filter",
       ),
     ),
     (
-      "placeholder / clearable / disabled",
-      "String / Bool / Bool",
-      "\"Select...\" / true / false",
-      ci_pick(
-        zh, "占位提示、清空按钮与整体禁用状态", "Placeholder text, clear button, and disabled state",
-      ),
-    ),
-    (
-      "width / on_change",
-      "Float / (Array[String]) -> Unit",
-      "240.0 / fn(_) {}",
-      ci_pick(
-        zh, "触发框宽度与路径提交回调", "Trigger width and path commit callback",
-      ),
-    ),
-    (
-      "CascaderOption::new",
-      "(value~, label~, children?, disabled?)",
-      "children=[], disabled=false",
-      ci_pick(
-        zh, "构造树形级联节点，支持单项禁用", "Construct a tree option with optional children and disabled flag",
-      ),
-    ),
-    (
-      "test_id",
-      "String?",
+      "options_signal / loading_values / on_load",
+      "Signal / Fn?",
       "None",
       ci_pick(
-        zh, "自动化测试定位 ID", "Stable selector ID for automation",
+        zh, "异步懒加载数据源与加载状态", "Async lazy loading data & spinner",
+      ),
+    ),
+    (
+      "render_label / action / size / status",
+      "Fn? / Enum",
+      "None / Medium",
+      ci_pick(
+        zh, "自定义节点、底部操作插槽、尺寸与校验态", "Custom option, footer slot, size, and status",
       ),
     ),
   ])
@@ -1605,23 +1960,420 @@ fn render_cascader_page(
       @chrome.page_header(
         title=ci_pick(zh, "级联选择 Cascader", "Cascader"),
         subtitle=ci_pick(
-          zh, "多列联动树形层级选择器，支持逐级展开、单项禁用、路径面包屑回显与一键清空。",
-          "Multi-column hierarchical tree selector with progressive drill-down, disabled nodes, breadcrumb readout, and clearable trigger.",
+          zh, "完整对标 Naive UI 的 12 组级联选择演示：单选/多选 7 项实时属性开关、异步懒加载、勾选策略、自定义渲染、验证状态与操作插槽。",
+          "Full 12-demo Naive UI Cascader showcase with 7 live multiple switches, async lazy loading, check strategy, custom render, statuses, and action slot.",
         ),
         badge="ui_widgets",
         test_id="page-header-cascader",
       ),
-      @chrome.demo_grid([basic_card, sep_card]),
+      @chrome.demo_grid([
+        single_card, multiple_card, size_card, single_lazy_card, multiple_lazy_card,
+        action_card, virtual_card, strategy_card, custom_field_card, custom_render_card,
+        disabled_card, status_card,
+      ]),
       api,
     ],
     test_id="page-comp-cascader",
   )
 
   let toc : Array[(String, String)] = [
-    ("basic", ci_pick(zh, "多列层级联选", "Multi-Column Hierarchy")),
+    ("single", ci_pick(zh, "单选与多选 (7 开关)", "Single & Multiple")),
+    ("lazy", ci_pick(zh, "异步懒加载与插槽", "Async Lazy & Action")),
     (
-      "states",
-      ci_pick(zh, "自定义分隔符与禁用", "Separator & Disabled"),
+      "strategy",
+      ci_pick(zh, "策略、自定义与状态", "Strategy, Custom & Status"),
+    ),
+    ("api", "API"),
+  ]
+  (page, toc)
+}
+
+///|
+/// Dedicated showcase page for `@ui_widgets.tree_select` (all 11 Naive UI TreeSelect demos).
+fn render_tree_select_page(
+  ctx : @core.StudioContext,
+) -> (@ui_dsl.Node, Array[(String, String)]) {
+  let zh = ctx.is_zh_peek()
+  let sample_tree : Array[@ui_base.HeadlessTreeItem] = [
+    { id: "rubber", label: "Rubber Soul", depth: 0, has_children: true, },
+    { id: "drive", label: "Drive My Car", depth: 1, has_children: false, },
+    { id: "norwegian", label: "Norwegian Wood", depth: 1, has_children: false, },
+    { id: "michelle", label: "Michelle", depth: 1, has_children: false, },
+    { id: "letitbe", label: "Let It Be", depth: 0, has_children: true, },
+    {
+      id: "across",
+      label: "Across The Universe",
+      depth: 1,
+      has_children: false,
+    },
+    { id: "getback", label: "Get Back", depth: 1, has_children: false, },
+  ]
+  let basic_v = @ui_reactive.use_signal("drive")
+  let path_v = @ui_reactive.use_signal("norwegian")
+  let multi_dummy = @ui_reactive.use_signal("")
+  let multi_keys = @ui_reactive.use_signal(["drive", "getback"])
+  let chk_dummy = @ui_reactive.use_signal("")
+  let chk_keys = @ui_reactive.use_signal(["drive"])
+  let strat_mode = @ui_reactive.use_signal("all")
+  let strat_sig = @ui_reactive.use_signal(@ui_widgets.TreeCheckStrategy::All)
+  let _ = @ui_reactive.use_effect(fn() {
+    strat_sig.set(
+      match strat_mode.get() {
+        "parent" => @ui_widgets.TreeCheckStrategy::Parent
+        "child" => @ui_widgets.TreeCheckStrategy::Child
+        _ => @ui_widgets.TreeCheckStrategy::All
+      },
+    )
+  })
+  let strat_dummy = @ui_reactive.use_signal("")
+  let strat_keys = @ui_reactive.use_signal(["drive", "norwegian"])
+  let line_v = @ui_reactive.use_signal("")
+  let filt_v = @ui_reactive.use_signal("")
+  let act_v = @ui_reactive.use_signal("")
+  let async_v = @ui_reactive.use_signal("")
+  let async_items : @ui_reactive.Signal[Array[@ui_base.HeadlessTreeItem]] = @ui_reactive.use_signal([
+      {
+        id: "r1",
+        label: ci_pick(zh, "亚洲区", "Asia"),
+        depth: 0,
+        has_children: true,
+      },
+      {
+        id: "r2",
+        label: ci_pick(zh, "欧洲区", "Europe"),
+        depth: 0,
+        has_children: true,
+      },
+    ],
+  )
+  let async_loaded : Ref[Bool] = Ref(false)
+  let st_w = @ui_reactive.use_signal("")
+  let st_e = @ui_reactive.use_signal("")
+  let file_v = @ui_reactive.use_signal("")
+
+  let c1 = @chrome.demo_card(
+    ctx,
+    title=ci_pick(zh, "基础用法", "Basic"),
+    description=ci_pick(
+      zh, "单选树形下拉选择器。", "Basic single-select TreeSelect.",
+    ),
+    code="#|@ui_widgets.tree_select(val, items)",
+    test_id="demo-ts-basic",
+    fn() {
+      @ui_widgets.tree_select(
+        basic_v,
+        sample_tree,
+        default_expand_all=true,
+        test_id="ts-demo-basic",
+      )
+    },
+  )
+  let c2 = @chrome.demo_card(
+    ctx,
+    title=ci_pick(zh, "显示完整路径", "Show Path"),
+    description=ci_pick(
+      zh, "通过 show_path=true 和自定义 separator 显示完整祖先路径。",
+      "Show full ancestor path with `show_path=true` and custom `separator`.",
+    ),
+    code="#|@ui_widgets.tree_select(val, items, show_path=true, separator=\" / \")",
+    test_id="demo-ts-path",
+    fn() {
+      @ui_widgets.tree_select(
+        path_v,
+        sample_tree,
+        show_path=true,
+        separator=" / ",
+        default_expand_all=true,
+      )
+    },
+  )
+  let c3 = @chrome.demo_card(
+    ctx,
+    title=ci_pick(zh, "多选", "Multiple"),
+    description=ci_pick(
+      zh, "支持多选标签胶囊与 max_tag_count 折叠。", "Multi-selection with removable tag chips and `max_tag_count`.",
+    ),
+    code="#|@ui_widgets.tree_select(s, items, multiple=true, selected_keys=keys)",
+    test_id="demo-ts-multiple",
+    fn() {
+      @ui_widgets.tree_select(
+        multi_dummy,
+        sample_tree,
+        multiple=true,
+        selected_keys=multi_keys,
+        max_tag_count=2,
+        default_expand_all=true,
+        width=280.0,
+      )
+    },
+  )
+  let c4 = @chrome.demo_card(
+    ctx,
+    title=ci_pick(zh, "勾选 (Checkbox + Cascade)", "Checkable & Cascade"),
+    description=ci_pick(
+      zh, "开启 checkable 与 cascade 实现父子节点级联复选。", "Tri-state cascade checkboxes inside TreeSelect.",
+    ),
+    code="#|@ui_widgets.tree_select(s, items, checkable=true, cascade=true, selected_keys=keys)",
+    test_id="demo-ts-checkbox",
+    fn() {
+      @ui_widgets.tree_select(
+        chk_dummy,
+        sample_tree,
+        checkable=true,
+        cascade=true,
+        selected_keys=chk_keys,
+        default_expand_all=true,
+        width=280.0,
+      )
+    },
+  )
+  let c5 = @chrome.demo_card(
+    ctx,
+    title=ci_pick(zh, "指定勾选策略", "Check Strategy"),
+    description=ci_pick(
+      zh, "实时切换 All / Parent / Child 勾选回显策略。", "Switch between All, Parent, and Child check strategies.",
+    ),
+    code="#|@ui_widgets.tree_select(s, items, checkable=true, cascade=true, check_strategy_signal=cs)",
+    test_id="demo-ts-strategy",
+    fn() {
+      @ui_dsl.column(gap=8.0, children=[
+        @ui_widgets.segmented_control(strat_mode, [
+          ("all", "All"),
+          ("parent", "Parent"),
+          ("child", "Child"),
+        ]),
+        @ui_widgets.tree_select(
+          strat_dummy,
+          sample_tree,
+          checkable=true,
+          cascade=true,
+          check_strategy_signal=strat_sig,
+          selected_keys=strat_keys,
+          default_expand_all=true,
+          width=280.0,
+        ),
+      ])
+    },
+  )
+  let c6 = @chrome.demo_card(
+    ctx,
+    title=ci_pick(zh, "显示连接线", "Show Line"),
+    description=ci_pick(
+      zh, "开启 show_line=true 渲染层级缩进连接线。", "Render vertical tree connector lines via `show_line=true`.",
+    ),
+    code="#|@ui_widgets.tree_select(val, items, show_line=true)",
+    test_id="demo-ts-line",
+    fn() {
+      @ui_widgets.tree_select(
+        line_v,
+        sample_tree,
+        show_line=true,
+        default_expand_all=true,
+      )
+    },
+  )
+  let c7 = @chrome.demo_card(
+    ctx,
+    title=ci_pick(zh, "可过滤", "Filterable"),
+    description=ci_pick(
+      zh, "内置搜索框实时过滤树节点并自动展开匹配分支。", "Built-in live search input filtering tree branches automatically.",
+    ),
+    code="#|@ui_widgets.tree_select(val, items, filterable=true)",
+    test_id="demo-ts-filter",
+    fn() {
+      @ui_widgets.tree_select(
+        filt_v,
+        sample_tree,
+        filterable=true,
+        default_expand_all=true,
+      )
+    },
+  )
+  let c8 = @chrome.demo_card(
+    ctx,
+    title=ci_pick(zh, "操作插槽 (Action)", "Action Slot"),
+    description=ci_pick(
+      zh, "在下拉树底部插入自定义操作区。", "Render custom footer content below the dropdown tree via `action`.",
+    ),
+    code="#|@ui_widgets.tree_select(val, items, action=fn() { ... })",
+    test_id="demo-ts-action",
+    fn() {
+      @ui_widgets.tree_select(act_v, sample_tree, default_expand_all=true, action=fn() {
+        ci_text(
+          ci_pick(
+            zh, "底部自定义操作槽位", "Custom footer action slot",
+          ),
+          size=12.0,
+          tone=CiTone::Secondary,
+        )
+      })
+    },
+  )
+  let c9 = @chrome.demo_card(
+    ctx,
+    title=ci_pick(zh, "异步加载", "Async Load"),
+    description=ci_pick(
+      zh, "展开父节点时通过 on_load 动态追加子项。", "Lazy-load child nodes on expand via `items_signal` + `on_load`.",
+    ),
+    code="#|@ui_widgets.tree_select(val, [], items_signal=sig, on_load=fn(id) { ... })",
+    test_id="demo-ts-async",
+    fn() {
+      @ui_widgets.tree_select(async_v, [], items_signal=async_items, on_load=fn(
+        _id,
+      ) {
+        if !async_loaded.val {
+          async_loaded.val = true
+          async_items.set([
+            {
+              id: "r1",
+              label: ci_pick(zh, "亚洲区", "Asia"),
+              depth: 0,
+              has_children: true,
+            },
+            {
+              id: "r1-sh",
+              label: ci_pick(zh, "上海节点", "Shanghai"),
+              depth: 1,
+              has_children: false,
+            },
+            {
+              id: "r1-tyo",
+              label: ci_pick(zh, "东京节点", "Tokyo"),
+              depth: 1,
+              has_children: false,
+            },
+            {
+              id: "r2",
+              label: ci_pick(zh, "欧洲区", "Europe"),
+              depth: 0,
+              has_children: true,
+            },
+            {
+              id: "r2-fra",
+              label: ci_pick(zh, "法兰克福", "Frankfurt"),
+              depth: 1,
+              has_children: false,
+            },
+          ])
+        }
+      })
+    },
+  )
+  let c10 = @chrome.demo_card(
+    ctx,
+    title=ci_pick(zh, "验证状态", "Status"),
+    description=ci_pick(
+      zh, "支持 Warning 与 Error 验证边框态。", "Warning and Error validation status borders.",
+    ),
+    code="#|@ui_widgets.tree_select(v, items, status=Warning)",
+    test_id="demo-ts-status",
+    fn() {
+      @ui_dsl.column(gap=8.0, children=[
+        @ui_widgets.tree_select(
+          st_w,
+          sample_tree,
+          status=@ui_widgets.InputStatus::Warning,
+        ),
+        @ui_widgets.tree_select(
+          st_e,
+          sample_tree,
+          status=@ui_widgets.InputStatus::Error,
+        ),
+      ])
+    },
+  )
+  let c11 = @chrome.demo_card(
+    ctx,
+    title=ci_pick(zh, "文件选择器 (File Picker)", "File Picker"),
+    description=ci_pick(
+      zh, "配合 file_tree=true 与 override_default_node_click_behavior 仅允许选择文件、点击文件夹自动展开。",
+      "File picker mode: clicking folders toggles expand while clicking files selects.",
+    ),
+    code="#|@ui_widgets.tree_select(v, items, file_tree=true, override_default_node_click_behavior=...)",
+    test_id="demo-ts-file",
+    fn() {
+      @ui_widgets.tree_select(
+        file_v,
+        sample_tree,
+        file_tree=true,
+        show_path=true,
+        override_default_node_click_behavior=fn(it) {
+          if it.has_children {
+            @ui_widgets.TreeClickBehavior::ToggleExpand
+          } else {
+            @ui_widgets.TreeClickBehavior::Default
+          }
+        },
+      )
+    },
+  )
+
+  let api = @chrome.api_table(ctx, title="tree_select API", [
+    (
+      "selected / selected_keys",
+      "Signal",
+      "-",
+      ci_pick(zh, "单选/多选值信号", "Single/multiple selection signal"),
+    ),
+    (
+      "multiple / checkable / cascade / check_strategy",
+      "Bool / Enum",
+      "false / false / false / All",
+      ci_pick(
+        zh, "多选、复选框级联与策略", "Multiple tags, cascade checkboxes, and strategy",
+      ),
+    ),
+    (
+      "filterable / show_path / show_line / file_tree",
+      "Bool",
+      "false",
+      ci_pick(
+        zh, "搜索过滤、完整路径、连接线与文件树模式", "Filterable, full path, connector lines, and file-tree",
+      ),
+    ),
+    (
+      "items_signal / loading_ids / on_load",
+      "Signal / Fn?",
+      "None",
+      ci_pick(zh, "异步加载数据源与回调", "Async lazy loading"),
+    ),
+    (
+      "action / status / size / disabled",
+      "Fn? / Enum",
+      "None / Medium",
+      ci_pick(
+        zh, "底部插槽、校验状态、尺寸与禁用", "Footer slot, validation status, size, and disabled",
+      ),
+    ),
+  ])
+
+  let page = @chrome.page_animated_shell(
+    [
+      @chrome.page_header(
+        title=ci_pick(zh, "树型选择 TreeSelect", "TreeSelect"),
+        subtitle=ci_pick(
+          zh, "完整对标 Naive UI 的 11 组树型选择演示：基础、路径、多选、复选级联、勾选策略、连接线、搜索过滤、操作插槽、异步加载、验证状态与文件选择器。",
+          "Full 11-demo Naive UI TreeSelect showcase: basic, path, multiple, checkable, strategy, show-line, filterable, action, async, status, and file picker.",
+        ),
+        badge="ui_widgets",
+        test_id="page-header-tree-select",
+      ),
+      @chrome.demo_grid([c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11]),
+      api,
+    ],
+    test_id="page-comp-tree-select",
+  )
+
+  let toc : Array[(String, String)] = [
+    (
+      "basic",
+      ci_pick(zh, "基础与多选勾选", "Basic, Multiple & Checkable"),
+    ),
+    (
+      "async",
+      ci_pick(
+        zh, "过滤、异步与文件选择", "Filter, Async & File Picker",
+      ),
     ),
     ("api", "API"),
   ]

@@ -16,9 +16,9 @@ pub fn align_self(@ui_protocol.Align) -> StyleProp
 
 pub fn animate(@ui_protocol.Transition) -> StyleProp
 
-pub fn animate_enter(Node, from_opacity? : Float, from_tx? : Float, from_ty? : Float, delay_ms? : Float, transition? : @ui_protocol.Transition) -> Unit
+pub fn animate_enter(Node, from_opacity? : Float, from_tx? : Float, from_ty? : Float, from_sx? : Float, from_sy? : Float, delay_ms? : Float, transition? : @ui_protocol.Transition) -> Unit
 
-pub fn animate_exit(Node, to_opacity? : Float, to_tx? : Float, to_ty? : Float, to_sx? : Float, to_sy? : Float, delay_ms? : Float, transition? : @ui_protocol.Transition) -> Unit
+pub fn animate_exit(Node, to_opacity? : Float, to_tx? : Float, to_ty? : Float, to_sx? : Float, to_sy? : Float, collapse_height? : Bool, delay_ms? : Float, transition? : @ui_protocol.Transition) -> Unit
 
 pub fn animate_layout(enabled? : Bool) -> StyleProp
 
@@ -88,6 +88,12 @@ pub fn cursor(@ui_protocol.CursorIcon) -> StyleProp
 
 pub fn dispatch_frame_step_listeners(Double) -> Int32
 
+pub fn easing_accelerate() -> @ui_protocol.Easing
+
+pub fn easing_decelerate() -> @ui_protocol.Easing
+
+pub fn easing_standard() -> @ui_protocol.Easing
+
 pub fn ellipsis() -> StyleProp
 
 pub fn escape_instance_key(String) -> String
@@ -104,9 +110,9 @@ pub fn fling_spring(Node, to_tx? : Float, to_ty? : Float, vx? : Float, vy? : Flo
 
 pub fn flush_post_layout() -> Int32
 
-pub fn[T, K : Eq + Hash] for_each(() -> Array[T], key~ : (T) -> K, (T) -> Node, direction? : @ui_protocol.Direction, gap? : Float, stagger_ms? : Float, enter_tx? : Float, enter_ty? : Float, enter_transition? : @ui_protocol.Transition, exit_tx? : Float, exit_ty? : Float, exit_transition? : @ui_protocol.Transition, test_id? : String, key_id? : (K) -> String) -> Node
+pub fn[T, K : Eq + Hash] for_each(() -> Array[T], key~ : (T) -> K, (T) -> Node, direction? : @ui_protocol.Direction, gap? : Float, cross_gap? : Float, flex_wrap? : @ui_protocol.FlexWrap, width? : @ui_protocol.Size, stagger_ms? : Float, enter_tx? : Float, enter_ty? : Float, enter_transition? : @ui_protocol.Transition, exit_tx? : Float, exit_ty? : Float, exit_transition? : @ui_protocol.Transition, test_id? : String, key_id? : (K) -> String) -> Node
 
-pub fn[T : Eq, K : Eq + Hash] for_each_reactive(() -> Array[T], key~ : (T) -> K, (K, @ui_reactive.Memo[T]) -> Node, direction? : @ui_protocol.Direction, gap? : Float, test_id? : String, key_id? : (K) -> String) -> Node
+pub fn[T : Eq, K : Eq + Hash] for_each_reactive(() -> Array[T], key~ : (T) -> K, (K, @ui_reactive.Memo[T]) -> Node, direction? : @ui_protocol.Direction, gap? : Float, exit_transition? : @ui_protocol.Transition, exit_opacity? : Float, exit_tx? : Float, exit_ty? : Float, exit_sx? : Float, exit_sy? : Float, exit_collapse_height? : Bool, test_id? : String, key_id? : (K) -> String) -> Node
 
 pub fn frost_glass(strength? : Float, blur? : Float, rim_intensity? : Float, tint? : @ui_protocol.Color) -> StyleProp
 
@@ -166,6 +172,18 @@ pub fn min_height(@ui_protocol.Size) -> StyleProp
 
 pub fn min_width(@ui_protocol.Size) -> StyleProp
 
+pub fn motion_color_transition() -> @ui_protocol.Transition
+
+pub fn motion_fade_down() -> @ui_protocol.Transition
+
+pub fn motion_fade_in_scale_up() -> @ui_protocol.Transition
+
+pub fn motion_height_expand() -> @ui_protocol.Transition
+
+pub fn motion_icon_switch() -> @ui_protocol.Transition
+
+pub fn motion_spring_pop() -> @ui_protocol.Transition
+
 pub fn next_frame(() -> Unit) -> Unit
 
 pub fn node_from_id(@ui_protocol.NodeId) -> Node
@@ -200,6 +218,8 @@ pub fn pointer_events_none(enabled? : Bool) -> StyleProp
 
 pub fn position(@ui_protocol.PositionMode) -> StyleProp
 
+pub fn provide_form_control_context(FormControlContext, () -> Node) -> Node
+
 pub fn provide_theme(@ui_reactive.Signal[ThemeTokens], () -> Node) -> Node
 
 pub fn[T] provide_viewport_size(@ui_reactive.Signal[(Float, Float)], () -> T) -> T
@@ -222,7 +242,7 @@ pub fn right(Float) -> StyleProp
 
 pub fn row(style? : Style, gap? : Float, padding? : @ui_protocol.Edge, align? : @ui_protocol.Align, justify? : @ui_protocol.Justify, width? : @ui_protocol.Size, height? : @ui_protocol.Size, flex_grow? : Float, flex_shrink? : Float, flex_wrap? : @ui_protocol.FlexWrap, cross_gap? : Float, margin? : @ui_protocol.Edge, align_self? : @ui_protocol.Align, min_width? : @ui_protocol.Size, max_width? : @ui_protocol.Size, min_height? : @ui_protocol.Size, max_height? : @ui_protocol.Size, grid_column_span? : UInt16, grid_row_span? : UInt16, position? : @ui_protocol.PositionMode, top? : Float, right? : Float, bottom? : Float, left? : Float, z_index? : Int32, bg? : @ui_protocol.Color, radius? : Float, opacity? : Float, border_width? : Float, border_color? : @ui_protocol.Color, shadow? : @ui_protocol.BoxShadow, animate? : @ui_protocol.Transition, test_id? : String, children? : Array[Node]) -> Node
 
-pub fn schedule_exit_transition(Node, @ui_reactive.ReactiveScope, @ui_protocol.Transition, to_opacity? : Float, to_tx? : Float, to_ty? : Float, to_sx? : Float, to_sy? : Float) -> Unit
+pub fn schedule_exit_transition(Node, @ui_reactive.ReactiveScope, @ui_protocol.Transition, to_opacity? : Float, to_tx? : Float, to_ty? : Float, to_sx? : Float, to_sy? : Float, collapse_height? : Bool) -> Unit
 
 pub fn scroll_container(style? : Style, width? : @ui_protocol.Size, height? : @ui_protocol.Size, scrollbar_mode? : @ui_protocol.ScrollbarMode, bg? : @ui_protocol.Color, radius? : Float, border_width? : Float, border_color? : @ui_protocol.Color, animate? : @ui_protocol.Transition, test_id? : String, children? : Array[Node]) -> Node
 
@@ -234,7 +254,7 @@ pub fn shared_id(String) -> StyleProp
 
 pub fn shimmer(enabled? : Bool) -> StyleProp
 
-pub fn show(() -> Bool, fallback? : () -> Node, exit_transition? : @ui_protocol.Transition, exit_opacity? : Float, exit_tx? : Float, exit_ty? : Float, exit_sx? : Float, exit_sy? : Float, () -> Node) -> Node
+pub fn show(() -> Bool, fallback? : () -> Node, exit_transition? : @ui_protocol.Transition, exit_opacity? : Float, exit_tx? : Float, exit_ty? : Float, exit_sx? : Float, exit_sy? : Float, exit_collapse_height? : Bool, () -> Node) -> Node
 
 pub fn shrinkable() -> StyleProp
 
@@ -271,6 +291,8 @@ pub fn transform_dyn(() -> @ui_protocol.Transform2D) -> StyleProp
 pub fn transition_delay(Float) -> StyleProp
 
 pub fn use_container_breakpoint(Node, compact_max? : Float, medium_max? : Float) -> @ui_reactive.Memo[Breakpoint]
+
+pub fn use_form_control_context() -> FormControlContext?
 
 pub fn use_node_rect(Node) -> @ui_reactive.ReadonlySignal[NodeRect]
 
@@ -322,6 +344,31 @@ pub(all) enum Breakpoint {
   Compact
   Medium
   Expanded
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ControlSize {
+  Tiny
+  Small
+  Medium
+  Large
+}
+pub fn ControlSize::font_size(Self, ThemeTokens) -> Float
+pub fn ControlSize::height(Self, ThemeTokens) -> Float
+pub fn ControlSize::padding_x(Self) -> Float
+pub fn ControlSize::radius(Self, ThemeTokens) -> Float
+
+pub(all) struct FormControlContext {
+  size : ControlSize
+  disabled : Bool
+  status : () -> FormStatus
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum FormStatus {
+  Default
+  Warning
+  Error
 }
 
 #derive(Eq, @debug.Debug)
@@ -471,9 +518,24 @@ pub(all) struct ThemeTokens {
   text_on_accent : @ui_protocol.Color
   accent_primary : @ui_protocol.Color
   accent_hover : @ui_protocol.Color
+  accent_pressed : @ui_protocol.Color
+  accent_suppl : @ui_protocol.Color
+  info : @ui_protocol.Color
+  info_hover : @ui_protocol.Color
+  info_pressed : @ui_protocol.Color
+  info_suppl : @ui_protocol.Color
   success : @ui_protocol.Color
+  success_hover : @ui_protocol.Color
+  success_pressed : @ui_protocol.Color
+  success_suppl : @ui_protocol.Color
   warning : @ui_protocol.Color
+  warning_hover : @ui_protocol.Color
+  warning_pressed : @ui_protocol.Color
+  warning_suppl : @ui_protocol.Color
   danger : @ui_protocol.Color
+  danger_hover : @ui_protocol.Color
+  danger_pressed : @ui_protocol.Color
+  danger_suppl : @ui_protocol.Color
   radius_sm : Float
   radius_md : Float
   radius_lg : Float
@@ -487,8 +549,19 @@ pub(all) struct ThemeTokens {
   font_md : Float
   font_lg : Float
   font_xl : Float
+  height_tiny : Float
+  height_sm : Float
+  height_md : Float
+  height_lg : Float
+  focus_ring_blur : Float
+  focus_ring_spread : Float
+  focus_ring_alpha : Float
+  motion_fast_ms : Float
+  motion_normal_ms : Float
+  motion_slow_ms : Float
 }
 pub fn ThemeTokens::dark() -> Self
+pub fn ThemeTokens::focus_ring_shadow(Self, Bool, color? : @ui_protocol.Color) -> @ui_protocol.BoxShadow
 pub fn ThemeTokens::light() -> Self
 pub fn ThemeTokens::resolve(ThemePreference, system_dark~ : Bool) -> Self
 

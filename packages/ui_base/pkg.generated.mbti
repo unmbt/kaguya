@@ -15,19 +15,39 @@ pub fn handle_roving_key(UInt32, Int32, Int32, orientation? : NavOrientation, wr
 
 pub fn headless_button(@ui_dsl.Node, String, disabled? : Bool, destructive? : Bool, bind_keyboard? : Bool, on_press? : () -> Unit) -> @ui_dsl.Node
 
+pub fn headless_checkbox(@ui_reactive.Signal[Bool], indeterminate? : () -> Bool, label? : String, disabled? : Bool, on_change? : (Bool) -> Unit, render~ : (@ui_reactive.Signal[Bool], @ui_reactive.Signal[Bool]) -> @ui_dsl.Node) -> @ui_dsl.Node
+
+pub fn headless_collapse(Array[HeadlessCollapseItem], expanded? : @ui_reactive.Signal[Array[String]], accordion? : Bool, on_change? : (Array[String]) -> Unit, render_item~ : (Int32, HeadlessCollapseItem, () -> Bool, @ui_reactive.Signal[Bool], () -> Unit) -> (@ui_dsl.Node, @ui_dsl.Node), render_group~ : (Array[@ui_dsl.Node]) -> @ui_dsl.Node) -> @ui_dsl.Node
+
+pub fn headless_combobox(@ui_reactive.Signal[String], (String) -> Array[String], label? : String, disabled? : Bool, backdrop_z_index? : Int32, exit_transition? : @ui_protocol.Transition, exit_opacity? : Float, exit_ty? : Float, on_change? : (String) -> Unit, on_select? : (String) -> Unit, test_id? : String, render_input~ : (HeadlessComboboxState) -> @ui_dsl.Node, render_popup~ : (HeadlessComboboxState, @ui_reactive.ReadonlySignal[@ui_dsl.NodeRect]) -> @ui_dsl.Node) -> @ui_dsl.Node
+
 pub fn headless_dialog(@ui_reactive.Signal[Bool], title? : String, focus_trap? : FocusTrapState, on_close? : () -> Unit, render~ : (FocusTrapState, () -> Unit) -> @ui_dsl.Node) -> @ui_dsl.Node
 
-pub fn headless_menu(@ui_reactive.Signal[Bool], Array[HeadlessMenuItem], label? : String, on_select? : (String) -> Unit, exit_transition? : @ui_protocol.Transition, exit_opacity? : Float, exit_tx? : Float, exit_ty? : Float, exit_sx? : Float, exit_sy? : Float, render_item~ : (HeadlessMenuItem, () -> Bool) -> @ui_dsl.Node, render_container? : (Array[@ui_dsl.Node]) -> @ui_dsl.Node) -> @ui_dsl.Node
+pub fn headless_disclosure(expanded? : @ui_reactive.Signal[Bool], default_expanded? : Bool, label? : String, disabled? : Bool, on_change? : (Bool) -> Unit, render_trigger~ : (@ui_reactive.Signal[Bool], @ui_reactive.Signal[Bool], () -> Unit) -> @ui_dsl.Node, render_content~ : (@ui_reactive.Signal[Bool]) -> @ui_dsl.Node, render_container~ : (@ui_dsl.Node, @ui_dsl.Node) -> @ui_dsl.Node) -> @ui_dsl.Node
+
+pub fn headless_floating_popover(open? : @ui_reactive.Signal[Bool], trigger_mode? : FloatingTriggerMode, placement? : FloatingPlacement, offset? : Float, padding? : Float, flip? : Bool, shift? : Bool, delay_ms? : Float, leave_delay_ms? : Float, close_on_outside_click? : Bool, fallback_width? : Float, fallback_height? : Float, trigger_label? : String, backdrop_z_index? : Int32, exit_transition? : @ui_protocol.Transition, exit_opacity? : Float, exit_sx? : Float, exit_sy? : Float, on_open_change? : (Bool) -> Unit, test_id? : String, render_trigger~ : (@ui_reactive.Signal[Bool]) -> @ui_dsl.Node, render_content~ : (() -> Unit, @ui_reactive.Signal[FloatingPlacement]) -> @ui_dsl.Node) -> @ui_dsl.Node
+
+pub fn headless_menu(@ui_reactive.Signal[Bool], Array[HeadlessMenuItem], label? : String, non_closing_ids? : Array[String], on_select? : (String) -> Unit, exit_transition? : @ui_protocol.Transition, exit_opacity? : Float, exit_tx? : Float, exit_ty? : Float, exit_sx? : Float, exit_sy? : Float, render_item~ : (HeadlessMenuItem, () -> Bool) -> @ui_dsl.Node, render_container? : (Array[@ui_dsl.Node]) -> @ui_dsl.Node) -> @ui_dsl.Node
 
 pub fn headless_popover(open? : @ui_reactive.Signal[Bool], default_open? : Bool, label? : String, on_open_change? : (Bool) -> Unit, exit_transition? : @ui_protocol.Transition, exit_opacity? : Float, exit_tx? : Float, exit_ty? : Float, exit_sx? : Float, exit_sy? : Float, render_trigger~ : (@ui_reactive.Signal[Bool], () -> Unit) -> @ui_dsl.Node, render_content~ : (() -> Unit) -> @ui_dsl.Node, test_id? : String) -> @ui_dsl.Node
 
+pub fn headless_radio_group(@ui_reactive.Signal[String], Array[(String, String)], disabled? : Bool, disabled_values? : Array[String], on_change? : (String) -> Unit, render_item~ : (Int32, String, String, Bool, @ui_reactive.Signal[Bool]) -> @ui_dsl.Node, render_group~ : (Array[@ui_dsl.Node]) -> @ui_dsl.Node) -> @ui_dsl.Node
+
+pub fn headless_range_slider(@ui_reactive.Signal[(Float, Float)], min? : Float, max? : Float, step? : Float, thumb_size? : Float, track_length? : Float, label? : String, disabled? : Bool, on_change? : ((Float, Float)) -> Unit, render~ : (HeadlessRangeSliderState) -> @ui_dsl.Node) -> @ui_dsl.Node
+
 pub fn headless_select(selected? : @ui_reactive.Signal[String], default_value? : String, Array[(String, String)], label? : String, disabled? : Bool, on_change? : (String) -> Unit, render_trigger~ : (HeadlessSelectState) -> @ui_dsl.Node, render_menu~ : (HeadlessSelectState) -> @ui_dsl.Node, test_id? : String) -> @ui_dsl.Node
+
+pub fn headless_slider(@ui_reactive.Signal[Float], min? : Float, max? : Float, step? : Float, vertical? : Bool, thumb_size? : Float, fallback_length? : Float, use_measured_length? : Bool, label? : String, disabled? : Bool, on_change? : (Float) -> Unit, on_drag_change? : (Bool) -> Unit, render~ : (HeadlessSliderState) -> @ui_dsl.Node) -> @ui_dsl.Node
 
 pub fn headless_switch(checked? : @ui_reactive.Signal[Bool], default_checked? : Bool, label? : String, disabled? : Bool, on_change? : (Bool) -> Unit, render~ : (@ui_reactive.Signal[Bool]) -> @ui_dsl.Node) -> @ui_dsl.Node
 
 pub fn headless_tabs(active? : @ui_reactive.Signal[String], default_tab? : String, Array[HeadlessTabSpec], orientation? : NavOrientation, on_change? : (String) -> Unit, render_tab~ : (HeadlessTabSpec, () -> Bool) -> @ui_dsl.Node, render_panel~ : (String) -> @ui_dsl.Node, render_list? : (Array[@ui_dsl.Node]) -> @ui_dsl.Node, test_id? : String) -> @ui_dsl.Node
 
-pub fn headless_tree(Array[HeadlessTreeItem], selected? : @ui_reactive.Signal[String], expanded? : @ui_reactive.Signal[Array[String]], label? : String, on_select? : (String) -> Unit, on_toggle_expand? : (String, Bool) -> Unit, render_item~ : (HeadlessTreeItem, () -> Bool, () -> Bool) -> @ui_dsl.Node, test_id? : String) -> @ui_dsl.Node
+pub fn headless_tooltip(placement? : FloatingPlacement, offset? : Float, padding? : Float, flip? : Bool, shift? : Bool, delay_ms? : Float, fallback_width? : Float, fallback_height? : Float, z_index? : Int32, exit_transition? : @ui_protocol.Transition, exit_opacity? : Float, exit_ty? : Float, test_id? : String, render_trigger~ : (@ui_reactive.Signal[Bool]) -> @ui_dsl.Node, render_content~ : (@ui_reactive.Signal[FloatingPlacement]) -> @ui_dsl.Node) -> @ui_dsl.Node
+
+pub fn headless_tree(Array[HeadlessTreeItem], selected? : @ui_reactive.Signal[String], expanded? : @ui_reactive.Signal[Array[String]], disabled_ids? : Array[String], label? : String, on_select? : (String) -> Unit, on_toggle_expand? : (String, Bool) -> Unit, render_item~ : (HeadlessTreeItem, () -> Bool, () -> Bool) -> @ui_dsl.Node, test_id? : String) -> @ui_dsl.Node
+
+pub fn roving_next_enabled(Int32, Int32, Int32, (Int32) -> Bool) -> Int32
 
 pub fn roving_next_index(Int32, Int32, wrap? : Bool) -> Int32
 
@@ -63,25 +83,70 @@ pub(all) struct FloatingPosition {
   shifted : Bool
 }
 
+#derive(Eq, @debug.Debug)
+pub(all) enum FloatingTriggerMode {
+  Hover
+  Click
+  Focus
+  Manual
+}
+
 pub struct FocusTrapState {
   mut active : Bool
   mut focusable_ids : Array[String]
+  mut focusable_nodes : Array[@ui_protocol.NodeId]
   mut current_index : Int32
+  mut current_node_index : Int32
   mut restore_target : String?
+  mut restore_node : @ui_protocol.NodeId?
 }
-pub fn FocusTrapState::activate(Self, restore_target? : String) -> Unit
+pub fn FocusTrapState::activate(Self, restore_target? : String, restore_node? : @ui_protocol.NodeId) -> Unit
 pub fn FocusTrapState::current_focus(Self) -> String?
 pub fn FocusTrapState::deactivate(Self) -> String?
 pub fn FocusTrapState::handle_tab(Self, UInt32, Byte) -> String?
 pub fn FocusTrapState::is_active(Self) -> Bool
 pub fn FocusTrapState::new(focusable_ids? : Array[String]) -> Self
+pub fn FocusTrapState::set_focusable_nodes(Self, Array[@ui_protocol.NodeId]) -> Unit
 pub fn FocusTrapState::set_focusables(Self, Array[String]) -> Unit
+
+pub(all) struct HeadlessCollapseItem {
+  id : String
+  label : String
+  disabled : Bool
+}
+
+pub struct HeadlessComboboxState {
+  value : @ui_reactive.Signal[String]
+  open : @ui_reactive.Signal[Bool]
+  highlighted_index : @ui_reactive.Signal[Int32]
+  suggestions : @ui_reactive.Memo[Array[String]]
+  disabled : Bool
+  // private fields
+}
+pub fn HeadlessComboboxState::close(Self) -> Unit
+pub fn HeadlessComboboxState::commit(Self, String) -> Unit
+pub fn HeadlessComboboxState::handle_input(Self, String) -> Unit
+pub fn HeadlessComboboxState::submit(Self, String) -> Unit
 
 pub(all) struct HeadlessMenuItem {
   id : String
   label : String
   disabled : Bool
 }
+
+pub struct HeadlessRangeSliderState {
+  value : @ui_reactive.Signal[(Float, Float)]
+  hovered : @ui_reactive.Signal[Bool]
+  focused : @ui_reactive.Signal[Bool]
+  dragging : @ui_reactive.Signal[Bool]
+  min : Float
+  max : Float
+  step : Float
+  disabled : Bool
+  thumb_size : Float
+  track_length : Float
+}
+pub fn HeadlessRangeSliderState::ratio_of(Self, Float) -> Float
 
 pub struct HeadlessSelectState {
   selected : @ui_reactive.Signal[String]
@@ -94,11 +159,33 @@ pub struct HeadlessSelectState {
 pub fn HeadlessSelectState::choose_index(Self, Int32) -> Unit
 pub fn HeadlessSelectState::handle_key(Self, UInt32) -> Bool
 
+pub struct HeadlessSliderState {
+  value : @ui_reactive.Signal[Float]
+  hovered : @ui_reactive.Signal[Bool]
+  focused : @ui_reactive.Signal[Bool]
+  dragging : @ui_reactive.Signal[Bool]
+  min : Float
+  max : Float
+  step : Float
+  vertical : Bool
+  disabled : Bool
+  thumb_size : Float
+  fallback_length : Float
+  use_measured_length : Bool
+  // private fields
+}
+pub fn HeadlessSliderState::commit(Self, Float) -> Unit
+pub fn HeadlessSliderState::length(Self) -> Float
+pub fn HeadlessSliderState::length_peek(Self) -> Float
+pub fn HeadlessSliderState::ratio(Self) -> Float
+pub fn HeadlessSliderState::ratio_of(Self, Float) -> Float
+
 pub(all) struct HeadlessTabSpec {
   id : String
   label : String
 }
 
+#derive(Eq, @debug.Debug)
 pub(all) struct HeadlessTreeItem {
   id : String
   label : String

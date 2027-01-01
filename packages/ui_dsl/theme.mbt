@@ -17,6 +17,46 @@ pub(all) enum ThemePreference {
 }
 
 ///|
+/// Unified validation status shared across `ui_form` and `ui_widgets` inputs via Context.
+#derive(Eq, Debug)
+pub(all) enum FormStatus {
+  Default
+  Warning
+  Error
+}
+
+///|
+/// Inherited form-level control configuration propagated from `form` / `form_item`
+/// down to descendant input widgets via reactive Context.
+/// `status` is a reactive getter closure so descendant inputs update dynamically
+/// whenever validation errors appear or clear after mount.
+pub(all) struct FormControlContext {
+  size : ControlSize
+  disabled : Bool
+  status : () -> FormStatus
+}
+
+///|
+let form_control_ctx : @ui_reactive.Context[FormControlContext?] = @ui_reactive.create_context(
+  None,
+)
+
+///|
+/// Provide inherited `FormControlContext` (`size`, `disabled`, `status`) to descendants.
+pub fn provide_form_control_context(
+  ctx : FormControlContext,
+  render : () -> Node,
+) -> Node {
+  @ui_reactive.provide(form_control_ctx, Some(ctx), render)
+}
+
+///|
+/// Read the enclosing `FormControlContext`, if inside a `form` or `form_item`.
+pub fn use_form_control_context() -> FormControlContext? {
+  @ui_reactive.use_context(form_control_ctx)
+}
+
+///|
 /// Resolve concrete `ThemeTokens` from a user `ThemePreference` and the host OS dark-mode flag.
 pub fn ThemeTokens::resolve(
   pref : ThemePreference,
@@ -31,6 +71,59 @@ pub fn ThemeTokens::resolve(
       }
     Light => ThemeTokens::light()
     Dark => ThemeTokens::dark()
+  }
+}
+
+///|
+/// Unified four-step control size grid strictly aligned with Naive UI
+/// (`Tiny=22px`, `Small=28px`, `Medium=34px`, `Large=40px`).
+#derive(Eq, Debug)
+pub(all) enum ControlSize {
+  Tiny
+  Small
+  Medium
+  Large
+}
+
+///|
+/// Resolve control height in logical pixels from `ThemeTokens`.
+pub fn ControlSize::height(self : ControlSize, t : ThemeTokens) -> Float {
+  match self {
+    Tiny => t.height_tiny
+    Small => t.height_sm
+    Medium => t.height_md
+    Large => t.height_lg
+  }
+}
+
+///|
+/// Resolve control typography size in logical pixels from `ThemeTokens`.
+pub fn ControlSize::font_size(self : ControlSize, t : ThemeTokens) -> Float {
+  match self {
+    Tiny => t.font_xs
+    Small => 12.0
+    Medium => t.font_md
+    Large => 15.0
+  }
+}
+
+///|
+/// Resolve horizontal inner padding in logical pixels for buttons and inputs.
+pub fn ControlSize::padding_x(self : ControlSize) -> Float {
+  match self {
+    Tiny => 8.0
+    Small => 10.0
+    Medium => 14.0
+    Large => 18.0
+  }
+}
+
+///|
+/// Resolve corner radius from `ThemeTokens` matching the control scale.
+pub fn ControlSize::radius(self : ControlSize, t : ThemeTokens) -> Float {
+  match self {
+    Tiny | Small => t.radius_sm
+    Medium | Large => t.radius_md
   }
 }
 
@@ -55,9 +148,24 @@ pub(all) struct ThemeTokens {
   text_on_accent : @ui_protocol.Color
   accent_primary : @ui_protocol.Color
   accent_hover : @ui_protocol.Color
+  accent_pressed : @ui_protocol.Color
+  accent_suppl : @ui_protocol.Color
+  info : @ui_protocol.Color
+  info_hover : @ui_protocol.Color
+  info_pressed : @ui_protocol.Color
+  info_suppl : @ui_protocol.Color
   success : @ui_protocol.Color
+  success_hover : @ui_protocol.Color
+  success_pressed : @ui_protocol.Color
+  success_suppl : @ui_protocol.Color
   warning : @ui_protocol.Color
+  warning_hover : @ui_protocol.Color
+  warning_pressed : @ui_protocol.Color
+  warning_suppl : @ui_protocol.Color
   danger : @ui_protocol.Color
+  danger_hover : @ui_protocol.Color
+  danger_pressed : @ui_protocol.Color
+  danger_suppl : @ui_protocol.Color
   radius_sm : Float
   radius_md : Float
   radius_lg : Float
@@ -71,6 +179,16 @@ pub(all) struct ThemeTokens {
   font_md : Float
   font_lg : Float
   font_xl : Float
+  height_tiny : Float
+  height_sm : Float
+  height_md : Float
+  height_lg : Float
+  focus_ring_blur : Float
+  focus_ring_spread : Float
+  focus_ring_alpha : Float
+  motion_fast_ms : Float
+  motion_normal_ms : Float
+  motion_slow_ms : Float
 }
 
 ///|
@@ -93,9 +211,24 @@ pub fn ThemeTokens::light() -> ThemeTokens {
     text_on_accent: @ui_protocol.Color::hex(0xFFFFFFU),
     accent_primary: @ui_protocol.Color::hex(0x4F46E5U),
     accent_hover: @ui_protocol.Color::hex(0x4338CAU),
+    accent_pressed: @ui_protocol.Color::hex(0x3730A3U),
+    accent_suppl: @ui_protocol.Color::hex(0x6366F1U),
+    info: @ui_protocol.Color::hex(0x1D6FD8U),
+    info_hover: @ui_protocol.Color::hex(0x2B7FE8U),
+    info_pressed: @ui_protocol.Color::hex(0x175BB3U),
+    info_suppl: @ui_protocol.Color::hex(0x3B82F6U),
     success: @ui_protocol.Color::hex(0x047857U),
+    success_hover: @ui_protocol.Color::hex(0x059669U),
+    success_pressed: @ui_protocol.Color::hex(0x065F46U),
+    success_suppl: @ui_protocol.Color::hex(0x10B981U),
     warning: @ui_protocol.Color::hex(0xB45309U),
+    warning_hover: @ui_protocol.Color::hex(0xD97706U),
+    warning_pressed: @ui_protocol.Color::hex(0x92400EU),
+    warning_suppl: @ui_protocol.Color::hex(0xF59E0BU),
     danger: @ui_protocol.Color::hex(0xDC2626U),
+    danger_hover: @ui_protocol.Color::hex(0xEF4444U),
+    danger_pressed: @ui_protocol.Color::hex(0xB91C1CU),
+    danger_suppl: @ui_protocol.Color::hex(0xF87171U),
     radius_sm: 6.0,
     radius_md: 8.0,
     radius_lg: 12.0,
@@ -109,11 +242,22 @@ pub fn ThemeTokens::light() -> ThemeTokens {
     font_md: 14.0,
     font_lg: 18.0,
     font_xl: 24.0,
+    height_tiny: 22.0,
+    height_sm: 28.0,
+    height_md: 34.0,
+    height_lg: 40.0,
+    focus_ring_blur: 4.0,
+    focus_ring_spread: 2.0,
+    focus_ring_alpha: 0.25,
+    motion_fast_ms: 150.0,
+    motion_normal_ms: 220.0,
+    motion_slow_ms: 300.0,
   }
 }
 
 ///|
-/// Built-in high-contrast Dark theme token palette (WCAG AA contrast compliant).
+/// Built-in high-contrast Dark theme token palette (WCAG AA contrast compliant
+/// on both surface backgrounds and `text_on_accent`).
 pub fn ThemeTokens::dark() -> ThemeTokens {
   {
     mode: Dark,
@@ -129,12 +273,27 @@ pub fn ThemeTokens::dark() -> ThemeTokens {
     text_primary: @ui_protocol.Color::hex(0xF8FAFCU),
     text_secondary: @ui_protocol.Color::hex(0xCBD5E1U),
     text_muted: @ui_protocol.Color::hex(0x94A3B8U),
-    text_on_accent: @ui_protocol.Color::hex(0xFFFFFFU),
-    accent_primary: @ui_protocol.Color::hex(0x4F46E5U),
-    accent_hover: @ui_protocol.Color::hex(0x4338CAU),
+    text_on_accent: @ui_protocol.Color::hex(0x0B1120U),
+    accent_primary: @ui_protocol.Color::hex(0x818CF8U),
+    accent_hover: @ui_protocol.Color::hex(0xA5B4FCU),
+    accent_pressed: @ui_protocol.Color::hex(0x6366F1U),
+    accent_suppl: @ui_protocol.Color::hex(0x6366F1U),
+    info: @ui_protocol.Color::hex(0x60A5FAU),
+    info_hover: @ui_protocol.Color::hex(0x93C5FDU),
+    info_pressed: @ui_protocol.Color::hex(0x3B82F6U),
+    info_suppl: @ui_protocol.Color::hex(0x3B82F6U),
     success: @ui_protocol.Color::hex(0x34D399U),
+    success_hover: @ui_protocol.Color::hex(0x6EE7B7U),
+    success_pressed: @ui_protocol.Color::hex(0x10B981U),
+    success_suppl: @ui_protocol.Color::hex(0x10B981U),
     warning: @ui_protocol.Color::hex(0xFBBF24U),
-    danger: @ui_protocol.Color::hex(0xDC2626U),
+    warning_hover: @ui_protocol.Color::hex(0xFCD34DU),
+    warning_pressed: @ui_protocol.Color::hex(0xF59E0BU),
+    warning_suppl: @ui_protocol.Color::hex(0xF59E0BU),
+    danger: @ui_protocol.Color::hex(0xF87171U),
+    danger_hover: @ui_protocol.Color::hex(0xFCA5A5U),
+    danger_pressed: @ui_protocol.Color::hex(0xEF4444U),
+    danger_suppl: @ui_protocol.Color::hex(0xEF4444U),
     radius_sm: 6.0,
     radius_md: 8.0,
     radius_lg: 12.0,
@@ -148,6 +307,53 @@ pub fn ThemeTokens::dark() -> ThemeTokens {
     font_md: 14.0,
     font_lg: 18.0,
     font_xl: 24.0,
+    height_tiny: 22.0,
+    height_sm: 28.0,
+    height_md: 34.0,
+    height_lg: 40.0,
+    focus_ring_blur: 4.0,
+    focus_ring_spread: 2.0,
+    focus_ring_alpha: 0.25,
+    motion_fast_ms: 150.0,
+    motion_normal_ms: 220.0,
+    motion_slow_ms: 300.0,
+  }
+}
+
+///|
+/// Unified keyboard focus ring shadow driven by `ThemeTokens` (`focus_ring_blur`,
+/// `focus_ring_spread`, `focus_ring_alpha`). Always returns a concrete `BoxShadow`
+/// (transparent when inactive) so 120Hz render-thread shadow transitions interpolate smoothly.
+pub fn ThemeTokens::focus_ring_shadow(
+  self : ThemeTokens,
+  active : Bool,
+  color? : @ui_protocol.Color,
+) -> @ui_protocol.BoxShadow {
+  if active {
+    let base = match color {
+      Some(c) => c
+      None => self.border_focus
+    }
+    @ui_protocol.BoxShadow::new(
+      offset_x=0.0,
+      offset_y=0.0,
+      blur=self.focus_ring_blur,
+      spread=self.focus_ring_spread,
+      color=@ui_protocol.Color::rgba(
+        base.r.to_int(),
+        base.g.to_int(),
+        base.b.to_int(),
+        self.focus_ring_alpha.to_double(),
+      ),
+    )
+  } else {
+    @ui_protocol.BoxShadow::new(
+      offset_x=0.0,
+      offset_y=0.0,
+      blur=0.0,
+      spread=0.0,
+      color=@ui_protocol.Color::rgba(0, 0, 0, 0.0),
+    )
   }
 }
 
@@ -283,12 +489,64 @@ pub fn bind_layout_style(
 }
 
 ///|
+/// Naive UI / Material standard ease-in-out curve `cubic-bezier(0.4, 0, 0.2, 1)`.
+pub fn easing_standard() -> @ui_protocol.Easing {
+  @ui_protocol.Easing::CubicBezier(0.4, 0.0, 0.2, 1.0)
+}
+
+///|
+/// Naive UI / Material decelerate curve `cubic-bezier(0, 0, 0.2, 1)`.
+pub fn easing_decelerate() -> @ui_protocol.Easing {
+  @ui_protocol.Easing::CubicBezier(0.0, 0.0, 0.2, 1.0)
+}
+
+///|
+/// Naive UI / Material accelerate curve `cubic-bezier(0.4, 0, 1, 1)`.
+pub fn easing_accelerate() -> @ui_protocol.Easing {
+  @ui_protocol.Easing::CubicBezier(0.4, 0.0, 1.0, 1.0)
+}
+
+///|
 /// Default smooth paint-only transition curve for Light/Dark theme cross-fades (120Hz render thread).
 pub fn theme_transition() -> @ui_protocol.Transition {
-  @ui_protocol.Transition::Tween(
-    duration_ms=220.0,
-    easing=@ui_protocol.Easing::EaseOut,
-  )
+  @ui_protocol.Transition::Tween(duration_ms=220.0, easing=easing_decelerate())
+}
+
+///|
+/// Naive UI `fade-in-scale-up` (200ms decelerate) for popovers, menus, color pickers, and badges.
+pub fn motion_fade_in_scale_up() -> @ui_protocol.Transition {
+  @ui_protocol.Transition::Tween(duration_ms=200.0, easing=easing_decelerate())
+}
+
+///|
+/// Naive UI `fade-in-height-expand` / `fade-in-width-expand` (300ms standard) for
+/// collapsible sidebars, tree branches, and alert dismissal.
+pub fn motion_height_expand() -> @ui_protocol.Transition {
+  @ui_protocol.Transition::Tween(duration_ms=300.0, easing=easing_standard())
+}
+
+///|
+/// Naive UI `fade-down` (260ms decelerate) for dropdowns, result views, empty states, and timelines.
+pub fn motion_fade_down() -> @ui_protocol.Transition {
+  @ui_protocol.Transition::Tween(duration_ms=260.0, easing=easing_decelerate())
+}
+
+///|
+/// Naive UI `icon-switch` (240ms standard) for chevron rotation, step indicators, and toggles.
+pub fn motion_icon_switch() -> @ui_protocol.Transition {
+  @ui_protocol.Transition::Tween(duration_ms=240.0, easing=easing_standard())
+}
+
+///|
+/// Naive UI universal 300ms surface/border/color transition.
+pub fn motion_color_transition() -> @ui_protocol.Transition {
+  @ui_protocol.Transition::Tween(duration_ms=300.0, easing=easing_standard())
+}
+
+///|
+/// Crisp spring micro-interaction preset (220ms, light bounce) for active pills, swatches, and OTP cells.
+pub fn motion_spring_pop() -> @ui_protocol.Transition {
+  @ui_protocol.Transition::spring_duration(duration_s=0.22, bounce=0.18)
 }
 
 ///|
@@ -300,6 +558,8 @@ pub fn animate_enter(
   from_opacity~ : Float = 0.0,
   from_tx~ : Float = 0.0,
   from_ty~ : Float = 0.0,
+  from_sx~ : Float = 1.0,
+  from_sy~ : Float = 1.0,
   delay_ms~ : Float = 0.0,
   transition~ : @ui_protocol.Transition = @ui_protocol.Transition::spring_duration(
     duration_s=0.20,
@@ -307,7 +567,10 @@ pub fn animate_enter(
   ),
 ) -> Unit {
   let has_opacity = from_opacity >= (0.0 : Float)
-  let has_offset = from_tx != (0.0 : Float) || from_ty != (0.0 : Float)
+  let has_xform = from_tx != (0.0 : Float) ||
+    from_ty != (0.0 : Float) ||
+    from_sx != (1.0 : Float) ||
+    from_sy != (1.0 : Float)
   // 1) Set starting visual/transform instantly before attaching transition curve.
   @ui_protocol.emit_set_transition(
     node.id,
@@ -326,10 +589,12 @@ pub fn animate_enter(
       transition_delay_ms: Some(delay_ms),
     })
   }
-  if has_offset {
+  if has_xform {
     @ui_protocol.emit_set_transform(
       node.id,
-      @ui_protocol.Transform2D::translate(from_tx, from_ty),
+      @ui_protocol.Transform2D::translate_scale(
+        from_tx, from_ty, from_sx, from_sy,
+      ),
     )
   }
   // 2) Attach transition curve and immediately target settled rest state.
@@ -341,7 +606,7 @@ pub fn animate_enter(
       transition_delay_ms: Some(delay_ms),
     })
   }
-  if has_offset {
+  if has_xform {
     @ui_protocol.emit_set_transform_with_velocity(
       node.id,
       @ui_protocol.Transform2D::identity(),

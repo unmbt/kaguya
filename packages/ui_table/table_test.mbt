@@ -568,3 +568,112 @@ test "virtual_table renders uniform 40px clipped ellipsis headers, hairline divi
   @ui_protocol.clear_direct_sink()
   @ui_reactive.set_diagnostics_enabled(false)
 }
+
+///|
+test "Phase 21C: DataTable custom sorter, render_cell, column filter, right-fixed column, empty_state, summary, pagination, and static table" {
+  @ui_protocol.reset_bridge()
+  let tid_map : Map[String, @ui_protocol.NodeId] = Map([])
+  @ui_protocol.set_direct_sink(fn(cmd) {
+    match cmd {
+      @ui_protocol.Command::SetTestId(id~, test_id~) => tid_map[test_id] = id
+      _ => ()
+    }
+  })
+
+  let cols = [
+    @ui_table.TableColumn::new(id="name", title="Name", width=120.0),
+    @ui_table.TableColumn::new(
+      id="score",
+      title="Score",
+      width=80.0,
+      align=@ui_table.ColumnAlign::Right,
+      filter_options=[("10", "10"), ("100", "100")],
+    ),
+    @ui_table.TableColumn::new(
+      id="actions",
+      title="Actions",
+      width=90.0,
+      fixed=@ui_table.ColumnFixed::Right,
+    ),
+  ]
+  let st = @ui_table.TableState::new(cols, page_size=2)
+  let scores = [100, 20, 5]
+  let cell_text = fn(r : Int32, cid : String) -> String {
+    match cid {
+      "name" => "Row-\{r}"
+      "score" => "\{scores[r]}"
+      _ => "Edit"
+    }
+  }
+  let num_sorter = fn(cid : String, a : Int32, b : Int32) -> Int32 {
+    if cid == "score" {
+      scores[a] - scores[b]
+    } else {
+      a - b
+    }
+  }
+  let _ = st.toggle_sort("score") // Asc
+  let sorted = st.projected_indices(3, cell_text, sorter=num_sorter)
+  // Numeric order: 5 (row 2), 20 (row 1), 100 (row 0) — NOT lexicographical "100", "20", "5"!
+  assert_eq(sorted, [2, 1, 0])
+
+  // Column filter
+  st.set_column_filter("score", "100")
+  assert_eq(st.projected_indices(3, cell_text, sorter=num_sorter), [0])
+  st.set_column_filter("score", "")
+
+  let count = @ui_reactive.use_signal(3)
+  let (_, scope) = @ui_reactive.with_scope(fn() {
+    let _ = @ui_dsl.column(children=[
+      @ui_table.virtual_table(
+        fn() { count.get() },
+        state=st,
+        cell_text~,
+        render_cell=fn(r, cid) {
+          if cid == "actions" {
+            @ui_widgets.tag("Row\{r}", test_id="cell-tag-\{r}")
+          } else {
+            @ui_dsl.text(cell_text(r, cid))
+          }
+        },
+        sorter=num_sorter,
+        striped=true,
+        paginated=true,
+        summary=fn(rows) { [("name", @ui_dsl.text("Total: \{rows.length()}"))] },
+        test_id="dt21",
+      ),
+      @ui_table.table(
+        ["Key", "Value"],
+        [[@ui_dsl.text("Engine"), @ui_dsl.text("Kaguya")]],
+        striped=true,
+        test_id="st21",
+      ),
+    ])
+  })
+  assert_true(tid_map.contains("dt21-summary"))
+  assert_true(tid_map.contains("dt21-pagination"))
+  assert_true(tid_map.contains("st21"))
+  // Dropping count to 0 mounts automatic empty_state
+  count.set(0)
+  assert_true(tid_map.contains("dt21-empty"))
+
+  // Audit regression: empty -> non-empty must remount fresh virtual body cleanly,
+  // and summary + render_cell must stay reactive on filter/sort!
+  let texts : Map[UInt32, String] = Map([])
+  @ui_protocol.set_direct_sink(fn(cmd) {
+    match cmd {
+      @ui_protocol.Command::SetTestId(id~, test_id~) => tid_map[test_id] = id
+      @ui_protocol.Command::SetText(id~, content~) => texts[id.value] = content
+      _ => ()
+    }
+  })
+  count.set(3)
+  assert_true(tid_map.contains("dt21-summary"))
+  st.set_column_filter("score", "100")
+  let mut saw_total_1 = false
+  texts.each(fn(_, s) { if s == "Total: 1" { saw_total_1 = true } })
+  assert_true(saw_total_1)
+
+  scope.dispose()
+  @ui_protocol.clear_direct_sink()
+}

@@ -167,6 +167,9 @@ const CURVE_TWEEN_EASE_OUT : Byte = b'\x04'
 const CURVE_TWEEN_EASE_IN_OUT : Byte = b'\x05'
 
 ///|
+const CURVE_TWEEN_CUBIC_BEZIER : Byte = b'\x06'
+
+///|
 fn anim_track_key(slot : Int32, prop : Byte) -> UInt64 {
   (slot.reinterpret_as_uint().to_uint64() << 8) | prop.to_int().to_uint64()
 }
@@ -185,6 +188,10 @@ pub struct AnimationTrackArena {
   param_a : Array[Float]
   param_b : Array[Float]
   param_c : Array[Float]
+  bezier_x1 : Array[Float]
+  bezier_y1 : Array[Float]
+  bezier_x2 : Array[Float]
+  bezier_y2 : Array[Float]
   delay_remaining : Array[Float]
   active_indices : Array[Int32]
   free_list : Array[Int32]
@@ -205,6 +212,10 @@ pub fn AnimationTrackArena::new() -> AnimationTrackArena {
     param_a: [],
     param_b: [],
     param_c: [],
+    bezier_x1: [],
+    bezier_y1: [],
+    bezier_x2: [],
+    bezier_y2: [],
     delay_remaining: [],
     active_indices: [],
     free_list: [],
@@ -230,6 +241,10 @@ pub fn AnimationTrackArena::clone_snapshot(
     param_a: self.param_a.copy(),
     param_b: self.param_b.copy(),
     param_c: self.param_c.copy(),
+    bezier_x1: self.bezier_x1.copy(),
+    bezier_y1: self.bezier_y1.copy(),
+    bezier_x2: self.bezier_x2.copy(),
+    bezier_y2: self.bezier_y2.copy(),
     delay_remaining: self.delay_remaining.copy(),
     active_indices: self.active_indices.copy(),
     free_list: self.free_list.copy(),
@@ -282,6 +297,22 @@ pub fn AnimationTrackArena::restore_from(
   self.param_c.clear()
   for v in snap.param_c {
     self.param_c.push(v)
+  }
+  self.bezier_x1.clear()
+  for v in snap.bezier_x1 {
+    self.bezier_x1.push(v)
+  }
+  self.bezier_y1.clear()
+  for v in snap.bezier_y1 {
+    self.bezier_y1.push(v)
+  }
+  self.bezier_x2.clear()
+  for v in snap.bezier_x2 {
+    self.bezier_x2.push(v)
+  }
+  self.bezier_y2.clear()
+  for v in snap.bezier_y2 {
+    self.bezier_y2.push(v)
   }
   self.delay_remaining.clear()
   for v in snap.delay_remaining {
@@ -339,11 +370,82 @@ fn easing_to_curve_byte(easing : @ui_protocol.Easing) -> Byte {
     EaseIn => CURVE_TWEEN_EASE_IN
     EaseOut => CURVE_TWEEN_EASE_OUT
     EaseInOut => CURVE_TWEEN_EASE_IN_OUT
+    CubicBezier(_, _, _, _) => CURVE_TWEEN_CUBIC_BEZIER
   }
 }
 
 ///|
-fn eval_tween_curve(kind : Byte, t : Double) -> Double {
+/// Evaluate a standard CSS `cubic-bezier(x1, y1, x2, y2)` easing curve at normalized time `t` in `[0, 1]`.
+pub fn eval_cubic_bezier(
+  x1 : Double,
+  y1 : Double,
+  x2 : Double,
+  y2 : Double,
+  t : Double,
+) -> Double {
+  if t != t || t <= 0.0 {
+    return 0.0
+  }
+  if t >= 1.0 {
+    return 1.0
+  }
+  let x1 = if x1 != x1 || x1 < 0.0 { 0.0 } else if x1 > 1.0 { 1.0 } else { x1 }
+  let x2 = if x2 != x2 || x2 < 0.0 { 0.0 } else if x2 > 1.0 { 1.0 } else { x2 }
+  let cx = 3.0 * x1
+  let bx = 3.0 * (x2 - x1) - cx
+  let ax = 1.0 - cx - bx
+  let cy = 3.0 * y1
+  let by = 3.0 * (y2 - y1) - cy
+  let ay = 1.0 - cy - by
+  let sample_x = fn(u : Double) -> Double { ((ax * u + bx) * u + cx) * u }
+  let sample_dx = fn(u : Double) -> Double {
+    (3.0 * ax * u + 2.0 * bx) * u + cx
+  }
+  let sample_y = fn(u : Double) -> Double { ((ay * u + by) * u + cy) * u }
+  // Fast Newton-Raphson solve for B_x(u) = t
+  let mut u = t
+  for _ in 0..<8 {
+    let err = sample_x(u) - t
+    if abs_f64(err) < 1.0e-6 {
+      return sample_y(u)
+    }
+    let dx = sample_dx(u)
+    if abs_f64(dx) < 1.0e-6 {
+      break
+    }
+    u = u - err / dx
+    if u < 0.0 || u > 1.0 {
+      break
+    }
+  }
+  // Guaranteed-convergent bisection fallback on [0, 1]
+  let mut lo = 0.0
+  let mut hi = 1.0
+  u = t
+  for _ in 0..<18 {
+    let x = sample_x(u)
+    if abs_f64(x - t) < 1.0e-6 {
+      break
+    }
+    if x < t {
+      lo = u
+    } else {
+      hi = u
+    }
+    u = 0.5 * (lo + hi)
+  }
+  sample_y(u)
+}
+
+///|
+fn eval_tween_curve(
+  kind : Byte,
+  t : Double,
+  bx1 : Double,
+  by1 : Double,
+  bx2 : Double,
+  by2 : Double,
+) -> Double {
   let u = if t <= 0.0 { 0.0 } else if t >= 1.0 { 1.0 } else { t }
   match kind {
     CURVE_TWEEN_LINEAR => u
@@ -359,6 +461,7 @@ fn eval_tween_curve(kind : Byte, t : Double) -> Double {
         let f = -2.0 * u + 2.0
         1.0 - f * f * f * 0.5
       }
+    CURVE_TWEEN_CUBIC_BEZIER => eval_cubic_bezier(bx1, by1, bx2, by2, u)
     _ => u
   }
 }
@@ -557,6 +660,15 @@ pub fn AnimationTrackArena::upsert_with_velocity(
             duration_ms
           }
           self.param_c[tid] = self.current[tid]
+          match easing {
+            CubicBezier(x1, y1, x2, y2) => {
+              self.bezier_x1[tid] = x1
+              self.bezier_y1[tid] = y1
+              self.bezier_x2[tid] = x2
+              self.bezier_y2[tid] = y2
+            }
+            _ => ()
+          }
           self.delay_remaining[tid] = eff_delay
         }
         Instant => ()
@@ -570,10 +682,24 @@ pub fn AnimationTrackArena::upsert_with_velocity(
     abs_f32(initial_velocity) < (0.0001 : Float) {
     return false
   }
-  let (curve, pa, pb, pc, init_v) = match cfg {
+  let (curve, pa, pb, pc, init_v, bx1, by1, bx2, by2) = match cfg {
     Spring(stiffness~, damping~, mass~) =>
-      (CURVE_SPRING, stiffness, damping, mass, initial_velocity)
-    Tween(duration_ms~, easing~) =>
+      (
+        CURVE_SPRING,
+        stiffness,
+        damping,
+        mass,
+        initial_velocity,
+        (0.0 : Float),
+        (0.0 : Float),
+        (1.0 : Float),
+        (1.0 : Float),
+      )
+    Tween(duration_ms~, easing~) => {
+      let (x1, y1, x2, y2) : (Float, Float, Float, Float) = match easing {
+        CubicBezier(x1, y1, x2, y2) => (x1, y1, x2, y2)
+        _ => (0.0, 0.0, 1.0, 1.0)
+      }
       (
         easing_to_curve_byte(easing),
         (0.0 : Float),
@@ -584,7 +710,12 @@ pub fn AnimationTrackArena::upsert_with_velocity(
         },
         current_val,
         (0.0 : Float),
+        x1,
+        y1,
+        x2,
+        y2,
       )
+    }
     Instant => return false
   }
   let tid = match self.free_list.pop() {
@@ -599,6 +730,10 @@ pub fn AnimationTrackArena::upsert_with_velocity(
       self.param_a[reused] = pa
       self.param_b[reused] = pb
       self.param_c[reused] = pc
+      self.bezier_x1[reused] = bx1
+      self.bezier_y1[reused] = by1
+      self.bezier_x2[reused] = bx2
+      self.bezier_y2[reused] = by2
       self.delay_remaining[reused] = eff_delay
       reused
     }
@@ -614,6 +749,10 @@ pub fn AnimationTrackArena::upsert_with_velocity(
       self.param_a.push(pa)
       self.param_b.push(pb)
       self.param_c.push(pc)
+      self.bezier_x1.push(bx1)
+      self.bezier_y1.push(by1)
+      self.bezier_x2.push(bx2)
+      self.bezier_y2.push(by2)
       self.delay_remaining.push(eff_delay)
       next
     }
@@ -1010,7 +1149,14 @@ pub fn NodeArena::step_animations(self : NodeArena, dt_ms : Double) -> Int32 {
         settled = true
       } else {
         tracks.param_a[tid] = Float::from_double(elapsed)
-        let eased = eval_tween_curve(curve, elapsed / duration)
+        let eased = eval_tween_curve(
+          curve,
+          elapsed / duration,
+          tracks.bezier_x1[tid].to_double(),
+          tracks.bezier_y1[tid].to_double(),
+          tracks.bezier_x2[tid].to_double(),
+          tracks.bezier_y2[tid].to_double(),
+        )
         next_val = Float::from_double(start + (target - start) * eased)
         tracks.current[tid] = next_val
       }

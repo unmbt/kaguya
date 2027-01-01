@@ -4668,3 +4668,57 @@ test "Nested square PushClip inside rounded PushRoundedClip preserves outer roun
   }
   assert_true(found_rounded_bar_quad)
 }
+
+///|
+test "Phase 21A: eval_cubic_bezier matches linear, boundary, and Naive UI standard curve" {
+  assert_eq(@engine_core.eval_cubic_bezier(0.4, 0.0, 0.2, 1.0, 0.0), 0.0)
+  assert_eq(@engine_core.eval_cubic_bezier(0.4, 0.0, 0.2, 1.0, 1.0), 1.0)
+  let lin = @engine_core.eval_cubic_bezier(0.0, 0.0, 1.0, 1.0, 0.37)
+  assert_true((lin - 0.37).abs() < 1.0e-5)
+  // Standard material/Naive UI ease-in-out (0.4, 0, 0.2, 1) at t=0.5 is ~0.7745
+  let mid = @engine_core.eval_cubic_bezier(0.4, 0.0, 0.2, 1.0, 0.5)
+  assert_true(mid > 0.76 && mid < 0.79)
+  // Verify track arena steps a CubicBezier transition cleanly
+  let arena = @engine_core.NodeArena::new()
+  let root = @ui_protocol.NodeId::new(1U)
+  let w = @ui_protocol.CommandWriter::new()
+  w.write_command(
+    @ui_protocol.Command::CreateNode(
+      id=root,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  w.write_command(
+    @ui_protocol.Command::SetVisualStyle(id=root, style={
+      ..@ui_protocol.VisualStyle::empty(),
+      opacity: Some((0.0 : Float)),
+    }),
+  )
+  w.write_command(
+    @ui_protocol.Command::SetTransition(
+      id=root,
+      prop_bits=@engine_core.ANIM_BIT_OPACITY,
+      transition=@ui_protocol.Transition::Tween(
+        duration_ms=200.0,
+        easing=@ui_protocol.Easing::CubicBezier(0.4, 0.0, 0.2, 1.0),
+      ),
+    ),
+  )
+  w.write_command(
+    @ui_protocol.Command::SetVisualStyle(id=root, style={
+      ..@ui_protocol.VisualStyle::empty(),
+      opacity: Some((1.0 : Float)),
+    }),
+  )
+  let (_, cmds) = @ui_protocol.decode_batch(w.finish())
+  for c in cmds {
+    arena.apply_command(c)
+  }
+  let _ = arena.step_animations(100.0)
+  let op_mid = arena.visual_style_of(root).unwrap().opacity.unwrap().to_double()
+  assert_true(op_mid > 0.76 && op_mid < 0.79)
+  let _ = arena.step_animations(100.0)
+  assert_eq(arena.visual_style_of(root).unwrap().opacity, Some((1.0 : Float)))
+}

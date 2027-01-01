@@ -10,11 +10,27 @@ import {
 }
 
 // Values
-pub fn virtual_table(() -> Int32, state~ : TableState, cell_text~ : (Int32, String) -> String, viewport_height? : Float, width? : @ui_protocol.Size, label? : String, selectable? : Bool, render_expanded? : (Int32) -> @ui_dsl.Node, test_id? : String, on_row_select? : (Int32) -> Unit) -> @ui_dsl.Node
+pub fn table(Array[String], Array[Array[@ui_dsl.Node]], striped? : Bool, bordered? : Bool, size? : @ui_dsl.ControlSize, test_id? : String) -> @ui_dsl.Node
+
+pub fn virtual_table(() -> Int32, state~ : TableState, cell_text~ : (Int32, String) -> String, render_cell? : (Int32, String) -> @ui_dsl.Node, sorter? : (String, Int32, Int32) -> Int32, viewport_height? : Float, width? : @ui_protocol.Size, label? : String, selectable? : Bool, striped? : Bool, loading? : () -> Bool, empty_state? : () -> @ui_dsl.Node, summary? : (Array[Int32]) -> Array[(String, @ui_dsl.Node)], paginated? : Bool, page_sizes? : Array[Int32], show_quick_jumper? : Bool, render_expanded? : (Int32) -> @ui_dsl.Node, test_id? : String, on_row_select? : (Int32) -> Unit) -> @ui_dsl.Node
 
 // Errors
 
 // Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum ColumnAlign {
+  Left
+  Center
+  Right
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ColumnFixed {
+  None
+  Left
+  Right
+}
+
 #derive(Eq, @debug.Debug)
 pub(all) enum SortDirection {
   None
@@ -30,8 +46,11 @@ pub(all) struct TableColumn {
   min_width : Float
   sortable : Bool
   frozen : Bool
+  align : ColumnAlign
+  fixed : ColumnFixed
+  filter_options : Array[(String, String)]
 }
-pub fn TableColumn::new(id~ : String, title~ : String, width? : Float, min_width? : Float, sortable? : Bool, frozen? : Bool) -> Self
+pub fn TableColumn::new(id~ : String, title~ : String, width? : Float, min_width? : Float, sortable? : Bool, frozen? : Bool, align? : ColumnAlign, fixed? : ColumnFixed, filter_options? : Array[(String, String)]) -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) struct TableSort {
@@ -44,9 +63,12 @@ pub struct TableState {
   col_widths : @ui_reactive.Signal[Map[String, Float]]
   sort : @ui_reactive.Signal[TableSort?]
   filter_query : @ui_reactive.Signal[String]
+  column_filters : @ui_reactive.Signal[Map[String, String]]
   selected_row : @ui_reactive.Signal[Int32]
   selected_rows : @ui_reactive.Signal[Array[Int32]]
   expanded_rows : @ui_reactive.Signal[Array[Int32]]
+  page : @ui_reactive.Signal[Int32]
+  page_size : @ui_reactive.Signal[Int32]
   list_state : @ui_widgets.VirtualListState
   // private fields
 }
@@ -55,12 +77,13 @@ pub fn TableState::column_width(Self, String) -> Float
 pub fn TableState::column_width_peek(Self, String) -> Float
 pub fn TableState::is_row_expanded(Self, Int32) -> Bool
 pub fn TableState::is_row_selected(Self, Int32) -> Bool
-pub fn TableState::new(Array[TableColumn], row_height? : Double) -> Self
+pub fn TableState::new(Array[TableColumn], row_height? : Double, page_size? : Int32) -> Self
 pub fn TableState::ordered_columns(Self) -> Array[TableColumn]
-pub fn TableState::projected_indices(Self, Int32, (Int32, String) -> String) -> Array[Int32]
+pub fn TableState::projected_indices(Self, Int32, (Int32, String) -> String, sorter? : (String, Int32, Int32) -> Int32) -> Array[Int32]
 pub fn TableState::resize_column(Self, String, Float) -> Float
 pub fn TableState::select_all_rows(Self, Int32) -> Unit
 pub fn TableState::selection_state(Self, Int32) -> (Bool, Bool)
+pub fn TableState::set_column_filter(Self, String, String) -> Unit
 pub fn TableState::set_column_width(Self, String, Float) -> Unit
 pub fn TableState::set_filter(Self, String) -> Unit
 pub fn TableState::toggle_row_expand(Self, Int32) -> Unit

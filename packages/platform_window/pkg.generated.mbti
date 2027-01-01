@@ -31,6 +31,8 @@ pub fn install_native_text_measurer() -> Unit
 
 pub fn install_native_text_renderer() -> Unit
 
+pub fn install_native_wall_clock() -> Unit
+
 pub fn is_crash_handler_installed() -> Bool
 
 pub fn measure_cluster_native(String, Float, @ui_protocol.FontWeight, monospace? : Bool) -> Float

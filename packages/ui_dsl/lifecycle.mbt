@@ -234,6 +234,7 @@ pub fn animate_exit(
   to_ty~ : Float = (0.0 : Float),
   to_sx~ : Float = (1.0 : Float),
   to_sy~ : Float = (1.0 : Float),
+  collapse_height~ : Bool = false,
   delay_ms~ : Float = (0.0 : Float),
   transition~ : @ui_protocol.Transition = @ui_protocol.Transition::snappy(),
 ) -> Unit {
@@ -245,6 +246,11 @@ pub fn animate_exit(
   @ui_protocol.emit_set_visual(node.id, {
     ..@ui_protocol.VisualStyle::empty(),
     opacity: Some(to_opacity),
+    clip_overflow: if collapse_height {
+      Some(true)
+    } else {
+      None
+    },
     pointer_events_none: Some(true),
     transition_delay_ms: if delay_ms > (0.0 : Float) {
       Some(delay_ms)
@@ -252,6 +258,14 @@ pub fn animate_exit(
       None
     },
   })
+  if collapse_height {
+    @ui_protocol.emit_set_layout(node.id, {
+      ..@ui_protocol.LayoutStyle::empty(),
+      min_height: Some(@ui_protocol.Size::Px(0.0)),
+      height: Some(@ui_protocol.Size::Px(0.0)),
+      max_height: Some(@ui_protocol.Size::Px(0.0)),
+    })
+  }
   if to_tx != (0.0 : Float) ||
     to_ty != (0.0 : Float) ||
     to_sx != (1.0 : Float) ||
@@ -298,6 +312,7 @@ fn enqueue_exiting_branch(
   to_ty~ : Float = 0.0,
   to_sx~ : Float = 1.0,
   to_sy~ : Float = 1.0,
+  collapse_height~ : Bool = false,
 ) -> Unit {
   ensure_lifecycle_hooks_installed()
   let duration_ms = transition_exit_duration_ms(tr)
@@ -308,7 +323,16 @@ fn enqueue_exiting_branch(
   }
   @ui_reactive.mark_scope_exiting(scope)
   scope.pause()
-  animate_exit(node, to_opacity~, to_tx~, to_ty~, to_sx~, to_sy~, transition=tr)
+  animate_exit(
+    node,
+    to_opacity~,
+    to_tx~,
+    to_ty~,
+    to_sx~,
+    to_sy~,
+    collapse_height~,
+    transition=tr,
+  )
   @ui_protocol.begin_frame_timer()
   lifecycle_runtime.exiting_branches.push({
     node_id: node.id,
@@ -330,6 +354,7 @@ pub fn schedule_exit_transition(
   to_ty~ : Float = 0.0,
   to_sx~ : Float = 1.0,
   to_sy~ : Float = 1.0,
+  collapse_height~ : Bool = false,
 ) -> Unit {
   enqueue_exiting_branch(
     node,
@@ -340,6 +365,7 @@ pub fn schedule_exit_transition(
     to_ty~,
     to_sx~,
     to_sy~,
+    collapse_height~,
   )
 }
 

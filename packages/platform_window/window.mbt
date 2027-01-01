@@ -2255,7 +2255,8 @@ pub fn NativeWindow::run_loop(
     let has_ambient = !hidden_or_empty && app.has_active_ambient_animations()
     let animating_now = app.active_animation_count() > 0 ||
       has_ui_tasks ||
-      has_ambient
+      has_ambient ||
+      has_timers
     let has_caret_blink = !hidden_or_empty && app.has_focused_editable_text()
     let wait_ms = if hidden_or_empty {
       if has_ui_tasks {
@@ -2268,14 +2269,12 @@ pub fn NativeWindow::run_loop(
     } else if animating_now {
       if self.is_gpu_accelerated() && self.vsync_enabled {
         // DXGI/OpenGL swapchain Present(1, 0) already paces frames cleanly to hardware VSync.
-        // Never pass timeout=1 to Win32 MsgWaitForMultipleObjects (default 15.625ms kernel tick
-        // granularity would double frame time to ~32ms / 30fps!).
+        // Never pass timeout=1..16 to Win32 MsgWaitForMultipleObjects (default 15.625ms kernel tick
+        // granularity would double frame time to ~32ms / 30fps and make 120Hz marquee/spinner stutter!).
         0
       } else {
         4
       }
-    } else if has_timers {
-      16
     } else if has_caret_blink {
       120
     } else {
@@ -2745,6 +2744,7 @@ pub fn run_window(
   }
   install_native_text_renderer()
   install_native_clipboard()
+  install_native_wall_clock()
   let engine = @engine_core.HeadlessApp::new(width~, height~)
   @ui_protocol.reset_bridge()
   @ui_dsl.reset_dsl_mounts()
@@ -3180,4 +3180,21 @@ pub fn render_frameless_png_bytes(
       )
     }
   }
+}
+
+///|
+#borrow(out6)
+extern "c" fn c_win_local_datetime(out6 : FixedArray[Int32]) -> Unit = "kaguya_win_local_datetime"
+
+///|
+/// Install the OS native local wall-clock hook into `@ui_protocol` so `date_picker`
+/// and other pure MoonBit calendar widgets read the real system date and time.
+pub fn install_native_wall_clock() -> Unit {
+  @ui_protocol.set_wall_clock_hook(
+    Some(fn() {
+      let buf = FixedArray::make(6, 0)
+      c_win_local_datetime(buf)
+      (buf[0], buf[1], buf[2], buf[3], buf[4], buf[5])
+    }),
+  )
 }

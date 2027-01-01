@@ -1,4 +1,5 @@
 import {
+  "moonbitlang/core/math",
   "unmbt/kaguya/packages/ui_base",
   "unmbt/kaguya/packages/ui_dsl",
   "unmbt/kaguya/packages/ui_protocol",

@@ -96,3 +96,13 @@ fn transport_install_event_bridge(
 ) -> Unit {
   js_install_dispatch(dispatcher)
 }
+
+///|
+extern "js" fn js_local_datetime_packed() -> FixedArray[Int32] =
+  #|() => { const d = new Date(); return [d.getFullYear() | 0, (d.getMonth() + 1) | 0, d.getDate() | 0, d.getHours() | 0, d.getMinutes() | 0, d.getSeconds() | 0]; }
+
+///|
+fn transport_local_datetime() -> (Int32, Int32, Int32, Int32, Int32, Int32) {
+  let a = js_local_datetime_packed()
+  (a[0], a[1], a[2], a[3], a[4], a[5])
+}

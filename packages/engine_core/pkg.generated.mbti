@@ -244,6 +244,8 @@ pub fn erf_approx(Float) -> Float
 
 pub fn error_overlay_action_rects(Float, Float) -> Array[(ErrorOverlayAction, Rect)]
 
+pub fn eval_cubic_bezier(Double, Double, Double, Double, Double) -> Double
+
 pub fn format_causal_frame_trace(CausalFrameTrace) -> String
 
 pub fn format_dirty_mask(UInt32) -> String
@@ -442,6 +444,10 @@ pub struct AnimationTrackArena {
   param_a : Array[Float]
   param_b : Array[Float]
   param_c : Array[Float]
+  bezier_x1 : Array[Float]
+  bezier_y1 : Array[Float]
+  bezier_x2 : Array[Float]
+  bezier_y2 : Array[Float]
   delay_remaining : Array[Float]
   active_indices : Array[Int32]
   free_list : Array[Int32]

@@ -12,22 +12,21 @@ pub(all) enum DatePickerMode {
 }
 
 ///|
-const DEFAULT_TODAY_YEAR : Int32 = 2026
-
-///|
-const DEFAULT_TODAY_MONTH : Int32 = 4
-
-///|
-const DEFAULT_TODAY_DAY : Int32 = 15
-
-///|
-const DEFAULT_NOW_HOUR : Int32 = 9
-
-///|
-const DEFAULT_NOW_MIN : Int32 = 30
-
-///|
-const DEFAULT_NOW_SEC : Int32 = 0
+fn dp_resolve_now(
+  today : (Int32, Int32, Int32)?,
+  now_time : (Int32, Int32, Int32)?,
+) -> (Int32, Int32, Int32, Int32, Int32, Int32) {
+  let (cy, cm, cd, ch, cmi, cs) = @ui_protocol.current_local_datetime()
+  let (y, m, d) = match today {
+    Some(v) => v
+    None => (cy, cm, cd)
+  }
+  let (h, mi, s) = match now_time {
+    Some(v) => v
+    None => (ch, cmi, cs)
+  }
+  (y, m, d, h, mi, s)
+}
 
 ///|
 #derive(Eq)
@@ -253,33 +252,7 @@ fn dp_focus_shadow(
   c : @ui_protocol.Color,
   active : Bool,
 ) -> @ui_protocol.BoxShadow {
-  if active {
-    @ui_protocol.BoxShadow::new(
-      offset_x=0.0,
-      offset_y=0.0,
-      blur=4.0,
-      spread=2.0,
-      color=@ui_protocol.Color::rgba(
-        c.r.to_int(),
-        c.g.to_int(),
-        c.b.to_int(),
-        0.25,
-      ),
-    )
-  } else {
-    @ui_protocol.BoxShadow::new(
-      offset_x=0.0,
-      offset_y=0.0,
-      blur=0.0,
-      spread=0.0,
-      color=@ui_protocol.Color::rgba(
-        c.r.to_int(),
-        c.g.to_int(),
-        c.b.to_int(),
-        0.0,
-      ),
-    )
-  }
+  @ui_dsl.use_theme_peek().focus_ring_shadow(active, color=c)
 }
 
 ///|
@@ -502,6 +475,104 @@ fn dp_footer_button(
 }
 
 ///|
+fn dp_footer_button_dyn(
+  label_fn : () -> String,
+  a11y_label : String,
+  primary~ : Bool = false,
+  tid : String,
+  on_press : () -> Unit,
+) -> @ui_dsl.Node {
+  let hovered = @ui_reactive.use_signal(false)
+  let t0 = @ui_dsl.use_theme_peek()
+  let txt = @ui_dsl.text_dyn(
+    label_fn,
+    size=12.0,
+    weight=if primary {
+      @ui_protocol.FontWeight::SemiBold
+    } else {
+      @ui_protocol.FontWeight::Medium
+    },
+    color=if primary { t0.text_on_accent } else { t0.text_primary },
+    align=@ui_protocol.TextAlign::Center,
+    animate=@ui_dsl.theme_transition(),
+  )
+  @ui_dsl.bind_text_style(txt, fn() {
+    let t = @ui_dsl.use_theme()
+    {
+      font_size: 12.0,
+      weight: if primary {
+        @ui_protocol.FontWeight::SemiBold
+      } else {
+        @ui_protocol.FontWeight::Medium
+      },
+      color: if primary {
+        t.text_on_accent
+      } else if hovered.get() {
+        t.accent_primary
+      } else {
+        t.text_primary
+      },
+      align: @ui_protocol.TextAlign::Center,
+      monospace: false,
+    }
+  })
+  let box = @ui_dsl.row(
+    style=@ui_dsl.Style::of([
+      @ui_dsl.h(26.0),
+      @ui_dsl.pad_xy(10.0, 0.0),
+      @ui_dsl.radius(5.0),
+      @ui_dsl.align(@ui_protocol.Align::Center),
+      @ui_dsl.justify(@ui_protocol.Justify::Center),
+      @ui_dsl.cursor(@ui_protocol.CursorIcon::Pointer),
+      @ui_dsl.bg_dyn(fn() {
+        let t = @ui_dsl.use_theme()
+        if primary {
+          if hovered.get() {
+            t.accent_hover
+          } else {
+            t.accent_primary
+          }
+        } else if hovered.get() {
+          t.bg_surface_secondary
+        } else {
+          t.bg_surface
+        }
+      }),
+      @ui_dsl.border_dyn(fn() {
+        let t = @ui_dsl.use_theme()
+        if primary {
+          ((1.0 : Float), t.accent_primary)
+        } else if hovered.get() {
+          ((1.0 : Float), t.accent_hover)
+        } else {
+          ((1.0 : Float), t.border_subtle)
+        }
+      }),
+      @ui_dsl.animate(@ui_protocol.Transition::snappy()),
+    ]),
+    test_id=tid,
+    children=[txt],
+  )
+  let enter_hid = @ui_protocol.register_handler(fn(_) { hovered.set(true) })
+  let leave_hid = @ui_protocol.register_handler(fn(_) { hovered.set(false) })
+  @ui_protocol.emit_bind_event(
+    box.id(),
+    @ui_protocol.EventKind::PointerEnter,
+    enter_hid,
+  )
+  @ui_protocol.emit_bind_event(
+    box.id(),
+    @ui_protocol.EventKind::PointerLeave,
+    leave_hid,
+  )
+  @ui_reactive.on_cleanup(fn() {
+    @ui_protocol.unregister_handler(enter_hid)
+    @ui_protocol.unregister_handler(leave_hid)
+  })
+  @ui_base.headless_button(box, a11y_label, on_press~)
+}
+
+///|
 fn dp_calendar_panel(
   base_tid : String,
   view_year : @ui_reactive.Signal[Int32],
@@ -510,14 +581,29 @@ fn dp_calendar_panel(
   draft_month : @ui_reactive.Signal[Int32],
   draft_day : @ui_reactive.Signal[Int32],
   draft_has_date : @ui_reactive.Signal[Bool],
+  today_ymd : (Int32, Int32, Int32),
+  is_date_disabled : ((Int32, Int32, Int32) -> Bool)?,
   on_pick_day : (Int32, Int32, Int32) -> Unit,
 ) -> @ui_dsl.Node {
+  // 0 = Day grid, 1 = Month selector (1..12), 2 = Year decade selector (12 years)
+  let cal_view = @ui_reactive.use_signal(0)
   let grid_cells = @ui_reactive.use_memo(fn() {
     build_calendar_grid(view_year.get(), view_month.get())
   })
   let t0 = @ui_dsl.use_theme_peek()
+  let month_label_hov = @ui_reactive.use_signal(false)
   let month_label = @ui_dsl.text_dyn(
-    fn() { "\{view_year.get()} 年 \{dp_pad2(view_month.get())} 月" },
+    fn() {
+      let y = view_year.get()
+      match cal_view.get() {
+        1 => "\{y} 年"
+        2 => {
+          let base_y = y / 10 * 10
+          "\{base_y} - \{base_y + 9}"
+        }
+        _ => "\{y} 年 \{dp_pad2(view_month.get())} 月"
+      }
+    },
     size=13.5,
     weight=@ui_protocol.FontWeight::SemiBold,
     color=t0.text_primary,
@@ -530,11 +616,60 @@ fn dp_calendar_panel(
     {
       font_size: 13.5,
       weight: @ui_protocol.FontWeight::SemiBold,
-      color: t.text_primary,
+      color: if month_label_hov.get() {
+        t.accent_primary
+      } else {
+        t.text_primary
+      },
       align: @ui_protocol.TextAlign::Center,
       monospace: false,
     }
   })
+  let month_label_btn_raw = @ui_dsl.row(
+    style=@ui_dsl.Style::of([
+      @ui_dsl.pad_xy(6.0, 2.0),
+      @ui_dsl.radius(5.0),
+      @ui_dsl.align(@ui_protocol.Align::Center),
+      @ui_dsl.justify(@ui_protocol.Justify::Center),
+      @ui_dsl.cursor(@ui_protocol.CursorIcon::Pointer),
+      @ui_dsl.bg_dyn(fn() {
+        if month_label_hov.get() {
+          @ui_dsl.use_theme().bg_surface_secondary
+        } else {
+          @ui_protocol.Color::rgba(0, 0, 0, 0.0)
+        }
+      }),
+    ]),
+    children=[month_label],
+  )
+  let ml_enter = @ui_protocol.register_handler(fn(_) {
+    month_label_hov.set(true)
+  })
+  let ml_leave = @ui_protocol.register_handler(fn(_) {
+    month_label_hov.set(false)
+  })
+  @ui_protocol.emit_bind_event(
+    month_label_btn_raw.id(),
+    @ui_protocol.EventKind::PointerEnter,
+    ml_enter,
+  )
+  @ui_protocol.emit_bind_event(
+    month_label_btn_raw.id(),
+    @ui_protocol.EventKind::PointerLeave,
+    ml_leave,
+  )
+  @ui_reactive.on_cleanup(fn() {
+    @ui_protocol.unregister_handler(ml_enter)
+    @ui_protocol.unregister_handler(ml_leave)
+  })
+  let month_label_btn = @ui_base.headless_button(
+    month_label_btn_raw,
+    "Switch calendar view",
+    on_press=fn() {
+      let next_v = (cal_view.peek() + 1) % 3
+      cal_view.set(next_v)
+    },
+  )
   let header = @ui_dsl.row(
     style=@ui_dsl.Style::of([
       @ui_dsl.w_fill(),
@@ -545,38 +680,58 @@ fn dp_calendar_panel(
     children=[
       @ui_dsl.row(gap=2.0, align=@ui_protocol.Align::Center, children=[
         dp_nav_button("«", "Previous Year", "\{base_tid}-prev-year", fn() {
+          let step = if cal_view.peek() == 2 { 10 } else { 1 }
           let y = view_year.peek()
-          if y > 1900 {
-            view_year.set(y - 1)
+          if y - step >= 1900 {
+            view_year.set(y - step)
           }
         }),
         dp_nav_button("‹", "Previous Month", "\{base_tid}-prev-month", fn() {
-          let y = view_year.peek()
-          let m = view_month.peek()
-          if m == 1 {
+          if cal_view.peek() == 2 {
+            let y = view_year.peek()
+            if y - 10 >= 1900 {
+              view_year.set(y - 10)
+            }
+          } else if cal_view.peek() == 1 {
+            let y = view_year.peek()
             if y > 1900 {
               view_year.set(y - 1)
-              view_month.set(12)
             }
           } else {
-            view_month.set(m - 1)
+            let y = view_year.peek()
+            let m = view_month.peek()
+            if m == 1 {
+              if y > 1900 {
+                view_year.set(y - 1)
+                view_month.set(12)
+              }
+            } else {
+              view_month.set(m - 1)
+            }
           }
         }),
       ]),
-      month_label,
+      month_label_btn,
       @ui_dsl.row(gap=2.0, align=@ui_protocol.Align::Center, children=[
         dp_nav_button("›", "Next Month", "\{base_tid}-next-month", fn() {
-          let y = view_year.peek()
-          let m = view_month.peek()
-          if m == 12 {
-            view_year.set(y + 1)
-            view_month.set(1)
+          if cal_view.peek() == 2 {
+            view_year.set(view_year.peek() + 10)
+          } else if cal_view.peek() == 1 {
+            view_year.set(view_year.peek() + 1)
           } else {
-            view_month.set(m + 1)
+            let y = view_year.peek()
+            let m = view_month.peek()
+            if m == 12 {
+              view_year.set(y + 1)
+              view_month.set(1)
+            } else {
+              view_month.set(m + 1)
+            }
           }
         }),
         dp_nav_button("»", "Next Year", "\{base_tid}-next-year", fn() {
-          view_year.set(view_year.peek() + 1)
+          let step = if cal_view.peek() == 2 { 10 } else { 1 }
+          view_year.set(view_year.peek() + step)
         }),
       ]),
     ],
@@ -643,9 +798,25 @@ fn dp_calendar_panel(
     }
     let is_today = fn() -> Bool {
       let c = grid_cells.get()[slot]
-      c.year == DEFAULT_TODAY_YEAR &&
-      c.month == DEFAULT_TODAY_MONTH &&
-      c.day == DEFAULT_TODAY_DAY
+      c.year == today_ymd.0 && c.month == today_ymd.1 && c.day == today_ymd.2
+    }
+    let is_cell_disabled = fn() -> Bool {
+      match is_date_disabled {
+        Some(pred) => {
+          let c = grid_cells.get()[slot]
+          pred(c.year, c.month, c.day)
+        }
+        None => false
+      }
+    }
+    let is_cell_disabled_peek = fn() -> Bool {
+      match is_date_disabled {
+        Some(pred) => {
+          let c = grid_cells.peek()[slot]
+          pred(c.year, c.month, c.day)
+        }
+        None => false
+      }
     }
     let day_txt = @ui_dsl.text_dyn(
       fn() { "\{grid_cells.get()[slot].day}" },
@@ -658,7 +829,8 @@ fn dp_calendar_panel(
     @ui_dsl.bind_text_style(day_txt, fn() {
       let t = @ui_dsl.use_theme()
       let c = grid_cells.get()[slot]
-      let sel = is_selected()
+      let dis = is_cell_disabled()
+      let sel = !dis && is_selected()
       let td = is_today()
       {
         font_size: 12.5,
@@ -667,7 +839,9 @@ fn dp_calendar_panel(
         } else {
           @ui_protocol.FontWeight::Regular
         },
-        color: if sel {
+        color: if dis {
+          t.text_muted
+        } else if sel {
           t.text_on_accent
         } else if td {
           t.accent_primary
@@ -686,23 +860,40 @@ fn dp_calendar_panel(
         @ui_dsl.radius(6.0),
         @ui_dsl.align(@ui_protocol.Align::Center),
         @ui_dsl.justify(@ui_protocol.Justify::Center),
-        @ui_dsl.cursor(@ui_protocol.CursorIcon::Pointer),
-        @ui_dsl.bg_dyn(fn() {
+        @ui_dsl.visual_dyn(fn() {
           let t = @ui_dsl.use_theme()
-          if is_selected() {
-            t.accent_primary
-          } else if hovered.get() {
-            t.bg_surface_secondary
-          } else {
-            @ui_protocol.Color::rgba(0, 0, 0, 0.0)
-          }
-        }),
-        @ui_dsl.border_dyn(fn() {
-          let t = @ui_dsl.use_theme()
-          if is_today() && !is_selected() {
-            ((1.0 : Float), t.accent_primary)
-          } else {
-            ((1.0 : Float), @ui_protocol.Color::rgba(0, 0, 0, 0.0))
+          let dis = is_cell_disabled()
+          let sel = !dis && is_selected()
+          {
+            ..@ui_protocol.VisualStyle::empty(),
+            bg_color: Some(
+              if dis {
+                @ui_protocol.Color::rgba(0, 0, 0, 0.0)
+              } else if sel {
+                t.accent_primary
+              } else if hovered.get() {
+                t.bg_surface_secondary
+              } else {
+                @ui_protocol.Color::rgba(0, 0, 0, 0.0)
+              },
+            ),
+            border_width: Some((1.0 : Float)),
+            border_color: Some(
+              if !dis && is_today() && !sel {
+                t.accent_primary
+              } else {
+                @ui_protocol.Color::rgba(0, 0, 0, 0.0)
+              },
+            ),
+            opacity: Some(if dis { (0.38 : Float) } else { (1.0 : Float) }),
+            cursor: Some(
+              if dis {
+                @ui_protocol.CursorIcon::NotAllowed
+              } else {
+                @ui_protocol.CursorIcon::Pointer
+              },
+            ),
+            radius: Some((6.0 : Float)),
           }
         }),
         @ui_dsl.animate(@ui_protocol.Transition::snappy()),
@@ -715,6 +906,9 @@ fn dp_calendar_panel(
     let click_hid = @ui_protocol.register_handler(fn(ev) {
       match ev {
         @ui_protocol.EventFrame::Pointer(kind=@ui_protocol.EventKind::Click, ..) => {
+          if is_cell_disabled_peek() {
+            return
+          }
           let c = grid_cells.peek()[slot]
           if !c.in_month {
             view_year.set(c.year)
@@ -754,9 +948,199 @@ fn dp_calendar_panel(
     width=@ui_protocol.Size::Fill,
     children=day_nodes,
   )
+  let three_cols : Array[@ui_protocol.GridTrack] = [
+    @ui_protocol.GridTrack::Fr(1.0),
+    @ui_protocol.GridTrack::Fr(1.0),
+    @ui_protocol.GridTrack::Fr(1.0),
+  ]
+  let body_node = @ui_dsl.show(
+    fn() { cal_view.get() == 0 },
+    fallback=fn() {
+      @ui_dsl.show(
+        fn() { cal_view.get() == 1 },
+        fallback=fn() {
+          // Decade year picker (base-1 .. base+10)
+          let y_cells : Array[@ui_dsl.Node] = []
+          for idx in 0..<12 {
+            let offset = idx - 1
+            let hov = @ui_reactive.use_signal(false)
+            let cell_y = fn() -> Int32 { view_year.get() / 10 * 10 + offset }
+            let is_cur = fn() -> Bool { cell_y() == view_year.get() }
+            let y_txt = @ui_dsl.text_dyn(
+              fn() { "\{cell_y()}" },
+              size=12.5,
+              color=t0.text_primary,
+              align=@ui_protocol.TextAlign::Center,
+            )
+            @ui_dsl.bind_text_style(y_txt, fn() {
+              let t = @ui_dsl.use_theme()
+              let sel = is_cur()
+              {
+                font_size: 12.5,
+                weight: if sel {
+                  @ui_protocol.FontWeight::SemiBold
+                } else {
+                  @ui_protocol.FontWeight::Regular
+                },
+                color: if sel {
+                  t.text_on_accent
+                } else if offset < 0 || offset > 9 {
+                  t.text_muted
+                } else {
+                  t.text_primary
+                },
+                align: @ui_protocol.TextAlign::Center,
+                monospace: false,
+              }
+            })
+            let y_btn = @ui_dsl.row(
+              style=@ui_dsl.Style::of([
+                @ui_dsl.h(36.0),
+                @ui_dsl.radius(6.0),
+                @ui_dsl.align(@ui_protocol.Align::Center),
+                @ui_dsl.justify(@ui_protocol.Justify::Center),
+                @ui_dsl.cursor(@ui_protocol.CursorIcon::Pointer),
+                @ui_dsl.bg_dyn(fn() {
+                  let t = @ui_dsl.use_theme()
+                  if is_cur() {
+                    t.accent_primary
+                  } else if hov.get() {
+                    t.bg_surface_secondary
+                  } else {
+                    @ui_protocol.Color::rgba(0, 0, 0, 0.0)
+                  }
+                }),
+              ]),
+              test_id="\{base_tid}-year-cell-\{idx}",
+              children=[y_txt],
+            )
+            let eh = @ui_protocol.register_handler(fn(_) { hov.set(true) })
+            let lh = @ui_protocol.register_handler(fn(_) { hov.set(false) })
+            @ui_protocol.emit_bind_event(
+              y_btn.id(),
+              @ui_protocol.EventKind::PointerEnter,
+              eh,
+            )
+            @ui_protocol.emit_bind_event(
+              y_btn.id(),
+              @ui_protocol.EventKind::PointerLeave,
+              lh,
+            )
+            @ui_reactive.on_cleanup(fn() {
+              @ui_protocol.unregister_handler(eh)
+              @ui_protocol.unregister_handler(lh)
+            })
+            y_cells.push(
+              @ui_base.headless_button(y_btn, "Select year", on_press=fn() {
+                let picked = view_year.peek() / 10 * 10 + offset
+                view_year.set(picked)
+                cal_view.set(1)
+              }),
+            )
+          }
+          @ui_dsl.grid(
+            columns=three_cols,
+            gap=4.0,
+            row_gap=4.0,
+            width=@ui_protocol.Size::Fill,
+            children=y_cells,
+          )
+        },
+        fn() {
+          // 12-month grid
+          let m_cells : Array[@ui_dsl.Node] = []
+          for m in 1..<=12 {
+            let mv = m
+            let hov = @ui_reactive.use_signal(false)
+            let is_cur = fn() -> Bool { view_month.get() == mv }
+            let m_txt = @ui_dsl.text(
+              "\{mv} 月",
+              size=12.5,
+              color=t0.text_primary,
+              align=@ui_protocol.TextAlign::Center,
+            )
+            @ui_dsl.bind_text_style(m_txt, fn() {
+              let t = @ui_dsl.use_theme()
+              let sel = is_cur()
+              {
+                font_size: 12.5,
+                weight: if sel {
+                  @ui_protocol.FontWeight::SemiBold
+                } else {
+                  @ui_protocol.FontWeight::Regular
+                },
+                color: if sel {
+                  t.text_on_accent
+                } else {
+                  t.text_primary
+                },
+                align: @ui_protocol.TextAlign::Center,
+                monospace: false,
+              }
+            })
+            let m_btn = @ui_dsl.row(
+              style=@ui_dsl.Style::of([
+                @ui_dsl.h(36.0),
+                @ui_dsl.radius(6.0),
+                @ui_dsl.align(@ui_protocol.Align::Center),
+                @ui_dsl.justify(@ui_protocol.Justify::Center),
+                @ui_dsl.cursor(@ui_protocol.CursorIcon::Pointer),
+                @ui_dsl.bg_dyn(fn() {
+                  let t = @ui_dsl.use_theme()
+                  if is_cur() {
+                    t.accent_primary
+                  } else if hov.get() {
+                    t.bg_surface_secondary
+                  } else {
+                    @ui_protocol.Color::rgba(0, 0, 0, 0.0)
+                  }
+                }),
+              ]),
+              test_id="\{base_tid}-month-cell-\{mv}",
+              children=[m_txt],
+            )
+            let eh = @ui_protocol.register_handler(fn(_) { hov.set(true) })
+            let lh = @ui_protocol.register_handler(fn(_) { hov.set(false) })
+            @ui_protocol.emit_bind_event(
+              m_btn.id(),
+              @ui_protocol.EventKind::PointerEnter,
+              eh,
+            )
+            @ui_protocol.emit_bind_event(
+              m_btn.id(),
+              @ui_protocol.EventKind::PointerLeave,
+              lh,
+            )
+            @ui_reactive.on_cleanup(fn() {
+              @ui_protocol.unregister_handler(eh)
+              @ui_protocol.unregister_handler(lh)
+            })
+            m_cells.push(
+              @ui_base.headless_button(m_btn, "\{mv} 月", on_press=fn() {
+                view_month.set(mv)
+                cal_view.set(0)
+              }),
+            )
+          }
+          @ui_dsl.grid(
+            columns=three_cols,
+            gap=4.0,
+            row_gap=4.0,
+            width=@ui_protocol.Size::Fill,
+            children=m_cells,
+          )
+        },
+      )
+    },
+    fn() {
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=4.0, children=[
+        weekdays_grid, days_grid,
+      ])
+    },
+  )
   @ui_dsl.column(
     style=@ui_dsl.Style::of([@ui_dsl.w_fill(), @ui_dsl.gap(4.0)]),
-    children=[header, weekdays_grid, days_grid],
+    children=[header, body_node],
   )
 }
 
@@ -878,6 +1262,23 @@ fn dp_time_column(
     style=@ui_dsl.Style::of([@ui_dsl.gap(2.0), @ui_dsl.pad_xy(3.0, 2.0)]),
     children=rows,
   )
+  @ui_dsl.on_mounted(fn() {
+    let idx = selected.peek()
+    if idx > 0 {
+      let target_y = Float::from_int(idx) * (30.0 : Float) - (60.0 : Float)
+      let clamped_y = if target_y < (0.0 : Float) {
+        (0.0 : Float)
+      } else {
+        target_y
+      }
+      @ui_protocol.scroll_to(
+        scroller.id(),
+        (0.0 : Float),
+        clamped_y,
+        smooth=false,
+      )
+    }
+  })
   @ui_dsl.column(
     style=@ui_dsl.Style::of([
       @ui_dsl.flex_grow(1.0),
@@ -941,12 +1342,24 @@ pub fn date_picker(
   value : @ui_reactive.Signal[String],
   mode~ : DatePickerMode = DatePickerMode::Date,
   placeholder? : String,
+  size? : @ui_dsl.ControlSize,
+  status? : InputStatus,
   disabled~ : Bool = false,
   clearable~ : Bool = true,
   width? : @ui_protocol.Size,
+  today? : (Int32, Int32, Int32),
+  now_time? : (Int32, Int32, Int32),
+  is_date_disabled? : (Int32, Int32, Int32) -> Bool,
+  shortcuts~ : Array[(String, String)] = [],
+  use_12_hours~ : Bool = false,
   test_id? : String,
   on_change~ : (String) -> Unit = fn(_) {  },
 ) -> @ui_dsl.Node {
+  let (eff_size, eff_status, disabled) = resolve_form_control(
+    size, status, disabled,
+  )
+  let get_now = fn() { dp_resolve_now(today, now_time) }
+  let (init_y, init_m, init_d, init_h, init_mi, init_s) = get_now()
   let eff_placeholder = match placeholder {
     Some(p) => p
     None =>
@@ -976,19 +1389,21 @@ pub fn date_picker(
   }
   let open = @ui_reactive.use_signal(false)
   let hovered = @ui_reactive.use_signal(false)
+  let focused = @ui_reactive.use_signal(false)
 
-  let view_year = @ui_reactive.use_signal(DEFAULT_TODAY_YEAR)
-  let view_month = @ui_reactive.use_signal(DEFAULT_TODAY_MONTH)
-  let draft_year = @ui_reactive.use_signal(DEFAULT_TODAY_YEAR)
-  let draft_month = @ui_reactive.use_signal(DEFAULT_TODAY_MONTH)
-  let draft_day = @ui_reactive.use_signal(DEFAULT_TODAY_DAY)
+  let view_year = @ui_reactive.use_signal(init_y)
+  let view_month = @ui_reactive.use_signal(init_m)
+  let draft_year = @ui_reactive.use_signal(init_y)
+  let draft_month = @ui_reactive.use_signal(init_m)
+  let draft_day = @ui_reactive.use_signal(init_d)
   let draft_has_date = @ui_reactive.use_signal(false)
-  let draft_hour = @ui_reactive.use_signal(DEFAULT_NOW_HOUR)
-  let draft_min = @ui_reactive.use_signal(DEFAULT_NOW_MIN)
-  let draft_sec = @ui_reactive.use_signal(DEFAULT_NOW_SEC)
+  let draft_hour = @ui_reactive.use_signal(init_h)
+  let draft_min = @ui_reactive.use_signal(init_mi)
+  let draft_sec = @ui_reactive.use_signal(init_s)
 
   let sync_draft_from_value = fn() {
     let raw = value.peek()
+    let (ny, nm, nd, nh, nmi, ns) = get_now()
     match mode {
       Date =>
         match parse_date_iso(raw) {
@@ -1001,8 +1416,8 @@ pub fn date_picker(
             draft_has_date.set(true)
           }
           None => {
-            view_year.set(DEFAULT_TODAY_YEAR)
-            view_month.set(DEFAULT_TODAY_MONTH)
+            view_year.set(ny)
+            view_month.set(nm)
             draft_has_date.set(false)
           }
         }
@@ -1014,9 +1429,9 @@ pub fn date_picker(
             draft_sec.set(s)
           }
           None => {
-            draft_hour.set(DEFAULT_NOW_HOUR)
-            draft_min.set(DEFAULT_NOW_MIN)
-            draft_sec.set(DEFAULT_NOW_SEC)
+            draft_hour.set(nh)
+            draft_min.set(nmi)
+            draft_sec.set(ns)
           }
         }
       DateTime =>
@@ -1041,20 +1456,20 @@ pub fn date_picker(
                 draft_month.set(m)
                 draft_day.set(d)
                 draft_has_date.set(true)
-                draft_hour.set(DEFAULT_NOW_HOUR)
-                draft_min.set(DEFAULT_NOW_MIN)
-                draft_sec.set(DEFAULT_NOW_SEC)
+                draft_hour.set(nh)
+                draft_min.set(nmi)
+                draft_sec.set(ns)
               }
               None => {
-                view_year.set(DEFAULT_TODAY_YEAR)
-                view_month.set(DEFAULT_TODAY_MONTH)
-                draft_year.set(DEFAULT_TODAY_YEAR)
-                draft_month.set(DEFAULT_TODAY_MONTH)
-                draft_day.set(DEFAULT_TODAY_DAY)
+                view_year.set(ny)
+                view_month.set(nm)
+                draft_year.set(ny)
+                draft_month.set(nm)
+                draft_day.set(nd)
                 draft_has_date.set(false)
-                draft_hour.set(DEFAULT_NOW_HOUR)
-                draft_min.set(DEFAULT_NOW_MIN)
-                draft_sec.set(DEFAULT_NOW_SEC)
+                draft_hour.set(nh)
+                draft_min.set(nmi)
+                draft_sec.set(ns)
               }
             }
         }
@@ -1149,7 +1564,7 @@ pub fn date_picker(
   let trigger = @ui_dsl.row(
     style=@ui_dsl.Style::of([
       @ui_dsl.width(eff_width),
-      @ui_dsl.h(34.0),
+      @ui_dsl.h(eff_size.height(@ui_dsl.use_theme_peek())),
       @ui_dsl.pad_xy(10.0, 0.0),
       @ui_dsl.gap(6.0),
       @ui_dsl.align(@ui_protocol.Align::Center),
@@ -1164,27 +1579,38 @@ pub fn date_picker(
       @ui_dsl.visual_dyn(fn() {
         let t = @ui_dsl.use_theme()
         let is_open = !disabled && open.get()
+        let is_foc = !disabled && focused.get()
+        let is_active = is_open || is_foc
         let is_hov = !disabled && hovered.get()
-        let bc = if is_open {
-          t.border_focus
-        } else if is_hov {
-          t.accent_hover
-        } else {
-          t.border
+        let st = eff_status()
+        let (bc, ring_c) = match st {
+          Error => (t.danger, t.danger)
+          Warning => (t.warning, t.warning)
+          Default =>
+            (
+              if is_active {
+                t.border_focus
+              } else if is_hov {
+                t.accent_hover
+              } else {
+                t.border
+              },
+              t.border_focus,
+            )
         }
         {
           ..@ui_protocol.VisualStyle::empty(),
           bg_color: Some(t.bg_surface),
-          radius: Some((6.0 : Float)),
+          radius: Some(eff_size.radius(t)),
           border_width: Some(
-            if is_open {
+            if is_active {
               (1.5 : Float)
             } else {
               (1.0 : Float)
             },
           ),
           border_color: Some(bc),
-          shadow: Some(dp_focus_shadow(t.border_focus, is_open)),
+          shadow: Some(dp_focus_shadow(ring_c, is_active)),
           opacity: Some(if disabled { (0.5 : Float) } else { (1.0 : Float) }),
         }
       }),
@@ -1235,6 +1661,7 @@ pub fn date_picker(
           }
           open.set(next_open)
         }
+        @ui_protocol.EventFrame::Focus(focused=is_foc) => focused.set(is_foc)
         @ui_protocol.EventFrame::Key(
           kind=@ui_protocol.EventKind::KeyDown,
           key_code~,
@@ -1271,6 +1698,11 @@ pub fn date_picker(
     @ui_protocol.emit_bind_event(
       trigger.id(),
       @ui_protocol.EventKind::KeyDown,
+      trig_hid,
+    )
+    @ui_protocol.emit_bind_event(
+      trigger.id(),
+      @ui_protocol.EventKind::FocusChange,
       trig_hid,
     )
     @ui_reactive.on_cleanup(fn() {
@@ -1356,6 +1788,11 @@ pub fn date_picker(
             draft_month,
             draft_day,
             draft_has_date,
+            {
+              let (ny, nm, nd, _, _, _) = get_now()
+              (ny, nm, nd)
+            },
+            is_date_disabled,
             fn(y, m, d) {
               draft_year.set(y)
               draft_month.set(m)
@@ -1364,24 +1801,30 @@ pub fn date_picker(
               commit_value(format_date_iso(y, m, d), true)
             },
           )
-          let footer_btns : Array[@ui_dsl.Node] = [
+          let footer_btns : Array[@ui_dsl.Node] = []
+          for sc in shortcuts {
+            let (sc_lbl, sc_val) = sc
+            footer_btns.push(
+              dp_footer_button(sc_lbl, "\{base_tid}-shortcut-\{sc_lbl}", fn() {
+                commit_value(sc_val, true)
+              }),
+            )
+          }
+          footer_btns.push(
             dp_footer_button("今天", "\{base_tid}-today", fn() {
-              view_year.set(DEFAULT_TODAY_YEAR)
-              view_month.set(DEFAULT_TODAY_MONTH)
-              draft_year.set(DEFAULT_TODAY_YEAR)
-              draft_month.set(DEFAULT_TODAY_MONTH)
-              draft_day.set(DEFAULT_TODAY_DAY)
+              let (ny, nm, nd, _, _, _) = get_now()
+              if is_date_disabled is Some(pred) && pred(ny, nm, nd) {
+                return
+              }
+              view_year.set(ny)
+              view_month.set(nm)
+              draft_year.set(ny)
+              draft_month.set(nm)
+              draft_day.set(nd)
               draft_has_date.set(true)
-              commit_value(
-                format_date_iso(
-                  DEFAULT_TODAY_YEAR,
-                  DEFAULT_TODAY_MONTH,
-                  DEFAULT_TODAY_DAY,
-                ),
-                true,
-              )
+              commit_value(format_date_iso(ny, nm, nd), true)
             }),
-          ]
+          )
           if clearable {
             footer_btns.push(
               dp_footer_button("清除", "\{base_tid}-clear", fn() {
@@ -1397,6 +1840,7 @@ pub fn date_picker(
               style=@ui_dsl.Style::of([
                 @ui_dsl.w_fill(),
                 @ui_dsl.gap(6.0),
+                @ui_dsl.flex_wrap(@ui_protocol.FlexWrap::Wrap),
                 @ui_dsl.align(@ui_protocol.Align::Center),
                 @ui_dsl.justify(@ui_protocol.Justify::End),
               ]),
@@ -1408,21 +1852,29 @@ pub fn date_picker(
           let time_body = dp_time_panel(
             base_tid, draft_hour, draft_min, draft_sec,
           )
-          let footer_btns : Array[@ui_dsl.Node] = [
+          let footer_btns : Array[@ui_dsl.Node] = []
+          if use_12_hours {
+            footer_btns.push(
+              dp_footer_button_dyn(
+                fn() { if draft_hour.get() >= 12 { "PM" } else { "AM" } },
+                "Toggle AM/PM",
+                "\{base_tid}-ampm",
+                fn() {
+                  let h = draft_hour.peek()
+                  draft_hour.set(if h >= 12 { h - 12 } else { h + 12 })
+                },
+              ),
+            )
+          }
+          footer_btns.push(
             dp_footer_button("此刻", "\{base_tid}-now", fn() {
-              draft_hour.set(DEFAULT_NOW_HOUR)
-              draft_min.set(DEFAULT_NOW_MIN)
-              draft_sec.set(DEFAULT_NOW_SEC)
-              commit_value(
-                format_time_iso(
-                  DEFAULT_NOW_HOUR,
-                  DEFAULT_NOW_MIN,
-                  DEFAULT_NOW_SEC,
-                ),
-                true,
-              )
+              let (_, _, _, nh, nmi, ns) = get_now()
+              draft_hour.set(nh)
+              draft_min.set(nmi)
+              draft_sec.set(ns)
+              commit_value(format_time_iso(nh, nmi, ns), true)
             }),
-          ]
+          )
           if clearable {
             footer_btns.push(
               dp_footer_button("清除", "\{base_tid}-clear", fn() {
@@ -1506,6 +1958,11 @@ pub fn date_picker(
             draft_month,
             draft_day,
             draft_has_date,
+            {
+              let (ny, nm, nd, _, _, _) = get_now()
+              (ny, nm, nd)
+            },
+            is_date_disabled,
             fn(y, m, d) {
               draft_year.set(y)
               draft_month.set(m)
@@ -1539,30 +1996,38 @@ pub fn date_picker(
               ]),
             ],
           )
-          let footer_btns : Array[@ui_dsl.Node] = [
+          let footer_btns : Array[@ui_dsl.Node] = []
+          if use_12_hours {
+            footer_btns.push(
+              dp_footer_button_dyn(
+                fn() { if draft_hour.get() >= 12 { "PM" } else { "AM" } },
+                "Toggle AM/PM",
+                "\{base_tid}-ampm",
+                fn() {
+                  let h = draft_hour.peek()
+                  draft_hour.set(if h >= 12 { h - 12 } else { h + 12 })
+                },
+              ),
+            )
+          }
+          footer_btns.push(
             dp_footer_button("此刻", "\{base_tid}-now", fn() {
-              view_year.set(DEFAULT_TODAY_YEAR)
-              view_month.set(DEFAULT_TODAY_MONTH)
-              draft_year.set(DEFAULT_TODAY_YEAR)
-              draft_month.set(DEFAULT_TODAY_MONTH)
-              draft_day.set(DEFAULT_TODAY_DAY)
+              let (ny, nm, nd, nh, nmi, ns) = get_now()
+              if is_date_disabled is Some(pred) && pred(ny, nm, nd) {
+                return
+              }
+              view_year.set(ny)
+              view_month.set(nm)
+              draft_year.set(ny)
+              draft_month.set(nm)
+              draft_day.set(nd)
               draft_has_date.set(true)
-              draft_hour.set(DEFAULT_NOW_HOUR)
-              draft_min.set(DEFAULT_NOW_MIN)
-              draft_sec.set(DEFAULT_NOW_SEC)
-              commit_value(
-                format_datetime_iso(
-                  DEFAULT_TODAY_YEAR,
-                  DEFAULT_TODAY_MONTH,
-                  DEFAULT_TODAY_DAY,
-                  DEFAULT_NOW_HOUR,
-                  DEFAULT_NOW_MIN,
-                  DEFAULT_NOW_SEC,
-                ),
-                true,
-              )
+              draft_hour.set(nh)
+              draft_min.set(nmi)
+              draft_sec.set(ns)
+              commit_value(format_datetime_iso(ny, nm, nd, nh, nmi, ns), true)
             }),
-          ]
+          )
           if clearable {
             footer_btns.push(
               dp_footer_button("清除", "\{base_tid}-clear", fn() {
@@ -1717,9 +2182,13 @@ pub fn date_picker(
 pub fn time_picker(
   value : @ui_reactive.Signal[String],
   placeholder~ : String = "HH:MM:SS",
+  size? : @ui_dsl.ControlSize,
+  status? : InputStatus,
   disabled~ : Bool = false,
   clearable~ : Bool = true,
+  use_12_hours~ : Bool = false,
   width? : @ui_protocol.Size,
+  now_time? : (Int32, Int32, Int32),
   test_id? : String,
   on_change~ : (String) -> Unit = fn(_) {  },
 ) -> @ui_dsl.Node {
@@ -1727,9 +2196,13 @@ pub fn time_picker(
     value,
     mode=DatePickerMode::Time,
     placeholder~,
+    size?,
+    status?,
     disabled~,
     clearable~,
+    use_12_hours~,
     width?,
+    now_time?,
     test_id?,
     on_change~,
   )
@@ -1740,9 +2213,16 @@ pub fn time_picker(
 pub fn datetime_picker(
   value : @ui_reactive.Signal[String],
   placeholder~ : String = "YYYY-MM-DD HH:MM:SS",
+  size? : @ui_dsl.ControlSize,
+  status? : InputStatus,
   disabled~ : Bool = false,
   clearable~ : Bool = true,
   width? : @ui_protocol.Size,
+  today? : (Int32, Int32, Int32),
+  now_time? : (Int32, Int32, Int32),
+  is_date_disabled? : (Int32, Int32, Int32) -> Bool,
+  shortcuts~ : Array[(String, String)] = [],
+  use_12_hours~ : Bool = false,
   test_id? : String,
   on_change~ : (String) -> Unit = fn(_) {  },
 ) -> @ui_dsl.Node {
@@ -1750,9 +2230,16 @@ pub fn datetime_picker(
     value,
     mode=DatePickerMode::DateTime,
     placeholder~,
+    size?,
+    status?,
     disabled~,
     clearable~,
     width?,
+    today?,
+    now_time?,
+    is_date_disabled?,
+    shortcuts~,
+    use_12_hours~,
     test_id?,
     on_change~,
   )

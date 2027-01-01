@@ -13,6 +13,8 @@ pub fn clear_embedded_assets() -> Unit
 
 pub fn clear_image_backend() -> Unit
 
+pub fn compute_image_fit_rect(ImageFit, Float, Float, Float, Float) -> (Float, Float)
+
 pub fn decode_image_bytes(Bytes, max_width? : Int32, max_height? : Int32) -> Result[DecodedImage, String]
 
 pub fn default_image_cache() -> ImageCache
@@ -23,7 +25,7 @@ pub fn get_embedded_asset(String) -> Bytes?
 
 pub fn has_image_backend() -> Bool
 
-pub fn image(ImageSource, width? : @ui_protocol.Size, height? : @ui_protocol.Size, max_decode_width? : Int32, max_decode_height? : Int32, fit? : ImageFit, radius? : Float, opacity? : Float, placeholder? : () -> @ui_dsl.Node, fallback? : (String) -> @ui_dsl.Node, cache? : ImageCache, test_id? : String) -> @ui_dsl.Node
+pub fn image(ImageSource, width? : @ui_protocol.Size, height? : @ui_protocol.Size, max_decode_width? : Int32, max_decode_height? : Int32, fit? : ImageFit, radius? : Float, opacity? : Float, previewable? : Bool, placeholder? : () -> @ui_dsl.Node, fallback? : (String) -> @ui_dsl.Node, cache? : ImageCache, test_id? : String) -> @ui_dsl.Node
 
 pub fn prescale_rgba(Bytes, Int32, Int32, Int32, Int32) -> DecodedImage
 

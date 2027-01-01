@@ -1392,6 +1392,45 @@ pub fn HeadlessApp::advance(self : HeadlessApp, ms~ : Double = 16.666) -> Unit {
     @ui_protocol.notify_post_layout()
   }
   @ui_protocol.notify_frame_step(ms)
+  // If a frame-step callback mutated the retained tree (e.g. `tick_exiting_transitions`
+  // calling `RemoveNode` after an exit animation finishes), immediately re-layout and
+  // flush dirty flags in this same frame so removed nodes never leave a stale blank hole
+  // until the next unrelated input/scroll event.
+  if self.arena.root_slot != -1 {
+    let root = self.arena.root_slot
+    let post_dirty = self.arena.dirty_self[root] |
+      self.arena.dirty_subtree[root]
+    let mut post_laid_out = 0
+    if (post_dirty & (DIRTY_LAYOUT | DIRTY_TEXT | DIRTY_TEXT_WRAP)) !=
+      DIRTY_NONE {
+      self.arena.compute_layout(
+        Float::from_int(self.width),
+        Float::from_int(self.height),
+      )
+      post_laid_out = self.arena.last_layout_count
+    } else if self.arena.tight_dirty.length() > 0 {
+      post_laid_out = self.arena.compute_tight_layouts()
+    }
+    if post_dirty != DIRTY_NONE ||
+      post_laid_out > 0 ||
+      self.arena.retired.length() > 0 {
+      let _ = self.arena.flush_dirty_tree()
+      let _ = self.arena.flush_retired()
+      if post_laid_out > 0 {
+        stats.nodes_laid_out = stats.nodes_laid_out + post_laid_out
+        let layout_events = self.arena.collect_layout_changes()
+        for entry in layout_events {
+          let (hid, evt) = entry
+          (self.event_dispatcher)(hid, evt)
+        }
+        @ui_protocol.notify_post_layout()
+      }
+      stats.active_animations = self.arena.active_animation_count()
+      stats.total_applied_commands = self.applied_commands
+      stats.idle_skipped = false
+      self.last_stats = stats
+    }
+  }
 }
 
 ///|

@@ -27,6 +27,7 @@ pub fn render_general_input_component(
     "select" => Some(render_select_page(ctx))
     "multi-select" => Some(render_multi_select_page(ctx))
     "cascader" => Some(render_cascader_page(ctx))
+    "tree-select" => Some(render_tree_select_page(ctx))
     "date-picker" => Some(render_date_picker_page(ctx))
     "color-picker" => Some(render_color_picker_page(ctx))
     "rate" => Some(render_rate_page(ctx))

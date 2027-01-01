@@ -989,11 +989,11 @@ fn page_alert(
   let closable_demo = @chrome.demo_card(
     ctx,
     title=zh_en(
-      ctx, "可关闭与退场动效 Closable Alert", "Closable Alert with Exit Motion",
+      ctx, "可关闭收缩动画、无边框、自定义图标与跑马灯", "Closable Height Collapse, Borderless, Custom Icon & Marquee",
     ),
     description=zh_en(
-      ctx, "开启 `closable=true` 并绑定 `visible` 信号，关闭时播放 120Hz 退场动画，支持随时恢复显示。",
-      "Enable `closable=true` with a controlled `visible` signal for smooth 120Hz dismissal and restoration.",
+      ctx, "对齐 Naive UI `n-alert`：关闭时父卡片随 Alert 同步 120Hz 收缩高度；支持 `bordered=false` 无边框、`show_icon=false`、自定义 `icon` 与 `marquee_scroll=true` 跑马灯。",
+      "Naive UI `n-alert` parity: smooth 120Hz height-collapse shrinks the parent card alongside dismissal, plus `bordered=false`, `show_icon=false`, custom `icon`, and `marquee_scroll=true`.",
     ),
     code=closable_code,
     test_id="demo-alert",
@@ -1001,12 +1001,49 @@ fn page_alert(
       @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=12.0, children=[
         @ui_widgets.alert(
           "Closable Banner",
-          description="Click close to play the 120Hz exit animation, then restore it below.",
+          description="Click × to play the smooth 120Hz height-collapse animation; the parent card shrinks seamlessly.",
           variant=@ui_widgets.AlertVariant::Info,
           closable=true,
           visible=closable_visible,
           on_close=fn() { dismiss_count.update(fn(c) { c + 1 }) },
           test_id="alert-closable",
+        ),
+        @ui_widgets.alert(
+          zh_en(
+            ctx, "无边框警告条 (bordered=false)", "Borderless Alert (bordered=false)",
+          ),
+          description=zh_en(
+            ctx, "关闭描边边框，仅保留柔和语义背景色。", "Removes the 1px border while keeping the soft semantic tint.",
+          ),
+          variant=@ui_widgets.AlertVariant::Success,
+          bordered=false,
+          test_id="alert-borderless",
+        ),
+        @ui_widgets.alert(
+          zh_en(ctx, "自定义图标与无图标", "Custom Icon"),
+          description=zh_en(
+            ctx, "通过 icon 插槽自定义左侧图标，或设 show_icon=false 隐藏图标。",
+            "Pass a custom `icon` slot or set `show_icon=false`.",
+          ),
+          variant=@ui_widgets.AlertVariant::Default,
+          icon=fn() {
+            @ui_dsl.text(
+              "★",
+              size=16.0,
+              color=@ui_dsl.use_theme_peek().accent_primary,
+            )
+          },
+          test_id="alert-custom-icon",
+        ),
+        @ui_widgets.alert(
+          zh_en(ctx, "跑马灯公告 Marquee Alert", "Marquee Alert"),
+          description=zh_en(
+            ctx, "Kaguya 120Hz 渲染线程平滑跑马灯滚动公告 — 零 Signal 定时器开销，自动循环衔接。",
+            "Kaguya 120Hz render-thread marquee alert — zero Signal timers, smooth continuous loop.",
+          ),
+          variant=@ui_widgets.AlertVariant::Warning,
+          marquee_scroll=true,
+          test_id="alert-marquee",
         ),
         @ui_dsl.row(
           width=@ui_protocol.Size::Fill,

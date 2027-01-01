@@ -192,10 +192,10 @@ test "ui_widgets: message_host activates frame timer for 3000ms idle auto-dismis
   assert_eq(store.items.peek().length(), 1)
   assert_eq(@ui_protocol.has_active_frame_timers(), true)
 
-  // Past 3000ms: dismissed -> 160ms exit transition plays, then timer releases back to 0% idle CPU
+  // Past 3000ms: dismissed -> 260ms Naive UI height-collapse exit transition plays, then timer releases back to 0% idle CPU
   @ui_protocol.notify_frame_step(1600.0)
   assert_eq(store.items.peek().length(), 0)
-  @ui_protocol.notify_frame_step(200.0)
+  @ui_protocol.notify_frame_step(280.0)
   assert_eq(@ui_protocol.has_active_frame_timers(), false)
 
   // Dispose while timed item is active must also release timer
@@ -468,8 +468,9 @@ test "ui_widgets: context_menu_area opens on right-click, bounds width, clamps t
     ),
   )
 
-  // Backdrop must NOT dismiss on left-button PointerDown (prevents PointerDown trap),
-  // but DOES dismiss on left-button Click with symmetric zoom/fade exit animation.
+  // Backdrop dismisses immediately on left-button PointerDown with symmetric zoom/fade
+  // exit animation (engine-level DOM two-phase hit-testing prevents menu-item clicks from
+  // piercing through menu_card to the backdrop).
   guard id_by_tid.get("ctx-area-menu-backdrop") is Some(bd_id) else {
     fail("expected backdrop")
   }
@@ -479,32 +480,12 @@ test "ui_widgets: context_menu_area opens on right-click, bounds width, clamps t
     is Some(bd_pd_hid) else {
     fail("expected PointerDown on backdrop")
   }
+  exit_transforms.clear()
   assert_true(
     @ui_protocol.dispatch_event(
       bd_pd_hid,
       @ui_protocol.EventFrame::Pointer(
         kind=@ui_protocol.EventKind::PointerDown,
-        x=10.0,
-        y=10.0,
-        local_x=10.0,
-        local_y=10.0,
-        button=b'\x00',
-        modifiers=b'\x00',
-      ),
-    ),
-  )
-  assert_eq(ctx_open.peek(), true)
-
-  guard handlers.get((bd_id.value, @ui_protocol.EventKind::Click.to_byte()))
-    is Some(bd_click_hid) else {
-    fail("expected Click on backdrop")
-  }
-  exit_transforms.clear()
-  assert_true(
-    @ui_protocol.dispatch_event(
-      bd_click_hid,
-      @ui_protocol.EventFrame::Pointer(
-        kind=@ui_protocol.EventKind::Click,
         x=10.0,
         y=10.0,
         local_x=10.0,
@@ -732,15 +713,25 @@ test "ui_widgets: date_picker, time_picker, and datetime_picker select values vi
 
   let (_, scope) = @ui_reactive.with_scope(fn() {
     let _ = @ui_dsl.column(children=[
-      @ui_widgets.date_picker(date_val, test_id="dp-date", on_change=fn(v) {
-        last_date.val = v
-      }),
-      @ui_widgets.time_picker(time_val, test_id="dp-time", on_change=fn(v) {
-        last_time.val = v
-      }),
-      @ui_widgets.datetime_picker(dt_val, test_id="dp-dt", on_change=fn(v) {
-        last_dt.val = v
-      }),
+      @ui_widgets.date_picker(
+        date_val,
+        today=(2026, 4, 15),
+        test_id="dp-date",
+        on_change=fn(v) { last_date.val = v },
+      ),
+      @ui_widgets.time_picker(
+        time_val,
+        now_time=(9, 30, 0),
+        test_id="dp-time",
+        on_change=fn(v) { last_time.val = v },
+      ),
+      @ui_widgets.datetime_picker(
+        dt_val,
+        today=(2026, 4, 15),
+        now_time=(9, 30, 0),
+        test_id="dp-dt",
+        on_change=fn(v) { last_dt.val = v },
+      ),
     ])
   })
 
@@ -843,7 +834,11 @@ test "ui_widgets: date_picker nav buttons and panel padding keep popup open with
 
   let date_val = @ui_reactive.use_signal("")
   let (_, scope) = @ui_reactive.with_scope(fn() {
-    let _ = @ui_widgets.date_picker(date_val, test_id="dp-nav")
+    let _ = @ui_widgets.date_picker(
+      date_val,
+      today=(2026, 4, 15),
+      test_id="dp-nav",
+    )
   })
 
   click_tid("dp-nav-trigger")
@@ -1973,6 +1968,753 @@ test "ui_widgets: skeleton supports Naive UI animated 120Hz pulse, circle, round
   anim_scope.dispose()
   // Cleanup MUST release all frame timers cleanly
   assert_eq(@ui_protocol.has_active_frame_timers(), false)
+  @ui_protocol.clear_direct_sink()
+  @ui_reactive.set_diagnostics_enabled(false)
+}
+
+///|
+test "Phase 21B: split_pane drag, date_picker wall-clock, steps contrast, number_input nullable/hold, modal lazy+FocusTrap, input_group no-clip, upload accept_extensions" {
+  @ui_protocol.reset_bridge()
+  @ui_dsl.reset_dsl_mounts()
+  let tid_map : Map[String, @ui_protocol.NodeId] = Map([])
+  let handlers : Map[(UInt32, Byte), @ui_protocol.HandlerId] = Map([])
+  let visuals : Map[UInt32, @ui_protocol.VisualStyle] = Map([])
+  let texts : Map[UInt32, String] = Map([])
+  let focused_reqs : Array[@ui_protocol.NodeId] = []
+  @ui_protocol.set_focus_hook(Some(fn(nid) { focused_reqs.push(nid) }))
+  @ui_protocol.set_direct_sink(fn(cmd) {
+    match cmd {
+      @ui_protocol.Command::SetTestId(id~, test_id~) => tid_map[test_id] = id
+      @ui_protocol.Command::BindEvent(id~, kind~, handler_id~) =>
+        handlers[(id.value, kind.to_byte())] = handler_id
+      @ui_protocol.Command::SetVisualStyle(id~, style~) =>
+        visuals[id.value] = style
+      @ui_protocol.Command::SetText(id~, content~) => texts[id.value] = content
+      _ => ()
+    }
+  })
+
+  // 1) split_pane mouse drag + EwResize cursor
+  let sp_ratio = @ui_reactive.use_signal((0.5 : Float))
+  // 2) date_picker injectable today
+  let dp_val = @ui_reactive.use_signal("")
+  // 3) number_input nullable clear + press-and-hold
+  let ni_val = @ui_reactive.use_signal(10.0)
+  let ni_cleared : Ref[Bool] = Ref(false)
+  // 4) modal lazy mount (0 nodes when closed) + FocusTrap + restore focus
+  let modal_open = @ui_reactive.use_signal(false)
+  let modal_trap = @ui_base.FocusTrapState::new(focusable_ids=["a", "b"])
+  let trigger_id = @ui_protocol.NodeId::new(999U)
+  // 5) upload accept_extensions + on_rejected
+  let up_files : @ui_reactive.Signal[Array[@ui_widgets.UploadFileItem]] = @ui_reactive.use_signal([],
+  )
+  let up_accepted : Array[String] = []
+  let up_rejected : Array[String] = []
+
+  let (_, scope) = @ui_reactive.with_scope(fn() {
+    let _ = @ui_dsl.column(children=[
+      @ui_widgets.split_pane(
+        sp_ratio,
+        fn() { @ui_dsl.text("L") },
+        fn() { @ui_dsl.text("R") },
+        test_id="sp21",
+      ),
+      @ui_widgets.date_picker(dp_val, today=(2027, 8, 20), test_id="dp21"),
+      @ui_widgets.number_input(
+        ni_val,
+        min=0.0,
+        max=100.0,
+        step=2.0,
+        clearable=true,
+        nullable=true,
+        placeholder="Empty",
+        on_clear=fn() { ni_cleared.val = true },
+        test_id="ni21",
+      ),
+      @ui_widgets.modal(
+        modal_open,
+        title="LazyModal",
+        focus_trap=modal_trap,
+        restore_focus_to=trigger_id,
+        test_id="m21",
+        children=fn() { [@ui_dsl.text("Body", test_id="m21-body")] },
+      ),
+      @ui_widgets.input_group(
+        [@ui_widgets.input_group_label("https://"), @ui_widgets.button("Go")],
+        test_id="ig21",
+      ),
+      @ui_widgets.upload(
+        up_files,
+        trigger_mode=@ui_widgets.UploadTriggerMode::Dragger,
+        accept_extensions=[".png", ".jpg"],
+        on_drop_paths=fn(ps) {
+          for p in ps {
+            up_accepted.push(p)
+          }
+        },
+        on_rejected=fn(ps) {
+          for p in ps {
+            up_rejected.push(p)
+          }
+        },
+        test_id="up21",
+      ),
+    ])
+  })
+
+  // Check split_pane handle cursor and drag resizing
+  let sp_h = tid_map.get("sp21-handle").unwrap()
+  assert_eq(
+    visuals.get(sp_h.value).bind(fn(v) { v.cursor }),
+    Some(@ui_protocol.CursorIcon::EwResize),
+  )
+  let sp_down = handlers
+    .get((sp_h.value, @ui_protocol.EventKind::PointerDown.to_byte()))
+    .unwrap()
+  let sp_move = handlers
+    .get((sp_h.value, @ui_protocol.EventKind::PointerMove.to_byte()))
+    .unwrap()
+  let sp_up = handlers
+    .get((sp_h.value, @ui_protocol.EventKind::PointerUp.to_byte()))
+    .unwrap()
+  assert_true(
+    @ui_protocol.dispatch_event(
+      sp_down,
+      @ui_protocol.EventFrame::Pointer(
+        kind=@ui_protocol.EventKind::PointerDown,
+        x=200.0,
+        y=50.0,
+        local_x=3.0,
+        local_y=50.0,
+        button=b'\x00',
+        modifiers=b'\x00',
+      ),
+    ),
+  )
+  assert_true(
+    @ui_protocol.dispatch_event(
+      sp_move,
+      @ui_protocol.EventFrame::Pointer(
+        kind=@ui_protocol.EventKind::PointerMove,
+        x=280.0,
+        y=50.0,
+        local_x=83.0,
+        local_y=50.0,
+        button=b'\x00',
+        modifiers=b'\x00',
+      ),
+    ),
+  )
+  assert_true(
+    @ui_protocol.dispatch_event(
+      sp_up,
+      @ui_protocol.EventFrame::Pointer(
+        kind=@ui_protocol.EventKind::PointerUp,
+        x=280.0,
+        y=50.0,
+        local_x=83.0,
+        local_y=50.0,
+        button=b'\x00',
+        modifiers=b'\x00',
+      ),
+    ),
+  )
+  assert_true(sp_ratio.peek() > (0.65 : Float))
+
+  // Check date_picker today uses injected (2027, 8, 20)
+  let dp_trig = tid_map.get("dp21-trigger").unwrap()
+  let dp_clk = handlers
+    .get((dp_trig.value, @ui_protocol.EventKind::Click.to_byte()))
+    .unwrap()
+  assert_true(
+    @ui_protocol.dispatch_event(
+      dp_clk,
+      @ui_protocol.EventFrame::Pointer(
+        kind=@ui_protocol.EventKind::Click,
+        x=5.0,
+        y=5.0,
+        local_x=2.0,
+        local_y=2.0,
+        button=b'\x00',
+        modifiers=b'\x00',
+      ),
+    ),
+  )
+  let dp_today = tid_map.get("dp21-today").unwrap()
+  let dp_today_clk = handlers
+    .get((dp_today.value, @ui_protocol.EventKind::Click.to_byte()))
+    .unwrap()
+  assert_true(
+    @ui_protocol.dispatch_event(
+      dp_today_clk,
+      @ui_protocol.EventFrame::Pointer(
+        kind=@ui_protocol.EventKind::Click,
+        x=5.0,
+        y=5.0,
+        local_x=2.0,
+        local_y=2.0,
+        button=b'\x00',
+        modifiers=b'\x00',
+      ),
+    ),
+  )
+  assert_eq(dp_val.peek(), "2027-08-20")
+
+  // Check number_input press-and-hold auto-repeat + nullable clear
+  let inc_id = tid_map.get("ni21-inc").unwrap()
+  let inc_down = handlers
+    .get((inc_id.value, @ui_protocol.EventKind::PointerDown.to_byte()))
+    .unwrap()
+  let inc_up = handlers
+    .get((inc_id.value, @ui_protocol.EventKind::PointerUp.to_byte()))
+    .unwrap()
+  assert_true(
+    @ui_protocol.dispatch_event(
+      inc_down,
+      @ui_protocol.EventFrame::Pointer(
+        kind=@ui_protocol.EventKind::PointerDown,
+        x=2.0,
+        y=2.0,
+        local_x=2.0,
+        local_y=2.0,
+        button=b'\x00',
+        modifiers=b'\x00',
+      ),
+    ),
+  )
+  assert_eq(ni_val.peek(), 12.0)
+  // Step 400ms (initial hold repeat) + 80ms (second repeat) -> 16.0
+  @ui_protocol.notify_frame_step(400.0)
+  @ui_protocol.notify_frame_step(80.0)
+  assert_eq(ni_val.peek(), 16.0)
+  assert_true(
+    @ui_protocol.dispatch_event(
+      inc_up,
+      @ui_protocol.EventFrame::Pointer(
+        kind=@ui_protocol.EventKind::PointerUp,
+        x=2.0,
+        y=2.0,
+        local_x=2.0,
+        local_y=2.0,
+        button=b'\x00',
+        modifiers=b'\x00',
+      ),
+    ),
+  )
+  // Hover ni21 to show clear button, click clear -> nullable empty state
+  let ni_id = tid_map.get("ni21").unwrap()
+  let ni_enter = handlers
+    .get((ni_id.value, @ui_protocol.EventKind::PointerEnter.to_byte()))
+    .unwrap()
+  assert_true(
+    @ui_protocol.dispatch_event(
+      ni_enter,
+      @ui_protocol.EventFrame::Pointer(
+        kind=@ui_protocol.EventKind::PointerEnter,
+        x=2.0,
+        y=2.0,
+        local_x=2.0,
+        local_y=2.0,
+        button=b'\x00',
+        modifiers=b'\x00',
+      ),
+    ),
+  )
+  let clr_id = tid_map.get("ni21-clear").unwrap()
+  let clr_clk = handlers
+    .get((clr_id.value, @ui_protocol.EventKind::Click.to_byte()))
+    .unwrap()
+  assert_true(
+    @ui_protocol.dispatch_event(
+      clr_clk,
+      @ui_protocol.EventFrame::Pointer(
+        kind=@ui_protocol.EventKind::Click,
+        x=2.0,
+        y=2.0,
+        local_x=2.0,
+        local_y=2.0,
+        button=b'\x00',
+        modifiers=b'\x00',
+      ),
+    ),
+  )
+  assert_true(ni_cleared.val)
+
+  // Check modal lazy mount: closed modal created ZERO body nodes!
+  assert_true(!tid_map.contains("m21"))
+  assert_true(!tid_map.contains("m21-body"))
+  assert_true(!modal_trap.is_active())
+  modal_open.set(true)
+  assert_true(tid_map.contains("m21"))
+  assert_true(tid_map.contains("m21-body"))
+  assert_true(modal_trap.is_active())
+  assert_eq(modal_trap.current_focus(), Some("a"))
+  let m_id = tid_map.get("m21").unwrap()
+  let m_key = handlers
+    .get((m_id.value, @ui_protocol.EventKind::KeyDown.to_byte()))
+    .unwrap()
+  // Tab advances inside FocusTrapState
+  assert_true(
+    @ui_protocol.dispatch_event(
+      m_key,
+      @ui_protocol.EventFrame::Key(
+        kind=@ui_protocol.EventKind::KeyDown,
+        key_code=@ui_protocol.KEY_TAB,
+        modifiers=b'\x00',
+        repeat=false,
+      ),
+    ),
+  )
+  assert_eq(modal_trap.current_focus(), Some("b"))
+  // Escape closes modal, deactivates trap, and restores focus to trigger_id
+  focused_reqs.clear()
+  assert_true(
+    @ui_protocol.dispatch_event(
+      m_key,
+      @ui_protocol.EventFrame::Key(
+        kind=@ui_protocol.EventKind::KeyDown,
+        key_code=@ui_protocol.KEY_ESCAPE,
+        modifiers=b'\x00',
+        repeat=false,
+      ),
+    ),
+  )
+  assert_eq(modal_open.peek(), false)
+  assert_true(!modal_trap.is_active())
+  assert_true(focused_reqs.contains(trigger_id))
+
+  // Check input_group does NOT set clip_overflow=true
+  let ig_id = tid_map.get("ig21").unwrap()
+  assert_true(
+    visuals.get(ig_id.value).bind(fn(v) { v.clip_overflow }) != Some(true),
+  )
+
+  // Check upload accept_extensions filters accepted vs rejected paths
+  let up_zone = tid_map.get("up21-area").unwrap()
+  let up_drop = handlers
+    .get((up_zone.value, @ui_protocol.EventKind::FileDrop.to_byte()))
+    .unwrap()
+  assert_true(
+    @ui_protocol.dispatch_event(
+      up_drop,
+      @ui_protocol.EventFrame::FileDrop(
+        paths=["photo.png", "notes.txt", "cover.JPG"],
+        x=10.0,
+        y=10.0,
+      ),
+    ),
+  )
+  assert_eq(up_accepted, ["photo.png", "cover.JPG"])
+  assert_eq(up_rejected, ["notes.txt"])
+
+  scope.dispose()
+  @ui_protocol.set_focus_hook(None)
+  @ui_protocol.clear_direct_sink()
+}
+
+///|
+test "Phase 21C: popover, popselect, tooltip delay, pagination slots/jumper, tag, badge_overlay, and spin_box" {
+  @ui_protocol.reset_bridge()
+  let tid_map : Map[String, @ui_protocol.NodeId] = Map([])
+  let handlers : Map[(UInt32, Byte), @ui_protocol.HandlerId] = Map([])
+  let texts : Map[UInt32, String] = Map([])
+  @ui_protocol.set_direct_sink(fn(cmd) {
+    match cmd {
+      @ui_protocol.Command::SetTestId(id~, test_id~) => tid_map[test_id] = id
+      @ui_protocol.Command::BindEvent(id~, kind~, handler_id~) =>
+        handlers[(id.value, kind.to_byte())] = handler_id
+      @ui_protocol.Command::SetText(id~, content~) => texts[id.value] = content
+      _ => ()
+    }
+  })
+
+  let pop_open = @ui_reactive.use_signal(false)
+  let ps_val = @ui_reactive.use_signal("a")
+  let page = @ui_reactive.use_signal(1)
+  let tag_chk = @ui_reactive.use_signal(false)
+  let tag_closed : Ref[Bool] = Ref(false)
+  let badge_cnt = @ui_reactive.use_signal(120)
+  let spin_loading = @ui_reactive.use_signal(false)
+
+  let (_, scope) = @ui_reactive.with_scope(fn() {
+    let _ = @ui_dsl.column(children=[
+      @ui_widgets.popover(
+        trigger=fn() { @ui_dsl.text("OpenPop") },
+        content=fn() { @ui_dsl.text("PopBody", test_id="pop21-body") },
+        placement=@ui_base.FloatingPlacement::BottomStart,
+        trigger_mode=@ui_widgets.PopoverTrigger::Click,
+        open=pop_open,
+        test_id="pop21",
+      ),
+      @ui_widgets.popselect(
+        ps_val,
+        [("a", "Alpha"), ("b", "Beta")],
+        trigger=fn() { @ui_dsl.text("Pick") },
+        test_id="ps21",
+      ),
+      @ui_widgets.tooltip(
+        "Delayed tip",
+        @ui_dsl.text("Hover"),
+        delay_ms=200.0,
+        test_id="tip21",
+      ),
+      @ui_widgets.pagination(
+        page,
+        20,
+        item_count=200,
+        show_quick_jumper=true,
+        test_id="pg21",
+      ),
+      @ui_widgets.tag(
+        "MoonBit",
+        variant=@ui_widgets.TagVariant::Info,
+        closable=true,
+        checkable=true,
+        checked=tag_chk,
+        on_close=fn() { tag_closed.val = true },
+        test_id="tag21",
+      ),
+      @ui_widgets.badge_overlay(
+        @ui_dsl.text("Inbox"),
+        count=fn() { badge_cnt.get() },
+        max=99,
+        test_id="bdg21",
+      ),
+      @ui_widgets.spin_box(
+        fn() { spin_loading.get() },
+        @ui_dsl.text("Content"),
+        description="Loading...",
+        delay_ms=100.0,
+        test_id="spn21",
+      ),
+    ])
+  })
+
+  // Popover lazy mount
+  assert_true(!tid_map.contains("pop21-body"))
+  pop_open.set(true)
+  assert_true(tid_map.contains("pop21-body"))
+
+  // Tooltip delay_ms=200: hover then step 100ms (still hidden), step 120ms (shown!)
+  let tip_id = tid_map.get("tip21").unwrap()
+  let tip_enter = handlers
+    .get((tip_id.value, @ui_protocol.EventKind::PointerEnter.to_byte()))
+    .unwrap()
+  assert_true(
+    @ui_protocol.dispatch_event(
+      tip_enter,
+      @ui_protocol.EventFrame::Pointer(
+        kind=@ui_protocol.EventKind::PointerEnter,
+        x=1.0,
+        y=1.0,
+        local_x=1.0,
+        local_y=1.0,
+        button=b'\x00',
+        modifiers=b'\x00',
+      ),
+    ),
+  )
+  @ui_protocol.notify_frame_step(100.0)
+  assert_true(!tid_map.contains("tip21-content"))
+  @ui_protocol.notify_frame_step(120.0)
+  assert_true(tid_map.contains("tip21-content"))
+
+  // Pagination: total=20 shows page 1, fast-next, page 20; clicking fast-next jumps to page 6
+  assert_true(tid_map.contains("pg21-page-1"))
+  assert_true(tid_map.contains("pg21-fast-next"))
+  assert_true(tid_map.contains("pg21-page-20"))
+  let fn_id = tid_map.get("pg21-fast-next").unwrap()
+  let fn_clk = handlers
+    .get((fn_id.value, @ui_protocol.EventKind::Click.to_byte()))
+    .unwrap()
+  assert_true(
+    @ui_protocol.dispatch_event(
+      fn_clk,
+      @ui_protocol.EventFrame::Pointer(
+        kind=@ui_protocol.EventKind::Click,
+        x=1.0,
+        y=1.0,
+        local_x=1.0,
+        local_y=1.0,
+        button=b'\x00',
+        modifiers=b'\x00',
+      ),
+    ),
+  )
+  assert_eq(page.peek(), 6)
+
+  // Tag checkable + closable
+  let tag_id = tid_map.get("tag21").unwrap()
+  let tag_clk = handlers
+    .get((tag_id.value, @ui_protocol.EventKind::Click.to_byte()))
+    .unwrap()
+  assert_true(
+    @ui_protocol.dispatch_event(
+      tag_clk,
+      @ui_protocol.EventFrame::Pointer(
+        kind=@ui_protocol.EventKind::Click,
+        x=1.0,
+        y=1.0,
+        local_x=1.0,
+        local_y=1.0,
+        button=b'\x00',
+        modifiers=b'\x00',
+      ),
+    ),
+  )
+  assert_eq(tag_chk.peek(), true)
+  let tc_id = tid_map.get("tag21-close").unwrap()
+  let tc_clk = handlers
+    .get((tc_id.value, @ui_protocol.EventKind::Click.to_byte()))
+    .unwrap()
+  assert_true(
+    @ui_protocol.dispatch_event(
+      tc_clk,
+      @ui_protocol.EventFrame::Pointer(
+        kind=@ui_protocol.EventKind::Click,
+        x=1.0,
+        y=1.0,
+        local_x=1.0,
+        local_y=1.0,
+        button=b'\x00',
+        modifiers=b'\x00',
+      ),
+    ),
+  )
+  assert_eq(tag_closed.val, true)
+
+  // Badge overlay caps 120 to "99+"
+  let mut found_99plus = false
+  texts.each(fn(_, s) { if s == "99+" { found_99plus = true } })
+  assert_true(found_99plus)
+
+  // SpinBox anti-flicker delay_ms=100
+  spin_loading.set(true)
+  @ui_protocol.notify_frame_step(50.0)
+  assert_true(!tid_map.contains("spn21-mask"))
+  @ui_protocol.notify_frame_step(60.0)
+  assert_true(tid_map.contains("spn21-mask"))
+
+  scope.dispose()
+  @ui_protocol.clear_direct_sink()
+}
+
+///|
+test "ui_widgets: number_input native PointerDown clear (no text-drag fallthrough) and animated loading spinner" {
+  @ui_protocol.reset_bridge()
+  @ui_dsl.reset_dsl_mounts()
+  @ui_reactive.set_diagnostics_enabled(true)
+  let _ = @ui_reactive.take_diagnostics()
+
+  let id_by_tid : Map[String, @ui_protocol.NodeId] = Map([])
+  let handlers : Map[(UInt32, Byte), @ui_protocol.HandlerId] = Map([])
+  let visuals : Map[UInt32, @ui_protocol.VisualStyle] = Map([])
+  let image_nodes : Array[UInt32] = []
+  let transform_count : Ref[Int32] = Ref(0)
+  @ui_protocol.set_direct_sink(fn(cmd) {
+    match cmd {
+      @ui_protocol.Command::SetTestId(id~, test_id~) => id_by_tid[test_id] = id
+      @ui_protocol.Command::BindEvent(id~, kind~, handler_id~) =>
+        handlers[(id.value, kind.to_byte())] = handler_id
+      @ui_protocol.Command::SetVisualStyle(id~, style~) =>
+        visuals[id.value] = style
+      @ui_protocol.Command::SetImage(id~, ..) => image_nodes.push(id.value)
+      @ui_protocol.Command::SetTransform(..) =>
+        transform_count.val = transform_count.val + 1
+      _ => ()
+    }
+  })
+
+  let val_std = @ui_reactive.use_signal(42.0)
+  let val_null = @ui_reactive.use_signal(15.0)
+  let val_load = @ui_reactive.use_signal(7.0)
+  let std_clears : Ref[Int32] = Ref(0)
+  let null_clears : Ref[Int32] = Ref(0)
+
+  let (_, scope) = @ui_reactive.with_scope(fn() {
+    let _ = @ui_dsl.column(children=[
+      @ui_widgets.number_input(
+        val_std,
+        min=0.0,
+        max=100.0,
+        clearable=true,
+        on_clear=fn() { std_clears.val = std_clears.val + 1 },
+        test_id="ni-native-clr",
+      ),
+      @ui_widgets.number_input(
+        val_null,
+        min=0.0,
+        max=100.0,
+        clearable=true,
+        nullable=true,
+        on_clear=fn() { null_clears.val = null_clears.val + 1 },
+        test_id="ni-native-null",
+      ),
+      @ui_widgets.number_input(val_load, loading=true, test_id="ni-native-load"),
+    ])
+  })
+
+  // 1) Non-nullable clear button binds PointerDown/PointerUp with Pointer cursor
+  // and clears on native blur -> PointerDown -> PointerUp without needing Click.
+  let std_id = id_by_tid.get("ni-native-clr").unwrap().value
+  let std_clr_id = id_by_tid.get("ni-native-clr-clear").unwrap().value
+  assert_eq(
+    visuals.get(std_clr_id).bind(fn(v) { v.cursor }),
+    Some(@ui_protocol.CursorIcon::Pointer),
+  )
+  let h_std_foc = handlers
+    .get((std_id, @ui_protocol.EventKind::FocusChange.to_byte()))
+    .unwrap()
+  let h_std_down = handlers
+    .get((std_clr_id, @ui_protocol.EventKind::PointerDown.to_byte()))
+    .unwrap()
+  let h_std_up = handlers
+    .get((std_clr_id, @ui_protocol.EventKind::PointerUp.to_byte()))
+    .unwrap()
+  let h_std_clk = handlers
+    .get((std_clr_id, @ui_protocol.EventKind::Click.to_byte()))
+    .unwrap()
+  assert_true(
+    @ui_protocol.dispatch_event(
+      h_std_foc,
+      @ui_protocol.EventFrame::Focus(focused=true),
+    ),
+  )
+  // Native platform_window blurs parent input before dispatching PointerDown to child clear button
+  assert_true(
+    @ui_protocol.dispatch_event(
+      h_std_foc,
+      @ui_protocol.EventFrame::Focus(focused=false),
+    ),
+  )
+  assert_true(
+    @ui_protocol.dispatch_event(
+      h_std_down,
+      @ui_protocol.EventFrame::Pointer(
+        kind=@ui_protocol.EventKind::PointerDown,
+        x=120.0,
+        y=17.0,
+        local_x=8.0,
+        local_y=8.0,
+        button=b'\x00',
+        modifiers=b'\x00',
+      ),
+    ),
+  )
+  assert_true(
+    @ui_protocol.dispatch_event(
+      h_std_up,
+      @ui_protocol.EventFrame::Pointer(
+        kind=@ui_protocol.EventKind::PointerUp,
+        x=120.0,
+        y=17.0,
+        local_x=8.0,
+        local_y=8.0,
+        button=b'\x00',
+        modifiers=b'\x00',
+      ),
+    ),
+  )
+  assert_eq(val_std.peek(), 0.0)
+  assert_eq(std_clears.val, 1)
+  // Trailing synthetic Click after PointerDown must not double-fire on_clear
+  assert_true(
+    @ui_protocol.dispatch_event(
+      h_std_clk,
+      @ui_protocol.EventFrame::Pointer(
+        kind=@ui_protocol.EventKind::Click,
+        x=120.0,
+        y=17.0,
+        local_x=8.0,
+        local_y=8.0,
+        button=b'\x00',
+        modifiers=b'\x00',
+      ),
+    ),
+  )
+  assert_eq(std_clears.val, 1)
+
+  // 2) Nullable clear button also clears on native PointerDown without Click
+  let null_clr_id = id_by_tid.get("ni-native-null-clear").unwrap().value
+  let h_null_down = handlers
+    .get((null_clr_id, @ui_protocol.EventKind::PointerDown.to_byte()))
+    .unwrap()
+  assert_true(
+    @ui_protocol.dispatch_event(
+      h_null_down,
+      @ui_protocol.EventFrame::Pointer(
+        kind=@ui_protocol.EventKind::PointerDown,
+        x=120.0,
+        y=50.0,
+        local_x=8.0,
+        local_y=8.0,
+        button=b'\x00',
+        modifiers=b'\x00',
+      ),
+    ),
+  )
+  assert_eq(null_clears.val, 1)
+
+  // 3) Loading indicator uses the animated arc spinner (SetImage + frame-step rotation)
+  assert_true(id_by_tid.contains("ni-native-load-loading"))
+  assert_true(image_nodes.length() > 0)
+  let before_xf = transform_count.val
+  @ui_protocol.notify_frame_step(16.0)
+  assert_true(transform_count.val > before_xf)
+
+  assert_eq(@ui_reactive.take_diagnostics().length(), 0)
+  scope.dispose()
+  @ui_protocol.clear_direct_sink()
+}
+
+///|
+test "Regression: dropdown_menu bounds width and toast_host runs GPU exit transition on dismiss" {
+  @ui_protocol.reset_bridge()
+  @ui_dsl.reset_dsl_mounts()
+  @ui_reactive.set_diagnostics_enabled(true)
+  let _ = @ui_reactive.take_diagnostics()
+
+  let id_by_tid : Map[String, @ui_protocol.NodeId] = Map([])
+  let widths : Map[UInt32, @ui_protocol.Size] = Map([])
+  @ui_protocol.set_direct_sink(fn(cmd) {
+    match cmd {
+      @ui_protocol.Command::SetTestId(id~, test_id~) => id_by_tid[test_id] = id
+      @ui_protocol.Command::SetLayoutStyle(id~, style~) =>
+        if style.width is Some(w) {
+          widths[id.value] = w
+        }
+      _ => ()
+    }
+  })
+
+  let menu_open = @ui_reactive.use_signal(true)
+  let toasts = @ui_widgets.ToastStore::new()
+  let tid = toasts.push("Done", description="Saved cleanly")
+  let (_, scope) = @ui_reactive.with_scope(fn() {
+    let _ = @ui_dsl.column(children=[
+      @ui_widgets.dropdown_menu(
+        "Open",
+        [@ui_widgets.MenuActionItem::new(id="edit", label="Edit", fn() { () })],
+        open=menu_open,
+        test_id="dd-bound",
+      ),
+      @ui_widgets.toast_host(toasts, test_id="th-exit"),
+    ])
+  })
+
+  // Dropdown menu card must have explicit bounded pixel width (never viewport-wide Auto/Fill)
+  let menu_id = id_by_tid.get("dd-bound-menu").unwrap()
+  assert_eq(widths.get(menu_id.value), Some(@ui_protocol.Size::Px(216.0)))
+
+  // Removing toast initiates GPU exit slide/fade animation before unmounting
+  assert_eq(@ui_dsl.active_exiting_transition_count(), 0)
+  toasts.dismiss(tid)
+  assert_true(@ui_dsl.active_exiting_transition_count() >= 1)
+  let _ = @ui_dsl.tick_exiting_transitions(300.0)
+  assert_eq(@ui_dsl.active_exiting_transition_count(), 0)
+
+  assert_eq(@ui_reactive.take_diagnostics().length(), 0)
+  scope.dispose()
   @ui_protocol.clear_direct_sink()
   @ui_reactive.set_diagnostics_enabled(false)
 }

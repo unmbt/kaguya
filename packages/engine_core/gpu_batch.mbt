@@ -248,8 +248,8 @@ pub struct GpuSceneCompiler {
 pub fn GpuSceneCompiler::new(
   atlas_width~ : Int32 = 1024,
   atlas_height~ : Int32 = 1024,
-  rgba_atlas_width~ : Int32 = 1024,
-  rgba_atlas_height~ : Int32 = 1024,
+  rgba_atlas_width~ : Int32 = 2048,
+  rgba_atlas_height~ : Int32 = 2048,
 ) -> GpuSceneCompiler {
   let aw = if atlas_width < 256 { 256 } else { atlas_width }
   let ah = if atlas_height < 256 { 256 } else { atlas_height }

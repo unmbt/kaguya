@@ -8,6 +8,24 @@ pub(all) enum SortDirection {
 }
 
 ///|
+/// Horizontal text/content alignment for a `TableColumn`.
+#derive(Eq, Debug)
+pub(all) enum ColumnAlign {
+  Left
+  Center
+  Right
+}
+
+///|
+/// Pinning edge for a `TableColumn` (`None`, `Left`, or `Right`).
+#derive(Eq, Debug)
+pub(all) enum ColumnFixed {
+  None
+  Left
+  Right
+}
+
+///|
 /// Column descriptor for a 2D virtualized data table.
 #derive(Eq, Debug)
 pub(all) struct TableColumn {
@@ -17,6 +35,9 @@ pub(all) struct TableColumn {
   min_width : Float
   sortable : Bool
   frozen : Bool
+  align : ColumnAlign
+  fixed : ColumnFixed
+  filter_options : Array[(String, String)]
 }
 
 ///|
@@ -28,8 +49,26 @@ pub fn TableColumn::new(
   min_width~ : Float = 60.0,
   sortable~ : Bool = true,
   frozen~ : Bool = false,
+  align~ : ColumnAlign = ColumnAlign::Left,
+  fixed? : ColumnFixed,
+  filter_options~ : Array[(String, String)] = [],
 ) -> TableColumn {
-  { id, title, width, min_width, sortable, frozen, }
+  let eff_fixed = match fixed {
+    Some(f) => f
+    None => if frozen { ColumnFixed::Left } else { ColumnFixed::None }
+  }
+  let eff_frozen = frozen || eff_fixed == ColumnFixed::Left
+  {
+    id,
+    title,
+    width,
+    min_width,
+    sortable,
+    frozen: eff_frozen,
+    align,
+    fixed: eff_fixed,
+    filter_options,
+  }
 }
 
 ///|
@@ -48,9 +87,12 @@ pub struct TableState {
   col_widths : @ui_reactive.Signal[Map[String, Float]]
   sort : @ui_reactive.Signal[TableSort?]
   filter_query : @ui_reactive.Signal[String]
+  column_filters : @ui_reactive.Signal[Map[String, String]]
   selected_row : @ui_reactive.Signal[Int32]
   selected_rows : @ui_reactive.Signal[Array[Int32]]
   expanded_rows : @ui_reactive.Signal[Array[Int32]]
+  page : @ui_reactive.Signal[Int32]
+  page_size : @ui_reactive.Signal[Int32]
   list_state : @ui_widgets.VirtualListState
   priv col_width_sigs : Map[String, @ui_reactive.Signal[Float]]
   priv selected_set : Map[Int32, Bool]
@@ -62,6 +104,7 @@ pub struct TableState {
 pub fn TableState::new(
   columns : Array[TableColumn],
   row_height~ : Double = 36.0,
+  page_size~ : Int32 = 20,
 ) -> TableState {
   let widths : Map[String, Float] = Map([])
   let col_width_sigs : Map[String, @ui_reactive.Signal[Float]] = Map([])
@@ -75,14 +118,41 @@ pub fn TableState::new(
     col_widths: @ui_reactive.use_signal(widths),
     sort: @ui_reactive.use_signal(None),
     filter_query: @ui_reactive.use_signal(""),
+    column_filters: @ui_reactive.use_signal(Map([])),
     selected_row: @ui_reactive.use_signal(-1),
     selected_rows: @ui_reactive.use_signal([]),
     expanded_rows: @ui_reactive.use_signal([]),
+    page: @ui_reactive.use_signal(1),
+    page_size: @ui_reactive.use_signal(
+      if page_size < 1 {
+        20
+      } else {
+        page_size
+      },
+    ),
     list_state: @ui_widgets.VirtualListState::new(default_height=row_height),
     col_width_sigs,
     selected_set: Map([]),
     expanded_set: Map([]),
   }
+}
+
+///|
+/// Set or clear a per-column filter value (`""` clears the column filter).
+pub fn TableState::set_column_filter(
+  self : TableState,
+  col_id : String,
+  value : String,
+) -> Unit {
+  let next = self.column_filters.peek().copy()
+  if value.is_empty() {
+    next.remove(col_id)
+  } else {
+    next[col_id] = value
+  }
+  self.column_filters.set(next)
+  self.page.set(1)
+  self.list_state.set_scroll_y(0.0)
 }
 
 ///|
@@ -154,7 +224,16 @@ pub fn TableState::set_column_width(
 ///|
 fn TableState::sync_selected_set(self : TableState, arr : Array[Int32]) -> Unit {
   if arr.length() == self.selected_set.length() {
-    return
+    let mut same = true
+    for r in arr {
+      if !self.selected_set.contains(r) {
+        same = false
+        break
+      }
+    }
+    if same {
+      return
+    }
   }
   self.selected_set.clear()
   for r in arr {
@@ -165,7 +244,16 @@ fn TableState::sync_selected_set(self : TableState, arr : Array[Int32]) -> Unit 
 ///|
 fn TableState::sync_expanded_set(self : TableState, arr : Array[Int32]) -> Unit {
   if arr.length() == self.expanded_set.length() {
-    return
+    let mut same = true
+    for r in arr {
+      if !self.expanded_set.contains(r) {
+        same = false
+        break
+      }
+    }
+    if same {
+      return
+    }
   }
   self.expanded_set.clear()
   for r in arr {
@@ -340,16 +428,22 @@ pub fn TableState::set_filter(self : TableState, query : String) -> Unit {
 }
 
 ///|
-/// Return columns ordered with frozen columns pinned first, preserving relative order.
+/// Return columns ordered with Left-fixed (`frozen`) columns first, normal columns in the middle,
+/// and Right-fixed columns pinned last, preserving relative order within each band.
 pub fn TableState::ordered_columns(self : TableState) -> Array[TableColumn] {
   let out : Array[TableColumn] = Array(capacity=self.columns.length())
   for col in self.columns {
-    if col.frozen {
+    if col.frozen || col.fixed == ColumnFixed::Left {
       out.push(col)
     }
   }
   for col in self.columns {
-    if !col.frozen {
+    if !col.frozen && col.fixed == ColumnFixed::None {
+      out.push(col)
+    }
+  }
+  for col in self.columns {
+    if !col.frozen && col.fixed == ColumnFixed::Right {
       out.push(col)
     }
   }
@@ -400,37 +494,58 @@ fn ascii_contains_ci(haystack : String, needle_lower : String) -> Bool {
 }
 
 ///|
-/// Compute filtered and sorted row indices over `row_count` given a cell text extractor `cell_text(row, col_id)`.
+/// Compute filtered and sorted row indices over `row_count` given a cell text extractor
+/// `cell_text(row, col_id)` and optional typed `sorter(col_id, row_a, row_b) -> Int32`.
 pub fn TableState::projected_indices(
   self : TableState,
   row_count : Int32,
   cell_text : (Int32, String) -> String,
+  sorter? : (String, Int32, Int32) -> Int32,
 ) -> Array[Int32] {
   let q = self.filter_query.get().trim().to_lower().to_owned()
   let q_len = q.length()
   let q_ascii = q_len > 0 && is_pure_ascii_str(q)
+  let col_filters = self.column_filters.get()
+  let has_col_filters = col_filters.length() > 0
   let out : Array[Int32] = Array(capacity=row_count)
-  if q_len == 0 {
+  if q_len == 0 && !has_col_filters {
     for r in 0..<row_count {
       out.push(r)
     }
   } else {
     for r in 0..<row_count {
-      let mut matched = false
-      for col in self.columns {
-        let txt = cell_text(r, col.id)
-        let hit = if q_ascii {
-          ascii_contains_ci(txt, q)
-        } else {
-          txt.to_lower().contains(q)
-        }
-        if hit {
-          matched = true
-          break
-        }
+      let mut ok_col = true
+      if has_col_filters {
+        col_filters.each(fn(fcid, fval) {
+          if ok_col && !fval.is_empty() {
+            if cell_text(r, fcid) != fval {
+              ok_col = false
+            }
+          }
+        })
       }
-      if matched {
+      if !ok_col {
+        continue
+      }
+      if q_len == 0 {
         out.push(r)
+      } else {
+        let mut matched = false
+        for col in self.columns {
+          let txt = cell_text(r, col.id)
+          let hit = if q_ascii {
+            ascii_contains_ci(txt, q)
+          } else {
+            txt.to_lower().contains(q)
+          }
+          if hit {
+            matched = true
+            break
+          }
+        }
+        if matched {
+          out.push(r)
+        }
       }
     }
   }
@@ -438,22 +553,35 @@ pub fn TableState::projected_indices(
     let cid = s.column_id
     let asc = s.direction == SortDirection::Asc
     let n = out.length()
-    // Schwartzian transform: extract sort keys once per row (N calls instead of 2N log N).
-    let keyed : Array[(Int32, String)] = Array(capacity=n)
-    for i in 0..<n {
-      let r = out[i]
-      keyed.push((r, cell_text(r, cid)))
-    }
-    keyed.sort_by(fn(a, b) {
-      let cmp = a.1.lexical_compare(b.1)
-      if asc {
-        cmp
-      } else {
-        -cmp
+    match sorter {
+      Some(cmp_fn) =>
+        out.sort_by(fn(a, b) {
+          let c = cmp_fn(cid, a, b)
+          if asc {
+            c
+          } else {
+            -c
+          }
+        })
+      None => {
+        // Schwartzian transform: extract sort keys once per row (N calls instead of 2N log N).
+        let keyed : Array[(Int32, String)] = Array(capacity=n)
+        for i in 0..<n {
+          let r = out[i]
+          keyed.push((r, cell_text(r, cid)))
+        }
+        keyed.sort_by(fn(a, b) {
+          let cmp = a.1.lexical_compare(b.1)
+          if asc {
+            cmp
+          } else {
+            -cmp
+          }
+        })
+        for i in 0..<n {
+          out[i] = keyed[i].0
+        }
       }
-    })
-    for i in 0..<n {
-      out[i] = keyed[i].0
     }
   }
   out
@@ -583,10 +711,19 @@ pub fn virtual_table(
   row_count : () -> Int32,
   state~ : TableState,
   cell_text~ : (Int32, String) -> String,
+  render_cell? : (Int32, String) -> @ui_dsl.Node,
+  sorter? : (String, Int32, Int32) -> Int32,
   viewport_height~ : Float = 360.0,
   width~ : @ui_protocol.Size = @ui_protocol.Size::Fill,
   label~ : String = "Data Table",
   selectable~ : Bool = false,
+  striped~ : Bool = false,
+  loading~ : () -> Bool = fn() { false },
+  empty_state? : () -> @ui_dsl.Node,
+  summary? : (Array[Int32]) -> Array[(String, @ui_dsl.Node)],
+  paginated~ : Bool = false,
+  page_sizes~ : Array[Int32] = [],
+  show_quick_jumper~ : Bool = false,
   render_expanded? : (Int32) -> @ui_dsl.Node,
   test_id? : String,
   on_row_select~ : (Int32) -> Unit = fn(_) {  },
@@ -596,9 +733,13 @@ pub fn virtual_table(
   let has_expand = render_expanded is Some(_)
   let header_height : Float = 40.0
   let mut last_frozen_idx : Int32 = -1
+  let mut first_right_fixed_idx : Int32 = -1
   for i in 0..<cols.length() {
-    if cols[i].frozen {
+    if cols[i].frozen || cols[i].fixed == ColumnFixed::Left {
       last_frozen_idx = i
+    }
+    if first_right_fixed_idx < 0 && cols[i].fixed == ColumnFixed::Right {
+      first_right_fixed_idx = i
     }
   }
   let frozen_shadow = @ui_protocol.BoxShadow::new(
@@ -607,9 +748,50 @@ pub fn virtual_table(
     blur=6.0,
     color=@ui_protocol.Color::rgba(0, 0, 0, 0.12),
   )
-  let projected = @ui_reactive.use_memo(fn() {
-    state.projected_indices(row_count(), cell_text)
+  let right_fixed_shadow = @ui_protocol.BoxShadow::new(
+    offset_x=-2.0,
+    offset_y=0.0,
+    blur=6.0,
+    color=@ui_protocol.Color::rgba(0, 0, 0, 0.12),
+  )
+  let all_projected = @ui_reactive.use_memo(fn() {
+    state.projected_indices(row_count(), cell_text, sorter?)
   })
+  let projected = @ui_reactive.use_memo(fn() {
+    let all = all_projected.get()
+    if !paginated {
+      all
+    } else {
+      let ps = state.page_size.get()
+      let eff_ps = if ps < 1 { 20 } else { ps }
+      let total_p = (all.length() + eff_ps - 1) / eff_ps
+      let max_p = if total_p < 1 { 1 } else { total_p }
+      let p_raw = state.page.get()
+      let p = if p_raw < 1 { 1 } else if p_raw > max_p { max_p } else { p_raw }
+      let start = (p - 1) * eff_ps
+      let end_raw = start + eff_ps
+      let end = if end_raw > all.length() { all.length() } else { end_raw }
+      let slice : Array[Int32] = Array(capacity=end - start)
+      for i in start..<end {
+        slice.push(all[i])
+      }
+      slice
+    }
+  })
+  let col_text_align = fn(a : ColumnAlign) -> @ui_protocol.TextAlign {
+    match a {
+      Left => @ui_protocol.TextAlign::Left
+      Center => @ui_protocol.TextAlign::Center
+      Right => @ui_protocol.TextAlign::Right
+    }
+  }
+  let col_justify = fn(a : ColumnAlign) -> @ui_protocol.Justify {
+    match a {
+      Left => @ui_protocol.Justify::Start
+      Center => @ui_protocol.Justify::Center
+      Right => @ui_protocol.Justify::End
+    }
+  }
 
   // Sticky Naive UI-grade header row: uniform `header_height`, single vertical hairline dividers
   // between cells, clean bottom separator, ellipsis overflow clipping, and 6px resize handles.
@@ -634,18 +816,39 @@ pub fn virtual_table(
   if selectable {
     let select_all_tid = test_id.map(fn(p) { "\{p}-select-all" })
     let header_chk = table_checkbox_node(
-      fn() { state.selection_state(row_count()) },
+      fn() {
+        let proj = all_projected.get()
+        let total = proj.length()
+        if total == 0 {
+          return (false, false)
+        }
+        let mut count = 0
+        for r in proj {
+          if state.is_row_selected(r) {
+            count += 1
+          }
+        }
+        (count == total, count > 0 && count < total)
+      },
       "Select all rows",
       test_id?=select_all_tid,
       fn() {
-        let total = @ui_reactive.untracked(row_count)
-        let (all_sel, _) = @ui_reactive.untracked(fn() {
-          state.selection_state(total)
-        })
-        if all_sel {
+        let proj = all_projected.peek()
+        let total = proj.length()
+        let mut count = 0
+        for r in proj {
+          if @ui_reactive.untracked(fn() { state.is_row_selected(r) }) {
+            count += 1
+          }
+        }
+        if count == total && total > 0 {
           state.clear_selection()
         } else {
-          state.select_all_rows(total)
+          state.selected_set.clear()
+          for r in proj {
+            state.selected_set[r] = true
+          }
+          state.selected_rows.set(proj.copy())
         }
       },
     )
@@ -670,7 +873,10 @@ pub fn virtual_table(
     let col = cols[col_idx]
     let cid = col.id
     let is_last_frozen = col.frozen && col_idx == last_frozen_idx
+    let is_first_right_fixed = col.fixed == ColumnFixed::Right &&
+      col_idx == first_right_fixed_idx
     let is_last_col = col_idx == col_count - 1
+    let ta = col_text_align(col.align)
     let h_txt = @ui_dsl.text_dyn(
       fn() {
         let arrow = match state.sort.get() {
@@ -687,6 +893,7 @@ pub fn virtual_table(
       size=t0.font_sm,
       weight=@ui_protocol.FontWeight::SemiBold,
       color=t0.text_primary,
+      align=ta,
       overflow=@ui_protocol.TextOverflow::Ellipsis,
     )
     @ui_dsl.bind_text_style(h_txt, fn() {
@@ -695,7 +902,7 @@ pub fn virtual_table(
         font_size: t.font_sm,
         weight: @ui_protocol.FontWeight::SemiBold,
         color: t.text_primary,
-        align: @ui_protocol.TextAlign::Left,
+        align: ta,
         monospace: false,
       }
     })
@@ -844,11 +1051,63 @@ pub fn virtual_table(
     }
     if is_last_frozen {
       cell_props.push(@ui_dsl.shadow(frozen_shadow))
+    } else if is_first_right_fixed {
+      cell_props.push(@ui_dsl.shadow(right_fixed_shadow))
     }
+    let hdr_children : Array[@ui_dsl.Node] = [h_txt]
+    if !col.filter_options.is_empty() {
+      let f_sig = @ui_reactive.use_signal(
+        state.column_filters.peek().get(cid).unwrap_or(""),
+      )
+      let f_opts : Array[(String, String)] = [("", "All")]
+      for opt in col.filter_options {
+        f_opts.push(opt)
+      }
+      let f_tid = test_id.map(fn(p) { "\{p}-filter-\{cid}" })
+      let f_glyph = @ui_dsl.text_dyn(
+        fn() {
+          if state.column_filters.get().get(cid) is Some(_) {
+            "▼"
+          } else {
+            "▽"
+          }
+        },
+        size=11.0,
+        color=t0.text_muted,
+      )
+      @ui_dsl.bind_text_style(f_glyph, fn() {
+        let t = @ui_dsl.use_theme()
+        {
+          font_size: 11.0,
+          weight: @ui_protocol.FontWeight::Regular,
+          color: if state.column_filters.get().get(cid) is Some(_) {
+            t.accent_primary
+          } else {
+            t.text_muted
+          },
+          align: @ui_protocol.TextAlign::Center,
+          monospace: false,
+        }
+      })
+      let f_wrap = @ui_dsl.row(
+        padding=@ui_protocol.Edge::symmetric(vertical=2.0, horizontal=4.0),
+        children=[f_glyph],
+      )
+      hdr_children.push(
+        @ui_widgets.popselect(
+          f_sig,
+          f_opts,
+          trigger=fn() { f_wrap },
+          test_id?=f_tid,
+          on_change=fn(v) { state.set_column_filter(cid, v) },
+        ),
+      )
+    }
+    hdr_children.push(resize_handle)
     let cell = @ui_dsl.row(
       style=@ui_dsl.Style::of(cell_props),
       test_id?=hdr_tid,
-      children=[h_txt, resize_handle],
+      children=hdr_children,
     )
     if col.sortable {
       let _ = @ui_base.headless_button(cell, "Sort by \{col.title}", on_press=fn() {
@@ -879,142 +1138,218 @@ pub fn virtual_table(
   )
 
   // Virtualized body rows reusing `ui_widgets::virtual_list_dynamic`.
-  let body = @ui_widgets.virtual_list_dynamic(
-    fn() { projected.get().length() },
-    state=state.list_state,
-    viewport_height~,
-    width=@ui_protocol.Size::Fill,
-    auto_row_height=has_expand,
-    label~,
-    test_id?=test_id.map(fn(p) { "\{p}-body" }),
-    on_agent_query=fn(q) {
-      let ql = q.trim().to_lower()
-      let rows = projected.peek()
-      let hits : Array[Int32] = []
-      for i in 0..<rows.length() {
-        let orig = rows[i]
-        for col in cols {
-          if cell_text(orig, col.id).to_lower().contains(ql) {
-            hits.push(i)
-            break
-          }
-        }
-      }
-      hits
-    },
-    fn(vis_idx) {
-      let orig_row_get = fn() -> Int32 {
-        let rows = projected.get()
-        if vis_idx >= 0 && vis_idx < rows.length() {
-          rows[vis_idx]
-        } else {
-          vis_idx
-        }
-      }
-      let orig_row_peek = fn() -> Int32 {
+  let build_body = fn() -> @ui_dsl.Node {
+    @ui_widgets.virtual_list_dynamic(
+      fn() { projected.get().length() },
+      state=state.list_state,
+      viewport_height~,
+      width=@ui_protocol.Size::Fill,
+      auto_row_height=has_expand,
+      label~,
+      test_id?=test_id.map(fn(p) { "\{p}-body" }),
+      on_agent_query=fn(q) {
+        let ql = q.trim().to_lower()
         let rows = projected.peek()
-        if vis_idx >= 0 && vis_idx < rows.length() {
-          rows[vis_idx]
-        } else {
-          vis_idx
-        }
-      }
-      let init_orig_row = orig_row_peek()
-      let row_hovered = @ui_reactive.use_signal(false)
-      let row_cells : Array[@ui_dsl.Node] = []
-      if has_expand {
-        let exp_tid = test_id.map(fn(p) { "\{p}-expand-\{init_orig_row}" })
-        let chevron = @ui_dsl.text_dyn(
-          fn() {
-            if state.is_row_expanded(orig_row_get()) {
-              "▾"
-            } else {
-              "▸"
+        let hits : Array[Int32] = []
+        for i in 0..<rows.length() {
+          let orig = rows[i]
+          for col in cols {
+            if cell_text(orig, col.id).to_lower().contains(ql) {
+              hits.push(i)
+              break
             }
-          },
-          size=12.0,
-          weight=@ui_protocol.FontWeight::SemiBold,
-          color=t0.text_secondary,
-          align=@ui_protocol.TextAlign::Center,
-        )
-        @ui_dsl.bind_text_style(chevron, fn() {
-          let t = @ui_dsl.use_theme()
-          {
-            font_size: 12.0,
-            weight: @ui_protocol.FontWeight::SemiBold,
-            color: if state.is_row_expanded(orig_row_get()) {
-              t.accent_primary
-            } else {
-              t.text_secondary
-            },
-            align: @ui_protocol.TextAlign::Center,
-            monospace: false,
           }
-        })
-        let exp_btn = @ui_dsl.row(
-          style=@ui_dsl.Style::of([
-            @ui_dsl.w(32.0),
-            @ui_dsl.h_fill(),
-            @ui_dsl.flex_shrink(0.0),
-            @ui_dsl.pad_xy(4.0, 0.0),
-            @ui_dsl.align(@ui_protocol.Align::Center),
-            @ui_dsl.justify(@ui_protocol.Justify::Center),
-            @ui_dsl.cursor(@ui_protocol.CursorIcon::Pointer),
-          ]),
-          test_id?=exp_tid,
-          children=[chevron],
-        )
-        let _ = @ui_base.headless_button(
-          exp_btn,
-          "Toggle expand row \{init_orig_row}",
-          on_press=fn() { state.toggle_row_expand(orig_row_peek()) },
-        )
-        row_cells.push(exp_btn)
-      }
-      if selectable {
-        let row_chk_tid = test_id.map(fn(p) {
-          "\{p}-select-row-\{init_orig_row}"
-        })
-        let row_chk = table_checkbox_node(
-          fn() { (state.is_row_selected(orig_row_get()), false) },
-          "Select row \{init_orig_row}",
-          test_id?=row_chk_tid,
-          fn() { state.toggle_row_selection(orig_row_peek()) },
-        )
-        row_cells.push(
-          @ui_dsl.row(
+        }
+        hits
+      },
+      fn(vis_idx) {
+        let orig_row_get = fn() -> Int32 {
+          let rows = projected.get()
+          if vis_idx >= 0 && vis_idx < rows.length() {
+            rows[vis_idx]
+          } else {
+            vis_idx
+          }
+        }
+        let orig_row_peek = fn() -> Int32 {
+          let rows = projected.peek()
+          if vis_idx >= 0 && vis_idx < rows.length() {
+            rows[vis_idx]
+          } else {
+            vis_idx
+          }
+        }
+        let init_orig_row = orig_row_peek()
+        let row_hovered = @ui_reactive.use_signal(false)
+        let row_cells : Array[@ui_dsl.Node] = []
+        if has_expand {
+          let exp_tid = test_id.map(fn(p) { "\{p}-expand-\{init_orig_row}" })
+          let chevron = @ui_dsl.text_dyn(
+            fn() {
+              if state.is_row_expanded(orig_row_get()) {
+                "▾"
+              } else {
+                "▸"
+              }
+            },
+            size=12.0,
+            weight=@ui_protocol.FontWeight::SemiBold,
+            color=t0.text_secondary,
+            align=@ui_protocol.TextAlign::Center,
+          )
+          @ui_dsl.bind_text_style(chevron, fn() {
+            let t = @ui_dsl.use_theme()
+            {
+              font_size: 12.0,
+              weight: @ui_protocol.FontWeight::SemiBold,
+              color: if state.is_row_expanded(orig_row_get()) {
+                t.accent_primary
+              } else {
+                t.text_secondary
+              },
+              align: @ui_protocol.TextAlign::Center,
+              monospace: false,
+            }
+          })
+          let exp_btn = @ui_dsl.row(
             style=@ui_dsl.Style::of([
-              @ui_dsl.w(36.0),
+              @ui_dsl.w(32.0),
               @ui_dsl.h_fill(),
               @ui_dsl.flex_shrink(0.0),
-              @ui_dsl.pad_xy(8.0, 0.0),
+              @ui_dsl.pad_xy(4.0, 0.0),
               @ui_dsl.align(@ui_protocol.Align::Center),
               @ui_dsl.justify(@ui_protocol.Justify::Center),
+              @ui_dsl.cursor(@ui_protocol.CursorIcon::Pointer),
             ]),
-            children=[row_chk],
-          ),
-        )
-      }
-      for col_idx in 0..<col_count {
-        let col = cols[col_idx]
-        let cid = col.id
-        let is_last_frozen = col.frozen && col_idx == last_frozen_idx
-        let cell_props : Array[@ui_dsl.StyleProp] = [
-          @ui_dsl.position(@ui_protocol.PositionMode::Relative),
-          @ui_dsl.h_fill(),
-          @ui_dsl.flex_shrink(0.0),
-          @ui_dsl.pad_xy(12.0, 0.0),
-          @ui_dsl.align(@ui_protocol.Align::Center),
-          @ui_dsl.clip_overflow(),
-          @ui_dsl.layout_dyn(fn() {
-            {
-              ..@ui_protocol.LayoutStyle::empty(),
-              width: Some(@ui_protocol.Size::Px(state.column_width(cid))),
+            test_id?=exp_tid,
+            children=[chevron],
+          )
+          let _ = @ui_base.headless_button(
+            exp_btn,
+            "Toggle expand row \{init_orig_row}",
+            on_press=fn() { state.toggle_row_expand(orig_row_peek()) },
+          )
+          row_cells.push(exp_btn)
+        }
+        if selectable {
+          let row_chk_tid = test_id.map(fn(p) {
+            "\{p}-select-row-\{init_orig_row}"
+          })
+          let row_chk = table_checkbox_node(
+            fn() { (state.is_row_selected(orig_row_get()), false) },
+            "Select row \{init_orig_row}",
+            test_id?=row_chk_tid,
+            fn() { state.toggle_row_selection(orig_row_peek()) },
+          )
+          row_cells.push(
+            @ui_dsl.row(
+              style=@ui_dsl.Style::of([
+                @ui_dsl.w(36.0),
+                @ui_dsl.h_fill(),
+                @ui_dsl.flex_shrink(0.0),
+                @ui_dsl.pad_xy(8.0, 0.0),
+                @ui_dsl.align(@ui_protocol.Align::Center),
+                @ui_dsl.justify(@ui_protocol.Justify::Center),
+              ]),
+              children=[row_chk],
+            ),
+          )
+        }
+        for col_idx in 0..<col_count {
+          let col = cols[col_idx]
+          let cid = col.id
+          let is_last_frozen = col.frozen && col_idx == last_frozen_idx
+          let is_first_right_fixed = col.fixed == ColumnFixed::Right &&
+            col_idx == first_right_fixed_idx
+          let is_pinned = col.frozen || col.fixed != ColumnFixed::None
+          let cell_ta = col_text_align(col.align)
+          let cell_props : Array[@ui_dsl.StyleProp] = [
+            @ui_dsl.position(@ui_protocol.PositionMode::Relative),
+            @ui_dsl.h_fill(),
+            @ui_dsl.flex_shrink(0.0),
+            @ui_dsl.pad_xy(12.0, 0.0),
+            @ui_dsl.align(@ui_protocol.Align::Center),
+            @ui_dsl.justify(col_justify(col.align)),
+            @ui_dsl.clip_overflow(),
+            @ui_dsl.layout_dyn(fn() {
+              {
+                ..@ui_protocol.LayoutStyle::empty(),
+                width: Some(@ui_protocol.Size::Px(state.column_width(cid))),
+              }
+            }),
+          ]
+          if is_pinned {
+            cell_props.push(
+              @ui_dsl.bg_dyn(fn() {
+                let t = @ui_dsl.use_theme()
+                let cur_orig = orig_row_get()
+                if state.selected_row.get() == cur_orig ||
+                  (selectable && state.is_row_selected(cur_orig)) {
+                  table_color_alpha(t.accent_primary, 0.12)
+                } else if row_hovered.get() {
+                  t.bg_surface_secondary
+                } else {
+                  t.bg_surface_elevated
+                }
+              }),
+            )
+          }
+          let cell_content = match render_cell {
+            Some(render_fn) =>
+              @ui_dsl.for_each(fn() { [orig_row_get()] }, key=fn(r) { r }, fn(
+                r,
+              ) {
+                render_fn(r, cid)
+              })
+            None => {
+              let cell_txt = @ui_dsl.text_dyn(
+                fn() { cell_text(orig_row_get(), cid) },
+                size=t0.font_sm,
+                color=t0.text_primary,
+                align=cell_ta,
+                overflow=@ui_protocol.TextOverflow::Ellipsis,
+              )
+              @ui_dsl.bind_text_style(cell_txt, fn() {
+                let t = @ui_dsl.use_theme()
+                {
+                  font_size: t.font_sm,
+                  weight: @ui_protocol.FontWeight::Regular,
+                  color: t.text_primary,
+                  align: cell_ta,
+                  monospace: false,
+                }
+              })
+              @ui_protocol.emit_set_layout(cell_txt.id(), {
+                ..@ui_protocol.LayoutStyle::empty(),
+                width: Some(@ui_protocol.Size::Fill),
+                min_width: Some(@ui_protocol.Size::Px(0.0)),
+              })
+              cell_txt
             }
-          }),
-        ]
-        if col.frozen {
-          cell_props.push(
+          }
+          let cell_children : Array[@ui_dsl.Node] = [cell_content]
+          if is_last_frozen {
+            cell_props.push(@ui_dsl.shadow(frozen_shadow))
+            cell_children.push(table_vertical_hairline(strong=true))
+          } else if is_first_right_fixed {
+            cell_props.push(@ui_dsl.shadow(right_fixed_shadow))
+          }
+          row_cells.push(
+            @ui_dsl.row(
+              style=@ui_dsl.Style::of(cell_props),
+              children=cell_children,
+            ),
+          )
+        }
+        row_cells.push(table_bottom_hairline())
+        let rh = Float::from_double(state.list_state.row_height(vis_idx))
+        let row_node = @ui_dsl.row(
+          style=@ui_dsl.Style::of([
+            @ui_dsl.position(@ui_protocol.PositionMode::Relative),
+            @ui_dsl.w_fill(),
+            @ui_dsl.h(rh),
+            @ui_dsl.flex_shrink(0.0),
+            @ui_dsl.align(@ui_protocol.Align::Center),
             @ui_dsl.bg_dyn(fn() {
               let t = @ui_dsl.use_theme()
               let cur_orig = orig_row_get()
@@ -1023,175 +1358,226 @@ pub fn virtual_table(
                 table_color_alpha(t.accent_primary, 0.12)
               } else if row_hovered.get() {
                 t.bg_surface_secondary
+              } else if striped && vis_idx % 2 == 1 {
+                table_color_alpha(t.bg_surface_secondary, 0.45)
               } else {
-                t.bg_surface_elevated
+                t.bg_surface
               }
             }),
-          )
-        }
-        let cell_txt = @ui_dsl.text_dyn(
-          fn() { cell_text(orig_row_get(), cid) },
-          size=t0.font_sm,
-          color=t0.text_primary,
-          overflow=@ui_protocol.TextOverflow::Ellipsis,
+          ]),
+          children=row_cells,
         )
-        @ui_dsl.bind_text_style(cell_txt, fn() {
-          let t = @ui_dsl.use_theme()
-          {
-            font_size: t.font_sm,
-            weight: @ui_protocol.FontWeight::Regular,
-            color: t.text_primary,
-            align: @ui_protocol.TextAlign::Left,
-            monospace: false,
-          }
-        })
-        @ui_protocol.emit_set_layout(cell_txt.id(), {
-          ..@ui_protocol.LayoutStyle::empty(),
-          width: Some(@ui_protocol.Size::Fill),
-          min_width: Some(@ui_protocol.Size::Px(0.0)),
-        })
-        let cell_children : Array[@ui_dsl.Node] = [cell_txt]
-        if is_last_frozen {
-          cell_props.push(@ui_dsl.shadow(frozen_shadow))
-          cell_children.push(table_vertical_hairline(strong=true))
-        }
-        row_cells.push(
-          @ui_dsl.row(
-            style=@ui_dsl.Style::of(cell_props),
-            children=cell_children,
-          ),
-        )
-      }
-      row_cells.push(table_bottom_hairline())
-      let rh = Float::from_double(state.list_state.row_height(vis_idx))
-      let row_node = @ui_dsl.row(
-        style=@ui_dsl.Style::of([
-          @ui_dsl.position(@ui_protocol.PositionMode::Relative),
-          @ui_dsl.w_fill(),
-          @ui_dsl.h(rh),
-          @ui_dsl.flex_shrink(0.0),
-          @ui_dsl.align(@ui_protocol.Align::Center),
-          @ui_dsl.bg_dyn(fn() {
-            let t = @ui_dsl.use_theme()
-            let cur_orig = orig_row_get()
-            if state.selected_row.get() == cur_orig ||
-              (selectable && state.is_row_selected(cur_orig)) {
-              table_color_alpha(t.accent_primary, 0.12)
-            } else if row_hovered.get() {
-              t.bg_surface_secondary
-            } else {
-              t.bg_surface
+        let handler = @ui_protocol.register_handler(fn(evt) {
+          match evt {
+            @ui_protocol.EventFrame::Pointer(
+              kind=@ui_protocol.EventKind::PointerEnter,
+              ..
+            ) => row_hovered.set(true)
+            @ui_protocol.EventFrame::Pointer(
+              kind=@ui_protocol.EventKind::PointerLeave,
+              ..
+            ) => row_hovered.set(false)
+            @ui_protocol.EventFrame::Pointer(
+              kind=@ui_protocol.EventKind::Click,
+              ..
+            ) => {
+              let cur_orig = orig_row_peek()
+              state.selected_row.set(cur_orig)
+              on_row_select(cur_orig)
             }
-          }),
-        ]),
-        children=row_cells,
-      )
-      let handler = @ui_protocol.register_handler(fn(evt) {
-        match evt {
-          @ui_protocol.EventFrame::Pointer(
-            kind=@ui_protocol.EventKind::PointerEnter,
-            ..
-          ) => row_hovered.set(true)
-          @ui_protocol.EventFrame::Pointer(
-            kind=@ui_protocol.EventKind::PointerLeave,
-            ..
-          ) => row_hovered.set(false)
-          @ui_protocol.EventFrame::Pointer(
-            kind=@ui_protocol.EventKind::Click,
-            ..
-          ) => {
-            let cur_orig = orig_row_peek()
-            state.selected_row.set(cur_orig)
-            on_row_select(cur_orig)
-          }
-          @ui_protocol.EventFrame::Key(
-            kind=@ui_protocol.EventKind::KeyDown,
-            key_code~,
-            ..
-          ) => {
-            let total = projected.peek().length()
-            match
-              @ui_base.handle_roving_key(
-                key_code,
-                vis_idx,
-                total,
-                orientation=@ui_base.NavOrientation::Vertical,
-                wrap=false,
-              ) {
-              @ui_base.RovingKeyAction::MoveTo(next_vis) =>
-                if next_vis >= 0 && next_vis < total {
-                  let target_row = projected.peek()[next_vis]
-                  state.selected_row.set(target_row)
-                  state.list_state.scroll_to_index(next_vis)
-                  on_row_select(target_row)
-                }
-              _ => ()
-            }
-          }
-          _ => ()
-        }
-      })
-      @ui_protocol.emit_bind_event(
-        row_node.id(),
-        @ui_protocol.EventKind::PointerEnter,
-        handler,
-      )
-      @ui_protocol.emit_bind_event(
-        row_node.id(),
-        @ui_protocol.EventKind::PointerLeave,
-        handler,
-      )
-      @ui_protocol.emit_bind_event(
-        row_node.id(),
-        @ui_protocol.EventKind::Click,
-        handler,
-      )
-      @ui_protocol.emit_bind_event(
-        row_node.id(),
-        @ui_protocol.EventKind::KeyDown,
-        handler,
-      )
-      @ui_reactive.on_cleanup(fn() { @ui_protocol.unregister_handler(handler) })
-      match render_expanded {
-        Some(render_exp) => {
-          let expanded_host = @ui_dsl.for_each(
-            fn() {
-              let r = orig_row_get()
-              if state.is_row_expanded(r) {
-                [r]
-              } else {
-                []
+            @ui_protocol.EventFrame::Key(
+              kind=@ui_protocol.EventKind::KeyDown,
+              key_code~,
+              ..
+            ) => {
+              let total = projected.peek().length()
+              match
+                @ui_base.handle_roving_key(
+                  key_code,
+                  vis_idx,
+                  total,
+                  orientation=@ui_base.NavOrientation::Vertical,
+                  wrap=false,
+                ) {
+                @ui_base.RovingKeyAction::MoveTo(next_vis) =>
+                  if next_vis >= 0 && next_vis < total {
+                    let target_row = projected.peek()[next_vis]
+                    state.selected_row.set(target_row)
+                    state.list_state.scroll_to_index(next_vis)
+                    on_row_select(target_row)
+                  }
+                _ => ()
               }
-            },
-            key=fn(r) { r },
-            fn(r) {
-              let exp_panel_tid = test_id.map(fn(p) {
-                "\{p}-expanded-panel-\{r}"
-              })
-              @ui_dsl.column(
-                style=@ui_dsl.Style::of([
-                  @ui_dsl.position(@ui_protocol.PositionMode::Relative),
-                  @ui_dsl.w_fill(),
-                  @ui_dsl.pad_xy(16.0, 10.0),
-                  @ui_dsl.bg_dyn(fn() {
-                    @ui_dsl.use_theme().bg_surface_secondary
-                  }),
-                ]),
-                test_id?=exp_panel_tid,
-                children=[render_exp(r), table_bottom_hairline()],
-              )
-            },
-          )
-          @ui_dsl.column(width=@ui_protocol.Size::Fill, children=[
-            row_node, expanded_host,
-          ])
+            }
+            _ => ()
+          }
+        })
+        @ui_protocol.emit_bind_event(
+          row_node.id(),
+          @ui_protocol.EventKind::PointerEnter,
+          handler,
+        )
+        @ui_protocol.emit_bind_event(
+          row_node.id(),
+          @ui_protocol.EventKind::PointerLeave,
+          handler,
+        )
+        @ui_protocol.emit_bind_event(
+          row_node.id(),
+          @ui_protocol.EventKind::Click,
+          handler,
+        )
+        @ui_protocol.emit_bind_event(
+          row_node.id(),
+          @ui_protocol.EventKind::KeyDown,
+          handler,
+        )
+        @ui_reactive.on_cleanup(fn() {
+          @ui_protocol.unregister_handler(handler)
+        })
+        match render_expanded {
+          Some(render_exp) => {
+            let expanded_host = @ui_dsl.for_each(
+              fn() {
+                let r = orig_row_get()
+                if state.is_row_expanded(r) {
+                  [r]
+                } else {
+                  []
+                }
+              },
+              key=fn(r) { r },
+              fn(r) {
+                let exp_panel_tid = test_id.map(fn(p) {
+                  "\{p}-expanded-panel-\{r}"
+                })
+                @ui_dsl.column(
+                  style=@ui_dsl.Style::of([
+                    @ui_dsl.position(@ui_protocol.PositionMode::Relative),
+                    @ui_dsl.w_fill(),
+                    @ui_dsl.pad_xy(16.0, 10.0),
+                    @ui_dsl.bg_dyn(fn() {
+                      @ui_dsl.use_theme().bg_surface_secondary
+                    }),
+                  ]),
+                  test_id?=exp_panel_tid,
+                  children=[render_exp(r), table_bottom_hairline()],
+                )
+              },
+            )
+            @ui_dsl.column(width=@ui_protocol.Size::Fill, children=[
+              row_node, expanded_host,
+            ])
+          }
+          None => row_node
         }
-        None => row_node
+      },
+    )
+  }
+
+  let body_or_empty = @ui_dsl.show(
+    fn() { projected.get().length() > 0 },
+    fn() { build_body() },
+    fallback=fn() {
+      match empty_state {
+        Some(render_empty) => render_empty()
+        None =>
+          @ui_dsl.column(
+            width=@ui_protocol.Size::Fill,
+            height=@ui_protocol.Size::Px(viewport_height),
+            align=@ui_protocol.Align::Center,
+            justify=@ui_protocol.Justify::Center,
+            test_id?=test_id.map(fn(p) { "\{p}-empty" }),
+            children=[
+              @ui_widgets.empty_state(
+                "No Data",
+                description="No matching rows found",
+              ),
+            ],
+          )
       }
     },
   )
-
-  @ui_dsl.column(
+  let table_children : Array[@ui_dsl.Node] = [
+    header_row,
+    header_divider,
+    @ui_widgets.spin_box(
+      loading,
+      body_or_empty,
+      test_id?=test_id.map(fn(p) { "\{p}-spin" }),
+    ),
+  ]
+  if summary is Some(build_summary) {
+    let sum_rev : Ref[Int32] = Ref(0)
+    let sum_key_memo = @ui_reactive.use_memo(fn() {
+      let proj = all_projected.get()
+      sum_rev.val = sum_rev.val + 1
+      [(sum_rev.val, proj)]
+    })
+    let sum_row = @ui_dsl.for_each(
+      fn() { sum_key_memo.get() },
+      key=fn(pair) { pair.0 },
+      fn(pair) {
+        let entries = build_summary(pair.1)
+        let sum_map : Map[String, @ui_dsl.Node] = Map([])
+        for e in entries {
+          sum_map[e.0] = e.1
+        }
+        let sum_cells : Array[@ui_dsl.Node] = []
+        if has_expand {
+          sum_cells.push(@ui_dsl.row(width=@ui_protocol.Size::Px(32.0)))
+        }
+        if selectable {
+          sum_cells.push(@ui_dsl.row(width=@ui_protocol.Size::Px(36.0)))
+        }
+        for col in cols {
+          let cid = col.id
+          let content = match sum_map.get(cid) {
+            Some(n) => n
+            None => @ui_dsl.text("")
+          }
+          sum_cells.push(
+            @ui_dsl.row(
+              style=@ui_dsl.Style::of([
+                @ui_dsl.h(36.0),
+                @ui_dsl.flex_shrink(0.0),
+                @ui_dsl.pad_xy(12.0, 0.0),
+                @ui_dsl.align(@ui_protocol.Align::Center),
+                @ui_dsl.justify(col_justify(col.align)),
+                @ui_dsl.layout_dyn(fn() {
+                  {
+                    ..@ui_protocol.LayoutStyle::empty(),
+                    width: Some(@ui_protocol.Size::Px(state.column_width(cid))),
+                  }
+                }),
+              ]),
+              children=[content],
+            ),
+          )
+        }
+        @ui_dsl.row(
+          style=@ui_dsl.Style::of([
+            @ui_dsl.w_fill(),
+            @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface_secondary }),
+          ]),
+          test_id?=test_id.map(fn(p) { "\{p}-summary" }),
+          children=sum_cells,
+        )
+      },
+    )
+    let summary_divider = @ui_dsl.column(
+      style=@ui_dsl.Style::of([
+        @ui_dsl.w_fill(),
+        @ui_dsl.h(1.0),
+        @ui_dsl.flex_shrink(0.0),
+        @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().border_subtle }),
+      ]),
+      children=[],
+    )
+    table_children.push(summary_divider)
+    table_children.push(sum_row)
+  }
+  let table_card = @ui_dsl.column(
     style=@ui_dsl.Style::of([
       @ui_dsl.clip_overflow(),
       @ui_dsl.radius_dyn(fn() { @ui_dsl.use_theme().radius_md }),
@@ -1205,6 +1591,146 @@ pub fn virtual_table(
     border_width=1.0,
     border_color=t0.border_subtle,
     test_id?,
-    children=[header_row, header_divider, body],
+    children=table_children,
+  )
+  if !paginated {
+    table_card
+  } else {
+    let pager = @ui_dsl.for_each(
+      fn() {
+        let total_n = all_projected.get().length()
+        let ps = state.page_size.get()
+        let eff_ps = if ps < 1 { 20 } else { ps }
+        let tp = (total_n + eff_ps - 1) / eff_ps
+        [(if tp < 1 { 1 } else { tp }, total_n)]
+      },
+      key=fn(pair) { "\{pair.0}:\{pair.1}" },
+      fn(pair) {
+        @ui_widgets.pagination(
+          state.page,
+          pair.0,
+          page_size=state.page_size,
+          page_sizes~,
+          show_quick_jumper~,
+          item_count=pair.1,
+          test_id?=test_id.map(fn(p) { "\{p}-pagination" }),
+        )
+      },
+    )
+    @ui_dsl.column(width~, gap=10.0, children=[
+      table_card,
+      @ui_dsl.row(
+        width=@ui_protocol.Size::Fill,
+        justify=@ui_protocol.Justify::End,
+        children=[pager],
+      ),
+    ])
+  }
+}
+
+///|
+/// Lightweight non-virtualized static HTML-like `table` (`NTable`) for small summary grids,
+/// API specs, and key-value matrices.
+pub fn table(
+  headers : Array[String],
+  rows : Array[Array[@ui_dsl.Node]],
+  striped~ : Bool = false,
+  bordered~ : Bool = true,
+  size~ : @ui_dsl.ControlSize = @ui_dsl.ControlSize::Medium,
+  test_id? : String,
+) -> @ui_dsl.Node {
+  let t0 = @ui_dsl.use_theme_peek()
+  let (py, px, fs) : (Float, Float, Float) = match size {
+    Tiny => (5.0, 8.0, 12.0)
+    Small => (7.0, 10.0, 13.0)
+    Medium => (10.0, 12.0, 13.5)
+    Large => (13.0, 16.0, 14.5)
+  }
+  let hdr_cells : Array[@ui_dsl.Node] = []
+  for h in headers {
+    let ht = @ui_dsl.text(
+      h,
+      size=fs,
+      weight=@ui_protocol.FontWeight::SemiBold,
+      color=t0.text_primary,
+    )
+    @ui_dsl.bind_text_style(ht, fn() {
+      let t = @ui_dsl.use_theme()
+      {
+        font_size: fs,
+        weight: @ui_protocol.FontWeight::SemiBold,
+        color: t.text_primary,
+        align: @ui_protocol.TextAlign::Left,
+        monospace: false,
+      }
+    })
+    hdr_cells.push(
+      @ui_dsl.row(
+        flex_grow=1.0,
+        min_width=@ui_protocol.Size::Px(0.0),
+        padding=@ui_protocol.Edge::symmetric(vertical=py, horizontal=px),
+        align=@ui_protocol.Align::Center,
+        children=[ht],
+      ),
+    )
+  }
+  let all_rows : Array[@ui_dsl.Node] = [
+    @ui_dsl.row(
+      style=@ui_dsl.Style::of([
+        @ui_dsl.w_fill(),
+        @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface_secondary }),
+      ]),
+      children=hdr_cells,
+    ),
+  ]
+  for r_idx in 0..<rows.length() {
+    let r = rows[r_idx]
+    let cells : Array[@ui_dsl.Node] = []
+    for cell in r {
+      cells.push(
+        @ui_dsl.row(
+          flex_grow=1.0,
+          min_width=@ui_protocol.Size::Px(0.0),
+          padding=@ui_protocol.Edge::symmetric(vertical=py, horizontal=px),
+          align=@ui_protocol.Align::Center,
+          children=[cell],
+        ),
+      )
+    }
+    all_rows.push(
+      @ui_dsl.row(
+        style=@ui_dsl.Style::of([
+          @ui_dsl.position(@ui_protocol.PositionMode::Relative),
+          @ui_dsl.w_fill(),
+          @ui_dsl.bg_dyn(fn() {
+            let t = @ui_dsl.use_theme()
+            if striped && r_idx % 2 == 1 {
+              table_color_alpha(t.bg_surface_secondary, 0.42)
+            } else {
+              t.bg_surface
+            }
+          }),
+        ]),
+        children=cells,
+      ),
+    )
+  }
+  @ui_dsl.column(
+    style=@ui_dsl.Style::of([
+      @ui_dsl.w_fill(),
+      @ui_dsl.clip_overflow(),
+      @ui_dsl.radius_dyn(fn() { @ui_dsl.use_theme().radius_md }),
+      @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface }),
+      @ui_dsl.border_dyn(fn() {
+        let t = @ui_dsl.use_theme()
+        if bordered {
+          ((1.0 : Float), t.border_subtle)
+        } else {
+          ((0.0 : Float), @ui_protocol.Color::rgba(0, 0, 0, 0.0))
+        }
+      }),
+    ]),
+    test_id?,
+    children=all_rows,
   )
 }

@@ -211,3 +211,68 @@ test "ui_form: validate_on_blur helper and FocusChange blur binding" {
   scope.dispose()
   @ui_protocol.clear_direct_sink()
 }
+
+///|
+test "Phase 21C: visual form & form_item propagate FormControlContext, required marker, error feedback, and validating state" {
+  @ui_protocol.reset_bridge()
+  let tid_map : Map[String, @ui_protocol.NodeId] = Map([])
+  let texts : Map[UInt32, String] = Map([])
+  @ui_protocol.set_direct_sink(fn(cmd) {
+    match cmd {
+      @ui_protocol.Command::SetTestId(id~, test_id~) => tid_map[test_id] = id
+      @ui_protocol.Command::SetText(id~, content~) => texts[id.value] = content
+      _ => ()
+    }
+  })
+
+  let ctrl = @ui_form.use_form()
+  let user = ctrl.field(
+    "username",
+    "",
+    validator=@ui_form.required(message="Name required"),
+  )
+  let captured_ctx : Ref[@ui_dsl.FormControlContext?] = Ref(None)
+  let (_, scope) = @ui_reactive.with_scope(fn() {
+    let _ = @ui_form.form(
+      ctrl,
+      size=@ui_dsl.ControlSize::Small,
+      label_placement=@ui_form.FormLabelPlacement::Left,
+      label_width=90.0,
+      test_id="f21",
+      children=fn() {
+        [
+          @ui_form.form_item(
+            label="Username",
+            field=user,
+            required=true,
+            test_id="fi-user",
+            children=fn() {
+              captured_ctx.val = @ui_dsl.use_form_control_context()
+              @ui_dsl.column(test_id="fi-user-ctrl", children=[])
+            },
+          ),
+        ]
+      },
+    )
+  })
+  match captured_ctx.val {
+    Some(ctx) => {
+      assert_eq(ctx.size, @ui_dsl.ControlSize::Small)
+      assert_eq(ctx.disabled, false)
+      assert_eq((ctx.status)(), @ui_dsl.FormStatus::Default)
+    }
+    None => fail("Expected FormControlContext to be provided inside form_item")
+  }
+  // Initially no error feedback node mounted
+  assert_true(!tid_map.contains("fi-user-feedback"))
+  // Submitting empty form triggers error feedback AND reactively updates context status!
+  let ok = ctrl.submit(fn() { () })
+  assert_eq(ok, false)
+  assert_true(tid_map.contains("fi-user-feedback"))
+  match captured_ctx.val {
+    Some(ctx) => assert_eq((ctx.status)(), @ui_dsl.FormStatus::Error)
+    None => fail("Missing FormControlContext")
+  }
+  scope.dispose()
+  @ui_protocol.clear_direct_sink()
+}

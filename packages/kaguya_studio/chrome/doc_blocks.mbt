@@ -123,6 +123,7 @@ pub fn doc_callout(
 ) -> @ui_dsl.Node {
   let tone_color = fn(t : @ui_dsl.ThemeTokens) -> @ui_protocol.Color {
     match variant {
+      @ui_widgets.AlertVariant::Default => t.text_secondary
       @ui_widgets.AlertVariant::Info => t.accent_primary
       @ui_widgets.AlertVariant::Success => t.success
       @ui_widgets.AlertVariant::Warning => t.warning

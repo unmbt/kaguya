@@ -112,12 +112,15 @@ pub fn handle_roving_key(
 
 ///|
 /// Modal focus-trap state cycling `Tab` / `Shift+Tab` exclusively within an ordered ring of
-/// focusable slot keys and restoring focus cleanly on dismissal.
+/// focusable slot keys and/or real engine `NodeId`s, and restoring focus cleanly on dismissal.
 pub struct FocusTrapState {
   mut active : Bool
   mut focusable_ids : Array[String]
+  mut focusable_nodes : Array[@ui_protocol.NodeId]
   mut current_index : Int32
+  mut current_node_index : Int32
   mut restore_target : String?
+  mut restore_node : @ui_protocol.NodeId?
 }
 
 ///|
@@ -128,36 +131,69 @@ pub fn FocusTrapState::new(
   {
     active: false,
     focusable_ids: focusable_ids.copy(),
+    focusable_nodes: [],
     current_index: if focusable_ids.length() > 0 {
       0
     } else {
       -1
     },
+    current_node_index: -1,
     restore_target: None,
+    restore_node: None,
   }
 }
 
 ///|
-/// Activate the focus trap, optionally recording `restore_target` to return focus to on close.
+/// Register ordered real engine `NodeId`s that `Tab` / `Shift+Tab` should cycle focus between.
+pub fn FocusTrapState::set_focusable_nodes(
+  self : FocusTrapState,
+  nodes : Array[@ui_protocol.NodeId],
+) -> Unit {
+  self.focusable_nodes = nodes.copy()
+  if self.focusable_nodes.length() == 0 {
+    self.current_node_index = -1
+  } else if self.current_node_index < 0 ||
+    self.current_node_index >= self.focusable_nodes.length() {
+    self.current_node_index = 0
+  }
+}
+
+///|
+/// Activate the focus trap, optionally recording `restore_target` / `restore_node` to return focus to on close.
 pub fn FocusTrapState::activate(
   self : FocusTrapState,
   restore_target? : String,
+  restore_node? : @ui_protocol.NodeId,
 ) -> Unit {
   self.active = true
   self.restore_target = restore_target
+  if restore_node is Some(rn) {
+    self.restore_node = Some(rn)
+  }
   if self.focusable_ids.length() > 0 {
     self.current_index = 0
   } else {
     self.current_index = -1
   }
+  if self.focusable_nodes.length() > 0 {
+    self.current_node_index = 0
+    @ui_protocol.request_focus(self.focusable_nodes[0])
+  } else {
+    self.current_node_index = -1
+  }
 }
 
 ///|
-/// Deactivate the focus trap and return the previously recorded restore target, if any.
+/// Deactivate the focus trap, restore engine focus to `restore_node` if set,
+/// and return the previously recorded string restore target, if any.
 pub fn FocusTrapState::deactivate(self : FocusTrapState) -> String? {
   self.active = false
   let prev = self.restore_target
   self.restore_target = None
+  if self.restore_node is Some(rn) {
+    self.restore_node = None
+    @ui_protocol.request_focus(rn)
+  }
   prev
 }
 
@@ -195,20 +231,30 @@ pub fn FocusTrapState::current_focus(self : FocusTrapState) -> String? {
 }
 
 ///|
-/// Handle a `Tab` or `Shift+Tab` key event within the trap, returning the next trapped member ID
-/// or `None` if the key is not `Tab` or the trap is inactive/empty.
+/// Handle a `Tab` or `Shift+Tab` key event within the trap, cycling both real engine
+/// `focusable_nodes` (invoking `@ui_protocol.request_focus`) and string `focusable_ids`.
 pub fn FocusTrapState::handle_tab(
   self : FocusTrapState,
   key_code : UInt32,
   modifiers : Byte,
 ) -> String? {
-  if !self.active ||
-    key_code != @ui_protocol.KEY_TAB ||
-    self.focusable_ids.length() == 0 {
+  if !self.active || key_code != @ui_protocol.KEY_TAB {
     return None
   }
   let shift = (modifiers.to_int() & @ui_protocol.KEY_MOD_SHIFT.to_int()) != 0
+  let nn = self.focusable_nodes.length()
+  if nn > 0 {
+    self.current_node_index = if shift {
+      roving_prev_index(self.current_node_index, nn, wrap=true)
+    } else {
+      roving_next_index(self.current_node_index, nn, wrap=true)
+    }
+    @ui_protocol.request_focus(self.focusable_nodes[self.current_node_index])
+  }
   let n = self.focusable_ids.length()
+  if n == 0 {
+    return None
+  }
   self.current_index = if shift {
     roving_prev_index(self.current_index, n, wrap=true)
   } else {

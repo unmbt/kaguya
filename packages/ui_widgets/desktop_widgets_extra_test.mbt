@@ -1486,3 +1486,183 @@ test "ui_widgets: collapse smoothly animates height and opacity via use_node_rec
   @ui_protocol.clear_direct_sink()
   @ui_reactive.set_diagnostics_enabled(false)
 }
+
+///|
+test "Naive UI parity: alert collapse/variants, timeline_reactive stable mount, pin_input allow_input, tree_view async+multiple+file_tree" {
+  @ui_protocol.reset_bridge()
+  @ui_dsl.reset_dsl_mounts()
+  @ui_reactive.set_diagnostics_enabled(true)
+  let _ = @ui_reactive.take_diagnostics()
+
+  let id_by_tid : Map[String, @ui_protocol.NodeId] = Map([])
+  let handlers : Map[(UInt32, Byte), @ui_protocol.HandlerId] = Map([])
+  let text_mount_count : Map[String, Int32] = Map([])
+  @ui_protocol.set_direct_sink(fn(cmd) {
+    match cmd {
+      @ui_protocol.Command::SetTestId(id~, test_id~) => id_by_tid[test_id] = id
+      @ui_protocol.Command::SetText(content~, ..) =>
+        text_mount_count[content] = text_mount_count.get(content).unwrap_or(0) +
+          1
+      @ui_protocol.Command::BindEvent(id~, kind~, handler_id~) =>
+        handlers[(id.value, kind.to_byte())] = handler_id
+      _ => ()
+    }
+  })
+
+  let tl_items = @ui_reactive.use_signal([
+    @ui_widgets.TimelineItem::new(
+      title="Build",
+      description="Compiled",
+      timestamp="10:00",
+    ),
+  ])
+  let otp_val = @ui_reactive.use_signal("")
+  let tree_items : @ui_reactive.Signal[Array[@ui_base.HeadlessTreeItem]] = @ui_reactive.use_signal([
+      { id: "dir", label: "src", depth: 0, has_children: true, },
+      { id: "f1", label: "main.mbt", depth: 1, has_children: false, },
+      { id: "f2", label: "locked.mbt", depth: 1, has_children: false, },
+      { id: "lazy", label: "Async Node", depth: 0, has_children: true, },
+    ],
+  )
+  let tree_loading : @ui_reactive.Signal[Array[String]] = @ui_reactive.use_signal([],
+  )
+  let tree_multi : @ui_reactive.Signal[Array[String]] = @ui_reactive.use_signal([],
+  )
+  let tree_expanded = @ui_reactive.use_signal(["dir"])
+  let alert_closed = Ref(false)
+
+  let (_, scope) = @ui_reactive.with_scope(fn() {
+    let _ = @ui_dsl.column(children=[
+      @ui_widgets.alert(
+        "Closable alert",
+        variant=@ui_widgets.AlertVariant::Default,
+        bordered=false,
+        closable=true,
+        marquee_scroll=true,
+        test_id="al-parity",
+        on_close=fn() { alert_closed.val = true },
+      ),
+      @ui_widgets.timeline_reactive(
+        fn() { tl_items.get() },
+        item_placement=@ui_widgets.TimelineItemPlacement::Right,
+        test_id="tl-parity",
+      ),
+      @ui_widgets.pin_input(
+        otp_val,
+        length=4,
+        block=true,
+        placeholder="0",
+        allow_input=fn(ch) { ch >= '0' && ch <= '9' },
+        separator=fn(i) {
+          if i == 1 {
+            Some(@ui_dsl.text("-", size=12.0))
+          } else {
+            None
+          }
+        },
+        test_id="otp-parity",
+      ),
+      @ui_widgets.tree_view(
+        [],
+        items_signal=tree_items,
+        loading_ids=tree_loading,
+        expanded=tree_expanded,
+        multiple=true,
+        selected_keys=tree_multi,
+        file_tree=true,
+        disabled_ids=["f2"],
+        test_id="tree-parity",
+      ),
+    ])
+  })
+
+  // 1) Alert close triggers GPU height-collapse exit transition
+  let close_id = id_by_tid.get("al-parity-close").unwrap()
+  let close_hid = handlers
+    .get((close_id.value, @ui_protocol.EventKind::Click.to_byte()))
+    .unwrap()
+  assert_true(
+    @ui_protocol.dispatch_event(
+      close_hid,
+      @ui_protocol.EventFrame::Pointer(
+        kind=@ui_protocol.EventKind::Click,
+        x=5.0,
+        y=5.0,
+        local_x=5.0,
+        local_y=5.0,
+        button=b'\x00',
+        modifiers=b'\x00',
+      ),
+    ),
+  )
+  assert_true(alert_closed.val)
+  assert_true(@ui_dsl.active_exiting_transition_count() >= 1)
+  let _ = @ui_dsl.tick_exiting_transitions(300.0)
+
+  // 2) timeline_reactive appends without remounting existing stage 0 ("Build")
+  assert_eq(text_mount_count.get("Build").unwrap_or(0), 1)
+  tl_items.update(fn(arr) {
+    let next = arr.copy()
+    next.push(@ui_widgets.TimelineItem::new(title="Deploy", timestamp="10:05"))
+    next
+  })
+  assert_eq(text_mount_count.get("Build").unwrap_or(0), 1)
+  assert_eq(text_mount_count.get("Deploy").unwrap_or(0), 1)
+
+  // 3) pin_input allow_input blocks letters and accepts digits
+  let cell0 = id_by_tid.get("otp-parity-cell-0").unwrap()
+  let cell0_hid = handlers
+    .get((cell0.value, @ui_protocol.EventKind::TextInput.to_byte()))
+    .unwrap()
+  assert_true(
+    @ui_protocol.dispatch_event(
+      cell0_hid,
+      @ui_protocol.EventFrame::Text(
+        kind=@ui_protocol.EventKind::TextInput,
+        content="a",
+      ),
+    ),
+  )
+  assert_eq(otp_val.peek(), "")
+  assert_true(
+    @ui_protocol.dispatch_event(
+      cell0_hid,
+      @ui_protocol.EventFrame::Text(
+        kind=@ui_protocol.EventKind::TextInput,
+        content="7",
+      ),
+    ),
+  )
+  assert_eq(otp_val.peek(), "7")
+
+  // 4) tree_view multiple selection + disabled_ids guard + reactive items_signal
+  let f1_id = id_by_tid.get("tree-node-f1").unwrap()
+  let f1_hid = handlers
+    .get((f1_id.value, @ui_protocol.EventKind::Click.to_byte()))
+    .unwrap()
+  assert_true(
+    @ui_protocol.dispatch_event(
+      f1_hid,
+      @ui_protocol.EventFrame::Pointer(
+        kind=@ui_protocol.EventKind::Click,
+        x=5.0,
+        y=5.0,
+        local_x=5.0,
+        local_y=5.0,
+        button=b'\x00',
+        modifiers=b'\x00',
+      ),
+    ),
+  )
+  assert_eq(tree_multi.peek(), ["f1"])
+  // Disabled node "f2" does not bind Click
+  let f2_id = id_by_tid.get("tree-node-f2").unwrap()
+  assert_true(
+    handlers.get((f2_id.value, @ui_protocol.EventKind::Click.to_byte())) is None,
+  )
+
+  assert_eq(@ui_reactive.take_diagnostics().length(), 0)
+  scope.dispose()
+  @ui_protocol.clear_direct_sink()
+  @ui_reactive.set_diagnostics_enabled(false)
+}

@@ -67,18 +67,26 @@ priv struct HitOverlay {
   ox : Float
   oy : Float
   clip_rect : Rect?
+  inherited_pe_none : Bool
 }
 
 ///|
-fn sort_hit_overlays_desc(items : Array[HitOverlay]) -> Unit {
+priv struct HitPathEntry {
+  slot : Int32
+  local_x : Float
+  local_y : Float
+}
+
+///|
+fn sort_hit_overlays_asc(items : Array[HitOverlay]) -> Unit {
   let n = items.length()
   for i in 1..<n {
     let key = items[i]
     let mut j = i - 1
     while j >= 0 &&
           (
-            items[j].z_index < key.z_index ||
-            (items[j].z_index == key.z_index && items[j].order < key.order)
+            items[j].z_index > key.z_index ||
+            (items[j].z_index == key.z_index && items[j].order > key.order)
           ) {
       items[j + 1] = items[j]
       j = j - 1
@@ -88,28 +96,54 @@ fn sort_hit_overlays_desc(items : Array[HitOverlay]) -> Unit {
 }
 
 ///|
-fn NodeArena::is_slot_hidden_for_hit(self : NodeArena, slot : Int32) -> Bool {
+fn NodeArena::is_slot_hidden_from_tree(self : NodeArena, slot : Int32) -> Bool {
   self.layout_style[slot].display == Some(@ui_protocol.DisplayMode::None) ||
-  self.visual_style[slot].pointer_events_none == Some(true) ||
   (self.slot_a11y_state_bits(slot) & @ui_protocol.A11Y_STATE_HIDDEN) != 0U
 }
 
 ///|
+fn NodeArena::resolve_pointer_events_none(
+  self : NodeArena,
+  slot : Int32,
+  inherited_pe_none : Bool,
+) -> Bool {
+  match self.visual_style[slot].pointer_events_none {
+    Some(pe) => pe
+    None => inherited_pe_none
+  }
+}
+
+///|
+fn NodeArena::is_slot_hidden_for_hit(self : NodeArena, slot : Int32) -> Bool {
+  self.is_slot_hidden_from_tree(slot) ||
+  self.visual_style[slot].pointer_events_none == Some(true)
+}
+
+///|
+/// Collect direct child `z_index > 0` overlays from `slot` (mirroring `raster.mbt`'s
+/// wave-based deferred overlay paint order). When `defer_z` is true and `slot` has
+/// `z_index > 0`, it is pushed to `out` and recursion stops so nested `z_index > 0`
+/// overlays inside it are collected in the next wave.
 fn NodeArena::collect_hit_overlays(
   self : NodeArena,
   slot : Int32,
   ox : Float,
   oy : Float,
   active_clip : Rect?,
+  inherited_pe_none : Bool,
+  defer_z : Bool,
   out : Array[HitOverlay],
 ) -> Unit {
-  if slot < 0 || !self.alive[slot] || self.is_slot_hidden_for_hit(slot) {
+  if slot < 0 || !self.alive[slot] || self.is_slot_hidden_from_tree(slot) {
     return
   }
+  let eff_pe_none = self.resolve_pointer_events_none(slot, inherited_pe_none)
   if self.node_kind[slot] == @ui_protocol.NodeKind::Group {
     let mut child = self.first_child[slot]
     while child != -1 {
-      self.collect_hit_overlays(child, ox, oy, active_clip, out)
+      self.collect_hit_overlays(
+        child, ox, oy, active_clip, eff_pe_none, true, out,
+      )
       child = self.next_sibling[child]
     }
     return
@@ -119,7 +153,7 @@ fn NodeArena::collect_hit_overlays(
   let base_ox = if is_fixed { (0.0 : Float) } else { ox }
   let base_oy = if is_fixed { (0.0 : Float) } else { oy }
   let cur_clip : Rect? = if is_fixed { None } else { active_clip }
-  if lstyle.z_index is Some(z) && z > 0 {
+  if defer_z && lstyle.z_index is Some(z) && z > 0 {
     let overlay_clip : Rect? = if is_out_of_flow_position(lstyle) {
       None
     } else {
@@ -132,7 +166,9 @@ fn NodeArena::collect_hit_overlays(
       ox: base_ox,
       oy: base_oy,
       clip_rect: overlay_clip,
+      inherited_pe_none,
     })
+    return
   }
   let tr = self.transform[slot]
   let do_clip = self.node_kind[slot] == @ui_protocol.NodeKind::Scroll ||
@@ -156,37 +192,48 @@ fn NodeArena::collect_hit_overlays(
   let child_oy = base_oy + tr.ty - Float::from_double(self.scroll_y[slot])
   let mut child = self.first_child[slot]
   while child != -1 {
-    self.collect_hit_overlays(child, child_ox, child_oy, child_clip, out)
+    self.collect_hit_overlays(
+      child, child_ox, child_oy, child_clip, eff_pe_none, true, out,
+    )
     child = self.next_sibling[child]
   }
 }
 
 ///|
-fn NodeArena::hit_test_slot(
+/// Phase-1 visual hit-test: locate the single top-most non-pass-through node at `(px, py)`
+/// and record its ancestor chain (deepest target first) into `path`.
+/// Implements CSS-standard `pointer_events_none` inheritance (descendants with
+/// `pointer_events_none=Some(false)` opt back in) so opaque overlays/masks/cards never
+/// allow pointer or wheel events to pierce through to siblings or lower `z_index` layers.
+fn NodeArena::hit_test_top_path_recursive(
   self : NodeArena,
   slot : Int32,
   px : Float,
   py : Float,
-  kind_byte : Byte,
   skip_z : Bool,
-) -> HitResult? {
-  if slot < 0 || !self.alive[slot] || self.is_slot_hidden_for_hit(slot) {
-    return None
+  inherited_pe_none : Bool,
+  path : Array[HitPathEntry],
+) -> Bool {
+  if slot < 0 || !self.alive[slot] || self.is_slot_hidden_from_tree(slot) {
+    return false
   }
+  let eff_pe_none = self.resolve_pointer_events_none(slot, inherited_pe_none)
   if self.node_kind[slot] == @ui_protocol.NodeKind::Group {
     let mut child = self.last_child[slot]
     while child != -1 {
-      if self.hit_test_slot(child, px, py, kind_byte, skip_z) is Some(hit) {
-        return Some(hit)
+      if self.hit_test_top_path_recursive(
+          child, px, py, skip_z, eff_pe_none, path,
+        ) {
+        return true
       }
       child = self.prev_sibling[child]
     }
-    return None
+    return false
   }
   let lstyle = self.layout_style[slot]
   if skip_z {
     if lstyle.z_index is Some(z) && z > 0 {
-      return None
+      return false
     }
   }
   let rect = self.layout_rect[slot]
@@ -194,9 +241,8 @@ fn NodeArena::hit_test_slot(
   let (adj_x, adj_y) = inverse_transform_point(rect, tr, px, py)
   let inside = rect.contains(adj_x, adj_y)
   if !inside && self.node_kind[slot] == @ui_protocol.NodeKind::Scroll {
-    return None
+    return false
   }
-  // Descend into children in reverse paint order (top-most child first).
   let child_px = adj_x + Float::from_double(self.scroll_x[slot])
   let child_py = adj_y + Float::from_double(self.scroll_y[slot])
   let mut child = self.last_child[slot]
@@ -204,83 +250,100 @@ fn NodeArena::hit_test_slot(
     if inside ||
       self.node_kind[child] == @ui_protocol.NodeKind::Group ||
       is_out_of_flow_position(self.layout_style[child]) {
-      if self.hit_test_slot(child, child_px, child_py, kind_byte, true)
-        is Some(hit) {
-        return Some(hit)
+      if self.hit_test_top_path_recursive(
+          child, child_px, child_py, true, eff_pe_none, path,
+        ) {
+        path.push({ slot, local_x: adj_x - rect.x, local_y: adj_y - rect.y, })
+        return true
       }
     }
     child = self.prev_sibling[child]
   }
-  if !inside {
-    return None
-  }
-  // Check if this node handles the requested event kind (event bubbling).
-  match self.event_handlers[slot].get(kind_byte) {
-    Some(hid) =>
-      Some({
-        slot,
-        node_id: @ui_protocol.NodeId::new(self.slot_to_id[slot]),
-        handler_id: @ui_protocol.HandlerId::new(hid),
-        local_x: adj_x - rect.x,
-        local_y: adj_y - rect.y,
-      })
-    None => None
+  if inside && !eff_pe_none {
+    path.push({ slot, local_x: adj_x - rect.x, local_y: adj_y - rect.y, })
+    true
+  } else {
+    false
   }
 }
 
 ///|
-fn NodeArena::hit_test_top_slot_recursive(
+fn NodeArena::collect_hit_overlay_waves(
   self : NodeArena,
-  slot : Int32,
-  px : Float,
-  py : Float,
-  skip_z : Bool,
-) -> Int32? {
-  if slot < 0 || !self.alive[slot] || self.is_slot_hidden_for_hit(slot) {
-    return None
+) -> Array[Array[HitOverlay]] {
+  // Mirror `raster.mbt`'s wave-based deferred overlay paint order exactly so
+  // hit-testing and window drag-region collection maintain 100% WYSIWYG parity
+  // even for nested `z_index > 0` stacking layers.
+  let waves : Array[Array[HitOverlay]] = [
+    [
+      {
+        slot: self.root_slot,
+        z_index: 0,
+        order: 0,
+        ox: 0.0,
+        oy: 0.0,
+        clip_rect: None,
+        inherited_pe_none: false,
+      },
+    ],
+  ]
+  let mut w = 0
+  while w < waves.length() && w < 64 {
+    let next_wave : Array[HitOverlay] = []
+    for ov in waves[w] {
+      self.collect_hit_overlays(
+        ov.slot,
+        ov.ox,
+        ov.oy,
+        ov.clip_rect,
+        ov.inherited_pe_none,
+        false,
+        next_wave,
+      )
+    }
+    if next_wave.length() > 0 {
+      sort_hit_overlays_asc(next_wave)
+      waves.push(next_wave)
+    }
+    w = w + 1
   }
-  if self.node_kind[slot] == @ui_protocol.NodeKind::Group {
-    let mut child = self.last_child[slot]
-    while child != -1 {
-      if self.hit_test_top_slot_recursive(child, px, py, skip_z) is Some(hit) {
-        return Some(hit)
+  waves
+}
+
+///|
+fn NodeArena::hit_test_top_path(
+  self : NodeArena,
+  x : Float,
+  y : Float,
+) -> Array[HitPathEntry] {
+  let path : Array[HitPathEntry] = []
+  if self.root_slot == -1 {
+    return path
+  }
+  let waves = self.collect_hit_overlay_waves()
+  let mut wi = waves.length() - 1
+  while wi >= 0 {
+    let wave = waves[wi]
+    let mut oi = wave.length() - 1
+    while oi >= 0 {
+      let ov = wave[oi]
+      if !(ov.clip_rect is Some(cr) && !cr.contains(x, y)) {
+        if self.hit_test_top_path_recursive(
+            ov.slot,
+            x - ov.ox,
+            y - ov.oy,
+            false,
+            ov.inherited_pe_none,
+            path,
+          ) {
+          return path
+        }
       }
-      child = self.prev_sibling[child]
+      oi = oi - 1
     }
-    return None
+    wi = wi - 1
   }
-  let lstyle = self.layout_style[slot]
-  if skip_z {
-    if lstyle.z_index is Some(z) && z > 0 {
-      return None
-    }
-  }
-  let rect = self.layout_rect[slot]
-  let tr = self.transform[slot]
-  let (adj_x, adj_y) = inverse_transform_point(rect, tr, px, py)
-  let inside = rect.contains(adj_x, adj_y)
-  if !inside && self.node_kind[slot] == @ui_protocol.NodeKind::Scroll {
-    return None
-  }
-  let child_px = adj_x + Float::from_double(self.scroll_x[slot])
-  let child_py = adj_y + Float::from_double(self.scroll_y[slot])
-  let mut child = self.last_child[slot]
-  while child != -1 {
-    if inside ||
-      self.node_kind[child] == @ui_protocol.NodeKind::Group ||
-      is_out_of_flow_position(self.layout_style[child]) {
-      if self.hit_test_top_slot_recursive(child, child_px, child_py, true)
-        is Some(hit) {
-        return Some(hit)
-      }
-    }
-    child = self.prev_sibling[child]
-  }
-  if inside {
-    Some(slot)
-  } else {
-    None
-  }
+  path
 }
 
 ///|
@@ -290,135 +353,62 @@ pub fn NodeArena::hit_test_top_slot(
   x : Float,
   y : Float,
 ) -> Int32? {
-  if self.root_slot == -1 {
-    return None
-  }
-  let overlays : Array[HitOverlay] = []
-  self.collect_hit_overlays(self.root_slot, 0.0, 0.0, None, overlays)
-  if overlays.length() > 0 {
-    sort_hit_overlays_desc(overlays)
-    for ov in overlays {
-      if ov.clip_rect is Some(cr) && !cr.contains(x, y) {
-        continue
-      }
-      if self.hit_test_top_slot_recursive(ov.slot, x - ov.ox, y - ov.oy, false)
-        is Some(hit) {
-        return Some(hit)
-      }
-    }
-  }
-  self.hit_test_top_slot_recursive(self.root_slot, x, y, true)
-}
-
-///|
-/// Hit-test the retained tree for the top-most node at `(x, y)` handling `kind`.
-pub fn NodeArena::hit_test(
-  self : NodeArena,
-  x : Float,
-  y : Float,
-  kind : @ui_protocol.EventKind,
-) -> HitResult? {
-  if self.root_slot == -1 {
-    return None
-  }
-  let kind_byte = kind.to_byte()
-  let overlays : Array[HitOverlay] = []
-  self.collect_hit_overlays(self.root_slot, 0.0, 0.0, None, overlays)
-  if overlays.length() > 0 {
-    sort_hit_overlays_desc(overlays)
-    for ov in overlays {
-      if ov.clip_rect is Some(cr) && !cr.contains(x, y) {
-        continue
-      }
-      if self.hit_test_slot(ov.slot, x - ov.ox, y - ov.oy, kind_byte, false)
-        is Some(hit) {
-        return Some(hit)
-      }
-    }
-  }
-  self.hit_test_slot(self.root_slot, x, y, kind_byte, true)
-}
-
-///|
-fn NodeArena::hit_test_scroll_recursive(
-  self : NodeArena,
-  slot : Int32,
-  px : Float,
-  py : Float,
-  skip_z : Bool,
-) -> Int32? {
-  if slot < 0 || !self.alive[slot] || self.is_slot_hidden_for_hit(slot) {
-    return None
-  }
-  if self.node_kind[slot] == @ui_protocol.NodeKind::Group {
-    let mut child = self.last_child[slot]
-    while child != -1 {
-      if self.hit_test_scroll_recursive(child, px, py, skip_z) is Some(found) {
-        return Some(found)
-      }
-      child = self.prev_sibling[child]
-    }
-    return None
-  }
-  let lstyle = self.layout_style[slot]
-  if skip_z {
-    if lstyle.z_index is Some(z) && z > 0 {
-      return None
-    }
-  }
-  let rect = self.layout_rect[slot]
-  let tr = self.transform[slot]
-  let (adj_x, adj_y) = inverse_transform_point(rect, tr, px, py)
-  let inside = rect.contains(adj_x, adj_y)
-  if !inside && self.node_kind[slot] == @ui_protocol.NodeKind::Scroll {
-    return None
-  }
-  let child_px = adj_x + Float::from_double(self.scroll_x[slot])
-  let child_py = adj_y + Float::from_double(self.scroll_y[slot])
-  let mut child = self.last_child[slot]
-  while child != -1 {
-    if inside ||
-      self.node_kind[child] == @ui_protocol.NodeKind::Group ||
-      is_out_of_flow_position(self.layout_style[child]) {
-      if self.hit_test_scroll_recursive(child, child_px, child_py, true)
-        is Some(found) {
-        return Some(found)
-      }
-    }
-    child = self.prev_sibling[child]
-  }
-  if inside && self.node_kind[slot] == @ui_protocol.NodeKind::Scroll {
-    Some(slot)
+  let path = self.hit_test_top_path(x, y)
+  if path.length() > 0 {
+    Some(path[0].slot)
   } else {
     None
   }
 }
 
 ///|
-/// Find the deepest `Scroll` container slot containing `(x, y)`.
+/// Hit-test the retained tree for the top-most node at `(x, y)` handling `kind`.
+/// Uses DOM-standard two-phase hit-testing: locate the single top-most visual hit target
+/// first, then bubble strictly up its ancestor chain (never piercing through opaque overlays,
+/// backdrops, or cards into unrelated siblings or lower `z_index` layers).
+pub fn NodeArena::hit_test(
+  self : NodeArena,
+  x : Float,
+  y : Float,
+  kind : @ui_protocol.EventKind,
+) -> HitResult? {
+  let path = self.hit_test_top_path(x, y)
+  if path.length() == 0 {
+    return None
+  }
+  let kind_byte = kind.to_byte()
+  for entry in path {
+    let slot = entry.slot
+    match self.event_handlers[slot].get(kind_byte) {
+      Some(hid) =>
+        return Some({
+          slot,
+          node_id: @ui_protocol.NodeId::new(self.slot_to_id[slot]),
+          handler_id: @ui_protocol.HandlerId::new(hid),
+          local_x: entry.local_x,
+          local_y: entry.local_y,
+        })
+      None => ()
+    }
+  }
+  None
+}
+
+///|
+/// Find the deepest `Scroll` container slot along the top-most visual hit path at `(x, y)`
+/// so modal/drawer backdrops automatically block background page scrolling.
 pub fn NodeArena::hit_test_scroll_slot(
   self : NodeArena,
   x : Float,
   y : Float,
 ) -> Int32? {
-  if self.root_slot == -1 {
-    return None
-  }
-  let overlays : Array[HitOverlay] = []
-  self.collect_hit_overlays(self.root_slot, 0.0, 0.0, None, overlays)
-  if overlays.length() > 0 {
-    sort_hit_overlays_desc(overlays)
-    for ov in overlays {
-      if ov.clip_rect is Some(cr) && !cr.contains(x, y) {
-        continue
-      }
-      if self.hit_test_scroll_recursive(ov.slot, x - ov.ox, y - ov.oy, false)
-        is Some(found) {
-        return Some(found)
-      }
+  let path = self.hit_test_top_path(x, y)
+  for entry in path {
+    if self.node_kind[entry.slot] == @ui_protocol.NodeKind::Scroll {
+      return Some(entry.slot)
     }
   }
-  self.hit_test_scroll_recursive(self.root_slot, x, y, true)
+  None
 }
 
 ///|
@@ -535,33 +525,28 @@ pub fn NodeArena::collect_window_hit_regions(
   if self.root_slot == -1 {
     return out
   }
-  let overlays : Array[HitOverlay] = []
-  self.collect_hit_overlays(self.root_slot, 0.0, 0.0, None, overlays)
-  if overlays.length() > 0 {
-    sort_hit_overlays_desc(overlays)
-    for ov in overlays {
-      if ov.clip_rect is Some(cr) &&
-        (cr.width <= (0.0 : Float) || cr.height <= (0.0 : Float)) {
-        continue
+  let waves = self.collect_hit_overlay_waves()
+  let mut wi = waves.length() - 1
+  while wi >= 0 {
+    let wave = waves[wi]
+    let mut oi = wave.length() - 1
+    while oi >= 0 {
+      let ov = wave[oi]
+      if !(ov.clip_rect is Some(cr) &&
+        (cr.width <= (0.0 : Float) || cr.height <= (0.0 : Float))) {
+        self.collect_window_regions_recursive(
+          ov.slot,
+          ov.ox,
+          ov.oy,
+          false,
+          false,
+          out,
+        )
       }
-      self.collect_window_regions_recursive(
-        ov.slot,
-        ov.ox,
-        ov.oy,
-        false,
-        false,
-        out,
-      )
+      oi = oi - 1
     }
+    wi = wi - 1
   }
-  self.collect_window_regions_recursive(
-    self.root_slot,
-    0.0,
-    0.0,
-    false,
-    true,
-    out,
-  )
   out
 }
 

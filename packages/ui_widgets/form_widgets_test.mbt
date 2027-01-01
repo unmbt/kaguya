@@ -1622,3 +1622,99 @@ test "form_widgets: textarea vertical scroll_container, caret-follow scroll, and
   scope.dispose()
   FwHarness::cleanup()
 }
+
+///|
+test "Naive UI parity: hex_color_picker modes/trigger, cascader multiple/tags, upload ImageCard+limits" {
+  let h = FwHarness::install()
+  let col = @ui_reactive.use_signal("#18A058")
+  let cas_single : @ui_reactive.Signal[Array[String]] = @ui_reactive.use_signal([],
+  )
+  let cas_multi : @ui_reactive.Signal[Array[Array[String]]] = @ui_reactive.use_signal([],
+  )
+  let cas_opts : Array[@ui_widgets.CascaderOption] = [
+    @ui_widgets.CascaderOption::new(value="a", label="Alpha", children=[
+      @ui_widgets.CascaderOption::new(value="a1", label="A1"),
+      @ui_widgets.CascaderOption::new(value="a2", label="A2"),
+    ]),
+  ]
+  let up_files = @ui_reactive.use_signal([
+    @ui_widgets.UploadFileItem::new(
+      id="img-1",
+      name="photo.png",
+      size_bytes=120000L,
+      status=@ui_widgets.UploadFileStatus::Done,
+    ),
+  ])
+  let custom_called = Ref(false)
+
+  let (_, scope) = @ui_reactive.with_scope(fn() {
+    let _ = @ui_dsl.column(children=[
+      @ui_widgets.hex_color_picker(
+        col,
+        modes=[
+          @ui_widgets.ColorPickerMode::Hex,
+          @ui_widgets.ColorPickerMode::Rgb,
+          @ui_widgets.ColorPickerMode::Hsl,
+        ],
+        show_preview=true,
+        actions=[
+          @ui_widgets.ColorPickerAction::Clear,
+          @ui_widgets.ColorPickerAction::Confirm,
+        ],
+        render_trigger=fn(_c, _open) {
+          @ui_dsl.text("Custom trigger", test_id="cp-custom-trig")
+        },
+        test_id="cp-par",
+      ),
+      @ui_widgets.cascader(
+        cas_single,
+        cas_opts,
+        multiple=true,
+        selected_paths=cas_multi,
+        max_tag_count=1,
+        action=fn() { @ui_dsl.text("Footer", test_id="cas-par-footer") },
+        test_id="cas-par",
+      ),
+      @ui_widgets.upload(
+        up_files,
+        list_type=@ui_widgets.UploadListType::ImageCard,
+        max_files=3,
+        max_file_size_bytes=1024,
+        custom_request=fn(_item, _on_p, on_ok, _on_err) {
+          custom_called.val = true
+          on_ok()
+        },
+        test_id="up-par",
+      ),
+    ])
+  })
+
+  // 1) ColorPicker custom trigger mounted
+  assert_true(h.id_by_tid.get("cp-custom-trig") is Some(_))
+
+  // 2) Cascader multiple mode opens with action footer & checkbox selects full branch
+  assert_true(
+    h.dispatch(
+      "cas-par-trigger",
+      @ui_protocol.EventKind::Click,
+      fw_click_event(),
+    ),
+  )
+  assert_true(h.id_by_tid.get("cas-par-footer") is Some(_))
+  assert_true(
+    h.dispatch(
+      "cas-par-check-a",
+      @ui_protocol.EventKind::Click,
+      fw_click_event(),
+    ),
+  )
+  assert_eq(cas_multi.peek().length(), 2)
+
+  // 3) Upload ImageCard renders inline "+" trigger card alongside existing photo card
+  assert_true(h.id_by_tid.get("up-par-trigger") is Some(_))
+  assert_true(h.id_by_tid.get("up-par-card-img-1") is Some(_))
+
+  assert_eq(@ui_reactive.take_diagnostics().length(), 0)
+  scope.dispose()
+  FwHarness::cleanup()
+}

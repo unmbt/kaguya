@@ -330,10 +330,13 @@ pub fn decode_image_bytes(
     data[3] == b'A' {
     let w = read_u32_le(data, 4)
     let h = read_u32_le(data, 8)
-    let expected = 12 + w * h * 4
-    if w > 0 && h > 0 && data.length() >= expected {
-      let rgba = data[12:expected].to_owned()
-      return Ok(prescale_rgba(rgba, w, h, max_width, max_height))
+    if w > 0 && w <= 16384 && h > 0 && h <= 16384 {
+      let expected64 = 12L + w.to_int64() * h.to_int64() * 4L
+      if expected64 <= data.length().to_int64() {
+        let expected = expected64.to_int()
+        let rgba = data[12:expected].to_owned()
+        return Ok(prescale_rgba(rgba, w, h, max_width, max_height))
+      }
     }
     return Err("invalid KRGA payload")
   }
@@ -343,28 +346,48 @@ pub fn decode_image_bytes(
     let raw_h = read_u32_le(data, 22)
     let bpp = read_u16_le(data, 28)
     let compression = read_u32_le(data, 30)
-    if compression == 0 && w > 0 && raw_h != 0 && (bpp == 24 || bpp == 32) {
+    if compression == 0 &&
+      w > 0 &&
+      w <= 16384 &&
+      raw_h != 0 &&
+      raw_h != -2147483648 &&
+      (bpp == 24 || bpp == 32) {
       let top_down = raw_h < 0
       let h = if raw_h < 0 { -raw_h } else { raw_h }
-      let bytes_per_px = bpp / 8
-      let row_stride = (w * bytes_per_px + 3) / 4 * 4
-      if pixel_off >= 0 && pixel_off + row_stride * h <= data.length() {
-        let out = FixedArray::make(w * h * 4, b'\xFF')
-        for y in 0..<h {
-          let src_row = if top_down { y } else { h - 1 - y }
-          let row_base = pixel_off + src_row * row_stride
-          for x in 0..<w {
-            let s = row_base + x * bytes_per_px
-            let d = (y * w + x) * 4
-            out[d] = data[s + 2]
-            out[d + 1] = data[s + 1]
-            out[d + 2] = data[s]
-            out[d + 3] = if bpp == 32 { data[s + 3] } else { b'\xFF' }
+      if h > 0 && h <= 16384 {
+        let bytes_per_px = bpp / 8
+        let row_stride64 = (w.to_int64() * bytes_per_px.to_int64() + 3L) /
+          4L *
+          4L
+        let total_src64 = pixel_off.to_int64() + row_stride64 * h.to_int64()
+        let out_bytes64 = w.to_int64() * h.to_int64() * 4L
+        if pixel_off >= 0 &&
+          total_src64 <= data.length().to_int64() &&
+          out_bytes64 <= 1073741824L {
+          let row_stride = row_stride64.to_int()
+          let out = FixedArray::make(out_bytes64.to_int(), b'\xFF')
+          for y in 0..<h {
+            let src_row = if top_down { y } else { h - 1 - y }
+            let row_base = pixel_off + src_row * row_stride
+            for x in 0..<w {
+              let s = row_base + x * bytes_per_px
+              let d = (y * w + x) * 4
+              out[d] = data[s + 2]
+              out[d + 1] = data[s + 1]
+              out[d + 2] = data[s]
+              out[d + 3] = if bpp == 32 { data[s + 3] } else { b'\xFF' }
+            }
           }
+          return Ok(
+            prescale_rgba(
+              Bytes::from_array(out[:]),
+              w,
+              h,
+              max_width,
+              max_height,
+            ),
+          )
         }
-        return Ok(
-          prescale_rgba(Bytes::from_array(out[:]), w, h, max_width, max_height),
-        )
       }
     }
   }
@@ -586,8 +609,65 @@ pub fn use_image(
 }
 
 ///|
+/// Compute rendered `(width, height)` for an image with intrinsic size `(intrinsic_w, intrinsic_h)`
+/// inside a container `(container_w, container_h)` according to `ImageFit`.
+pub fn compute_image_fit_rect(
+  fit : ImageFit,
+  container_w : Float,
+  container_h : Float,
+  intrinsic_w : Float,
+  intrinsic_h : Float,
+) -> (Float, Float) {
+  let safe_cw = if container_w == container_w && container_w > (0.0 : Float) {
+    container_w
+  } else {
+    (0.0 : Float)
+  }
+  let safe_ch = if container_h == container_h && container_h > (0.0 : Float) {
+    container_h
+  } else {
+    (0.0 : Float)
+  }
+  if !(intrinsic_w == intrinsic_w &&
+    intrinsic_h == intrinsic_h &&
+    intrinsic_w > (0.0 : Float) &&
+    intrinsic_h > (0.0 : Float)) {
+    return (safe_cw, safe_ch)
+  }
+  let cw = if safe_cw > (0.0 : Float) { safe_cw } else { intrinsic_w }
+  let ch = if safe_ch > (0.0 : Float) { safe_ch } else { intrinsic_h }
+  match fit {
+    Fill => (cw, ch)
+    Contain => {
+      let sx = cw / intrinsic_w
+      let sy = ch / intrinsic_h
+      let scale = if sx < sy { sx } else { sy }
+      (intrinsic_w * scale, intrinsic_h * scale)
+    }
+    Cover => {
+      let sx = cw / intrinsic_w
+      let sy = ch / intrinsic_h
+      let scale = if sx > sy { sx } else { sy }
+      (intrinsic_w * scale, intrinsic_h * scale)
+    }
+    ScaleDown => {
+      let sx = cw / intrinsic_w
+      let sy = ch / intrinsic_h
+      let contain_s = if sx < sy { sx } else { sy }
+      let scale = if contain_s < (1.0 : Float) {
+        contain_s
+      } else {
+        (1.0 : Float)
+      }
+      (intrinsic_w * scale, intrinsic_h * scale)
+    }
+  }
+}
+
+///|
 /// High-level reactive Image component supporting local/embedded assets, remote
-/// URLs, prescaling, LRU caching, and custom placeholder/fallback views.
+/// URLs, prescaling, LRU caching, true `ImageFit` (`Contain`/`Cover`/`Fill`/`ScaleDown`),
+/// and custom placeholder/fallback views.
 pub fn image(
   source : ImageSource,
   width? : @ui_protocol.Size,
@@ -597,12 +677,12 @@ pub fn image(
   fit~ : ImageFit = ImageFit::Contain,
   radius~ : Float = 0.0,
   opacity~ : Float = 1.0,
+  previewable~ : Bool = false,
   placeholder? : () -> @ui_dsl.Node,
   fallback? : (String) -> @ui_dsl.Node,
   cache? : ImageCache,
   test_id? : String,
 ) -> @ui_dsl.Node {
-  let _ = fit
   let active_cache = match cache {
     Some(c) => c
     None => image_runtime.default_cache
@@ -610,72 +690,283 @@ pub fn image(
   let key_opt = cache_key_for(source, max_decode_width, max_decode_height)
   let status = use_image(source, max_decode_width~, max_decode_height~, cache?)
   let fallback_img_id : Ref[UInt32] = Ref(0U)
-  @ui_dsl.column(width?, height?, test_id?, children=[
-    @ui_dsl.show(
-      fn() { status.get() is ImageStatus::Ready(_) },
-      fn() {
-        match status.peek() {
-          ImageStatus::Ready(decoded) => {
-            let img_id = match key_opt {
-              Some(k) =>
-                match active_cache.image_id_of(k) {
-                  Some(shared_id) => shared_id
-                  None => {
-                    if fallback_img_id.val == 0U {
-                      fallback_img_id.val = alloc_image_id()
-                    }
-                    fallback_img_id.val
-                  }
-                }
-              None => {
-                if fallback_img_id.val == 0U {
-                  fallback_img_id.val = alloc_image_id()
-                }
-                fallback_img_id.val
-              }
-            }
-            @ui_dsl.image_rgba(
-              decoded.rgba,
-              img_width=decoded.width,
-              img_height=decoded.height,
-              image_id=img_id,
-              width?,
-              height?,
-              radius~,
-              opacity~,
-            )
-          }
-          _ => @ui_dsl.column()
-        }
-      },
-      fallback=fn() {
-        match status.get() {
-          ImageStatus::Loading =>
-            match placeholder {
-              Some(render_ph) => render_ph()
-              None =>
-                @ui_dsl.column(
-                  width?,
-                  height?,
-                  radius~,
-                  bg=@ui_dsl.use_theme_peek().bg_surface_secondary,
-                )
-            }
-          ImageStatus::Failed(msg) =>
-            match fallback {
-              Some(render_fb) => render_fb(msg)
-              None =>
-                @ui_dsl.column(
-                  width?,
-                  height?,
-                  radius~,
-                  bg=@ui_dsl.use_theme_peek().bg_surface_secondary,
-                  children=[@ui_dsl.text(msg, size=12.0)],
-                )
-            }
-          ImageStatus::Ready(_) => @ui_dsl.column()
-        }
-      },
-    ),
+  let preview_open = @ui_reactive.use_signal(false)
+  let explicit_w : Float? = match width {
+    Some(@ui_protocol.Size::Px(w)) => Some(w)
+    _ => None
+  }
+  let explicit_h : Float? = match height {
+    Some(@ui_protocol.Size::Px(h)) => Some(h)
+    _ => None
+  }
+  let container_style = @ui_dsl.Style::of([
+    @ui_dsl.align(@ui_protocol.Align::Center),
+    @ui_dsl.justify(@ui_protocol.Justify::Center),
+    @ui_dsl.clip_overflow(),
+    @ui_dsl.radius(radius),
   ])
+  let content = @ui_dsl.show(
+    fn() { status.get() is ImageStatus::Ready(_) },
+    fn() {
+      match status.peek() {
+        ImageStatus::Ready(decoded) => {
+          let img_id = match key_opt {
+            Some(k) =>
+              match active_cache.image_id_of(k) {
+                Some(shared_id) => shared_id
+                None => {
+                  if fallback_img_id.val == 0U {
+                    fallback_img_id.val = alloc_image_id()
+                  }
+                  fallback_img_id.val
+                }
+              }
+            None => {
+              if fallback_img_id.val == 0U {
+                fallback_img_id.val = alloc_image_id()
+              }
+              fallback_img_id.val
+            }
+          }
+          let iw = Float::from_int(decoded.width)
+          let ih = Float::from_int(decoded.height)
+          let (target_w, target_h) : (@ui_protocol.Size?, @ui_protocol.Size?) = match
+            (explicit_w, explicit_h) {
+            (Some(cw), Some(ch)) => {
+              let (rw, rh) = compute_image_fit_rect(fit, cw, ch, iw, ih)
+              (Some(@ui_protocol.Size::Px(rw)), Some(@ui_protocol.Size::Px(rh)))
+            }
+            (Some(cw), None) =>
+              match fit {
+                Fill => (Some(@ui_protocol.Size::Px(cw)), height)
+                ScaleDown => {
+                  let s = if iw > (0.0 : Float) && cw < iw {
+                    cw / iw
+                  } else {
+                    (1.0 : Float)
+                  }
+                  (
+                    Some(@ui_protocol.Size::Px(iw * s)),
+                    Some(@ui_protocol.Size::Px(ih * s)),
+                  )
+                }
+                Contain | Cover =>
+                  if iw > (0.0 : Float) {
+                    let s = cw / iw
+                    (
+                      Some(@ui_protocol.Size::Px(cw)),
+                      Some(@ui_protocol.Size::Px(ih * s)),
+                    )
+                  } else {
+                    (Some(@ui_protocol.Size::Px(cw)), height)
+                  }
+              }
+            (None, Some(ch)) =>
+              match fit {
+                Fill => (width, Some(@ui_protocol.Size::Px(ch)))
+                ScaleDown => {
+                  let s = if ih > (0.0 : Float) && ch < ih {
+                    ch / ih
+                  } else {
+                    (1.0 : Float)
+                  }
+                  (
+                    Some(@ui_protocol.Size::Px(iw * s)),
+                    Some(@ui_protocol.Size::Px(ih * s)),
+                  )
+                }
+                Contain | Cover =>
+                  if ih > (0.0 : Float) {
+                    let s = ch / ih
+                    (
+                      Some(@ui_protocol.Size::Px(iw * s)),
+                      Some(@ui_protocol.Size::Px(ch)),
+                    )
+                  } else {
+                    (width, Some(@ui_protocol.Size::Px(ch)))
+                  }
+              }
+            (None, None) => (width, height)
+          }
+          @ui_dsl.image_rgba(
+            decoded.rgba,
+            img_width=decoded.width,
+            img_height=decoded.height,
+            image_id=img_id,
+            width?=target_w,
+            height?=target_h,
+            radius=if fit == ImageFit::Cover { (0.0 : Float) } else { radius },
+            opacity~,
+          )
+        }
+        _ => @ui_dsl.column()
+      }
+    },
+    fallback=fn() {
+      @ui_dsl.show(
+        fn() { status.get() is ImageStatus::Failed(_) },
+        fn() {
+          let msg = match status.peek() {
+            ImageStatus::Failed(m) => m
+            _ => ""
+          }
+          match fallback {
+            Some(render_fb) => render_fb(msg)
+            None =>
+              @ui_dsl.column(
+                style=@ui_dsl.Style::of([
+                  @ui_dsl.bg_dyn(fn() {
+                    @ui_dsl.use_theme().bg_surface_secondary
+                  }),
+                ]),
+                width?,
+                height?,
+                radius~,
+                children=[@ui_dsl.text(msg, size=12.0)],
+              )
+          }
+        },
+        fallback=fn() {
+          match placeholder {
+            Some(render_ph) => render_ph()
+            None =>
+              @ui_dsl.column(
+                style=@ui_dsl.Style::of([
+                  @ui_dsl.bg_dyn(fn() {
+                    @ui_dsl.use_theme().bg_surface_secondary
+                  }),
+                ]),
+                width?,
+                height?,
+                radius~,
+              )
+          }
+        },
+      )
+    },
+  )
+  let box = @ui_dsl.column(style=container_style, width?, height?, test_id?, children=[
+    content,
+  ])
+  if !previewable {
+    box
+  } else {
+    @ui_protocol.emit_set_visual(box.id(), {
+      ..@ui_protocol.VisualStyle::empty(),
+      cursor: Some(@ui_protocol.CursorIcon::Pointer),
+    })
+    let open_hid = @ui_protocol.register_handler(fn(evt) {
+      match evt {
+        @ui_protocol.EventFrame::Pointer(kind=@ui_protocol.EventKind::Click, ..) =>
+          if status.peek() is ImageStatus::Ready(_) {
+            preview_open.set(true)
+          }
+        _ => ()
+      }
+    })
+    @ui_protocol.emit_bind_event(
+      box.id(),
+      @ui_protocol.EventKind::Click,
+      open_hid,
+    )
+    @ui_reactive.on_cleanup(fn() { @ui_protocol.unregister_handler(open_hid) })
+    let lightbox = @ui_dsl.show(fn() { preview_open.get() }, fn() {
+      match status.peek() {
+        ImageStatus::Ready(decoded) => {
+          let img_id = match key_opt {
+            Some(k) =>
+              match active_cache.image_id_of(k) {
+                Some(shared_id) => shared_id
+                None => fallback_img_id.val
+              }
+            None => fallback_img_id.val
+          }
+          let (vp_w, vp_h) = @ui_protocol.viewport_size()
+          let max_w = if vp_w > (120.0 : Float) {
+            vp_w - (80.0 : Float)
+          } else {
+            (640.0 : Float)
+          }
+          let max_h = if vp_h > (120.0 : Float) {
+            vp_h - (80.0 : Float)
+          } else {
+            (480.0 : Float)
+          }
+          let (rw, rh) = compute_image_fit_rect(
+            ImageFit::ScaleDown,
+            max_w,
+            max_h,
+            Float::from_int(decoded.width),
+            Float::from_int(decoded.height),
+          )
+          let overlay_tid = match test_id {
+            Some(tid) => Some("\{tid}-lightbox")
+            None => Some("image-lightbox")
+          }
+          let bd = @ui_dsl.overlay(
+            position=@ui_protocol.PositionMode::Fixed,
+            top=0.0,
+            right=0.0,
+            bottom=0.0,
+            left=0.0,
+            z_index=720,
+            align=@ui_protocol.Align::Center,
+            justify=@ui_protocol.Justify::Center,
+            bg=@ui_protocol.Color::rgba(0, 0, 0, 0.78),
+            test_id?=overlay_tid,
+            children=[
+              @ui_dsl.image_rgba(
+                decoded.rgba,
+                img_width=decoded.width,
+                img_height=decoded.height,
+                image_id=img_id,
+                width=@ui_protocol.Size::Px(rw),
+                height=@ui_protocol.Size::Px(rh),
+                radius=6.0,
+              ),
+            ],
+          )
+          @ui_protocol.emit_set_semantics(bd.id(), {
+            role: Some(@ui_protocol.A11yRole::Dialog),
+            label: Some("Image preview"),
+            value: None,
+            description: None,
+            state_bits: Some(@ui_protocol.A11Y_STATE_FOCUSABLE),
+          })
+          @ui_protocol.request_focus(bd.id())
+          let close_hid = @ui_protocol.register_handler(fn(evt) {
+            match evt {
+              @ui_protocol.EventFrame::Pointer(
+                kind=@ui_protocol.EventKind::Click,
+                ..
+              ) => preview_open.set(false)
+              @ui_protocol.EventFrame::Key(
+                kind=@ui_protocol.EventKind::KeyDown,
+                key_code~,
+                ..
+              ) if key_code == @ui_protocol.KEY_ESCAPE =>
+                preview_open.set(false)
+              _ => ()
+            }
+          })
+          @ui_protocol.emit_bind_event(
+            bd.id(),
+            @ui_protocol.EventKind::Click,
+            close_hid,
+          )
+          @ui_protocol.emit_bind_event(
+            bd.id(),
+            @ui_protocol.EventKind::KeyDown,
+            close_hid,
+          )
+          @ui_reactive.on_cleanup(fn() {
+            @ui_protocol.unregister_handler(close_hid)
+          })
+          bd
+        }
+        _ => @ui_dsl.column()
+      }
+    })
+    @ui_dsl.group(children=[box, lightbox])
+  }
 }

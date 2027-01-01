@@ -685,3 +685,35 @@ test "classify_breakpoint, use_window_breakpoint, and use_container_breakpoint d
   @ui_protocol.set_viewport_size(800.0, 600.0)
   @ui_protocol.clear_direct_sink()
 }
+
+///|
+test "Phase 21A: ThemeTokens semantic info/hover/pressed tokens, WCAG dark AA contrast, ControlSize, and focus_ring_shadow" {
+  let light = @ui_dsl.ThemeTokens::light()
+  let dark = @ui_dsl.ThemeTokens::dark()
+  for t in [light, dark] {
+    assert_true(wcag_contrast_ratio(t.accent_primary, t.bg_surface) >= 4.5)
+    assert_true(wcag_contrast_ratio(t.info, t.bg_surface) >= 4.5)
+    assert_true(wcag_contrast_ratio(t.text_on_accent, t.info) >= 4.5)
+    assert_true(wcag_contrast_ratio(t.danger, t.bg_surface) >= 4.5)
+    assert_true(t.info != t.accent_primary)
+    assert_true(t.accent_hover != t.accent_primary)
+    assert_true(t.accent_pressed != t.accent_primary)
+    assert_true(t.danger_hover != t.danger)
+    assert_true(t.danger_pressed != t.danger)
+    assert_eq(@ui_dsl.ControlSize::Tiny.height(t), (22.0 : Float))
+    assert_eq(@ui_dsl.ControlSize::Small.height(t), (28.0 : Float))
+    assert_eq(@ui_dsl.ControlSize::Medium.height(t), (34.0 : Float))
+    assert_eq(@ui_dsl.ControlSize::Large.height(t), (40.0 : Float))
+    let sh_on = t.focus_ring_shadow(true)
+    assert_eq(sh_on.blur, t.focus_ring_blur)
+    assert_eq(sh_on.spread, t.focus_ring_spread)
+    assert_true(sh_on.color.a.to_int() > 0)
+    let sh_off = t.focus_ring_shadow(false)
+    assert_eq(sh_off.blur, (0.0 : Float))
+    assert_eq(sh_off.color.a, b'\x00')
+  }
+  assert_eq(
+    @ui_dsl.easing_standard(),
+    @ui_protocol.Easing::CubicBezier(0.4, 0.0, 0.2, 1.0),
+  )
+}

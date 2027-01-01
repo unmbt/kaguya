@@ -293,17 +293,18 @@ test "Phase 5.5 slider drag with pointer capture tracks outside vertical bounds 
   let settled_tr = app.arena().transform_of(modal_id).unwrap()
   assert_eq(settled_tr.sx, (1.0 : Float))
 
-  // Closing via backdrop click immediately hides from hit/A11y AND spawns reverse shrink-to-cursor animation!
+  // Closing via backdrop click immediately hides from hit/A11y AND spawns reverse shrink-to-cursor animation,
+  // then unmounts lazily once settled (REQ-KGY-UI-03)!
   assert_true(app.click(10.0, 10.0))
   assert_true(dispatcher.tree().find_by_test_id("confirm-modal") is None)
   assert_true(app.active_animation_count() > 0)
+  // Step partway through the exit animation to verify reverse shrink-to-cursor transform
+  app.advance(ms=80.0)
+  let mid_close_tr = app.arena().transform_of(modal_id).unwrap()
+  assert_true(mid_close_tr.sx < (0.85 : Float))
   assert_true(dispatcher.idle(max_frames=180, step_ms=8.333).settled)
-  let closed_tr = app.arena().transform_of(modal_id).unwrap()
-  assert_true(closed_tr.sx < (0.5 : Float))
-  assert_eq(
-    app.arena().visual_style_of(modal_id).unwrap().opacity,
-    Some((0.0 : Float)),
-  )
+  // After exit finishes, lazy modal subtree is cleanly unmounted (0 lingering nodes)
+  assert_true(app.arena().transform_of(modal_id) is None)
 
   scope.dispose()
   @ui_protocol.clear_direct_sink()
@@ -339,10 +340,12 @@ test "Phase 5.5 ModalAnimation::FromCenter zooms from center and reverses smooth
   open.set(false)
   assert_true(dispatcher.tree().find_by_test_id("center-modal") is None)
   assert_true(app.active_animation_count() > 0)
+  app.advance(ms=80.0)
+  let mid_tr = app.arena().transform_of(modal_id).unwrap()
+  assert_eq(mid_tr.tx, (0.0 : Float))
+  assert_true(mid_tr.sx < (0.98 : Float))
   let _ = app.settle(max_frames=180, step_ms=8.333)
-  let end_tr = app.arena().transform_of(modal_id).unwrap()
-  assert_eq(end_tr.tx, (0.0 : Float))
-  assert_true(end_tr.sx < (0.9 : Float))
+  assert_true(app.arena().transform_of(modal_id) is None)
 
   scope.dispose()
   @ui_protocol.clear_direct_sink()

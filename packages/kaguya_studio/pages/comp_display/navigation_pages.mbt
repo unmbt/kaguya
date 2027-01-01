@@ -1,147 +1,457 @@
 ///|
-/// Navigation 1/5: Tabs & SegmentedControl (`tabs`)
+/// Navigation 1/6: Tabs & SegmentedControl (`tabs`, all 16 Naive UI Tabs demos)
 fn page_tabs(
   ctx : @core.StudioContext,
 ) -> (@ui_dsl.Node, Array[(String, String)]) {
-  let active_tab = @ui_reactive.use_signal("overview")
+  let make_demo_items = fn() -> Array[@ui_widgets.TabItem] {
+    [
+      @ui_widgets.TabItem::new(id="oasis", label="Oasis", fn() {
+        themed_text(
+          "Wonderwall — Smooth 120Hz sliding underline & pane transition.",
+          size=13.0,
+        )
+      }),
+      @ui_widgets.TabItem::new(id="beatles", label="the Beatles", fn() {
+        themed_text(
+          "Hey Jude — Zero Gaussian blur focus halo on click.",
+          size=13.0,
+        )
+      }),
+      @ui_widgets.TabItem::new(id="jay", label="Jay Chou", fn() {
+        themed_text(
+          zh_en(
+            ctx, "七里香 — 丝滑 120Hz 下划线随动。", "Qilixiang — Silky 120Hz sliding ink bar.",
+          ),
+          size=13.0,
+        )
+      }),
+    ]
+  }
+  let t1 = @ui_reactive.use_signal("oasis")
+  let t2 = @ui_reactive.use_signal("oasis")
+  let t3 = @ui_reactive.use_signal("oasis")
+  let t4 = @ui_reactive.use_signal("oasis")
+  let t5 = @ui_reactive.use_signal("oasis")
+  let t6 = @ui_reactive.use_signal("oasis")
+  let t7_sm = @ui_reactive.use_signal("oasis")
+  let t7_md = @ui_reactive.use_signal("oasis")
+  let t7_lg = @ui_reactive.use_signal("oasis")
+  let t8 = @ui_reactive.use_signal("tab-1")
+  let dyn_tab_seq : Ref[Int32] = Ref(3)
+  let dyn_tabs = @ui_reactive.use_signal(["tab-1", "tab-2", "tab-3"])
+  let t9 = @ui_reactive.use_signal("oasis")
+  let t10 = @ui_reactive.use_signal("oasis")
+  let t11 = @ui_reactive.use_signal("oasis")
+  let t12 = @ui_reactive.use_signal("oasis")
+  let t13 = @ui_reactive.use_signal("oasis")
+  let t14_pos = @ui_reactive.use_signal("top")
+  let t14 = @ui_reactive.use_signal("oasis")
+  let t15 = @ui_reactive.use_signal("oasis")
+  let t16_anim = @ui_reactive.use_signal(true)
+  let t16 = @ui_reactive.use_signal("oasis")
   let density = @ui_reactive.use_signal("comfortable")
-  let view_mode = @ui_reactive.use_signal("grid")
 
-  let tabs_code =
-    #|let active = @ui_reactive.use_signal("overview")
-    #|@ui_widgets.tabs(active, [
-    #|  @ui_widgets.TabItem::new(id="overview", label="Overview", fn() {
-    #|    @ui_dsl.text("Declarative Run-Once UI overview.")
-    #|  }),
-    #|  @ui_widgets.TabItem::new(id="metrics", label="Metrics", fn() {
-    #|    @ui_dsl.text("120Hz render-thread frame timing.")
-    #|  }),
-    #|  @ui_widgets.TabItem::new(id="settings", label="Settings", fn() {
-    #|    @ui_dsl.text("Keyboard navigation: ArrowLeft / ArrowRight / Home / End.")
-    #|  }),
-    #|])
-
-  let segmented_code =
-    #|let density = @ui_reactive.use_signal("comfortable")
-    #|@ui_widgets.segmented_control(density, [
-    #|  ("compact", "Compact"),
-    #|  ("comfortable", "Comfortable"),
-    #|  ("spacious", "Spacious"),
-    #|])
-
-  let tabs_demo = @chrome.demo_card(
+  // 1. Basic Line
+  let c1 = @chrome.demo_card(
     ctx,
-    title=zh_en(
-      ctx, "方向感知滑动标签页 Tabs", "Directional Sliding Tabs",
-    ),
+    title=zh_en(ctx, "基础用法 (Line)", "Basic (Line)"),
     description=zh_en(
-      ctx, "支持键盘方向键切换（ArrowLeft / ArrowRight / Home / End）与等宽全底边激活指示条；内容面板配备 Naive UI 方向感知左右滑入过渡（tab1 -> tab2 向左滑入，tab2 -> tab1 向右滑入）。",
-      "Keyboard-accessible Tabs featuring a full-width active bottom indicator and Naive UI directional left/right sliding pane transitions (`tab1 -> tab2` slides left; `tab2 -> tab1` slides right).",
+      ctx, "基础线条标签页，下划线从当前标签平滑滑动至目标标签，点击无模糊光晕。",
+      "Basic Line tabs with smooth 120Hz sliding underline and zero blur halo.",
     ),
-    code=tabs_code,
+    code="#|@ui_widgets.tabs(active, items, variant=@ui_widgets.TabsVariant::Line)",
     test_id="demo-tabs-segmented",
     fn() {
-      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=14.0, children=[
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=10.0, children=[
         @ui_widgets.tabs(
-          active_tab,
-          [
-            @ui_widgets.TabItem::new(id="overview", label="Overview", fn() {
-              @ui_widgets.card(
-                padding=@ui_protocol.Edge::all(12.0),
-                width=@ui_protocol.Size::Fill,
-                children=[
-                  themed_text(
-                    "Kaguya mounts each tab panel lazily with a snappy 120Hz directional enter transition.",
-                    size=13.0,
-                  ),
-                ],
-              )
-            }),
-            @ui_widgets.TabItem::new(id="metrics", label="Metrics", fn() {
-              @ui_widgets.card(
-                padding=@ui_protocol.Edge::all(12.0),
-                width=@ui_protocol.Size::Fill,
-                children=[
-                  themed_text(
-                    "Avg layout pass: 0.42ms · Command flush: 1 batch/frame · 0 untracked reads.",
-                    size=13.0,
-                  ),
-                ],
-              )
-            }),
-            @ui_widgets.TabItem::new(id="settings", label="Settings", fn() {
-              @ui_widgets.card(
-                padding=@ui_protocol.Edge::all(12.0),
-                width=@ui_protocol.Size::Fill,
-                children=[
-                  themed_text(
-                    "Keyboard navigation: ArrowLeft / ArrowRight / Home / End focus tabs.",
-                    size=13.0,
-                  ),
-                ],
-              )
-            }),
-          ],
+          t1,
+          make_demo_items(),
+          variant=@ui_widgets.TabsVariant::Line,
           test_id="demo-tabs",
         ),
         readout_pill(
-          fn() {
-            "Active tab: \{active_tab.get()} · Density: \{density.get()}"
-          },
+          fn() { "Active: \{t1.get()}" },
           test_id="tabs-segmented-readout",
         ),
       ])
     },
   )
-
-  let segmented_demo = @chrome.demo_card(
+  // 2. Segment
+  let c2 = @chrome.demo_card(
     ctx,
-    title=zh_en(ctx, "分段控制器 SegmentedControl", "SegmentedControl"),
+    title=zh_en(ctx, "分段样式 (Segment)", "Segment"),
     description=zh_en(
-      ctx, "紧凑胶囊式互斥切换控件，适合视图模式、布局密度与筛选器快速切换。",
-      "Compact pill-style exclusive switcher ideal for density, view modes, and quick filters.",
+      ctx, "仅对标 Naive UI 的 segment 标签页与紧凑 segmented_control。",
+      "Naive UI Segment tabs plus standalone segmented_control.",
     ),
-    code=segmented_code,
+    code="#|@ui_widgets.tabs(active, items, variant=@ui_widgets.TabsVariant::Segment)",
     test_id="demo-segmented-card",
     fn() {
-      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=12.0, children=[
-        @ui_dsl.row(
-          width=@ui_protocol.Size::Fill,
-          gap=10.0,
-          cross_gap=6.0,
-          align=@ui_protocol.Align::Center,
-          flex_wrap=@ui_protocol.FlexWrap::Wrap,
-          children=[
-            themed_text("Density:", size=13.0, muted=true),
-            @ui_widgets.segmented_control(
-              density,
-              [
-                ("compact", "Compact"),
-                ("comfortable", "Comfortable"),
-                ("spacious", "Spacious"),
-              ],
-              test_id="demo-segmented",
-            ),
-          ],
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=10.0, children=[
+        @ui_widgets.tabs(
+          t2,
+          make_demo_items(),
+          variant=@ui_widgets.TabsVariant::Segment,
         ),
-        @ui_dsl.row(
-          width=@ui_protocol.Size::Fill,
-          gap=10.0,
-          cross_gap=6.0,
-          align=@ui_protocol.Align::Center,
-          flex_wrap=@ui_protocol.FlexWrap::Wrap,
-          children=[
-            themed_text("Layout:", size=13.0, muted=true),
-            @ui_widgets.segmented_control(
-              view_mode,
-              [("grid", "Grid"), ("list", "List"), ("split", "Split")],
-              test_id="demo-segmented-view",
-            ),
+        @ui_widgets.segmented_control(
+          density,
+          [
+            ("compact", "Compact"),
+            ("comfortable", "Comfortable"),
+            ("spacious", "Spacious"),
           ],
+          test_id="demo-segmented",
         ),
-        readout_pill(
-          fn() { "Density: \{density.get()} · View mode: \{view_mode.get()}" },
-          test_id="segmented-readout",
+      ])
+    },
+  )
+  // 3. Card
+  let c3 = @chrome.demo_card(
+    ctx,
+    title=zh_en(ctx, "卡片样式 (Card)", "Card"),
+    description=zh_en(
+      ctx, "带边框的经典卡片式标签页。", "Bordered Card-style tabs.",
+    ),
+    code="#|@ui_widgets.tabs(active, items, variant=@ui_widgets.TabsVariant::Card)",
+    test_id="demo-tabs-card",
+    fn() {
+      @ui_widgets.tabs(
+        t3,
+        make_demo_items(),
+        variant=@ui_widgets.TabsVariant::Card,
+      )
+    },
+  )
+  // 4. Bar
+  let c4 = @chrome.demo_card(
+    ctx,
+    title=zh_en(ctx, "条状样式 (Bar)", "Bar"),
+    description=zh_en(
+      ctx, "无底部通栏分割线的清爽滑动下划线标签页。", "Clean Bar variant without full-width hairline divider.",
+    ),
+    code="#|@ui_widgets.tabs(active, items, variant=@ui_widgets.TabsVariant::Bar)",
+    test_id="demo-tabs-bar",
+    fn() {
+      @ui_widgets.tabs(
+        t4,
+        make_demo_items(),
+        variant=@ui_widgets.TabsVariant::Bar,
+      )
+    },
+  )
+  // 5. Flex Label (Justify Space-Evenly)
+  let c5 = @chrome.demo_card(
+    ctx,
+    title=zh_en(
+      ctx, "标签等分对齐 (Flex Label)", "Flex Label (Space-Evenly)",
+    ),
+    description=zh_en(
+      ctx, "通过 justify_content=SpaceEvenly 均匀撑满整个标签栏。", "Distribute tabs evenly across full width via `justify_content=SpaceEvenly`.",
+    ),
+    code="#|@ui_widgets.tabs(active, items, justify_content=@ui_protocol.Justify::SpaceEvenly)",
+    test_id="demo-tabs-flex",
+    fn() {
+      @ui_widgets.tabs(
+        t5,
+        make_demo_items(),
+        justify_content=@ui_protocol.Justify::SpaceEvenly,
+      )
+    },
+  )
+  // 6. Prefix & Suffix
+  let c6 = @chrome.demo_card(
+    ctx,
+    title=zh_en(ctx, "前缀与后缀 (Prefix / Suffix)", "Prefix & Suffix"),
+    description=zh_en(
+      ctx, "在标签栏左右两侧插入自定义操作按钮或徽标。", "Insert custom nodes before and after the tab strip.",
+    ),
+    code="#|@ui_widgets.tabs(active, items, prefix=..., suffix=...)",
+    test_id="demo-tabs-prefix",
+    fn() {
+      @ui_widgets.tabs(
+        t6,
+        make_demo_items(),
+        prefix=fn() {
+          @ui_widgets.badge("Prefix", variant=@ui_widgets.BadgeVariant::Info)
+        },
+        suffix=fn() {
+          @ui_widgets.button(
+            "Action",
+            size=@ui_dsl.ControlSize::Tiny,
+            variant=@ui_widgets.ButtonVariant::Secondary,
+          )
+        },
+      )
+    },
+  )
+  // 7. Size
+  let c7 = @chrome.demo_card(
+    ctx,
+    title=zh_en(ctx, "尺寸 (Size)", "Size"),
+    description=zh_en(
+      ctx, "Small / Medium / Large 三档字号与内边距。", "Small, Medium, and Large tab typography and spacing.",
+    ),
+    code="#|@ui_widgets.tabs(active, items, size=@ui_dsl.ControlSize::Small)",
+    test_id="demo-tabs-size",
+    fn() {
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=10.0, children=[
+        @ui_widgets.tabs(
+          t7_sm,
+          make_demo_items(),
+          size=@ui_dsl.ControlSize::Small,
+          show_pane=false,
+        ),
+        @ui_widgets.tabs(
+          t7_md,
+          make_demo_items(),
+          size=@ui_dsl.ControlSize::Medium,
+          show_pane=false,
+        ),
+        @ui_widgets.tabs(
+          t7_lg,
+          make_demo_items(),
+          size=@ui_dsl.ControlSize::Large,
+          show_pane=false,
+        ),
+      ])
+    },
+  )
+  // 8. Addable & Closable
+  let c8 = @chrome.demo_card(
+    ctx,
+    title=zh_en(ctx, "动态增减标签 (Addable)", "Addable & Closable"),
+    description=zh_en(
+      ctx, "卡片模式支持点击 + 新增标签与 × 关闭标签。", "Dynamically add (+) and close (×) card tabs.",
+    ),
+    code="#|@ui_widgets.tabs(active, items, variant=Card, closable=true, addable=true, on_add=..., on_close=...)",
+    test_id="demo-tabs-addable",
+    fn() {
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=8.0, children=[
+        @ui_dsl.for_each(fn() { [dyn_tabs.get().length()] }, key=fn(k) { k }, fn(
+          _,
+        ) {
+          let cur_ids = dyn_tabs.peek()
+          let tab_items : Array[@ui_widgets.TabItem] = []
+          for id in cur_ids {
+            let tid = id
+            tab_items.push(
+              @ui_widgets.TabItem::new(id=tid, label=tid, fn() {
+                themed_text("Panel for \{tid}", size=13.0)
+              }),
+            )
+          }
+          @ui_widgets.tabs(
+            t8,
+            tab_items,
+            variant=@ui_widgets.TabsVariant::Card,
+            closable=cur_ids.length() > 1,
+            addable=true,
+            on_add=fn() {
+              dyn_tab_seq.val = dyn_tab_seq.val + 1
+              let next_id = "tab-\{dyn_tab_seq.val}"
+              dyn_tabs.update(fn(arr) {
+                let out = arr.copy()
+                out.push(next_id)
+                out
+              })
+              t8.set(next_id)
+            },
+            on_close=fn(cid) {
+              let next : Array[String] = []
+              for x in dyn_tabs.peek() {
+                if x != cid {
+                  next.push(x)
+                }
+              }
+              if !next.is_empty() {
+                dyn_tabs.set(next)
+                if t8.peek() == cid {
+                  t8.set(next[0])
+                }
+              }
+            },
+          )
+        }),
+      ])
+    },
+  )
+  // 9. Before Leave Guard
+  let c9 = @chrome.demo_card(
+    ctx,
+    title=zh_en(ctx, "切换前拦截 (Before Leave)", "Before Leave Guard"),
+    description=zh_en(
+      ctx, "通过 before_leave 钩子阻止切换到指定标签（此处禁止切至 Jay Chou）。",
+      "Intercept tab switches via `before_leave` (blocks switching to Jay Chou).",
+    ),
+    code="#|@ui_widgets.tabs(active, items, before_leave=fn(next, _prev) { next != \"jay\" })",
+    test_id="demo-tabs-before-leave",
+    fn() {
+      @ui_widgets.tabs(t9, make_demo_items(), before_leave=fn(
+        next_id,
+        _prev_id,
+      ) {
+        if next_id == "jay" {
+          ctx.message(
+            zh_en(
+              ctx, "before_leave 拦截了切换到 Jay Chou", "Blocked switch to Jay Chou",
+            ),
+            variant=@ui_widgets.ToastVariant::Warning,
+          )
+          false
+        } else {
+          true
+        }
+      })
+    },
+  )
+  // 10. No Pane
+  let c10 = @chrome.demo_card(
+    ctx,
+    title=zh_en(ctx, "无内容区 (No Pane)", "No Pane"),
+    description=zh_en(
+      ctx, "设置 show_pane=false 仅作为纯头部导航条使用。", "Set `show_pane=false` for header-only tab navigation.",
+    ),
+    code="#|@ui_widgets.tabs(active, items, show_pane=false)",
+    test_id="demo-tabs-no-pane",
+    fn() {
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=8.0, children=[
+        @ui_widgets.tabs(t10, make_demo_items(), show_pane=false),
+        readout_pill(fn() { "Header-only selected: \{t10.get()}" }),
+      ])
+    },
+  )
+  // 11. Controlled / Programmatic Switch
+  let c11 = @chrome.demo_card(
+    ctx,
+    title=zh_en(
+      ctx, "受控切换与手动更新", "Controlled Programmatic Switch",
+    ),
+    description=zh_en(
+      ctx, "外部修改 Signal[String] 时下划线自动平滑滑向新标签。",
+      "Updating the active Signal externally slides the underline smoothly.",
+    ),
+    code="#|active.set(\"jay\")",
+    test_id="demo-tabs-controlled",
+    fn() {
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=8.0, children=[
+        @ui_dsl.row(gap=6.0, children=[
+          @ui_widgets.button(
+            "-> Oasis",
+            size=@ui_dsl.ControlSize::Tiny,
+            variant=@ui_widgets.ButtonVariant::Secondary,
+            on_click=fn() { t11.set("oasis") },
+          ),
+          @ui_widgets.button(
+            "-> Beatles",
+            size=@ui_dsl.ControlSize::Tiny,
+            variant=@ui_widgets.ButtonVariant::Secondary,
+            on_click=fn() { t11.set("beatles") },
+          ),
+          @ui_widgets.button(
+            "-> Jay Chou",
+            size=@ui_dsl.ControlSize::Tiny,
+            variant=@ui_widgets.ButtonVariant::Secondary,
+            on_click=fn() { t11.set("jay") },
+          ),
+        ]),
+        @ui_widgets.tabs(t11, make_demo_items()),
+      ])
+    },
+  )
+  // 12. Custom Bar Width
+  let c12 = @chrome.demo_card(
+    ctx,
+    title=zh_en(ctx, "自定义条宽 (Bar Width)", "Custom Bar Width"),
+    description=zh_en(
+      ctx, "固定 28px 居中短下划线，随选中标签平滑滑动。", "Fixed 28px centered underline sliding smoothly across tabs.",
+    ),
+    code="#|@ui_widgets.tabs(active, items, bar_width=28.0)",
+    test_id="demo-tabs-bar-width",
+    fn() { @ui_widgets.tabs(t12, make_demo_items(), bar_width=28.0) },
+  )
+  // 13. Trigger (Hover)
+  let c13 = @chrome.demo_card(
+    ctx,
+    title=zh_en(ctx, "悬浮触发 (Hover Trigger)", "Hover Trigger"),
+    description=zh_en(
+      ctx, "设置 trigger=TabsTrigger::Hover，鼠标划过即刻切换。", "Switch tabs immediately on mouse hover via `TabsTrigger::Hover`.",
+    ),
+    code="#|@ui_widgets.tabs(active, items, trigger=@ui_widgets.TabsTrigger::Hover)",
+    test_id="demo-tabs-trigger",
+    fn() {
+      @ui_widgets.tabs(
+        t13,
+        make_demo_items(),
+        trigger=@ui_widgets.TabsTrigger::Hover,
+      )
+    },
+  )
+  // 14. Placement (Top / Bottom / Left / Right)
+  let c14 = @chrome.demo_card(
+    ctx,
+    title=zh_en(
+      ctx, "标签位置 (Placement)", "Placement (Top / Bottom / Left / Right)",
+    ),
+    description=zh_en(
+      ctx, "支持 Top、Bottom、Left、Right 四方位布局与对应方向滑条。",
+      "Supports Top, Bottom, Left, and Right tab bar placements.",
+    ),
+    code="#|@ui_widgets.tabs(active, items, placement=@ui_widgets.TabsPlacement::Left)",
+    test_id="demo-tabs-placement",
+    fn() {
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=10.0, children=[
+        @ui_widgets.segmented_control(t14_pos, [
+          ("top", "Top"),
+          ("bottom", "Bottom"),
+          ("left", "Left"),
+          ("right", "Right"),
+        ]),
+        @ui_dsl.for_each(fn() { [t14_pos.get()] }, key=fn(p) { p }, fn(p) {
+          let pl = match p {
+            "bottom" => @ui_widgets.TabsPlacement::Bottom
+            "left" => @ui_widgets.TabsPlacement::Left
+            "right" => @ui_widgets.TabsPlacement::Right
+            _ => @ui_widgets.TabsPlacement::Top
+          }
+          @ui_widgets.tabs(t14, make_demo_items(), placement=pl)
+        }),
+      ])
+    },
+  )
+  // 15. Disabled Tab
+  let c15 = @chrome.demo_card(
+    ctx,
+    title=zh_en(ctx, "禁用标签 (Disabled)", "Disabled Tab"),
+    description=zh_en(
+      ctx, "通过 disabled_ids 禁用单个或多个标签项（跳过键盘焦点）。",
+      "Disable individual tabs via `disabled_ids` (skipped by arrow keys).",
+    ),
+    code="#|@ui_widgets.tabs(active, items, disabled_ids=[\"beatles\"])",
+    test_id="demo-tabs-disabled",
+    fn() { @ui_widgets.tabs(t15, make_demo_items(), disabled_ids=["beatles"]) },
+  )
+  // 16. Animation Toggle
+  let c16 = @chrome.demo_card(
+    ctx,
+    title=zh_en(ctx, "动效开关 (Animated)", "Animated Toggle"),
+    description=zh_en(
+      ctx, "可动态对比开启/关闭 120Hz 滑动指示条与面板入场动画。",
+      "Compare animated 120Hz sliding ink bar vs instant switching.",
+    ),
+    code="#|@ui_widgets.tabs(active, items, animated=true)",
+    test_id="demo-tabs-animated",
+    fn() {
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=10.0, children=[
+        @ui_widgets.switch_toggle(
+          t16_anim,
+          label=zh_en(ctx, "开启动画 (animated)", "Animated"),
+        ),
+        @ui_dsl.show(
+          fn() { t16_anim.get() },
+          fallback=fn() {
+            @ui_widgets.tabs(t16, make_demo_items(), animated=false)
+          },
+          fn() { @ui_widgets.tabs(t16, make_demo_items(), animated=true) },
         ),
       ])
     },
@@ -149,28 +459,43 @@ fn page_tabs(
 
   let api = @chrome.api_table(ctx, title="Tabs & SegmentedControl API", [
     (
-      "tabs(active, items, animated?, on_change?)",
-      "(Signal[String], Array[TabItem], Bool, (String) -> Unit)",
-      "animated=true",
+      "variant",
+      "TabsVariant",
+      "Line",
       zh_en(
-        ctx, "受控标签页容器，配备全宽激活指示条与 Naive UI 方向感知左右滑动面板过渡",
-        "Controlled tab container with full-width active indicator and directional sliding pane transitions",
+        ctx, "Line / Bar / Card / Segment 四种样式", "Line, Bar, Card, or Segment variant",
       ),
     ),
     (
-      "TabItem::new(id~, label~, content)",
-      "(String, String, () -> @ui_dsl.Node)",
-      "—",
+      "placement / size",
+      "TabsPlacement / ControlSize",
+      "Top / Medium",
       zh_en(
-        ctx, "声明单个标签页 ID、标签名与懒挂载面板闭包", "Defines a tab ID, header label, and lazy content builder",
+        ctx, "四方位布局与三档尺寸", "Top/Bottom/Left/Right placement and control sizes",
       ),
     ),
     (
-      "segmented_control(selected, options, on_change?)",
-      "(Signal[String], Array[(String, String)], (String) -> Unit)",
-      "—",
+      "trigger / bar_width / justify_content",
+      "Enum / Float? / Justify?",
+      "Click / None",
       zh_en(
-        ctx, "分段单选切换控件", "Compact pill-style segmented option switcher",
+        ctx, "点击或悬浮触发、自定义条宽与对齐方式", "Click/Hover trigger, fixed bar width, and strip justify",
+      ),
+    ),
+    (
+      "before_leave / show_pane / animated",
+      "Fn? / Bool / Bool",
+      "None / true / true",
+      zh_en(
+        ctx, "切换前拦截、无内容区与 120Hz 滑动动画开关", "Before-leave guard, pane toggle, and 120Hz animation toggle",
+      ),
+    ),
+    (
+      "closable / addable / prefix / suffix",
+      "Bool / Fn?",
+      "false / None",
+      zh_en(
+        ctx, "动态增删标签与前后缀插槽", "Addable/closable tabs and prefix/suffix slots",
       ),
     ),
   ])
@@ -180,137 +505,169 @@ fn page_tabs(
       @chrome.page_header(
         title=zh_en(ctx, "标签页 Tabs", "Tabs & SegmentedControl"),
         subtitle=zh_en(
-          ctx, "用于同级视图内容分组切换的标签页（带方向感知 120Hz 滑动过渡）与紧凑分段控制器。",
-          "Keyboard-accessible Tabs with directional 120Hz sliding panels and compact SegmentedControl switchers.",
+          ctx, "完整对标 Naive UI 的 16 组标签页演示：无模糊光晕、真实 120Hz 滑动下划线、四种风格、四方位布局、悬浮触发与切换拦截。",
+          "Full 16-demo Naive UI Tabs showcase: clean click focus, true 120Hz sliding underline, 4 variants, 4 placements, hover trigger, and before-leave guards.",
         ),
         badge="Navigation",
         test_id="page-header-tabs",
       ),
-      @chrome.demo_grid([tabs_demo, segmented_demo]),
+      @chrome.demo_grid([
+        c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15, c16,
+      ]),
       api,
     ],
     test_id="page-tabs",
   )
 
   let toc = [
+    ("variants", zh_en(ctx, "风格与对齐", "Variants & Alignment")),
     (
-      "tabs",
-      zh_en(ctx, "方向感知滑动标签页", "Directional Sliding Tabs"),
+      "controls",
+      zh_en(ctx, "增删、拦截与条宽", "Addable, Guard & Bar Width"),
     ),
-    ("segmented", zh_en(ctx, "分段控制器", "SegmentedControl")),
+    (
+      "placement",
+      zh_en(ctx, "位置、触发与动效", "Placement, Trigger & Motion"),
+    ),
     ("api", "API"),
   ]
   (node, toc)
 }
 
 ///|
-/// Navigation 2/5: Breadcrumb & Pagination (`breadcrumb`)
+/// Navigation 2/6: Breadcrumb (`breadcrumb`, all 4 Naive UI Breadcrumb demos + Router Guards)
 fn page_breadcrumb(
   ctx : @core.StudioContext,
 ) -> (@ui_dsl.Node, Array[(String, String)]) {
   let active_crumb = @ui_reactive.use_signal(
-    "Workspace / Kaguya / Packages / ui_widgets",
+    "Beijing Headquarter / Tianjin Branch / Pingshan Account",
   )
-  let sep_mode = @ui_reactive.use_signal("slash")
-  let current_page : @ui_reactive.Signal[Int32] = @ui_reactive.use_signal(1)
-
-  let crumb_code =
-    #|@ui_widgets.breadcrumb(
-    #|  [
-    #|    ("Workspace", fn() { ... }),
-    #|    ("Kaguya", fn() { ... }),
-    #|    ("Packages", fn() { ... }),
-    #|    ("ui_widgets", fn() { ... }),
-    #|  ],
-    #|  separator="/",
-    #|)
-
-  let page_code =
-    #|let page = @ui_reactive.use_signal(1)
-    #|@ui_widgets.pagination(page, 12, on_change=fn(p) { ... })
-
   let crumb_items = [
-    ("Workspace", fn() { active_crumb.set("Workspace") }),
-    ("Kaguya", fn() { active_crumb.set("Workspace / Kaguya") }),
-    ("Packages", fn() { active_crumb.set("Workspace / Kaguya / Packages") }),
     (
-      "ui_widgets",
-      fn() { active_crumb.set("Workspace / Kaguya / Packages / ui_widgets") },
+      zh_en(ctx, "北京总行", "Beijing HQ"),
+      fn() { active_crumb.set("Beijing HQ") },
+    ),
+    (
+      zh_en(ctx, "天津分行", "Tianjin Branch"),
+      fn() { active_crumb.set("Beijing HQ / Tianjin Branch") },
+    ),
+    (
+      zh_en(ctx, "平山道支行", "Pingshan Sub-branch"),
+      fn() { active_crumb.set("Beijing HQ / Tianjin Branch / Pingshan") },
     ),
   ]
 
-  let crumb_demo = @chrome.demo_card(
+  // 1. Basic
+  let c_basic = @chrome.demo_card(
     ctx,
-    title=zh_en(
-      ctx, "层级面包屑与自定义分隔符 Breadcrumb", "Interactive Breadcrumb & Separators",
-    ),
+    title=zh_en(ctx, "基础用法", "Basic"),
     description=zh_en(
-      ctx, "展示当前页面在系统层级结构中的位置，支持点击任意祖先节点回跳及自定义分隔符（`/` 或 `>`）。",
-      "Displays hierarchical path context with clickable ancestor links and customizable `/` or `>` separators.",
+      ctx, "展示当前页面层级路径，点击祖先节点触发导航。",
+      "Displays hierarchical trail with clickable ancestor items.",
     ),
-    code=crumb_code,
+    code="#|@ui_widgets.breadcrumb([(\"北京总行\", ...), (\"天津分行\", ...), (\"平山道支行\", ...)])",
     test_id="demo-breadcrumb-pagination",
     fn() {
-      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=12.0, children=[
-        @ui_widgets.segmented_control(
-          sep_mode,
-          [
-            ("slash", zh_en(ctx, "斜杠 /", "Slash /")),
-            ("chevron", zh_en(ctx, "箭头 >", "Chevron >")),
-          ],
-          test_id="breadcrumb-sep-switch",
-        ),
-        @ui_dsl.show(
-          fn() { sep_mode.get() == "chevron" },
-          fallback=fn() {
-            @ui_widgets.breadcrumb(
-              crumb_items,
-              separator="/",
-              test_id="demo-breadcrumb",
-            )
-          },
-          fn() {
-            @ui_widgets.breadcrumb(
-              crumb_items,
-              separator=">",
-              test_id="demo-breadcrumb-chevron",
-            )
-          },
-        ),
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=10.0, children=[
+        @ui_widgets.breadcrumb(crumb_items, test_id="demo-breadcrumb"),
         readout_pill(
-          fn() { "Trail location: \{active_crumb.get()}" },
+          fn() { "Location: \{active_crumb.get()}" },
           test_id="breadcrumb-readout",
         ),
       ])
     },
   )
 
-  let pagination_demo = @chrome.demo_card(
-    ctx,
-    title=zh_en(ctx, "受控分页器 Pagination", "Controlled Pagination"),
-    description=zh_en(
-      ctx, "与面包屑常配合使用的 1-indexed 分页控制器，实时反馈当前页与记录区间。",
-      "Controlled 1-indexed page navigator with live item range calculation.",
+  // 2. Custom Dropdown Menu & Icons
+  let dd_branch = [
+    @ui_widgets.MenuActionItem::new(
+      id="tj",
+      label=zh_en(ctx, "天津分行", "Tianjin Branch"),
+      fn() { active_crumb.set("Tianjin Branch") },
     ),
-    code=page_code,
-    test_id="demo-pagination-card",
+    @ui_widgets.MenuActionItem::new(
+      id="sh",
+      label=zh_en(ctx, "上海分行", "Shanghai Branch"),
+      fn() { active_crumb.set("Shanghai Branch") },
+    ),
+    @ui_widgets.MenuActionItem::new(
+      id="sz",
+      label=zh_en(ctx, "深圳分行", "Shenzhen Branch"),
+      fn() { active_crumb.set("Shenzhen Branch") },
+    ),
+  ]
+  let dd_sub = [
+    @ui_widgets.MenuActionItem::new(
+      id="ps",
+      label=zh_en(ctx, "平山道支行", "Pingshan"),
+      fn() { active_crumb.set("Pingshan") },
+    ),
+    @ui_widgets.MenuActionItem::new(
+      id="bh",
+      label=zh_en(ctx, "滨海支行", "Binhai"),
+      fn() { active_crumb.set("Binhai") },
+    ),
+  ]
+  let c_dropdown = @chrome.demo_card(
+    ctx,
+    title=zh_en(ctx, "下拉菜单与图标", "Dropdown Menu & Icons"),
+    description=zh_en(
+      ctx, "对标 Naive UI `custom.demo.vue`：每个面包屑节点可配置前置图标与悬浮下拉子菜单。",
+      "Naive UI `custom` demo: per-item icons and hover dropdown submenus.",
+    ),
+    code="#|@ui_widgets.breadcrumb(items, icons=[\"🏦\", \"🏢\", \"📍\"], dropdowns=[[], dd_branch, dd_sub])",
+    test_id="demo-breadcrumb-dropdown",
     fn() {
-      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=12.0, children=[
-        @ui_widgets.pagination(current_page, 12, test_id="demo-pagination"),
-        readout_pill(
-          fn() {
-            let p = current_page.get()
-            let start = (p - 1) * 20 + 1
-            let end = p * 20
-            "Page \{p} of 12 · Showing items \{start}–\{end}"
-          },
-          test_id="pagination-readout",
+      @ui_widgets.breadcrumb(
+        crumb_items,
+        icons=["🏦", "🏢", "📍"],
+        dropdowns=[[], dd_branch, dd_sub],
+        test_id="demo-breadcrumb-dd",
+      )
+    },
+  )
+
+  // 3. Global Custom Separator
+  let c_sep = @chrome.demo_card(
+    ctx,
+    title=zh_en(ctx, "自定义全局分隔符", "Custom Separator"),
+    description=zh_en(
+      ctx, "通过 separator 设置全局分隔符（如 `>` 或 `→`）。", "Customize the separator globally via `separator`.",
+    ),
+    code="#|@ui_widgets.breadcrumb(items, separator=\">\")",
+    test_id="demo-breadcrumb-sep",
+    fn() {
+      @ui_dsl.column(gap=8.0, children=[
+        @ui_widgets.breadcrumb(
+          crumb_items,
+          separator=">",
+          test_id="demo-breadcrumb-chevron",
         ),
+        @ui_widgets.breadcrumb(crumb_items, separator="→"),
       ])
     },
   )
 
-  // Self-contained Vue Router-style Navigation Guards + LoadingBar interactive demo
+  // 4. Per-Item Custom Separator
+  let c_per_item = @chrome.demo_card(
+    ctx,
+    title=zh_en(ctx, "自定义每项分隔符", "Custom Per-Item Separator"),
+    description=zh_en(
+      ctx, "对标 Naive UI `separator-per-item`：使用 item_separators 为每一级指定不同分隔符。",
+      "Naive UI `separator-per-item` demo: specify distinct separators per breadcrumb level.",
+    ),
+    code="#|@ui_widgets.breadcrumb(items, item_separators=[\">\", \"~\"])",
+    test_id="demo-breadcrumb-per-item",
+    fn() {
+      @ui_widgets.breadcrumb(
+        crumb_items,
+        item_separators=[">", "~"],
+        test_id="demo-breadcrumb-per-item-bar",
+      )
+    },
+  )
+
+  // Router Navigation Guards Sandbox
   let guard_router : @ui_router.Router[String] = @ui_router.Router::new(
     "/home",
     store_key="studio_nav_guards_demo",
@@ -335,13 +692,9 @@ fn page_breadcrumb(
       out
     })
   }
-
-  // Register full Vue Router guard lifecycle on the isolated mini router
   guard_router.before_leave(fn(from, to) {
     if guard_dirty.peek() {
-      push_trace(
-        "1. before_leave(\{from} -> \{to}) => BLOCKED (unsaved dirty form)",
-      )
+      push_trace("1. before_leave(\{from} -> \{to}) => BLOCKED (dirty)")
       false
     } else {
       push_trace("1. before_leave(\{from} -> \{to}) => Allow")
@@ -358,12 +711,10 @@ fn page_breadcrumb(
     to,
   ) {
     if guard_auth.peek() {
-      push_trace("3. before_enter(\{from} -> \{to}) => Auth OK (Allow)")
+      push_trace("3. before_enter(\{from} -> \{to}) => Auth OK")
       @ui_router.GuardDecision::Allow
     } else {
-      push_trace(
-        "3. before_enter(\{from} -> \{to}) => Unauthenticated -> Redirect(/login)",
-      )
+      push_trace("3. before_enter(\{from} -> \{to}) => Redirect(/login)")
       @ui_router.GuardDecision::Redirect("/login")
     }
   })
@@ -373,13 +724,11 @@ fn page_breadcrumb(
   })
   let unsub_after = guard_router.on_after_each(fn(from, to) {
     guard_bar.finish()
-    push_trace("5. after_each(\{from} -> \{to}) => loading_bar.finish() [OK]")
+    push_trace("5. after_each(\{from} -> \{to}) => loading_bar.finish()")
   })
   let unsub_error = guard_router.on_error(fn(from, to, reason) {
     guard_bar.error()
-    push_trace(
-      "x. on_error(\{from} -> \{to}): \{reason} => loading_bar.error()",
-    )
+    push_trace("x. on_error(\{from} -> \{to}): \{reason}")
   })
   @ui_reactive.on_cleanup(fn() {
     unsub_before()
@@ -388,192 +737,81 @@ fn page_breadcrumb(
     unsub_after()
     unsub_error()
   })
-
-  let guards_code =
-    #|let router : @ui_router.Router[String] = @ui_router.Router::new("/home", store_key="demo")
-    #|let bar = @ui_widgets.LoadingBarController::new()
-    #|// 1. In-component leave guard (blocks navigation when form is dirty)
-    #|router.before_leave(fn(_from, _to) { !dirty.peek() })
-    #|// 2. Global before_each -> start top loading bar
-    #|let unsub1 = router.on_before_each(fn(_from, _to) {
-    #|  bar.start()
-    #|  @ui_router.GuardDecision::Allow
-    #|})
-    #|// 3. Per-route before_enter -> redirect /admin to /login when unauthenticated
-    #|let unsub2 = router.before_enter(fn(to) { to == "/admin" }, fn(_from, _to) {
-    #|  if is_auth.peek() { @ui_router.GuardDecision::Allow }
-    #|  else { @ui_router.GuardDecision::Redirect("/login") }
-    #|})
-    #|// 4. Global before_resolve, after_each & on_error
-    #|let unsub3 = router.before_resolve(fn(_from, _to) { @ui_router.GuardDecision::Allow })
-    #|let unsub4 = router.on_after_each(fn(_from, _to) { bar.finish() })
-    #|let unsub5 = router.on_error(fn(_from, _to, _reason) { bar.error() })
-
   let guards_demo = @chrome.demo_card(
     ctx,
     title=zh_en(
-      ctx, "Vue Router 风格路由守卫与加载条联动 Navigation Guards + LoadingBar",
-      "Vue Router-Style Navigation Guards + LoadingBar",
+      ctx, "路由守卫与加载条联动 Navigation Guards", "Router Navigation Guards + LoadingBar",
     ),
     description=zh_en(
-      ctx, "基于独立沙箱 `@ui_router.Router[String]` 完整演示 `before_leave` -> `on_before_each` -> 路由级 `before_enter`（未登录访问 `/admin` 自动重定向至 `/login`）-> `before_resolve` -> `on_after_each` / `on_error`，并实时驱动局部 `loading_bar_container` 顶部进度条（放行变绿完成，拦截变红报错）。",
-      "Self-contained `@ui_router.Router[String]` sandbox demonstrating `before_leave` -> `on_before_each` -> per-route `before_enter` (redirects unauthenticated `/admin` to `/login`) -> `before_resolve` -> `on_after_each` / `on_error`, wired to a scoped `loading_bar_container`.",
+      ctx, "独立沙箱演示 before_leave / before_each / before_enter / after_each 与 LoadingBar 联动。",
+      "Self-contained router guard lifecycle sandbox wired to LoadingBar.",
     ),
-    code=guards_code,
+    code="#|router.before_leave(...); router.before_enter(...)",
     test_id="demo-router-guards",
     fn() {
-      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=12.0, children=[
-        @ui_dsl.row(
-          width=@ui_protocol.Size::Fill,
-          gap=14.0,
-          cross_gap=8.0,
-          align=@ui_protocol.Align::Center,
-          flex_wrap=@ui_protocol.FlexWrap::Wrap,
-          children=[
-            @ui_widgets.switch_toggle(
-              guard_auth,
-              label=zh_en(ctx, "已登录 Auth", "Authenticated"),
-              test_id="guard-auth-toggle",
-            ),
-            @ui_widgets.switch_toggle(
-              guard_dirty,
-              label=zh_en(
-                ctx, "表单未保存 Dirty (before_leave)", "Unsaved Dirty Form (before_leave)",
-              ),
-              test_id="guard-dirty-toggle",
-            ),
-          ],
-        ),
-        @ui_dsl.row(
-          width=@ui_protocol.Size::Fill,
-          gap=8.0,
-          cross_gap=8.0,
-          align=@ui_protocol.Align::Center,
-          flex_wrap=@ui_protocol.FlexWrap::Wrap,
-          children=[
-            @ui_widgets.button(
-              zh_en(ctx, "首页 /home", "Home /home"),
-              variant=@ui_widgets.ButtonVariant::Secondary,
-              test_id="guard-nav-home-btn",
-              on_click=fn() { let _ = guard_router.push("/home") },
-            ),
-            @ui_widgets.button(
-              zh_en(ctx, "控制台 /dashboard", "Dashboard /dashboard"),
-              variant=@ui_widgets.ButtonVariant::Secondary,
-              test_id="guard-nav-dashboard-btn",
-              on_click=fn() { let _ = guard_router.push("/dashboard") },
-            ),
-            @ui_widgets.button(
-              zh_en(
-                ctx, "管理后台 /admin (守卫)", "Admin /admin (Guarded)",
-              ),
-              variant=@ui_widgets.ButtonVariant::Primary,
-              test_id="guard-nav-admin-btn",
-              on_click=fn() { let _ = guard_router.push("/admin") },
-            ),
-            @ui_widgets.button(
-              zh_en(ctx, "返回 Back", "Back"),
-              variant=@ui_widgets.ButtonVariant::Ghost,
-              test_id="guard-nav-back-btn",
-              on_click=fn() { let _ = guard_router.back() },
-            ),
-            @ui_widgets.button(
-              zh_en(ctx, "清空日志", "Clear Trace"),
-              variant=@ui_widgets.ButtonVariant::Ghost,
-              test_id="guard-clear-trace-btn",
-              on_click=fn() { guard_traces.set([]) },
-            ),
-          ],
-        ),
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=10.0, children=[
+        @ui_dsl.row(gap=14.0, flex_wrap=@ui_protocol.FlexWrap::Wrap, children=[
+          @ui_widgets.switch_toggle(
+            guard_auth,
+            label=zh_en(ctx, "已登录 Auth", "Authenticated"),
+            test_id="guard-auth-toggle",
+          ),
+          @ui_widgets.switch_toggle(
+            guard_dirty,
+            label=zh_en(ctx, "表单未保存 Dirty", "Unsaved Dirty"),
+            test_id="guard-dirty-toggle",
+          ),
+        ]),
+        @ui_dsl.row(gap=8.0, flex_wrap=@ui_protocol.FlexWrap::Wrap, children=[
+          @ui_widgets.button(
+            "/home",
+            variant=@ui_widgets.ButtonVariant::Secondary,
+            test_id="guard-nav-home-btn",
+            on_click=fn() { let _ = guard_router.push("/home") },
+          ),
+          @ui_widgets.button(
+            "/dashboard",
+            variant=@ui_widgets.ButtonVariant::Secondary,
+            test_id="guard-nav-dashboard-btn",
+            on_click=fn() { let _ = guard_router.push("/dashboard") },
+          ),
+          @ui_widgets.button(
+            "/admin",
+            variant=@ui_widgets.ButtonVariant::Primary,
+            test_id="guard-nav-admin-btn",
+            on_click=fn() { let _ = guard_router.push("/admin") },
+          ),
+          @ui_widgets.button(
+            "Back",
+            variant=@ui_widgets.ButtonVariant::Ghost,
+            test_id="guard-nav-back-btn",
+            on_click=fn() { let _ = guard_router.back() },
+          ),
+        ]),
         @ui_widgets.loading_bar_container(
           guard_bar,
           height=3.0,
           style=@ui_dsl.Style::of([
             @ui_dsl.w_fill(),
-            @ui_dsl.pad(14.0),
-            @ui_dsl.gap(10.0),
+            @ui_dsl.pad(12.0),
+            @ui_dsl.gap(6.0),
             @ui_dsl.radius_dyn(fn() { @ui_dsl.use_theme().radius_md }),
             @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface_secondary }),
-            @ui_dsl.border_dyn(fn() { (1.0, @ui_dsl.use_theme().border_subtle) }),
-            @ui_dsl.animate(@ui_dsl.theme_transition()),
           ]),
           test_id="guard-sandbox-panel",
           [
-            @ui_dsl.row(
-              width=@ui_protocol.Size::Fill,
-              justify=@ui_protocol.Justify::SpaceBetween,
-              align=@ui_protocol.Align::Center,
-              flex_wrap=@ui_protocol.FlexWrap::Wrap,
-              gap=8.0,
-              children=[
-                themed_text_dyn(
-                  fn() {
-                    let cur = guard_router.current()
-                    if ctx.is_zh() {
-                      "当前路由：\{cur}"
-                    } else {
-                      "Active Route: \{cur}"
-                    }
-                  },
-                  size=14.0,
-                  weight=@ui_protocol.FontWeight::SemiBold,
-                  accent=true,
-                  test_id="guard-current-route-readout",
-                ),
-                themed_text_dyn(
-                  fn() {
-                    let bar_st = match guard_bar.status() {
-                      @ui_widgets.LoadingBarStatus::Idle => "Idle"
-                      @ui_widgets.LoadingBarStatus::Loading => "Loading"
-                      @ui_widgets.LoadingBarStatus::Finishing => "Finish (OK)"
-                      @ui_widgets.LoadingBarStatus::Error => "Error (Blocked)"
-                    }
-                    let auth_st = if guard_auth.get() {
-                      "Auth"
-                    } else {
-                      "Guest"
-                    }
-                    let dirty_st = if guard_dirty.get() {
-                      "Dirty"
-                    } else {
-                      "Clean"
-                    }
-                    "Status: \{bar_st} · \{auth_st} · \{dirty_st}"
-                  },
-                  size=12.0,
-                  muted=true,
-                  test_id="guard-status-readout",
-                ),
-              ],
+            themed_text_dyn(
+              fn() { "Active Route: \{guard_router.current()}" },
+              size=13.5,
+              weight=@ui_protocol.FontWeight::SemiBold,
+              accent=true,
+              test_id="guard-current-route-readout",
             ),
-            @ui_dsl.column(
-              style=@ui_dsl.Style::of([
-                @ui_dsl.w_fill(),
-                @ui_dsl.pad(10.0),
-                @ui_dsl.gap(4.0),
-                @ui_dsl.radius_dyn(fn() { @ui_dsl.use_theme().radius_sm }),
-                @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface }),
-                @ui_dsl.border_dyn(fn() {
-                  (1.0, @ui_dsl.use_theme().border_subtle)
-                }),
-              ]),
-              test_id="guard-trace-log",
-              children=[
-                themed_text(
-                  zh_en(
-                    ctx, "实时守卫执行链路 Guard Trace", "Live Guard Execution Trace",
-                  ),
-                  size=12.0,
-                  weight=@ui_protocol.FontWeight::SemiBold,
-                  muted=true,
-                ),
-                @ui_dsl.for_each(
-                  fn() { guard_traces.get() },
-                  key=fn(entry) { entry.0 },
-                  fn(entry) { themed_text("• \{entry.1}", size=12.0) },
-                  gap=3.0,
-                ),
-              ],
+            @ui_dsl.for_each(
+              fn() { guard_traces.get() },
+              key=fn(e) { e.0 },
+              fn(e) { themed_text("• \{e.1}", size=12.0) },
+              gap=2.0,
             ),
           ],
         ),
@@ -581,79 +819,53 @@ fn page_breadcrumb(
     },
   )
 
-  let api = @chrome.api_table(
-    ctx,
-    title="Breadcrumb, Pagination & Router Guards API",
-    [
-      (
-        "breadcrumb(items, separator?)",
-        "(Array[(String, () -> Unit)], String)",
-        "\"/\"",
-        zh_en(
-          ctx, "可点击层级面包屑路径及分隔符", "Clickable hierarchical trail with configurable separator",
-        ),
+  let api = @chrome.api_table(ctx, title="Breadcrumb API", [
+    (
+      "items",
+      "Array[(String, () -> Unit)]",
+      "-",
+      zh_en(
+        ctx, "面包屑节点文案与点击回调", "Breadcrumb labels and click handlers",
       ),
-      (
-        "pagination(page, total_pages, on_change?)",
-        "(Signal[Int32], Int32, (Int32) -> Unit)",
-        "—",
-        zh_en(
-          ctx, "受控分页器（1-indexed）与页码变更回调", "Controlled 1-indexed page navigator with change callback",
-        ),
+    ),
+    (
+      "separator / item_separators",
+      "String / Array[String]",
+      "\"/\" / []",
+      zh_en(
+        ctx, "全局分隔符与逐项自定义分隔符", "Global separator and per-item separator overrides",
       ),
-      (
-        "Router::on_before_each(fn(from, to) -> GuardDecision)",
-        "((R, R) -> GuardDecision[R]) -> () -> Unit",
-        "—",
-        zh_en(
-          ctx, "全局前置守卫，返回 Allow / Deny / Redirect(next) 及取消订阅闭包",
-          "Global beforeEach guard returning Allow, Deny, or Redirect plus unsubscribe fn",
-        ),
+    ),
+    (
+      "render_separator",
+      "(Int32) -> Node?",
+      "None",
+      zh_en(
+        ctx, "自定义分隔符节点渲染闭包", "Custom separator node builder",
       ),
-      (
-        "Router::before_enter(match_to, guard)",
-        "((R) -> Bool, (R, R) -> GuardDecision[R]) -> () -> Unit",
-        "—",
-        zh_en(
-          ctx, "路由独享前置守卫，仅当目标路由满足谓词时执行鉴权或重定向",
-          "Per-route beforeEnter guard running only when target matches predicate",
-        ),
+    ),
+    (
+      "icons / dropdowns",
+      "Array[String] / Array[Array[MenuActionItem]]",
+      "[]",
+      zh_en(
+        ctx, "前置图标与悬浮下拉菜单", "Leading icons and hover dropdown menus",
       ),
-      (
-        "Router::before_resolve / before_leave",
-        "Guard Hooks",
-        "—",
-        zh_en(
-          ctx, "全局解析守卫与组件级离开守卫（拦截未保存表单离开并自动随作用域清理）",
-          "Global beforeResolve and scope-cleaned beforeLeave hooks",
-        ),
-      ),
-      (
-        "Router::on_after_each / on_error",
-        "((R, R) -> Unit) / ((R, R, String) -> Unit)",
-        "—",
-        zh_en(
-          ctx, "导航完成后置钩子与拦截/失败错误钩子（适合联动 LoadingBar finish/error）",
-          "Post-navigation and error hooks ideal for driving LoadingBar finish/error",
-        ),
-      ),
-    ],
-  )
+    ),
+  ])
 
   let node = @chrome.page_animated_shell(
     [
       @chrome.page_header(
-        title=zh_en(
-          ctx, "面包屑、分页与路由守卫 Breadcrumb & Router Guards", "Breadcrumb, Pagination & Router Guards",
-        ),
+        title=zh_en(ctx, "面包屑 Breadcrumb", "Breadcrumb"),
         subtitle=zh_en(
-          ctx, "清晰的层级路径导航面包屑、受控分页器，以及完整的 Vue Router 风格导航守卫与 LoadingBar 联动沙箱。",
-          "Hierarchical path trails, controlled pagination, and a full Vue Router-style navigation guards + LoadingBar sandbox.",
+          ctx, "完整对标 Naive UI 的面包屑组件：基础路径、下拉菜单、自定义全局分隔符与自定义每项分隔符。",
+          "Full Naive UI Breadcrumb showcase: basic trail, dropdown menus, global separator, and per-item separators.",
         ),
         badge="Navigation",
         test_id="page-header-breadcrumb",
       ),
-      @chrome.demo_grid([crumb_demo, pagination_demo]),
+      @chrome.demo_grid([c_basic, c_dropdown, c_sep, c_per_item]),
       @chrome.demo_grid([guards_demo], single_col=true),
       api,
     ],
@@ -661,12 +873,310 @@ fn page_breadcrumb(
   )
 
   let toc = [
-    ("breadcrumb", zh_en(ctx, "层级面包屑", "Interactive Breadcrumb")),
-    ("pagination", zh_en(ctx, "受控分页器", "Controlled Pagination")),
-    (
-      "router-guards",
-      zh_en(ctx, "路由守卫联动", "Router Navigation Guards"),
+    ("basic", zh_en(ctx, "基础与下拉菜单", "Basic & Dropdown")),
+    ("separator", zh_en(ctx, "自定义分隔符", "Custom Separators")),
+    ("guards", zh_en(ctx, "路由守卫", "Router Guards")),
+    ("api", "API"),
+  ]
+  (node, toc)
+}
+
+///|
+/// Navigation 3/6: Pagination (`pagination`, all 12 Naive UI Pagination demos)
+fn page_pagination(
+  ctx : @core.StudioContext,
+) -> (@ui_dsl.Node, Array[(String, String)]) {
+  let p1 = @ui_reactive.use_signal(2)
+  let p2 = @ui_reactive.use_signal(2)
+  let p3 = @ui_reactive.use_signal(5)
+  let p4 = @ui_reactive.use_signal(2)
+  let p5_s = @ui_reactive.use_signal(2)
+  let p5_m = @ui_reactive.use_signal(2)
+  let p5_l = @ui_reactive.use_signal(2)
+  let p6 = @ui_reactive.use_signal(1)
+  let p6_sz = @ui_reactive.use_signal(20)
+  let p7 = @ui_reactive.use_signal(2)
+  let p8 = @ui_reactive.use_signal(1)
+  let p8_sz = @ui_reactive.use_signal(10)
+  let p9 = @ui_reactive.use_signal(2)
+  let p10 = @ui_reactive.use_signal(2)
+  let p11 = @ui_reactive.use_signal(1)
+  let p11_sz = @ui_reactive.use_signal(15)
+  let p12 = @ui_reactive.use_signal(2)
+  let p12_sz = @ui_reactive.use_signal(10)
+
+  let d1 = @chrome.demo_card(
+    ctx,
+    title=zh_en(ctx, "基础用法", "Basic"),
+    description=zh_en(
+      ctx, "标准 Naive UI 风格分页器与省略号快进。", "Standard Naive UI pagination with fast-jump ellipsis.",
     ),
+    code="#|@ui_widgets.pagination(page, 100)",
+    test_id="demo-pagination-card",
+    fn() { @ui_widgets.pagination(p1, 100, test_id="demo-pagination") },
+  )
+  let d2 = @chrome.demo_card(
+    ctx,
+    title=zh_en(ctx, "简单分页 (Simple)", "Simple"),
+    description=zh_en(
+      ctx, "简洁输入框分页模式，回车快速跳转。", "Compact simple mode with inline editable page input.",
+    ),
+    code="#|@ui_widgets.pagination(page, 100, simple=true)",
+    test_id="demo-pagination-simple",
+    fn() { @ui_widgets.pagination(p2, 100, simple=true) },
+  )
+  let d3 = @chrome.demo_card(
+    ctx,
+    title=zh_en(ctx, "页码槽位数量 (Page Slot)", "Page Slot"),
+    description=zh_en(
+      ctx, "通过 page_slot 控制同时展示的页码按钮数量（7 / 9）。",
+      "Control visible numbered slot count via `page_slot`.",
+    ),
+    code="#|@ui_widgets.pagination(page, 100, page_slot=7)",
+    test_id="demo-pagination-slot",
+    fn() {
+      @ui_dsl.column(gap=8.0, children=[
+        @ui_widgets.pagination(p3, 100, page_slot=7),
+        @ui_widgets.pagination(p3, 100, page_slot=9),
+      ])
+    },
+  )
+  let d4 = @chrome.demo_card(
+    ctx,
+    title=zh_en(ctx, "快速跳跃 (Quick Jumper)", "Quick Jumper"),
+    description=zh_en(
+      ctx, "启用 show_quick_jumper 输入页码回车直达。", "Enable Go-to quick jumper input.",
+    ),
+    code="#|@ui_widgets.pagination(page, 100, show_quick_jumper=true)",
+    test_id="demo-pagination-jumper",
+    fn() { @ui_widgets.pagination(p4, 100, show_quick_jumper=true) },
+  )
+  let d5 = @chrome.demo_card(
+    ctx,
+    title=zh_en(ctx, "尺寸 (Size)", "Size"),
+    description=zh_en(
+      ctx, "Small (24px) / Medium (28px) / Large (34px) 三档尺寸。", "Small, Medium, and Large pagination sizes.",
+    ),
+    code="#|@ui_widgets.pagination(page, 20, size=@ui_dsl.ControlSize::Small)",
+    test_id="demo-pagination-size",
+    fn() {
+      @ui_dsl.column(gap=10.0, children=[
+        @ui_widgets.pagination(p5_s, 20, size=@ui_dsl.ControlSize::Small),
+        @ui_widgets.pagination(p5_m, 20, size=@ui_dsl.ControlSize::Medium),
+        @ui_widgets.pagination(p5_l, 20, size=@ui_dsl.ControlSize::Large),
+      ])
+    },
+  )
+  let d6 = @chrome.demo_card(
+    ctx,
+    title=zh_en(ctx, "每页条数选择器 (Size Picker)", "Size Picker"),
+    description=zh_en(
+      ctx, "搭配 show_size_picker 与 page_sizes 动态切换每页展示数量。",
+      "Interactive page size selector dropdown.",
+    ),
+    code="#|@ui_widgets.pagination(page, 100, page_size=ps, page_sizes=[10, 20, 30, 40])",
+    test_id="demo-pagination-size-picker",
+    fn() {
+      @ui_widgets.pagination(p6, 100, page_size=p6_sz, page_sizes=[
+        10, 20, 30, 40,
+      ])
+    },
+  )
+  let d7 = @chrome.demo_card(
+    ctx,
+    title=zh_en(ctx, "禁用 (Disabled)", "Disabled"),
+    description=zh_en(
+      ctx, "禁用全部页码按钮、选择框与快速跳转。", "Disable all pagination controls.",
+    ),
+    code="#|@ui_widgets.pagination(page, 100, show_size_picker=true, show_quick_jumper=true, disabled=true)",
+    test_id="demo-pagination-disabled",
+    fn() {
+      @ui_widgets.pagination(
+        p7,
+        100,
+        show_size_picker=true,
+        show_quick_jumper=true,
+        disabled=true,
+      )
+    },
+  )
+  let d8 = @chrome.demo_card(
+    ctx,
+    title=zh_en(ctx, "数据总条数 (Item Count)", "Item Count"),
+    description=zh_en(
+      ctx, "传入 item_count=101 与 page_sizes，切换每页条数时自动重算总页数。",
+      "Recomputes total pages automatically from `item_count` and `page_size`.",
+    ),
+    code="#|@ui_widgets.pagination(page, 1, item_count=101, page_size=ps, page_sizes=[10, 20, 30])",
+    test_id="demo-pagination-item-count",
+    fn() {
+      @ui_widgets.pagination(p8, 1, item_count=101, page_size=p8_sz, page_sizes=[
+        10, 20, 30,
+      ])
+    },
+  )
+  let d9 = @chrome.demo_card(
+    ctx,
+    title=zh_en(ctx, "自定义上/下一页", "Custom Prev & Next"),
+    description=zh_en(
+      ctx, "通过 prev_node 与 next_node 定制翻页按钮文案或图标。",
+      "Replace Prev/Next arrows via `prev_node` and `next_node`.",
+    ),
+    code="#|@ui_widgets.pagination(page, 10, prev_node=fn() { ... }, next_node=fn() { ... })",
+    test_id="demo-pagination-prev",
+    fn() {
+      @ui_widgets.pagination(
+        p9,
+        10,
+        prev_node=fn() {
+          themed_text(zh_en(ctx, "上一页", "Prev"), size=12.5)
+        },
+        next_node=fn() {
+          themed_text(zh_en(ctx, "下一页", "Next"), size=12.5)
+        },
+      )
+    },
+  )
+  let d10 = @chrome.demo_card(
+    ctx,
+    title=zh_en(ctx, "前缀与后缀插槽", "Prefix & Suffix"),
+    description=zh_en(
+      ctx, "使用 prefix 与 suffix 在分页两端渲染汇总统计信息。",
+      "Render total count and page metadata via `prefix` and `suffix` slots.",
+    ),
+    code="#|@ui_widgets.pagination(page, 10, item_count=233, prefix=..., suffix=...)",
+    test_id="demo-pagination-prefix",
+    fn() {
+      @ui_widgets.pagination(
+        p10,
+        10,
+        item_count=233,
+        prefix=fn(_p, _ps, ic, _pc) {
+          themed_text(
+            zh_en(ctx, "共 \{ic} 条", "Total \{ic} items"),
+            size=12.5,
+            muted=true,
+          )
+        },
+        suffix=fn(_p, _ps, _ic, pc) {
+          themed_text(
+            zh_en(ctx, "共 \{pc} 页", "\{pc} pages"),
+            size=12.5,
+            muted=true,
+          )
+        },
+      )
+    },
+  )
+  let d11 = @chrome.demo_card(
+    ctx,
+    title=zh_en(ctx, "自定义每页条数选项", "Custom Page Size Options"),
+    description=zh_en(
+      ctx, "自定义非常规每页条数梯度（15 / 30 / 60 / 120）。", "Custom page size options (15 / 30 / 60 / 120).",
+    ),
+    code="#|@ui_widgets.pagination(page, 1, item_count=360, page_size=ps, page_sizes=[15, 30, 60, 120])",
+    test_id="demo-pagination-ps-opts",
+    fn() {
+      @ui_widgets.pagination(p11, 1, item_count=360, page_size=p11_sz, page_sizes=[
+        15, 30, 60, 120,
+      ])
+    },
+  )
+  let d12 = @chrome.demo_card(
+    ctx,
+    title=zh_en(ctx, "自定义展示顺序 (Display Order)", "Display Order"),
+    description=zh_en(
+      ctx, "通过 display_order 自由重排 QuickJumper / Pages / SizePicker 的展示顺序。",
+      "Reorder sections via `display_order=[QuickJumper, Pages, SizePicker]`.",
+    ),
+    code="#|@ui_widgets.pagination(page, 50, show_quick_jumper=true, show_size_picker=true, display_order=[QuickJumper, Pages, SizePicker])",
+    test_id="demo-pagination-order",
+    fn() {
+      @ui_widgets.pagination(
+        p12,
+        50,
+        page_size=p12_sz,
+        show_size_picker=true,
+        show_quick_jumper=true,
+        display_order=[
+          @ui_widgets.PaginationSection::QuickJumper,
+          @ui_widgets.PaginationSection::Pages,
+          @ui_widgets.PaginationSection::SizePicker,
+        ],
+      )
+    },
+  )
+
+  let api = @chrome.api_table(ctx, title="Pagination API", [
+    (
+      "page / total_pages / item_count",
+      "Signal[Int32] / Int32 / Int32?",
+      "-",
+      zh_en(
+        ctx, "受控当前页、总页数与总条数", "Controlled page, total pages, and total item count",
+      ),
+    ),
+    (
+      "size / simple / disabled / page_slot",
+      "Enum / Bool / Int32",
+      "Medium / false / false / 9",
+      zh_en(
+        ctx, "尺寸、简单分页、禁用与页码槽位数", "Size, simple mode, disabled, and visible slot count",
+      ),
+    ),
+    (
+      "show_size_picker / page_size / page_sizes",
+      "Bool / Signal / Array",
+      "false / 10",
+      zh_en(
+        ctx, "每页条数选择器与梯度选项", "Page size dropdown and options",
+      ),
+    ),
+    (
+      "show_quick_jumper / display_order",
+      "Bool / Array[PaginationSection]",
+      "false",
+      zh_en(
+        ctx, "快速跳转输入框与区块展示顺序", "Quick jumper and section ordering",
+      ),
+    ),
+    (
+      "prefix / suffix / prev_node / next_node",
+      "Fn?",
+      "None",
+      zh_en(
+        ctx, "前后缀与翻页按钮自定义插槽", "Custom prefix, suffix, prev, and next renderers",
+      ),
+    ),
+  ])
+
+  let node = @chrome.page_animated_shell(
+    [
+      @chrome.page_header(
+        title=zh_en(ctx, "分页 Pagination", "Pagination"),
+        subtitle=zh_en(
+          ctx, "独立分页组件页面，严格对标 Naive UI 的样式与全部 12 组演示：基础、简单分页、页码槽位、快速跳跃、尺寸、每页条数、总条数、自定义翻页与展示顺序。",
+          "Dedicated Pagination showcase strictly matching Naive UI's style and all 12 demos.",
+        ),
+        badge="Navigation",
+        test_id="page-header-pagination",
+      ),
+      @chrome.demo_grid(
+        [d1, d2, d3, d4, d5, d6, d7, d8, d9, d10, d11, d12],
+        single_col=true,
+      ),
+      api,
+    ],
+    test_id="page-pagination",
+  )
+
+  let toc = [
+    ("basic", zh_en(ctx, "基础与简单分页", "Basic & Simple")),
+    (
+      "controls",
+      zh_en(ctx, "跳转、尺寸与条数", "Jumper, Size & Picker"),
+    ),
+    ("slots", zh_en(ctx, "插槽与展示顺序", "Slots & Display Order")),
     ("api", "API"),
   ]
   (node, toc)

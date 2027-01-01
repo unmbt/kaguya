@@ -823,13 +823,14 @@ pub fn TextAlign::from_byte(tag : Byte) -> TextAlign raise ProtocolError {
 }
 
 ///|
-/// Standard tween easing curves.
+/// Standard tween easing curves (including arbitrary CSS `cubic-bezier(x1, y1, x2, y2)`).
 #derive(Eq, Debug)
 pub(all) enum Easing {
   Linear
   EaseIn
   EaseOut
   EaseInOut
+  CubicBezier(Float, Float, Float, Float)
 }
 
 ///|
@@ -840,6 +841,7 @@ pub fn Easing::to_byte(self : Easing) -> Byte {
     EaseIn => b'\x01'
     EaseOut => b'\x02'
     EaseInOut => b'\x03'
+    CubicBezier(_, _, _, _) => b'\x04'
   }
 }
 
@@ -851,6 +853,7 @@ pub fn Easing::from_byte(tag : Byte) -> Easing raise ProtocolError {
     b'\x01' => EaseIn
     b'\x02' => EaseOut
     b'\x03' => EaseInOut
+    b'\x04' => CubicBezier(0.4, 0.0, 0.2, 1.0)
     _ => raise ProtocolError::InvalidEnumTag(kind="Easing", tag=tag.to_int())
   }
 }

@@ -8,15 +8,15 @@ import {
 }
 
 // Values
-pub fn markdown_view(@ui_reactive.Signal[String], test_id? : String) -> @ui_dsl.Node
+pub fn markdown_view(@ui_reactive.Signal[String], on_link_click? : (String) -> Unit, test_id? : String) -> @ui_dsl.Node
 
 pub fn parse_inlines(String) -> Array[MarkdownInline]
 
 pub fn parse_markdown(String) -> Array[MarkdownBlock]
 
-pub fn render_markdown_block(MarkdownBlock) -> @ui_dsl.Node
+pub fn render_markdown_block(MarkdownBlock, on_link_click? : (String) -> Unit) -> @ui_dsl.Node
 
-pub fn streaming_markdown_view(StreamingMarkdownState, test_id? : String) -> @ui_dsl.Node
+pub fn streaming_markdown_view(StreamingMarkdownState, char_fade_in? : Bool, char_fade_ms? : Float, char_stagger_ms? : Float, on_link_click? : (String) -> Unit, test_id? : String) -> @ui_dsl.Node
 
 // Errors
 
@@ -27,6 +27,7 @@ pub(all) enum MarkdownBlock {
   Paragraph(inlines~ : Array[MarkdownInline])
   CodeBlock(lang~ : String, code~ : String)
   BulletList(items~ : Array[Array[MarkdownInline]])
+  OrderedList(items~ : Array[Array[MarkdownInline]], start~ : Int32)
   BlockQuote(inlines~ : Array[MarkdownInline])
   Table(headers~ : Array[String], rows~ : Array[Array[String]])
   ThematicBreak
@@ -45,12 +46,15 @@ pub struct StreamingMarkdownState {
   mut full_buffer : String
   settled_blocks : @ui_reactive.Signal[Array[(Int32, MarkdownBlock)]]
   tail_block : @ui_reactive.Signal[MarkdownBlock?]
+  // private fields
 }
 pub fn StreamingMarkdownState::append_chunk(Self, String) -> Unit
 pub fn StreamingMarkdownState::finish(Self) -> Unit
 pub fn StreamingMarkdownState::new(initial? : String) -> Self
 pub fn StreamingMarkdownState::reset(Self) -> Unit
 pub fn StreamingMarkdownState::settled_count(Self) -> Int32
+pub fn StreamingMarkdownState::source_text(Self) -> String
+pub fn StreamingMarkdownState::tail_buffer_len(Self) -> Int32
 
 // Type aliases
 

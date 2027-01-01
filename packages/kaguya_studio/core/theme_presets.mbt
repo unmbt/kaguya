@@ -76,6 +76,25 @@ fn preset_hover_hex(preset : StudioPreset, dark : Bool) -> UInt32 {
 }
 
 ///|
+fn preset_pressed_hex(preset : StudioPreset, dark : Bool) -> UInt32 {
+  if dark {
+    match preset {
+      Emerald => 0x5ACEA7U
+      Ocean => 0x5AAFE0U
+      Violet => 0x9F7AEAU
+      Amber => 0xE6B65DU
+    }
+  } else {
+    match preset {
+      Emerald => 0x0C7A43U
+      Ocean => 0x1060C9U
+      Violet => 0x6D28D9U
+      Amber => 0xB45309U
+    }
+  }
+}
+
+///|
 fn preset_on_accent_dark(preset : StudioPreset) -> @ui_protocol.Color {
   match preset {
     Emerald => @ui_protocol.Color::hex(0x0B1512U)
@@ -118,8 +137,11 @@ pub fn resolve_studio_theme(
   let r_lg : Float = (12.0 : Float) * s
   let accent = @ui_protocol.Color::hex(preset.accent_hex(is_dark))
   let hover = @ui_protocol.Color::hex(preset_hover_hex(preset, is_dark))
+  let pressed = @ui_protocol.Color::hex(preset_pressed_hex(preset, is_dark))
   if is_dark {
+    let base = @ui_dsl.ThemeTokens::dark()
     {
+      ..base,
       mode: @ui_dsl.ThemeMode::Dark,
       bg_canvas: @ui_protocol.Color::hex(0x101014U),
       bg_surface: @ui_protocol.Color::hex(0x18181CU),
@@ -136,25 +158,32 @@ pub fn resolve_studio_theme(
       text_on_accent: preset_on_accent_dark(preset),
       accent_primary: accent,
       accent_hover: hover,
+      accent_pressed: pressed,
+      accent_suppl: hover,
+      info: @ui_protocol.Color::hex(0x70C0E8U),
+      info_hover: @ui_protocol.Color::hex(0x8ACBECU),
+      info_pressed: @ui_protocol.Color::hex(0x5AAFE0U),
+      info_suppl: @ui_protocol.Color::hex(0x3889C5U),
       success: @ui_protocol.Color::hex(0x63E2B7U),
+      success_hover: @ui_protocol.Color::hex(0x7FE7C4U),
+      success_pressed: @ui_protocol.Color::hex(0x5ACEA7U),
+      success_suppl: @ui_protocol.Color::hex(0x2A947DU),
       warning: @ui_protocol.Color::hex(0xF2C97DU),
+      warning_hover: @ui_protocol.Color::hex(0xF5D599U),
+      warning_pressed: @ui_protocol.Color::hex(0xE6B65DU),
+      warning_suppl: @ui_protocol.Color::hex(0xF08A00U),
       danger: @ui_protocol.Color::hex(0xE88080U),
+      danger_hover: @ui_protocol.Color::hex(0xE98B8BU),
+      danger_pressed: @ui_protocol.Color::hex(0xE57272U),
+      danger_suppl: @ui_protocol.Color::hex(0xD03A52U),
       radius_sm: r_sm,
       radius_md: r_md,
       radius_lg: r_lg,
-      space_xs: 4.0,
-      space_sm: 8.0,
-      space_md: 12.0,
-      space_lg: 16.0,
-      space_xl: 24.0,
-      font_xs: 11.0,
-      font_sm: 13.0,
-      font_md: 14.0,
-      font_lg: 18.0,
-      font_xl: 24.0,
     }
   } else {
+    let base = @ui_dsl.ThemeTokens::light()
     {
+      ..base,
       mode: @ui_dsl.ThemeMode::Light,
       bg_canvas: @ui_protocol.Color::hex(0xFFFFFFU),
       bg_surface: @ui_protocol.Color::hex(0xF7F8FAU),
@@ -171,22 +200,27 @@ pub fn resolve_studio_theme(
       text_on_accent: @ui_protocol.Color::hex(0xFFFFFFU),
       accent_primary: accent,
       accent_hover: hover,
+      accent_pressed: pressed,
+      accent_suppl: hover,
+      info: @ui_protocol.Color::hex(0x2080F0U),
+      info_hover: @ui_protocol.Color::hex(0x4098FCU),
+      info_pressed: @ui_protocol.Color::hex(0x1060C9U),
+      info_suppl: @ui_protocol.Color::hex(0x4098FCU),
       success: @ui_protocol.Color::hex(0x18A058U),
+      success_hover: @ui_protocol.Color::hex(0x36AD6AU),
+      success_pressed: @ui_protocol.Color::hex(0x0C7A43U),
+      success_suppl: @ui_protocol.Color::hex(0x36AD6AU),
       warning: @ui_protocol.Color::hex(0xF0A020U),
+      warning_hover: @ui_protocol.Color::hex(0xFCB040U),
+      warning_pressed: @ui_protocol.Color::hex(0xC97C10U),
+      warning_suppl: @ui_protocol.Color::hex(0xFCB040U),
       danger: @ui_protocol.Color::hex(0xD03050U),
+      danger_hover: @ui_protocol.Color::hex(0xDE576DU),
+      danger_pressed: @ui_protocol.Color::hex(0xAB1F3FU),
+      danger_suppl: @ui_protocol.Color::hex(0xDE576DU),
       radius_sm: r_sm,
       radius_md: r_md,
       radius_lg: r_lg,
-      space_xs: 4.0,
-      space_sm: 8.0,
-      space_md: 12.0,
-      space_lg: 16.0,
-      space_xl: 24.0,
-      font_xs: 11.0,
-      font_sm: 13.0,
-      font_md: 14.0,
-      font_lg: 18.0,
-      font_xl: 24.0,
     }
   }
 }

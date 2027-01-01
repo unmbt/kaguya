@@ -635,24 +635,11 @@ fn render_input_page(
           ),
           test_id="ti-demo-loading-switch",
         ),
-        @ui_dsl.show(
-          fn() { loading_on.get() },
-          fallback=fn() {
-            @ui_widgets.text_input(
-              loading_val,
-              loading=false,
-              width=@ui_protocol.Size::Fill,
-              test_id="ti-demo-loading-off",
-            )
-          },
-          fn() {
-            @ui_widgets.text_input(
-              loading_val,
-              loading=true,
-              width=@ui_protocol.Size::Fill,
-              test_id="ti-demo-loading-on",
-            )
-          },
+        @ui_widgets.text_input(
+          loading_val,
+          loading_signal=loading_on,
+          width=@ui_protocol.Size::Fill,
+          test_id="ti-demo-loading-on",
         ),
         @ui_widgets.text_input(
           readonly_val,
@@ -1829,24 +1816,11 @@ fn render_input_number_page(
           ),
           test_id="num-demo-loading-switch",
         ),
-        @ui_dsl.show(
-          fn() { load_on.get() },
-          fallback=fn() {
-            @ui_widgets.number_input(
-              load_val,
-              loading=false,
-              width=@ui_protocol.Size::Fill,
-              test_id="num-demo-loading-off",
-            )
-          },
-          fn() {
-            @ui_widgets.number_input(
-              load_val,
-              loading=true,
-              width=@ui_protocol.Size::Fill,
-              test_id="num-demo-loading-on",
-            )
-          },
+        @ui_widgets.number_input(
+          load_val,
+          loading_signal=load_on,
+          width=@ui_protocol.Size::Fill,
+          test_id="num-demo-loading-on",
         ),
         @ui_widgets.number_input(
           dis_val,

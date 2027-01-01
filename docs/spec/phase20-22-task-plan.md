@@ -123,6 +123,32 @@ flowchart LR
 | **T21-12** | `REQ-KGY-UI-11` | **P1** | `packages/ui_widgets/{overlays.mbt, controls.mbt, desktop_widgets.mbt, desktop_widgets_extra.mbt}` | 深度升级多级 `menu`/`sidebar`（`Submenu`/手风琴/折叠 Tooltip/水平/`inverted`）、`tabs`（`card`/`bar`/`line`/`segment`/`closable`/`addable`/垂直方位/禁用/插槽/共享滑行条）、`breadcrumb`（hover/图标/下拉）、`progress`（`circle`/`dashboard`/百分比/`status`/`processing`/`Fill`）、`tree_view`（虚拟滚动/拖拽/懒加载/图标/虚线/单禁用/右键）、`descriptions`（`Node` 值/左标签）、`drawer`（滚动正文/`footer`/`header_extra`/`resizable`）、`message`/`toast`（`Loading`+`update`/`keep_alive_on_hover`/全方位/`action`/`max`）、`timeline`（水平/交替/虚线/图标）、`result`/`empty`/`stat_card` 补齐插槽与尺寸；新增轻量 `code_block` 与 `list`/`list_item`/`thing`。 | 展示/导航/反馈组件双端编译与 Headless 回归全绿。 |
 | **T21-13** | `REQ-KGY-UI-12` | **P2** | `packages/ui_widgets/`（按需分文件） | P2 扩展池（按业务需求逐个排期）：`transfer`、`carousel`、`calendar`、`number_animation`、`countdown`、`affix`、`anchor`、`mention`、`qr_code`、`log_viewer`、`relative_time`。 | 按单个组件独立 PR 与单测交付。 |
 
+### Phase 21 三路审计收口与分层排期（Phase 22 协同调优 & Phase 22 后增量切片）
+
+> Phase 21 全部 P0/CRITICAL 缺陷、核心双层抽离与 API 冻结项在 Phase 22 动工前完成；其余视觉细节调优与高复杂度增强按收益与依赖分为以下两档持久化跟踪，避免阻塞 Phase 22 主线：
+
+#### A. 和 Phase 22 一起改（边做页面边验收 —— 靠双视口实机页面驱动调优）
+
+| 跟踪项 | 联动 Phase 22 任务 | 目标文件 | 具体优化与验收要点 |
+| :--- | :--- | :--- | :--- |
+| **P21-CO-01** | `T22-06`（`VirtualTable` 页） | `packages/ui_table/table.mbt` | 补齐 `DataTable` 横向滚动表头同步与真 sticky 左右固定列，在 `1280×820` 与 `640×760` 双视口实机页面中联调并纳入 `studio_wbtest.mbt` 零溢出验收。 |
+| **P21-CO-02** | `T22-04`（`Typography & Ellipsis` 页） | `packages/ui_widgets/general_widgets.mbt` | 将 `ellipsis` 升级为基于容器实测宽度/文本溢出的自适应 Tooltip 触发，避免非溢出场景误弹提示。 |
+| **P21-CO-03** | `T22-06`（`Watermark` 页） | `packages/ui_widgets/desktop_widgets_extra.mbt` | `watermark` 接入容器实测尺寸动态计算平铺行列，替换静态网格估算，验证明暗与窗口缩放效果。 |
+| **P21-CO-04** | `T22-04`（`Pagination` 独立页） | `packages/ui_widgets/desktop_widgets.mbt` | 统一 `pagination` 页码按钮、`page_sizes` 下拉与 `quick_jumper` 输入框高度对齐至 `30px`（基线一致、窄屏可优雅折行）。 |
+| **P21-CO-05** | `T22-05` / `T22-06`（`Divider` / `Timeline` 页） | `packages/ui_widgets/controls.mbt`<br>`packages/ui_widgets/desktop_widgets_extra.mbt` | `divider(dashed=true)` 与 `timeline` 虚线连接线升级为真实虚线段渲染（替代实线降级），在对应组件页直观验收。 |
+| **P21-CO-06** | `T22-05` / `T22-06`（`Modal` / `Drawer` / `Tabs` / `Select` 页） | `packages/ui_widgets/overlays.mbt`<br>`packages/ui_widgets/desktop_widgets.mbt` | 将存量 `modal` / `drawer` / `tabs` / `select` 内部进一步迁至 `@ui_base.headless_dialog` / `headless_tabs` / `headless_select`（保持对外签名 100% 兼容，借双视口回归与交互页面同步验证）。 |
+| **P21-CO-07** | Phase 22 收口 | `README.md` | 修复既有 `README.md` 中 `readme_doc_counter` 未定义导致的 `check_docs_sync.mbtx` 校验失败，确保 Phase 22 收口时文档同步检查 100% 绿灯。 |
+
+#### B. 放在 Phase 22 之后（独立增量切片 —— 复杂度高且不阻塞 Phase 22 验收）
+
+| 跟踪项 | 目标包/文件 | 具体能力范围 | 独立交付原则 |
+| :--- | :--- | :--- | :--- |
+| **P21-POST-01** | `packages/ui_widgets/desktop_widgets_extra.mbt`<br>`packages/ui_widgets/overlays.mbt` | `tree_view` 与 `select` 接入大数据量 `virtual_scroll` 虚拟滚动（复用 `VirtualListState` 定高窗口化渲染与键盘滚动定位）。 | 独立切片 + 10,000 节点压力单测。 |
+| **P21-POST-02** | `packages/ui_widgets/desktop_widgets_extra.mbt` | `tree_view` 支持 `draggable` 节点拖拽重排（含落点上/内/下指示线、跨层级移动回调与祖先循环防呆）。 | 独立切片 + Headless 拖拽单测。 |
+| **P21-POST-03** | `packages/ui_widgets/form_widgets.mbt` | `cascader` 多选模式（`multiple`、父子级联勾选策略 `all`/`parent`/`child`、已选 Tag 折叠展示与单项删除）。 | 独立切片 + 级联勾选回归单测。 |
+| **P21-POST-04** | `packages/ui_widgets/date_picker.mbt` | `date_picker` 季度选择面板（`Quarter` / `QuarterRange`，Q1–Q4 网格、快捷项与区间禁用校验）。 | 独立切片 + 季度边界日期单测。 |
+| **P21-POST-05** | `packages/ui_widgets/`（`T21-13` P2 扩展池） | 按业务需求逐个排期交付：`transfer`、`carousel`、`calendar`、`number_animation`、`countdown`、`affix`、`anchor`、`mention`、`qr_code`、`log_viewer`、`relative_time`。 | 每组件独立 PR、独立单测与 Studio 演示页。 |
+
 ---
 
 ## 4. Phase 22：Kaguya Studio / Demo Apps / Examples 全面重塑

@@ -1292,6 +1292,7 @@ pub fn show(
   exit_ty~ : Float = 0.0,
   exit_sx~ : Float = 1.0,
   exit_sy~ : Float = 1.0,
+  exit_collapse_height~ : Bool = false,
   child : () -> Node,
 ) -> Node {
   let host_id = @ui_protocol.alloc_node_id()
@@ -1340,6 +1341,7 @@ pub fn show(
           to_ty=exit_ty,
           to_sx=exit_sx,
           to_sy=exit_sy,
+          collapse_height=exit_collapse_height,
         )
       }
       (Some(old_node), _, _) => {
@@ -1371,6 +1373,9 @@ pub fn[T, K : Eq + Hash] for_each(
   render : (T) -> Node,
   direction~ : @ui_protocol.Direction = @ui_protocol.Direction::Column,
   gap~ : Float = 0.0,
+  cross_gap? : Float,
+  flex_wrap? : @ui_protocol.FlexWrap,
+  width? : @ui_protocol.Size,
   stagger_ms~ : Float = 0.0,
   enter_tx~ : Float = 0.0,
   enter_ty~ : Float = 12.0,
@@ -1387,10 +1392,12 @@ pub fn[T, K : Eq + Hash] for_each(
     ..@ui_protocol.LayoutStyle::empty(),
     direction: Some(direction),
     gap: Some(gap),
+    cross_gap,
+    flex_wrap,
     padding: Some(@ui_protocol.Edge::all(0.0)),
     align: Some(@ui_protocol.Align::Start),
     justify: Some(@ui_protocol.Justify::Start),
-    width: Some(@ui_protocol.Size::Auto),
+    width: Some(width.unwrap_or(@ui_protocol.Size::Auto)),
     height: Some(@ui_protocol.Size::Auto),
   })
   if test_id is Some(tid) {
@@ -1623,6 +1630,13 @@ pub fn[T : Eq, K : Eq + Hash] for_each_reactive(
   render : (K, @ui_reactive.Memo[T]) -> Node,
   direction~ : @ui_protocol.Direction = @ui_protocol.Direction::Column,
   gap~ : Float = 0.0,
+  exit_transition? : @ui_protocol.Transition,
+  exit_opacity~ : Float = 0.0,
+  exit_tx~ : Float = 0.0,
+  exit_ty~ : Float = 0.0,
+  exit_sx~ : Float = 1.0,
+  exit_sy~ : Float = 1.0,
+  exit_collapse_height~ : Bool = false,
   test_id? : String,
   key_id? : (K) -> String,
 ) -> Node {
@@ -1668,8 +1682,24 @@ pub fn[T : Eq, K : Eq + Hash] for_each_reactive(
     for old_k in prev_order {
       if !next_key_set.contains(old_k) {
         if mounted.get(old_k) is Some((old_node, old_scope, _)) {
-          old_scope.dispose()
-          @ui_protocol.emit_remove_node(old_node.id)
+          match exit_transition {
+            Some(tr) =>
+              schedule_exit_transition(
+                old_node,
+                old_scope,
+                tr,
+                to_opacity=exit_opacity,
+                to_tx=exit_tx,
+                to_ty=exit_ty,
+                to_sx=exit_sx,
+                to_sy=exit_sy,
+                collapse_height=exit_collapse_height,
+              )
+            None => {
+              old_scope.dispose()
+              @ui_protocol.emit_remove_node(old_node.id)
+            }
+          }
           mounted.remove(old_k)
         }
       } else {

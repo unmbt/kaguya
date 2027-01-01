@@ -1705,25 +1705,12 @@ fn page_timeline(
       ctx, "渐进式构建日志时间线 Incremental Pipeline Log", "Incremental Pipeline Log",
     ),
     description=zh_en(
-      ctx, "点击按钮逐步推进流水线阶段，动态展示从 1 到 4 个时间线节点。",
-      "Step through build stages interactively to observe incremental timeline updates.",
+      ctx, "采用 keyed `timeline_reactive` 增量挂载：点击追加阶段时仅新阶段平滑入场，已有阶段绝不闪烁重绘。",
+      "Backed by keyed `timeline_reactive`: appending stages animates only newly added items with zero flicker on earlier entries.",
     ),
     code=compact_code,
     test_id="demo-timeline-live",
     fn() {
-      let render_slice = fn(n : Int32) -> @ui_dsl.Node {
-        let items : Array[@ui_widgets.TimelineItem] = []
-        for i in 0..<n {
-          if i < build_steps.length() {
-            items.push(build_steps[i])
-          }
-        }
-        @ui_widgets.timeline(
-          items,
-          stagger_ms=25.0,
-          test_id="demo-timeline-steps",
-        )
-      }
       @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=12.0, children=[
         @ui_dsl.row(
           width=@ui_protocol.Size::Fill,
@@ -1747,11 +1734,112 @@ fn page_timeline(
             ),
           ],
         ),
-        @ui_dsl.show(fn() { log_count.get() == 1 }, fn() { render_slice(1) }),
-        @ui_dsl.show(fn() { log_count.get() == 2 }, fn() { render_slice(2) }),
-        @ui_dsl.show(fn() { log_count.get() == 3 }, fn() { render_slice(3) }),
-        @ui_dsl.show(fn() { log_count.get() == 4 }, fn() { render_slice(4) }),
+        @ui_widgets.timeline_reactive(
+          fn() {
+            let n = log_count.get()
+            let out : Array[@ui_widgets.TimelineItem] = []
+            for i in 0..<n {
+              if i < build_steps.length() {
+                out.push(build_steps[i])
+              }
+            }
+            out
+          },
+          test_id="demo-timeline-steps",
+        ),
       ])
+    },
+  )
+
+  let custom_icon_demo = @chrome.demo_card(
+    ctx,
+    title=zh_en(
+      ctx, "自定义图标与方向 Custom Icon & Placement", "Custom Icon & Placement",
+    ),
+    description=zh_en(
+      ctx, "对齐 Naive UI `customize-icon` 与 `item-placement=\"right\"`：支持自定义节点图标与左右方向切换。",
+      "Naive UI `customize-icon` and `item-placement=\"right\"` parity with custom marker icons and right-aligned placement.",
+    ),
+    code="#|@ui_widgets.timeline(items, item_placement=@ui_widgets.TimelineItemPlacement::Right, icon_size=18.0, render_icon=fn(_, it) { ... })",
+    test_id="demo-timeline-custom",
+    fn() {
+      @ui_widgets.timeline(
+        [
+          @ui_widgets.TimelineItem::new(
+            title=zh_en(ctx, "提交构建任务", "Build Submitted"),
+            description=zh_en(
+              ctx, "触发 CI 流水线", "CI workflow triggered",
+            ),
+            timestamp="09:00",
+            tone=@ui_widgets.TimelineTone::Info,
+          ),
+          @ui_widgets.TimelineItem::new(
+            title=zh_en(ctx, "双目标检查通过", "Dual-Target Verified"),
+            description="wasm / wasm-gc / js / native",
+            timestamp="09:02",
+            tone=@ui_widgets.TimelineTone::Success,
+          ),
+          @ui_widgets.TimelineItem::new(
+            title=zh_en(ctx, "发布预览包", "Release Packaged"),
+            timestamp="09:05",
+            tone=@ui_widgets.TimelineTone::Warning,
+          ),
+        ],
+        item_placement=@ui_widgets.TimelineItemPlacement::Right,
+        icon_size=18.0,
+        render_icon=fn(_idx, it) {
+          let glyph = match it.tone {
+            Success => "✓"
+            Warning => "★"
+            Danger => "!"
+            _ => "●"
+          }
+          @ui_dsl.text(
+            glyph,
+            size=13.0,
+            weight=@ui_protocol.FontWeight::Bold,
+            color=@ui_dsl.use_theme_peek().accent_primary,
+          )
+        },
+        test_id="demo-timeline-right",
+      )
+    },
+  )
+
+  let horizontal_demo = @chrome.demo_card(
+    ctx,
+    title=zh_en(
+      ctx, "水平时间线 Horizontal Timeline", "Horizontal Timeline",
+    ),
+    description=zh_en(
+      ctx, "开启 `horizontal=true` 呈现水平时间线，支持虚线轨道 `dashed=true`。",
+      "Set `horizontal=true` for a horizontal timeline with optional `dashed=true` connector rail.",
+    ),
+    code="#|@ui_widgets.timeline(items, horizontal=true, dashed=true)",
+    test_id="demo-timeline-horizontal",
+    fn() {
+      @ui_widgets.timeline(
+        [
+          @ui_widgets.TimelineItem::new(
+            title=zh_en(ctx, "需求冻结", "Spec Freeze"),
+            timestamp="Day 1",
+            tone=@ui_widgets.TimelineTone::Success,
+          ),
+          @ui_widgets.TimelineItem::new(
+            title=zh_en(ctx, "核心实现", "Core Impl"),
+            timestamp="Day 3",
+            tone=@ui_widgets.TimelineTone::Info,
+          ),
+          @ui_widgets.TimelineItem::new(
+            title=zh_en(ctx, "视觉验收", "Visual Audit"),
+            timestamp="Day 5",
+            tone=@ui_widgets.TimelineTone::Warning,
+          ),
+        ],
+        horizontal=true,
+        dashed=true,
+        test_id="demo-timeline-h-list",
+      )
     },
   )
 
@@ -1801,7 +1889,9 @@ fn page_timeline(
         badge="Data",
         test_id="page-header-timeline",
       ),
-      @chrome.demo_grid([milestones_demo, live_demo]),
+      @chrome.demo_grid([
+        milestones_demo, live_demo, custom_icon_demo, horizontal_demo,
+      ]),
       api,
     ],
     test_id="page-timeline",
@@ -1822,50 +1912,10 @@ fn page_timeline(
 }
 
 ///|
-fn tree_path_for_id(id : String) -> String {
-  match id {
-    "kaguya" => "kaguya/"
-    "packages" => "kaguya/packages/"
-    "ui_dsl" => "kaguya/packages/ui_dsl/node.mbt"
-    "ui_reactive" => "kaguya/packages/ui_reactive/signal.mbt"
-    "ui_widgets" => "kaguya/packages/ui_widgets/desktop_widgets.mbt"
-    "ui_table" => "kaguya/packages/ui_table/table.mbt"
-    "engine_core" => "kaguya/packages/engine_core/headless_app.mbt"
-    "cmd" => "kaguya/cmd/"
-    "main_mbt" => "kaguya/cmd/main/main.mbt"
-    _ => "kaguya/\{id}"
-  }
-}
-
-///|
-/// Data Display 6/14: Tree (`tree`)
+/// Data Display 6/14: Tree (`tree`, all 17 Naive UI Tree demos)
 fn page_tree(
   ctx : @core.StudioContext,
 ) -> (@ui_dsl.Node, Array[(String, String)]) {
-  let selected_node = @ui_reactive.use_signal("ui_widgets")
-  let expanded_nodes : @ui_reactive.Signal[Array[String]] = @ui_reactive.use_signal([
-      "kaguya", "packages",
-    ],
-  )
-  let checkable_mode = @ui_reactive.use_signal(true)
-  let checked_nodes : @ui_reactive.Signal[Array[String]] = @ui_reactive.use_signal([
-      "ui_dsl", "ui_widgets",
-    ],
-  )
-  let tree_filter = @ui_reactive.use_signal("")
-  let last_toggle = @ui_reactive.use_signal(
-    zh_en(
-      ctx, "已默认勾选 2 个子包（父级分支自动呈现半选态 −）",
-      "2 leaf packages pre-checked (parent branches display indeterminate − state)",
-    ),
-  )
-
-  let nav_selected = @ui_reactive.use_signal("docs-getting-started")
-  let nav_expanded : @ui_reactive.Signal[Array[String]] = @ui_reactive.use_signal([
-      "docs",
-    ],
-  )
-
   let tree_items : Array[@ui_base.HeadlessTreeItem] = [
     { id: "kaguya", label: "kaguya", depth: 0, has_children: true, },
     { id: "packages", label: "packages", depth: 1, has_children: true, },
@@ -1877,264 +1927,624 @@ fn page_tree(
     { id: "cmd", label: "cmd", depth: 1, has_children: true, },
     { id: "main_mbt", label: "main.mbt", depth: 2, has_children: false, },
   ]
-
-  let nav_tree_items : Array[@ui_base.HeadlessTreeItem] = [
-    { id: "docs", label: "Documentation", depth: 0, has_children: true, },
-    {
-      id: "docs-getting-started",
-      label: "Getting Started",
-      depth: 1,
-      has_children: false,
-    },
-    {
-      id: "docs-reactive",
-      label: "Reactive Signals",
-      depth: 1,
-      has_children: false,
-    },
-    { id: "docs-motion", label: "120Hz Motion", depth: 1, has_children: false, },
-    { id: "examples", label: "Examples", depth: 0, has_children: true, },
-    { id: "ex-studio", label: "Kaguya Studio", depth: 1, has_children: false, },
-    {
-      id: "ex-headless",
-      label: "Headless Audit",
-      depth: 1,
-      has_children: false,
-    },
+  let small_items : Array[@ui_base.HeadlessTreeItem] = [
+    { id: "0", label: "0", depth: 0, has_children: true, },
+    { id: "0-0", label: "0-0", depth: 1, has_children: true, },
+    { id: "0-0-0", label: "0-0-0", depth: 2, has_children: false, },
+    { id: "0-0-1", label: "0-0-1", depth: 2, has_children: false, },
+    { id: "0-1", label: "0-1", depth: 1, has_children: false, },
+    { id: "1", label: "1", depth: 0, has_children: true, },
+    { id: "1-0", label: "1-0", depth: 1, has_children: false, },
   ]
 
-  let tree_code =
-    #|let selected = @ui_reactive.use_signal("ui_widgets")
-    #|let expanded = @ui_reactive.use_signal(["kaguya", "packages"])
-    #|let checked = @ui_reactive.use_signal(["ui_dsl", "ui_widgets"])
-    #|let filter_query = @ui_reactive.use_signal("")
-    #|// One-liner Expand All using tree_collect_all_ids(items):
-    #|@ui_widgets.button("Expand All", on_click=fn() {
-    #|  expanded.set(@ui_widgets.tree_collect_all_ids(items))
-    #|})
-    #|@ui_widgets.tree_view(
-    #|  items,
-    #|  selected~,
-    #|  expanded~,
-    #|  checkable=true, // Cascade check + indeterminate (−) branch state
-    #|  checked~,
-    #|  filter_query~,  // Live search with ancestor auto-expansion
-    #|  indent_px=18.0,
-    #|)
+  // 1. Basic
+  let s1 = @ui_reactive.use_signal("0-0-0")
+  let e1 = @ui_reactive.use_signal(["0", "0-0"])
+  let d1 = @chrome.demo_card(
+    ctx,
+    title=zh_en(ctx, "基础用法", "Basic"),
+    description=zh_en(
+      ctx, "基础层级目录树，支持展开收起与节点选中。", "Standard collapsible tree with selection.",
+    ),
+    code="#|@ui_widgets.tree_view(items, selected=sel, expanded=exp)",
+    test_id="demo-tree-basic",
+    fn() { @ui_widgets.tree_view(small_items, selected=s1, expanded=e1) },
+  )
 
-  let nav_tree_code =
-    #|let selected = @ui_reactive.use_signal("docs-getting-started")
-    #|let expanded = @ui_reactive.use_signal(["docs"])
-    #|@ui_widgets.tree_view(
-    #|  items,
-    #|  selected~,
-    #|  expanded~,
-    #|  indent_px=14.0,
-    #|  on_select=fn(id) { selected.set(id) },
-    #|)
-
-  let full_tree_demo = @chrome.demo_card(
+  // 2. Custom Field / Block Line & Indent
+  let s2 = @ui_reactive.use_signal("0-0-1")
+  let d2 = @chrome.demo_card(
     ctx,
     title=zh_en(
-      ctx, "实时搜索与三态级联勾选 Filterable & Tri-State Checkable Tree",
-      "Filterable & Tri-State Checkable Tree",
+      ctx, "自定义缩进与整行高亮", "Block Line & Custom Indent",
     ),
     description=zh_en(
-      ctx, "支持绑定 `filter_query` 实时搜索并自动展开匹配祖先；通过 `@ui_widgets.tree_collect_all_ids` 一键全部展开/收起；默认开启 `checkable=true`，勾选子项时父级分支实时呈现半选（−）与全选级联。",
-      "Supports live `filter_query` search with automatic ancestor expansion, one-click Expand/Collapse All via `@ui_widgets.tree_collect_all_ids`, and `checkable=true` tri-state cascade (− indeterminate / ✓ checked) checkboxes.",
+      ctx, "开启 block_line=true 与自定义缩进 indent_px=24。", "Full-width row hit highlight (`block_line=true`) and custom `indent_px`.",
     ),
-    code=tree_code,
+    code="#|@ui_widgets.tree_view(items, block_line=true, indent_px=24.0, default_expand_all=true)",
+    test_id="demo-tree-custom-field",
+    fn() {
+      @ui_widgets.tree_view(
+        small_items,
+        selected=s2,
+        block_line=true,
+        indent_px=24.0,
+        default_expand_all=true,
+      )
+    },
+  )
+
+  // 3. Multiple Select
+  let m3 = @ui_reactive.use_signal(["0-0-0", "1-0"])
+  let d3 = @chrome.demo_card(
+    ctx,
+    title=zh_en(ctx, "多选节点 (Multiple)", "Multiple Selection"),
+    description=zh_en(
+      ctx, "开启 multiple=true 支持点击多选任意节点。", "Select multiple nodes concurrently via `multiple=true`.",
+    ),
+    code="#|@ui_widgets.tree_view(items, multiple=true, selected_keys=keys, default_expand_all=true)",
+    test_id="demo-tree-multiple",
+    fn() {
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=8.0, children=[
+        @ui_widgets.tree_view(
+          small_items,
+          multiple=true,
+          selected_keys=m3,
+          default_expand_all=true,
+        ),
+        readout_pill(fn() { "Selected count: \{m3.get().length()}" }),
+      ])
+    },
+  )
+
+  // 4. Cascade Checkable + Strategy
+  let c4_chk = @ui_reactive.use_signal(["ui_dsl", "ui_widgets"])
+  let c4_exp = @ui_reactive.use_signal(["kaguya", "packages"])
+  let c4_cas = @ui_reactive.use_signal(true)
+  let c4_strat_k = @ui_reactive.use_signal("child")
+  let c4_strat = @ui_reactive.use_signal(@ui_widgets.TreeCheckStrategy::Child)
+  let _ = @ui_reactive.use_effect(fn() {
+    c4_strat.set(
+      match c4_strat_k.get() {
+        "all" => @ui_widgets.TreeCheckStrategy::All
+        "parent" => @ui_widgets.TreeCheckStrategy::Parent
+        _ => @ui_widgets.TreeCheckStrategy::Child
+      },
+    )
+  })
+  let d4 = @chrome.demo_card(
+    ctx,
+    title=zh_en(
+      ctx, "级联选择与勾选策略 (Cascade)", "Cascade & Check Strategy",
+    ),
+    description=zh_en(
+      ctx, "实时切换 cascade 与 Child / Parent / All 勾选策略，父节点自动展示半选态 (−)。",
+      "Toggle `cascade` and `Child`/`Parent`/`All` check strategies with tri-state indeterminate parents.",
+    ),
+    code="#|@ui_widgets.tree_view(items, checkable=true, cascade_signal=cas, check_strategy_signal=strat, checked=chk)",
     test_id="demo-tree-view",
     fn() {
-      let render_tree = fn(is_checkable : Bool) -> @ui_dsl.Node {
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=8.0, children=[
+        @ui_dsl.row(
+          gap=10.0,
+          flex_wrap=@ui_protocol.FlexWrap::Wrap,
+          align=@ui_protocol.Align::Center,
+          children=[
+            @ui_widgets.switch_toggle(c4_cas, label="Cascade"),
+            @ui_widgets.segmented_control(c4_strat_k, [
+              ("child", "Child"),
+              ("parent", "Parent"),
+              ("all", "All"),
+            ]),
+          ],
+        ),
         @ui_widgets.tree_view(
           tree_items,
-          selected=selected_node,
-          expanded=expanded_nodes,
-          label="Kaguya Workspace Tree",
-          indent_px=18.0,
-          checkable=is_checkable,
-          checked=checked_nodes,
-          filter_query=tree_filter,
-          on_check=fn(ids) {
-            ctx.message(
-              zh_en(
-                ctx,
-                "已勾选 \{ids.length()} 个树节点",
-                "Checked \{ids.length()} tree node(s)",
-              ),
-              variant=@ui_widgets.ToastVariant::Info,
-            )
-          },
-          on_select=fn(id) { selected_node.set(id) },
-          on_toggle_expand=fn(id, is_exp) {
-            let state = if is_exp { "Expanded" } else { "Collapsed" }
-            last_toggle.set("\{state} branch: \{id}")
-          },
+          expanded=c4_exp,
+          checkable=true,
+          cascade_signal=c4_cas,
+          check_strategy_signal=c4_strat,
+          checked=c4_chk,
           test_id="demo-pkg-tree",
-        )
-      }
-      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=12.0, children=[
-        @ui_dsl.row(
-          width=@ui_protocol.Size::Fill,
-          gap=8.0,
-          cross_gap=8.0,
-          align=@ui_protocol.Align::Center,
-          flex_wrap=@ui_protocol.FlexWrap::Wrap,
-          children=[
-            @ui_widgets.text_input(
-              tree_filter,
-              placeholder=zh_en(
-                ctx, "搜索节点（如 main、widget、table）...", "Filter nodes (e.g. main, widget, table)...",
-              ),
-              width=@ui_protocol.Size::Px(220.0),
-              test_id="tree-filter-input",
-            ),
-            @ui_widgets.button(
-              zh_en(ctx, "清空搜索", "Clear"),
-              variant=@ui_widgets.ButtonVariant::Ghost,
-              test_id="tree-filter-clear-btn",
-              on_click=fn() { tree_filter.set("") },
-            ),
-          ],
-        ),
-        @ui_dsl.row(
-          width=@ui_protocol.Size::Fill,
-          gap=8.0,
-          cross_gap=8.0,
-          align=@ui_protocol.Align::Center,
-          flex_wrap=@ui_protocol.FlexWrap::Wrap,
-          children=[
-            @ui_widgets.button(
-              zh_en(ctx, "全部展开", "Expand All"),
-              variant=@ui_widgets.ButtonVariant::Secondary,
-              test_id="tree-expand-all-btn",
-              on_click=fn() {
-                expanded_nodes.set(@ui_widgets.tree_collect_all_ids(tree_items))
-                last_toggle.set(
-                  zh_en(
-                    ctx, "已通过 tree_collect_all_ids 展开全部节点", "Expanded all nodes via tree_collect_all_ids",
-                  ),
-                )
-              },
-            ),
-            @ui_widgets.button(
-              zh_en(ctx, "全部收起", "Collapse All"),
-              variant=@ui_widgets.ButtonVariant::Ghost,
-              test_id="tree-collapse-all-btn",
-              on_click=fn() {
-                expanded_nodes.set([])
-                last_toggle.set(
-                  zh_en(
-                    ctx, "已收起全部目录", "Collapsed all directories",
-                  ),
-                )
-              },
-            ),
-            @ui_widgets.switch_toggle(
-              checkable_mode,
-              label=zh_en(
-                ctx, "三态勾选 (checkable)", "Tri-State Checkable",
-              ),
-              test_id="tree-checkable-toggle",
-            ),
-          ],
-        ),
-        @ui_dsl.show(
-          fn() { checkable_mode.get() },
-          fallback=fn() { render_tree(false) },
-          fn() { render_tree(true) },
         ),
         readout_pill(
-          fn() {
-            let base = "Selected: \{tree_path_for_id(selected_node.get())} · \{last_toggle.get()}"
-            if checkable_mode.get() {
-              let cnt = checked_nodes.get().length()
-              if ctx.is_zh() {
-                "\{base} · 已勾选：\{cnt} 项"
-              } else {
-                "\{base} · Checked: \{cnt}"
-              }
-            } else {
-              base
-            }
-          },
+          fn() { "Checked (\{c4_chk.get().length()})" },
           test_id="tree-selected-readout",
         ),
       ])
     },
   )
 
-  let nav_tree_demo = @chrome.demo_card(
+  // 5. Filter / Search
+  let f5_q = @ui_reactive.use_signal("")
+  let f5_irr = @ui_reactive.use_signal(false)
+  let d5 = @chrome.demo_card(
     ctx,
-    title=zh_en(
-      ctx, "紧凑目录导航树 Compact Directory Tree", "Compact Directory Tree",
-    ),
+    title=zh_en(ctx, "搜索过滤 (Filter)", "Search Filter"),
     description=zh_en(
-      ctx, "关闭复选框并将缩进调整为 `indent_px=14.0`，适合文件浏览器与文档目录侧边树。",
-      "Disable checkboxes with `indent_px=14.0` for lightweight file explorers and documentation outlines.",
+      ctx, "输入关键词实时过滤并自动展开匹配祖先，支持切换是否显示无关节点。",
+      "Live keyword filtering with ancestor auto-expansion and `show_irrelevant_nodes`.",
     ),
-    code=nav_tree_code,
-    test_id="demo-tree-compact",
+    code="#|@ui_widgets.tree_view(items, filter_query=q, show_irrelevant_nodes=false)",
+    test_id="demo-tree-filter",
     fn() {
-      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=10.0, children=[
-        @ui_widgets.tree_view(
-          nav_tree_items,
-          selected=nav_selected,
-          expanded=nav_expanded,
-          indent_px=14.0,
-          label="Compact Docs Tree",
-          on_select=fn(id) { nav_selected.set(id) },
-          test_id="demo-compact-tree",
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=8.0, children=[
+        @ui_dsl.row(
+          gap=8.0,
+          align=@ui_protocol.Align::Center,
+          flex_wrap=@ui_protocol.FlexWrap::Wrap,
+          children=[
+            @ui_widgets.text_input(
+              f5_q,
+              placeholder=zh_en(ctx, "输入 widget / main...", "Filter..."),
+              size=@ui_widgets.InputSize::Small,
+              width=@ui_protocol.Size::Px(180.0),
+              test_id="tree-filter-input",
+            ),
+            @ui_widgets.switch_toggle(
+              f5_irr,
+              label=zh_en(ctx, "显示无关节点", "Show irrelevant"),
+            ),
+          ],
         ),
-        readout_pill(
-          fn() { "Active document id: \{nav_selected.get()}" },
-          test_id="tree-compact-readout",
+        @ui_dsl.show(
+          fn() { f5_irr.get() },
+          fallback=fn() {
+            @ui_widgets.tree_view(
+              tree_items,
+              filter_query=f5_q,
+              default_expand_all=true,
+            )
+          },
+          fn() {
+            @ui_widgets.tree_view(
+              tree_items,
+              filter_query=f5_q,
+              show_irrelevant_nodes=true,
+              default_expand_all=true,
+            )
+          },
         ),
       ])
     },
   )
 
+  // 6. Drag & Drop
+  let drag_log = @ui_reactive.use_signal(
+    zh_en(
+      ctx, "拖拽任意节点到另一节点释放", "Drag any node onto another node",
+    ),
+  )
+  let d6 = @chrome.demo_card(
+    ctx,
+    title=zh_en(ctx, "拖拽节点 (Drag & Drop)", "Drag & Drop"),
+    description=zh_en(
+      ctx, "开启 draggable=true 并监听 on_drop(src, dst, pos)。", "Enable node drag-and-drop with `draggable=true` and `on_drop`.",
+    ),
+    code="#|@ui_widgets.tree_view(items, draggable=true, on_drop=fn(s, d, pos) { ... })",
+    test_id="demo-tree-drag",
+    fn() {
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=8.0, children=[
+        @ui_widgets.tree_view(
+          small_items,
+          draggable=true,
+          default_expand_all=true,
+          on_drop=fn(src, dst, _pos) {
+            drag_log.set("Dropped \{src} -> \{dst}")
+          },
+        ),
+        readout_pill(fn() { drag_log.get() }),
+      ])
+    },
+  )
+
+  // 7. Virtual / Large Scrollable Tree
+  let big_tree : Array[@ui_base.HeadlessTreeItem] = []
+  for i in 1..<=12 {
+    big_tree.push({
+      id: "g-\{i}",
+      label: "Section \{i}",
+      depth: 0,
+      has_children: true,
+    })
+    for j in 1..<=4 {
+      big_tree.push({
+        id: "g-\{i}-\{j}",
+        label: "Node \{i}.\{j}",
+        depth: 1,
+        has_children: false,
+      })
+    }
+  }
+  let d7 = @chrome.demo_card(
+    ctx,
+    title=zh_en(ctx, "大量数据滚动", "Large Scrollable Tree"),
+    description=zh_en(
+      ctx, "60 节点多级目录在定高滚动容器内流畅浏览。", "Scrollable container hosting a 60-node multi-level hierarchy.",
+    ),
+    code="#|@ui_dsl.scroll_container(height=Px(180.0), children=[@ui_widgets.tree_view(big_tree)])",
+    test_id="demo-tree-virtual",
+    fn() {
+      @ui_dsl.scroll_container(
+        width=@ui_protocol.Size::Fill,
+        height=@ui_protocol.Size::Px(170.0),
+        children=[@ui_widgets.tree_view(big_tree, default_expand_all=true)],
+      )
+    },
+  )
+
+  // 8. Async Lazy Load
+  let async_items : @ui_reactive.Signal[Array[@ui_base.HeadlessTreeItem]] = @ui_reactive.use_signal([
+      { id: "tao-1", label: "道生一", depth: 0, has_children: true, },
+      { id: "tao-2", label: "一生二", depth: 0, has_children: true, },
+    ],
+  )
+  let async_exp : @ui_reactive.Signal[Array[String]] = @ui_reactive.use_signal([])
+  let async_loaded : Ref[Map[String, Bool]] = Ref(Map([]))
+  let d8 = @chrome.demo_card(
+    ctx,
+    title=zh_en(ctx, "异步加载 (Async)", "Async Lazy Load"),
+    description=zh_en(
+      ctx, "点击展开节点时通过 on_load 动态追加子节点。", "Dynamically load child branches on expand via `items_signal` + `on_load`.",
+    ),
+    code="#|@ui_widgets.tree_view([], items_signal=nodes, on_load=fn(id) { ... })",
+    test_id="demo-tree-async",
+    fn() {
+      @ui_widgets.tree_view(
+        [],
+        items_signal=async_items,
+        expanded=async_exp,
+        on_load=fn(pid) {
+          if !async_loaded.val.contains(pid) {
+            async_loaded.val[pid] = true
+            async_items.update(fn(arr) {
+              let out : Array[@ui_base.HeadlessTreeItem] = []
+              for it in arr {
+                out.push(it)
+                if it.id == pid {
+                  out.push({
+                    id: "\{pid}-a",
+                    label: "二生三",
+                    depth: it.depth + 1,
+                    has_children: false,
+                  })
+                  out.push({
+                    id: "\{pid}-b",
+                    label: "三生万物",
+                    depth: it.depth + 1,
+                    has_children: false,
+                  })
+                }
+              }
+              out
+            })
+          }
+        },
+        test_id="demo-async-tree",
+      )
+    },
+  )
+
+  // 9. Disabled Nodes & Checkboxes
+  let d9_chk = @ui_reactive.use_signal(["0-0-0"])
+  let d9 = @chrome.demo_card(
+    ctx,
+    title=zh_en(ctx, "禁用节点 (Disabled)", "Disabled Nodes"),
+    description=zh_en(
+      ctx, "支持 disabled_ids 禁用整行节点及 checkbox_disabled_ids 单独禁用复选框。",
+      "Disable whole rows (`disabled_ids`) or checkboxes independently (`checkbox_disabled_ids`).",
+    ),
+    code="#|@ui_widgets.tree_view(items, checkable=true, disabled_ids=[\"0-1\"], checkbox_disabled_ids=[\"1-0\"])",
+    test_id="demo-tree-disabled",
+    fn() {
+      @ui_widgets.tree_view(
+        small_items,
+        checkable=true,
+        checked=d9_chk,
+        disabled_ids=["0-1"],
+        checkbox_disabled_ids=["1-0"],
+        default_expand_all=true,
+      )
+    },
+  )
+
+  // 10. Prefix & Suffix
+  let d10 = @chrome.demo_card(
+    ctx,
+    title=zh_en(ctx, "前缀与后缀 (Prefix & Suffix)", "Prefix & Suffix"),
+    description=zh_en(
+      ctx, "通过 render_prefix / render_suffix 按展开态自定义节点前后缀。",
+      "Render dynamic prefix/suffix slots per node receiving `is_expanded`.",
+    ),
+    code="#|@ui_widgets.tree_view(items, render_prefix=..., render_suffix=...)",
+    test_id="demo-tree-prefix-suffix",
+    fn() {
+      @ui_widgets.tree_view(
+        small_items,
+        default_expand_all=true,
+        render_prefix=fn(it, exp) {
+          themed_text_dyn(
+            fn() {
+              if it.has_children {
+                if exp {
+                  "▾"
+                } else {
+                  "▸"
+                }
+              } else {
+                "•"
+              }
+            },
+            size=12.0,
+            accent=true,
+          )
+        },
+        render_suffix=fn(it, _exp) {
+          @ui_widgets.badge(
+            if it.has_children {
+              "Dir"
+            } else {
+              "Leaf"
+            },
+            variant=@ui_widgets.BadgeVariant::Neutral,
+          )
+        },
+      )
+    },
+  )
+
+  // 11. Batch Render / Ellipsis
+  let long_items : Array[@ui_base.HeadlessTreeItem] = [
+    {
+      id: "l1",
+      label: "packages/kaguya_studio/pages/comp_display/data_display_pages.mbt",
+      depth: 0,
+      has_children: true,
+    },
+    {
+      id: "l2",
+      label: "very_long_monorepo_module_identifier_that_truncates_cleanly_with_ellipsis.mbt",
+      depth: 1,
+      has_children: false,
+    },
+  ]
+  let d11 = @chrome.demo_card(
+    ctx,
+    title=zh_en(ctx, "超长文本省略 (Ellipsis)", "Ellipsis Truncation"),
+    description=zh_en(
+      ctx, "开启 ellipsis=true 防止超长路径撑破树容器宽度。", "Truncate overflowing labels cleanly via `ellipsis=true`.",
+    ),
+    code="#|@ui_widgets.tree_view(long_items, ellipsis=true, default_expand_all=true)",
+    test_id="demo-tree-ellipsis",
+    fn() {
+      @ui_widgets.tree_view(long_items, ellipsis=true, default_expand_all=true)
+    },
+  )
+
+  // 12. Custom Switcher Icon
+  let d12 = @chrome.demo_card(
+    ctx,
+    title=zh_en(
+      ctx, "自定义展开图标 (Switcher Icon)", "Custom Switcher Icon",
+    ),
+    description=zh_en(
+      ctx, "通过 render_switcher_icon 替换默认的展开/收起箭头。", "Replace the default expand chevron via `render_switcher_icon`.",
+    ),
+    code="#|@ui_widgets.tree_view(items, render_switcher_icon=fn(exp) { ... })",
+    test_id="demo-tree-switcher",
+    fn() {
+      @ui_widgets.tree_view(small_items, default_expand_all=true, render_switcher_icon=fn(
+        exp,
+      ) {
+        themed_text_dyn(
+          fn() { if exp { "−" } else { "+" } },
+          size=13.0,
+          weight=@ui_protocol.FontWeight::Bold,
+          accent=true,
+        )
+      })
+    },
+  )
+
+  // 13. File Tree
+  let nav_sel = @ui_reactive.use_signal("docs-getting-started")
+  let nav_exp = @ui_reactive.use_signal(["docs"])
+  let nav_items : Array[@ui_base.HeadlessTreeItem] = [
+    { id: "docs", label: "Documentation", depth: 0, has_children: true, },
+    {
+      id: "docs-getting-started",
+      label: "getting-started.md",
+      depth: 1,
+      has_children: false,
+    },
+    {
+      id: "docs-reactive",
+      label: "reactivity.md",
+      depth: 1,
+      has_children: false,
+    },
+    { id: "examples", label: "Examples", depth: 0, has_children: true, },
+    { id: "ex-studio", label: "studio.mbt", depth: 1, has_children: false, },
+  ]
+  let d13 = @chrome.demo_card(
+    ctx,
+    title=zh_en(ctx, "文件树 (File Tree)", "File Tree"),
+    description=zh_en(
+      ctx, "开启 file_tree=true 自动切换 📁/📂 与 📄 图标，点击目录整行展开。",
+      "Built-in `file_tree=true` with dynamic open/closed folder & file icons.",
+    ),
+    code="#|@ui_widgets.tree_view(items, file_tree=true, show_line=true)",
+    test_id="demo-tree-compact",
+    fn() {
+      @ui_widgets.tree_view(
+        nav_items,
+        selected=nav_sel,
+        expanded=nav_exp,
+        file_tree=true,
+        show_line=true,
+        test_id="demo-compact-tree",
+      )
+    },
+  )
+
+  // 14. Node Context Menu Events
+  let ctx_msg = @ui_reactive.use_signal(
+    zh_en(
+      ctx, "右键任意节点触发 on_context_menu", "Right-click any node to trigger on_context_menu",
+    ),
+  )
+  let d14 = @chrome.demo_card(
+    ctx,
+    title=zh_en(
+      ctx, "节点事件与右键菜单", "Node Events & Context Menu",
+    ),
+    description=zh_en(
+      ctx, "监听 on_select 与 on_context_menu 联动右键操作。", "Handle `on_select` and right-click `on_context_menu` per node.",
+    ),
+    code="#|@ui_widgets.tree_view(items, on_context_menu=fn(id) { ... })",
+    test_id="demo-tree-events",
+    fn() {
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=8.0, children=[
+        @ui_widgets.tree_view(small_items, default_expand_all=true, on_context_menu=fn(
+          id,
+        ) {
+          ctx_msg.set("Right-clicked node: \{id}")
+        }),
+        readout_pill(fn() { ctx_msg.get() }),
+      ])
+    },
+  )
+
+  // 15. Show Line
+  let d15 = @chrome.demo_card(
+    ctx,
+    title=zh_en(ctx, "显示连接线 (Show Line)", "Show Line"),
+    description=zh_en(
+      ctx, "开启 show_line=true 渲染层级缩进辅助线。", "Render vertical indent guide lines with `show_line=true`.",
+    ),
+    code="#|@ui_widgets.tree_view(items, show_line=true, default_expand_all=true)",
+    test_id="demo-tree-show-line",
+    fn() {
+      @ui_widgets.tree_view(tree_items, show_line=true, default_expand_all=true)
+    },
+  )
+
+  // 16. Checkbox Placement (Left / Right)
+  let p16_pos = @ui_reactive.use_signal("right")
+  let p16_chk = @ui_reactive.use_signal(["0-0-0"])
+  let d16 = @chrome.demo_card(
+    ctx,
+    title=zh_en(
+      ctx, "勾选框位置 (Checkbox Placement)", "Checkbox Placement",
+    ),
+    description=zh_en(
+      ctx, "支持将复选框置于左侧或行尾右侧。", "Place checkboxes on the Left or Right edge of tree rows.",
+    ),
+    code="#|@ui_widgets.tree_view(items, checkable=true, checkbox_placement=Right)",
+    test_id="demo-tree-chk-place",
+    fn() {
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=8.0, children=[
+        @ui_widgets.segmented_control(p16_pos, [
+          ("left", "Left"),
+          ("right", "Right"),
+        ]),
+        @ui_dsl.show(
+          fn() { p16_pos.get() == "right" },
+          fallback=fn() {
+            @ui_widgets.tree_view(
+              small_items,
+              checkable=true,
+              checked=p16_chk,
+              checkbox_placement=@ui_widgets.TreeCheckboxPlacement::Left,
+              default_expand_all=true,
+            )
+          },
+          fn() {
+            @ui_widgets.tree_view(
+              small_items,
+              checkable=true,
+              checked=p16_chk,
+              checkbox_placement=@ui_widgets.TreeCheckboxPlacement::Right,
+              default_expand_all=true,
+            )
+          },
+        ),
+      ])
+    },
+  )
+
+  // 17. Override Default Node Click Behavior
+  let d17_exp = @ui_reactive.use_signal(["0"])
+  let d17_sel = @ui_reactive.use_signal("0-0-0")
+  let d17 = @chrome.demo_card(
+    ctx,
+    title=zh_en(ctx, "覆盖默认点击行为", "Override Click Behavior"),
+    description=zh_en(
+      ctx, "点击父节点仅展开/收起（ToggleExpand），点击叶节点选中（ToggleSelect）。",
+      "Override click: parent nodes toggle expand only while leaves toggle selection.",
+    ),
+    code="#|@ui_widgets.tree_view(items, override_default_node_click_behavior=fn(it) { ... })",
+    test_id="demo-tree-override",
+    fn() {
+      @ui_widgets.tree_view(small_items, selected=d17_sel, expanded=d17_exp, override_default_node_click_behavior=fn(
+        it,
+      ) {
+        if it.has_children {
+          @ui_widgets.TreeClickBehavior::ToggleExpand
+        } else {
+          @ui_widgets.TreeClickBehavior::ToggleSelect
+        }
+      })
+    },
+  )
+
   let api = @chrome.api_table(ctx, title="Tree API", [
     (
-      "tree_view(items)",
-      "Array[@ui_base.HeadlessTreeItem]",
-      "—",
+      "items / items_signal / loading_ids",
+      "Array / Signal?",
+      "-",
       zh_en(
-        ctx, "扁平深度描述的树节点数组", "Flat depth-annotated tree item descriptors",
+        ctx, "静态或响应式树节点数据源与异步加载态", "Static/reactive tree items and loading node IDs",
       ),
     ),
     (
-      "selected / expanded",
-      "Signal[String]? / Signal[Array[String]]?",
-      "None",
-      zh_en(
-        ctx, "受控选中节点 ID 与已展开分支 ID 数组", "Controlled selected item ID and expanded branch ID array",
-      ),
-    ),
-    (
-      "filter_query",
-      "@ui_reactive.Signal[String]?",
-      "None",
-      zh_en(
-        ctx, "响应式搜索关键字，自动展开匹配项的祖先路径并高亮",
-        "Reactive filter query with automatic ancestor expansion and match tinting",
-      ),
-    ),
-    (
-      "checkable / checked / on_check",
-      "Bool / Signal[Array[String]]? / (Array[String]) -> Unit",
+      "multiple / selected / selected_keys",
+      "Bool / Signal?",
       "false",
       zh_en(
-        ctx, "启用父子级联与半选（−）三态复选框多选模式", "Enable tri-state cascade (− indeterminate / ✓ checked) checkbox mode",
+        ctx, "单选与多选节点状态", "Single and multi-node selection",
       ),
     ),
     (
-      "tree_collect_all_ids(items)",
-      "Array[HeadlessTreeItem] -> Array[String]",
-      "—",
+      "checkable / cascade / check_strategy / checkbox_placement",
+      "Bool / Enum",
+      "false / true / Child / Left",
       zh_en(
-        ctx, "提取全部节点 ID，一行实现全部展开/全选", "Collect all node IDs for one-liner Expand All / Check All",
+        ctx, "复选框级联、策略与左右布局", "Tri-state checkboxes, cascade, strategy, and placement",
+      ),
+    ),
+    (
+      "filter_query / show_irrelevant_nodes / show_line / file_tree / ellipsis",
+      "Signal? / Bool",
+      "false",
+      zh_en(
+        ctx, "搜索过滤、连接线、文件树模式与文本省略", "Search filter, guide lines, file tree, and ellipsis",
+      ),
+    ),
+    (
+      "disabled_ids / checkbox_disabled_ids / draggable / on_drop / on_load",
+      "Array / Bool / Fn?",
+      "[] / false",
+      zh_en(
+        ctx, "禁用控制、拖拽重排与异步懒加载", "Disabled lists, drag-drop, and lazy load",
+      ),
+    ),
+    (
+      "render_prefix / render_suffix / render_switcher_icon / override_default_node_click_behavior",
+      "Fn?",
+      "None",
+      zh_en(
+        ctx, "前后缀、展开图标与点击行为定制", "Custom prefix/suffix, switcher icon, and click override",
       ),
     ),
   ])
@@ -2144,13 +2554,15 @@ fn page_tree(
       @chrome.page_header(
         title=zh_en(ctx, "树形控件 Tree", "Tree (TreeView)"),
         subtitle=zh_en(
-          ctx, "支持实时关键词过滤、祖先自动展开、一键全展开与父子三态级联勾选的层级树形视图。",
-          "Hierarchical tree view supporting live keyword filtering, ancestor auto-expansion, Expand/Collapse All, and tri-state cascade checkboxes.",
+          ctx, "完整对标 Naive UI 的 17 组树形控件演示：基础、多选、级联策略、过滤、拖拽、异步加载、禁用、前后缀、自定义展开图标、文件树、连接线与点击覆盖。",
+          "Full 17-demo Naive UI Tree showcase covering basic, multiple, cascade, filter, drag-drop, async load, disabled, prefix/suffix, switcher icon, file tree, show-line, checkbox placement, and click override.",
         ),
         badge="Data",
         test_id="page-header-tree",
       ),
-      @chrome.demo_grid([full_tree_demo, nav_tree_demo]),
+      @chrome.demo_grid([
+        d1, d2, d3, d4, d5, d6, d7, d8, d9, d10, d11, d12, d13, d14, d15, d16, d17,
+      ]),
       api,
     ],
     test_id="page-tree",
@@ -2158,12 +2570,15 @@ fn page_tree(
 
   let toc = [
     (
-      "filterable-tree",
-      zh_en(ctx, "实时搜索与三态勾选", "Filterable & Checkable Tree"),
+      "basic",
+      zh_en(ctx, "基础、多选与级联", "Basic, Multiple & Cascade"),
     ),
+    ("filter", zh_en(ctx, "过滤、拖拽与异步", "Filter, Drag & Async")),
     (
-      "compact-tree",
-      zh_en(ctx, "紧凑目录导航树", "Compact Directory Tree"),
+      "custom",
+      zh_en(
+        ctx, "文件树、自定义与覆盖", "File Tree, Custom & Override",
+      ),
     ),
     ("api", "API"),
   ]

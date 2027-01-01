@@ -737,6 +737,79 @@ fn render_upload_page(
     },
   )
 
+  // 6. Image Card Photo Wall & Limit / BeforeUpload
+  let wall_files : @ui_reactive.Signal[Array[@ui_widgets.UploadFileItem]] = @ui_reactive.use_signal([
+      @ui_widgets.UploadFileItem::new(
+        id="wall-1",
+        name="kaguya-dark.jpeg",
+        size_bytes=512000L,
+        progress=1.0,
+        status=@ui_widgets.UploadFileStatus::Done,
+      ),
+      @ui_widgets.UploadFileItem::new(
+        id="wall-2",
+        name="kaguya-light.jpeg",
+        size_bytes=488000L,
+        progress=1.0,
+        status=@ui_widgets.UploadFileStatus::Done,
+      ),
+    ],
+  )
+  let wall_code =
+    #|@ui_widgets.upload(
+    #|  wall_files,
+    #|  list_type=@ui_widgets.UploadListType::ImageCard,
+    #|  max_files=4,
+    #|  accept_extensions=[".png", ".jpg", ".jpeg"],
+    #|  on_before_upload=fn(path, _sz) { true },
+    #|  on_preview=fn(it) { ... },
+    #|)
+  let wall_card = @chrome.demo_card(
+    ctx,
+    title=ci_pick(
+      zh, "照片墙、数量限制与校验 (ImageCard)", "Photo Wall & File Limits (ImageCard)",
+    ),
+    description=ci_pick(
+      zh, "对齐 Naive UI `image-card-style` 与 `before-upload`：内置 96×96 虚线 `+` 上传卡、悬停预览/删除蒙层、最大数量限制 (`max_files=4`) 与扩展名校验。",
+      "Naive UI `image-card-style` & `before-upload` parity: inline 96×96 dashed `+` card, hover preview/remove scrim, `max_files=4`, and extension validation.",
+    ),
+    code=wall_code,
+    test_id="demo-upload-wall",
+    fn() {
+      @ui_widgets.upload(
+        wall_files,
+        list_type=@ui_widgets.UploadListType::ImageCard,
+        max_files=4,
+        accept_extensions=[".png", ".jpg", ".jpeg", ".webp"],
+        on_pick=fn() {
+          ci_pick_real_files_dialog(
+            ctx,
+            title=ci_pick(
+              ctx.is_zh_peek(),
+              "选择图片加入照片墙",
+              "Pick Images for Photo Wall",
+            ),
+            wall_files,
+            file_blobs,
+            upload_seq,
+          )
+        },
+        on_preview=fn(it) {
+          ctx.message(
+            ci_pick(
+              ctx.is_zh_peek(),
+              "预览图片：\{it.name}",
+              "Preview image: \{it.name}",
+            ),
+            variant=@ui_widgets.ToastVariant::Info,
+          )
+        },
+        on_remove=fn(id) { ci_remove_upload_item(wall_files, file_blobs, id) },
+        test_id="upload-wall-widget",
+      )
+    },
+  )
+
   let api = @chrome.api_table(
     ctx,
     title="upload, upload_dropzone & UploadFileItem API",
@@ -832,7 +905,7 @@ fn render_upload_page(
         test_id="page-header-upload",
       ),
       @chrome.demo_grid([
-        basic_card, dragger_card, manual_card, controlled_card, download_card,
+        basic_card, dragger_card, manual_card, controlled_card, download_card, wall_card,
       ]),
       api,
     ],

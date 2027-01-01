@@ -88,6 +88,7 @@ fn glass_pill_style(
     @ui_dsl.bg_dyn(fn() { pill_bg(state.dark.get()) }),
     @ui_dsl.border_dyn(fn() { (1.0, pill_border(state.dark.get())) }),
     @ui_dsl.window_region(@ui_protocol.WindowRegion::NoDrag),
+    @ui_dsl.pointer_events_none(enabled=false),
   ]
   for p in extra {
     props.push(p)
@@ -757,6 +758,7 @@ fn build_left_rail(state : DrawState) -> @ui_dsl.Node {
     width=@ui_protocol.Size::Px(40.0),
     justify=@ui_protocol.Justify::Center,
     align=@ui_protocol.Align::Center,
+    style=@ui_dsl.Style::of([@ui_dsl.pointer_events_none()]),
     children=[rail_pill],
   )
 }
@@ -1080,6 +1082,7 @@ fn build_bottom_dock(state : DrawState) -> @ui_dsl.Node {
     height=@ui_protocol.Size::Px(80.0),
     justify=@ui_protocol.Justify::Center,
     align=@ui_protocol.Align::Center,
+    style=@ui_dsl.Style::of([@ui_dsl.pointer_events_none()]),
     children=[dock_pill],
   )
 }
@@ -1724,6 +1727,7 @@ fn build_brush_popover(state : DrawState) -> @ui_dsl.Node {
       bottom=106.0,
       z_index=30,
       justify=@ui_protocol.Justify::Center,
+      style=@ui_dsl.Style::of([@ui_dsl.pointer_events_none()]),
       children=[
         @ui_dsl.row(
           style=@ui_dsl.Style::of([
@@ -1865,6 +1869,7 @@ fn build_color_popover(state : DrawState) -> @ui_dsl.Node {
       bottom=106.0,
       z_index=30,
       justify=@ui_protocol.Justify::Center,
+      style=@ui_dsl.Style::of([@ui_dsl.pointer_events_none()]),
       children=[
         @ui_dsl.row(
           style=@ui_dsl.Style::of([
@@ -2057,6 +2062,7 @@ fn build_symmetry_popover(state : DrawState) -> @ui_dsl.Node {
       bottom=0.0,
       z_index=30,
       justify=@ui_protocol.Justify::Center,
+      style=@ui_dsl.Style::of([@ui_dsl.pointer_events_none()]),
       children=[panel],
     )
   })
@@ -2141,6 +2147,7 @@ fn build_shape_popover(state : DrawState) -> @ui_dsl.Node {
       bottom=0.0,
       z_index=30,
       justify=@ui_protocol.Justify::Center,
+      style=@ui_dsl.Style::of([@ui_dsl.pointer_events_none()]),
       children=[panel],
     )
   })
@@ -2631,6 +2638,7 @@ fn build_shortcuts_popover(state : DrawState) -> @ui_dsl.Node {
       z_index=35,
       align=@ui_protocol.Align::Center,
       justify=@ui_protocol.Justify::Center,
+      style=@ui_dsl.Style::of([@ui_dsl.pointer_events_none()]),
       children=[panel],
     )
   })
@@ -2647,6 +2655,7 @@ fn build_notice_toast(state : DrawState) -> @ui_dsl.Node {
       bottom=106.0,
       z_index=25,
       justify=@ui_protocol.Justify::Center,
+      style=@ui_dsl.Style::of([@ui_dsl.pointer_events_none()]),
       children=[
         @ui_dsl.row(
           style=glass_pill_style(state, radius_px=16.0, extra=[

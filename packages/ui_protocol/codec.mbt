@@ -688,12 +688,23 @@ pub fn CommandWriter::write_command(
           write_f32_le(self.buf, damping)
           write_f32_le(self.buf, mass)
         }
-        Tween(duration_ms~, easing~) => {
-          self.buf.write_byte(b'\x02')
-          write_f32_le(self.buf, duration_ms)
-          write_f32_le(self.buf, Float::from_int(easing.to_byte().to_int()))
-          write_f32_le(self.buf, 0.0)
-        }
+        Tween(duration_ms~, easing~) =>
+          match easing {
+            CubicBezier(x1, y1, x2, y2) => {
+              self.buf.write_byte(b'\x03')
+              write_f32_le(self.buf, duration_ms)
+              write_f32_le(self.buf, x1)
+              write_f32_le(self.buf, y1)
+              write_f32_le(self.buf, x2)
+              write_f32_le(self.buf, y2)
+            }
+            _ => {
+              self.buf.write_byte(b'\x02')
+              write_f32_le(self.buf, duration_ms)
+              write_f32_le(self.buf, Float::from_int(easing.to_byte().to_int()))
+              write_f32_le(self.buf, 0.0)
+            }
+          }
       }
     }
     SetTransformWithVelocity(id~, transform~, vx~, vy~, delay_ms~) => {
@@ -1475,6 +1486,14 @@ pub fn decode_batch(
               duration_ms=p1,
               easing=Easing::from_byte(p2.to_int().to_byte()),
             )
+          b'\x03' => {
+            let x2 = reader.read_f32_le()
+            let y2 = reader.read_f32_le()
+            Transition::Tween(
+              duration_ms=p1,
+              easing=Easing::CubicBezier(p2, p3, x2, y2),
+            )
+          }
           _ =>
             raise ProtocolError::InvalidEnumTag(
               kind="Transition",

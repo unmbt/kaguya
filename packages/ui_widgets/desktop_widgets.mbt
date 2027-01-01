@@ -18,14 +18,18 @@ pub(all) enum ToastVariant {
   Success
   Warning
   Danger
+  Loading
 }
 
 ///|
-/// Screen anchor placement for `toast_host`.
+/// Screen anchor placement for `toast_host` (all 6 Naive UI corners & centers).
 #derive(Eq, Debug)
 pub(all) enum ToastPlacement {
+  TopLeft
   TopCenter
   TopRight
+  BottomLeft
+  BottomCenter
   BottomRight
 }
 
@@ -44,11 +48,13 @@ pub(all) struct ToastItem {
 pub struct ToastStore {
   items : @ui_reactive.Signal[Array[ToastItem]]
   priv mut next_id : Int32
+  priv max_count : Int32
 }
 
 ///|
-pub fn ToastStore::new() -> ToastStore {
-  { items: @ui_reactive.use_signal([]), next_id: 1, }
+pub fn ToastStore::new(max_count~ : Int32 = 5) -> ToastStore {
+  let limit = if max_count < 1 { 1 } else { max_count }
+  { items: @ui_reactive.use_signal([]), next_id: 1, max_count: limit, }
 }
 
 ///|
@@ -69,15 +75,63 @@ pub fn ToastStore::push(
 ) -> Int32 {
   let id = self.next_id
   self.next_id = id + 1
+  let limit = self.max_count
   self.items.update(fn(arr) {
     let next = arr.copy()
     next.push({ id, title, description, variant, duration_ms, closable, })
-    while next.length() > 5 {
+    while next.length() > limit {
       let _ = next.remove(0)
     }
     next
   })
   id
+}
+
+///|
+/// Update an existing toast in-place (e.g. transitioning a `Loading` toast into
+/// `Success` or `Danger` with a fresh auto-dismiss `duration_ms`).
+pub fn ToastStore::update(
+  self : ToastStore,
+  id : Int32,
+  title? : String,
+  description? : String,
+  variant? : ToastVariant,
+  duration_ms? : Double,
+  closable? : Bool,
+) -> Unit {
+  self.items.update(fn(arr) {
+    let out : Array[ToastItem] = Array(capacity=arr.length())
+    for item in arr {
+      if item.id == id {
+        out.push({
+          id: item.id,
+          title: match title {
+            Some(v) => v
+            None => item.title
+          },
+          description: match description {
+            Some(v) => v
+            None => item.description
+          },
+          variant: match variant {
+            Some(v) => v
+            None => item.variant
+          },
+          duration_ms: match duration_ms {
+            Some(v) => v
+            None => item.duration_ms
+          },
+          closable: match closable {
+            Some(v) => v
+            None => item.closable
+          },
+        })
+      } else {
+        out.push(item)
+      }
+    }
+    out
+  })
 }
 
 ///|
@@ -104,10 +158,11 @@ fn toast_variant_accent(
   t : @ui_dsl.ThemeTokens,
 ) -> @ui_protocol.Color {
   match variant {
-    Info => t.accent_primary
+    Info => t.info
     Success => t.success
     Warning => t.warning
     Danger => t.danger
+    Loading => t.accent_primary
   }
 }
 
@@ -118,12 +173,17 @@ fn toast_variant_glyph(variant : ToastVariant) -> String {
     Success => "✓"
     Warning => "!"
     Danger => "×"
+    Loading => "…"
   }
 }
 
 ///|
-fn bind_toast_auto_dismiss(store : ToastStore) -> Unit {
+fn bind_toast_auto_dismiss(
+  store : ToastStore,
+  paused_ids? : Map[Int32, Bool],
+) -> Unit {
   let remaining : Map[Int32, Double] = Map([])
+  let last_dur : Map[Int32, Double] = Map([])
   let timer_active : Ref[Bool] = Ref(false)
   let _ = @ui_reactive.use_effect(fn() {
     let current = store.items_signal().get()
@@ -156,6 +216,7 @@ fn bind_toast_auto_dismiss(store : ToastStore) -> Unit {
     if current.length() == 0 {
       if remaining.length() > 0 {
         remaining.clear()
+        last_dur.clear()
       }
       return
     }
@@ -164,23 +225,46 @@ fn bind_toast_auto_dismiss(store : ToastStore) -> Unit {
     for item in current {
       active_ids[item.id] = true
       if item.duration_ms <= 0.0 {
+        remaining.remove(item.id)
+        last_dur[item.id] = item.duration_ms
         continue
       }
-      let left = match remaining.get(item.id) {
-        Some(v) => v - dt_ms
-        None => item.duration_ms - dt_ms
+      let is_paused = match paused_ids {
+        Some(m) => m.get(item.id) == Some(true)
+        None => false
       }
+      if is_paused {
+        continue
+      }
+      let prev_d = last_dur.get(item.id)
+      let base_rem = if prev_d != Some(item.duration_ms) {
+        last_dur[item.id] = item.duration_ms
+        item.duration_ms
+      } else {
+        match remaining.get(item.id) {
+          Some(v) => v
+          None => item.duration_ms
+        }
+      }
+      let left = base_rem - dt_ms
       if left <= 0.0 {
         expired.push(item.id)
         remaining.remove(item.id)
+        last_dur.remove(item.id)
       } else {
         remaining[item.id] = left
       }
     }
     let stale : Array[Int32] = []
     remaining.each(fn(k, _) { if !active_ids.contains(k) { stale.push(k) } })
+    last_dur.each(fn(k, _) {
+      if !active_ids.contains(k) && !stale.contains(k) {
+        stale.push(k)
+      }
+    })
     for k in stale {
       remaining.remove(k)
+      last_dur.remove(k)
     }
     for id in expired {
       store.dismiss(id)
@@ -194,6 +278,9 @@ fn toast_icon_badge(
   size_px~ : Float = 22.0,
   glyph_size~ : Float = 12.0,
 ) -> @ui_dsl.Node {
+  if variant == ToastVariant::Loading {
+    return loading_arc_spinner(size_px, 2.2)
+  }
   let t0 = @ui_dsl.use_theme_peek()
   let glyph = @ui_dsl.text(
     toast_variant_glyph(variant),
@@ -229,6 +316,54 @@ fn toast_icon_badge(
     {
       ..@ui_protocol.VisualStyle::empty(),
       bg_color: Some(toast_variant_accent(variant, t)),
+      radius: Some((999.0 : Float)),
+    }
+  })
+  badge_node
+}
+
+///|
+fn toast_icon_badge_dyn(
+  variant_fn : () -> ToastVariant,
+  size_px~ : Float = 22.0,
+  glyph_size~ : Float = 12.0,
+) -> @ui_dsl.Node {
+  let t0 = @ui_dsl.use_theme_peek()
+  let v0 = @ui_reactive.untracked(variant_fn)
+  let glyph = @ui_dsl.text_dyn(
+    fn() { toast_variant_glyph(variant_fn()) },
+    size=glyph_size,
+    weight=@ui_protocol.FontWeight::Bold,
+    color=t0.text_on_accent,
+    align=@ui_protocol.TextAlign::Center,
+    animate=@ui_dsl.theme_transition(),
+  )
+  @ui_dsl.bind_text_style(glyph, fn() {
+    let t = @ui_dsl.use_theme()
+    {
+      font_size: glyph_size,
+      weight: @ui_protocol.FontWeight::Bold,
+      color: t.text_on_accent,
+      align: @ui_protocol.TextAlign::Center,
+      monospace: false,
+    }
+  })
+  let badge_node = @ui_dsl.row(
+    width=@ui_protocol.Size::Px(size_px),
+    height=@ui_protocol.Size::Px(size_px),
+    flex_shrink=0.0,
+    radius=999.0,
+    align=@ui_protocol.Align::Center,
+    justify=@ui_protocol.Justify::Center,
+    bg=toast_variant_accent(v0, t0),
+    animate=@ui_dsl.theme_transition(),
+    children=[glyph],
+  )
+  @ui_dsl.bind_visual_style(badge_node, fn() {
+    let t = @ui_dsl.use_theme()
+    {
+      ..@ui_protocol.VisualStyle::empty(),
+      bg_color: Some(toast_variant_accent(variant_fn(), t)),
       radius: Some((999.0 : Float)),
     }
   })
@@ -275,27 +410,40 @@ fn toast_close_button(id : Int32, on_dismiss : () -> Unit) -> @ui_dsl.Node {
 
 ///|
 /// Global Naive UI-inspired notification & toast host with 120Hz enter/exit transitions,
-/// auto-dismiss countdown progress bar, and configurable screen placement.
+/// `keep_alive_on_hover` pause-on-hover countdown, `Loading` spinner + in-place `update()`,
+/// optional `action_label`/`on_action`, and all 6 screen placements.
 pub fn toast_host(
   store : ToastStore,
   placement~ : ToastPlacement = ToastPlacement::TopRight,
   top_offset~ : Float = 72.0,
+  keep_alive_on_hover~ : Bool = true,
+  action_label? : String,
+  on_action? : (ToastItem) -> Unit,
+  render_action? : (ToastItem) -> @ui_dsl.Node?,
   test_id? : String,
 ) -> @ui_dsl.Node {
-  bind_toast_auto_dismiss(store)
-  let is_center = placement == ToastPlacement::TopCenter
+  let paused_ids : Map[Int32, Bool] = Map([])
+  bind_toast_auto_dismiss(
+    store,
+    paused_ids?=if keep_alive_on_hover { Some(paused_ids) } else { None },
+  )
+  let is_center = placement == ToastPlacement::TopCenter ||
+    placement == ToastPlacement::BottomCenter
   let (enter_tx, enter_ty, exit_tx, exit_ty) : (Float, Float, Float, Float) = match
     placement {
     TopCenter => (0.0, -14.0, 0.0, -14.0)
+    BottomCenter => (0.0, 14.0, 0.0, 14.0)
+    TopLeft | BottomLeft => (-36.0, 0.0, -36.0, 0.0)
     TopRight | BottomRight => (36.0, 0.0, 36.0, 0.0)
   }
-  let list = @ui_dsl.for_each(
+  let list = @ui_dsl.for_each_reactive(
     fn() { store.items.get() },
     key=fn(item) { item.id },
-    fn(item) {
+    fn(tid_num, item_memo) {
+      let item = item_memo.peek()
       let t0 = @ui_dsl.use_theme_peek()
-      let title_node = @ui_dsl.text(
-        item.title,
+      let title_node = @ui_dsl.text_dyn(
+        fn() { item_memo.get().title },
         size=13.5,
         weight=@ui_protocol.FontWeight::SemiBold,
         color=t0.text_primary,
@@ -311,25 +459,53 @@ pub fn toast_host(
           monospace: false,
         }
       })
-      let text_children : Array[@ui_dsl.Node] = [title_node]
-      if item.description.length() > 0 {
-        let desc_node = @ui_dsl.text(
-          item.description,
-          size=12.5,
-          color=t0.text_secondary,
-          animate=@ui_dsl.theme_transition(),
+      let desc_wrap = @ui_dsl.show(
+        fn() { item_memo.get().description.length() > 0 },
+        fn() {
+          let desc_node = @ui_dsl.text_dyn(
+            fn() { item_memo.get().description },
+            size=12.5,
+            color=t0.text_secondary,
+            animate=@ui_dsl.theme_transition(),
+          )
+          @ui_dsl.bind_text_style(desc_node, fn() {
+            let t = @ui_dsl.use_theme()
+            {
+              font_size: 12.5,
+              weight: @ui_protocol.FontWeight::Regular,
+              color: t.text_secondary,
+              align: @ui_protocol.TextAlign::Left,
+              monospace: false,
+            }
+          })
+          desc_node
+        },
+      )
+      let text_children : Array[@ui_dsl.Node] = [title_node, desc_wrap]
+      if render_action is Some(ra) {
+        if ra(item) is Some(custom_act) {
+          text_children.push(
+            @ui_dsl.row(padding=@ui_protocol.Edge::only(top=4.0), children=[
+              custom_act,
+            ]),
+          )
+        }
+      } else if action_label is Some(act_lbl) {
+        text_children.push(
+          @ui_dsl.row(padding=@ui_protocol.Edge::only(top=4.0), children=[
+            button(
+              act_lbl,
+              size=@ui_dsl.ControlSize::Tiny,
+              variant=ButtonVariant::Ghost,
+              test_id="toast-action-\{tid_num}",
+              on_click=fn() {
+                if on_action is Some(cb) {
+                  cb(item_memo.peek())
+                }
+              },
+            ),
+          ]),
         )
-        @ui_dsl.bind_text_style(desc_node, fn() {
-          let t = @ui_dsl.use_theme()
-          {
-            font_size: 12.5,
-            weight: @ui_protocol.FontWeight::Regular,
-            color: t.text_secondary,
-            align: @ui_protocol.TextAlign::Left,
-            monospace: false,
-          }
-        })
-        text_children.push(desc_node)
       }
       let text_col = @ui_dsl.column(
         gap=3.0,
@@ -337,15 +513,28 @@ pub fn toast_host(
         min_width=@ui_protocol.Size::Px(0.0),
         children=text_children,
       )
+      let icon_slot = @ui_dsl.show(
+        fn() { item_memo.get().variant == ToastVariant::Loading },
+        fn() {
+          toast_icon_badge(ToastVariant::Loading, size_px=22.0, glyph_size=12.0)
+        },
+      )
+      let static_icon = @ui_dsl.show(
+        fn() { item_memo.get().variant != ToastVariant::Loading },
+        fn() {
+          toast_icon_badge_dyn(
+            fn() { item_memo.get().variant },
+            size_px=22.0,
+            glyph_size=12.0,
+          )
+        },
+      )
+      let close_slot = @ui_dsl.show(fn() { item_memo.get().closable }, fn() {
+        toast_close_button(tid_num, fn() { store.dismiss(tid_num) })
+      })
       let row_children : Array[@ui_dsl.Node] = [
-        toast_icon_badge(item.variant, size_px=22.0, glyph_size=12.0),
-        text_col,
+        icon_slot, static_icon, text_col, close_slot,
       ]
-      if item.closable {
-        row_children.push(
-          toast_close_button(item.id, fn() { store.dismiss(item.id) }),
-        )
-      }
       let content_row = @ui_dsl.row(
         width=if is_center {
           @ui_protocol.Size::Auto
@@ -364,49 +553,57 @@ pub fn toast_host(
         },
         children=row_children,
       )
-      let card_children : Array[@ui_dsl.Node] = [content_row]
-      if item.duration_ms > 0.0 {
-        let progress_bar = @ui_dsl.row(
-          width=@ui_protocol.Size::Fill,
-          height=@ui_protocol.Size::Px(2.0),
-          bg=toast_variant_accent(item.variant, t0),
-          children=[],
-        )
-        @ui_dsl.bind_visual_style(progress_bar, fn() {
-          let t = @ui_dsl.use_theme()
-          {
-            ..@ui_protocol.VisualStyle::empty(),
-            bg_color: Some(toast_variant_accent(item.variant, t)),
-          }
-        })
-        @ui_protocol.emit_set_transition(
-          progress_bar.id(),
-          0xFFFFU,
-          @ui_protocol.Transition::Instant,
-        )
-        @ui_protocol.emit_set_transform(
-          progress_bar.id(),
-          @ui_protocol.Transform2D::scale(1.0, 1.0),
-        )
-        @ui_dsl.on_mounted(fn() {
+      let progress_slot = @ui_dsl.show(
+        fn() { item_memo.get().duration_ms > 0.0 },
+        fn() {
+          let cur_item = item_memo.peek()
+          let progress_bar = @ui_dsl.row(
+            width=@ui_protocol.Size::Fill,
+            height=@ui_protocol.Size::Px(2.0),
+            bg=toast_variant_accent(cur_item.variant, t0),
+            children=[],
+          )
+          @ui_dsl.bind_visual_style(progress_bar, fn() {
+            let t = @ui_dsl.use_theme()
+            {
+              ..@ui_protocol.VisualStyle::empty(),
+              bg_color: Some(toast_variant_accent(item_memo.get().variant, t)),
+            }
+          })
           @ui_protocol.emit_set_transition(
             progress_bar.id(),
             0xFFFFU,
-            @ui_protocol.Transition::Tween(
-              duration_ms=Float::from_double(item.duration_ms),
-              easing=@ui_protocol.Easing::Linear,
-            ),
+            @ui_protocol.Transition::Instant,
           )
           @ui_protocol.emit_set_transform(
             progress_bar.id(),
-            @ui_protocol.Transform2D::scale(0.0, 1.0),
+            @ui_protocol.Transform2D::scale(1.0, 1.0),
           )
-        })
-        card_children.push(progress_bar)
-      }
+          @ui_dsl.on_mounted(fn() {
+            let dur = item_memo.peek().duration_ms
+            if dur > 0.0 {
+              @ui_protocol.emit_set_transition(
+                progress_bar.id(),
+                0xFFFFU,
+                @ui_protocol.Transition::Tween(
+                  duration_ms=Float::from_double(dur),
+                  easing=@ui_protocol.Easing::Linear,
+                ),
+              )
+              @ui_protocol.emit_set_transform(
+                progress_bar.id(),
+                @ui_protocol.Transform2D::scale(0.0, 1.0),
+              )
+            }
+          })
+          progress_bar
+        },
+      )
+      let card_children : Array[@ui_dsl.Node] = [content_row, progress_slot]
       let card_props : Array[@ui_dsl.StyleProp] = [
         @ui_dsl.radius(12.0),
         @ui_dsl.clip_overflow(),
+        @ui_dsl.pointer_events_none(enabled=false),
         @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface_elevated }),
         @ui_dsl.border_dyn(fn() {
           ((1.0 : Float), @ui_dsl.use_theme().border_subtle)
@@ -428,33 +625,108 @@ pub fn toast_host(
       }
       let card = @ui_dsl.column(
         style=@ui_dsl.Style::of(card_props),
-        test_id="toast-\{item.id}",
+        test_id="toast-\{tid_num}",
         children=card_children,
       )
-      @ui_protocol.emit_set_semantics(card.id(), {
-        ..@ui_protocol.A11yProps::empty(),
-        role: Some(@ui_protocol.A11yRole::Alert),
-        label: Some(item.title),
-        state_bits: Some(@ui_protocol.A11Y_STATE_LIVE_POLITE),
+      if keep_alive_on_hover {
+        let hover_hid = @ui_protocol.register_handler(fn(evt) {
+          match evt {
+            @ui_protocol.EventFrame::Pointer(
+              kind=@ui_protocol.EventKind::PointerEnter,
+              ..
+            ) => paused_ids[tid_num] = true
+            @ui_protocol.EventFrame::Pointer(
+              kind=@ui_protocol.EventKind::PointerLeave,
+              ..
+            ) => paused_ids.remove(tid_num)
+            _ => ()
+          }
+        })
+        @ui_protocol.emit_bind_event(
+          card.id(),
+          @ui_protocol.EventKind::PointerEnter,
+          hover_hid,
+        )
+        @ui_protocol.emit_bind_event(
+          card.id(),
+          @ui_protocol.EventKind::PointerLeave,
+          hover_hid,
+        )
+        @ui_reactive.on_cleanup(fn() {
+          paused_ids.remove(tid_num)
+          @ui_protocol.unregister_handler(hover_hid)
+        })
+      }
+      let _ = @ui_reactive.use_effect(fn() {
+        @ui_protocol.emit_set_semantics(card.id(), {
+          ..@ui_protocol.A11yProps::empty(),
+          role: Some(@ui_protocol.A11yRole::Alert),
+          label: Some(item_memo.get().title),
+          state_bits: Some(@ui_protocol.A11Y_STATE_LIVE_POLITE),
+        })
       })
-      card
+      let is_bottom = placement == ToastPlacement::BottomLeft ||
+        placement == ToastPlacement::BottomCenter ||
+        placement == ToastPlacement::BottomRight
+      let slot_spacer = @ui_dsl.row(
+        style=@ui_dsl.Style::of([
+          @ui_dsl.h(10.0),
+          @ui_dsl.flex_shrink(0.0),
+          @ui_dsl.pointer_events_none(),
+        ]),
+        children=[],
+      )
+      let slot_children : Array[@ui_dsl.Node] = if is_bottom {
+        [slot_spacer, card]
+      } else {
+        [card, slot_spacer]
+      }
+      let slot_props : Array[@ui_dsl.StyleProp] = [
+        @ui_dsl.flex_shrink(0.0),
+        @ui_dsl.pointer_events_none(),
+      ]
+      if is_center {
+        slot_props.push(@ui_dsl.align(@ui_protocol.Align::Center))
+        slot_props.push(@ui_dsl.align_self(@ui_protocol.Align::Center))
+      }
+      let slot = @ui_dsl.column(
+        style=@ui_dsl.Style::of(slot_props),
+        children=slot_children,
+      )
+      @ui_dsl.animate_enter(
+        slot,
+        from_opacity=0.0,
+        from_tx=enter_tx,
+        from_ty=enter_ty,
+        transition=@ui_protocol.Transition::spring_duration(
+          duration_s=0.28,
+          bounce=0.08,
+        ),
+      )
+      slot
     },
-    gap=10.0,
-    stagger_ms=25.0,
-    enter_tx~,
-    enter_ty~,
-    enter_transition=@ui_protocol.Transition::spring_duration(
-      duration_s=0.24,
-      bounce=0.10,
+    gap=0.0,
+    exit_transition=@ui_protocol.Transition::Tween(
+      duration_ms=300.0,
+      easing=@ui_protocol.Easing::CubicBezier(0.4, 0.0, 0.2, 1.0),
     ),
+    exit_opacity=0.0,
     exit_tx~,
     exit_ty~,
-    exit_transition=@ui_protocol.Transition::Tween(
-      duration_ms=180.0,
-      easing=@ui_protocol.Easing::EaseIn,
-    ),
+    exit_collapse_height=true,
   )
   match placement {
+    TopLeft =>
+      @ui_dsl.overlay(
+        position=@ui_protocol.PositionMode::Fixed,
+        top=top_offset,
+        left=20.0,
+        z_index=900,
+        align=@ui_protocol.Align::Start,
+        style=@ui_dsl.Style::of([@ui_dsl.pointer_events_none()]),
+        test_id?,
+        children=[list],
+      )
     TopRight =>
       @ui_dsl.overlay(
         position=@ui_protocol.PositionMode::Fixed,
@@ -462,6 +734,7 @@ pub fn toast_host(
         right=20.0,
         z_index=900,
         align=@ui_protocol.Align::End,
+        style=@ui_dsl.Style::of([@ui_dsl.pointer_events_none()]),
         test_id?,
         children=[list],
       )
@@ -474,6 +747,31 @@ pub fn toast_host(
         width=@ui_protocol.Size::Fill,
         align=@ui_protocol.Align::Center,
         z_index=910,
+        style=@ui_dsl.Style::of([@ui_dsl.pointer_events_none()]),
+        test_id?,
+        children=[list],
+      )
+    BottomLeft =>
+      @ui_dsl.overlay(
+        position=@ui_protocol.PositionMode::Fixed,
+        left=20.0,
+        bottom=20.0,
+        z_index=900,
+        align=@ui_protocol.Align::Start,
+        style=@ui_dsl.Style::of([@ui_dsl.pointer_events_none()]),
+        test_id?,
+        children=[list],
+      )
+    BottomCenter =>
+      @ui_dsl.overlay(
+        position=@ui_protocol.PositionMode::Fixed,
+        bottom=20.0,
+        left=0.0,
+        right=0.0,
+        width=@ui_protocol.Size::Fill,
+        align=@ui_protocol.Align::Center,
+        z_index=910,
+        style=@ui_dsl.Style::of([@ui_dsl.pointer_events_none()]),
         test_id?,
         children=[list],
       )
@@ -484,6 +782,7 @@ pub fn toast_host(
         bottom=20.0,
         z_index=900,
         align=@ui_protocol.Align::End,
+        style=@ui_dsl.Style::of([@ui_dsl.pointer_events_none()]),
         test_id?,
         children=[list],
       )
@@ -497,21 +796,29 @@ pub fn toast_host(
 pub fn message_host(
   store : ToastStore,
   top_offset~ : Float = 72.0,
+  keep_alive_on_hover~ : Bool = true,
   test_id? : String,
 ) -> @ui_dsl.Node {
-  bind_toast_auto_dismiss(store)
-  let list = @ui_dsl.for_each(
+  let paused_ids : Map[Int32, Bool] = Map([])
+  bind_toast_auto_dismiss(
+    store,
+    paused_ids?=if keep_alive_on_hover { Some(paused_ids) } else { None },
+  )
+  let list = @ui_dsl.for_each_reactive(
     fn() { store.items.get() },
     key=fn(item) { item.id },
-    fn(item) {
+    fn(mid, item_memo) {
       let t0 = @ui_dsl.use_theme_peek()
-      let msg_text = if item.description.length() > 0 {
-        "\{item.title} — \{item.description}"
-      } else {
-        item.title
+      let msg_text_fn = fn() -> String {
+        let it = item_memo.get()
+        if it.description.length() > 0 {
+          "\{it.title} — \{it.description}"
+        } else {
+          it.title
+        }
       }
-      let label_node = @ui_dsl.text(
-        msg_text,
+      let label_node = @ui_dsl.text_dyn(
+        msg_text_fn,
         size=13.5,
         weight=@ui_protocol.FontWeight::Medium,
         color=t0.text_primary,
@@ -530,15 +837,25 @@ pub fn message_host(
       let label_wrap = @ui_dsl.column(min_width=@ui_protocol.Size::Px(0.0), children=[
         label_node,
       ])
-      let pill_children : Array[@ui_dsl.Node] = [
-        toast_icon_badge(item.variant, size_px=18.0, glyph_size=11.0),
-        label_wrap,
-      ]
-      if item.closable {
-        pill_children.push(
-          toast_close_button(item.id, fn() { store.dismiss(item.id) }),
-        )
-      }
+      let loading_icon = @ui_dsl.show(
+        fn() { item_memo.get().variant == ToastVariant::Loading },
+        fn() {
+          toast_icon_badge(ToastVariant::Loading, size_px=18.0, glyph_size=11.0)
+        },
+      )
+      let static_icon = @ui_dsl.show(
+        fn() { item_memo.get().variant != ToastVariant::Loading },
+        fn() {
+          toast_icon_badge_dyn(
+            fn() { item_memo.get().variant },
+            size_px=18.0,
+            glyph_size=11.0,
+          )
+        },
+      )
+      let close_slot = @ui_dsl.show(fn() { item_memo.get().closable }, fn() {
+        toast_close_button(mid, fn() { store.dismiss(mid) })
+      })
       let pill = @ui_dsl.row(
         style=@ui_dsl.Style::of([
           @ui_dsl.pad_xy(14.0, 9.0),
@@ -559,33 +876,87 @@ pub fn message_host(
               color=@ui_protocol.Color::rgba(0, 0, 0, 0.20),
             ),
           ),
+          @ui_dsl.pointer_events_none(enabled=false),
           @ui_dsl.animate_layout(),
           @ui_dsl.animate(@ui_dsl.theme_transition()),
         ]),
-        test_id="message-\{item.id}",
-        children=pill_children,
+        test_id="message-\{mid}",
+        children=[loading_icon, static_icon, label_wrap, close_slot],
       )
-      @ui_protocol.emit_set_semantics(pill.id(), {
-        ..@ui_protocol.A11yProps::empty(),
-        role: Some(@ui_protocol.A11yRole::Alert),
-        label: Some(msg_text),
-        state_bits: Some(@ui_protocol.A11Y_STATE_LIVE_POLITE),
+      if keep_alive_on_hover {
+        let hover_hid = @ui_protocol.register_handler(fn(evt) {
+          match evt {
+            @ui_protocol.EventFrame::Pointer(
+              kind=@ui_protocol.EventKind::PointerEnter,
+              ..
+            ) => paused_ids[mid] = true
+            @ui_protocol.EventFrame::Pointer(
+              kind=@ui_protocol.EventKind::PointerLeave,
+              ..
+            ) => paused_ids.remove(mid)
+            _ => ()
+          }
+        })
+        @ui_protocol.emit_bind_event(
+          pill.id(),
+          @ui_protocol.EventKind::PointerEnter,
+          hover_hid,
+        )
+        @ui_protocol.emit_bind_event(
+          pill.id(),
+          @ui_protocol.EventKind::PointerLeave,
+          hover_hid,
+        )
+        @ui_reactive.on_cleanup(fn() {
+          paused_ids.remove(mid)
+          @ui_protocol.unregister_handler(hover_hid)
+        })
+      }
+      let _ = @ui_reactive.use_effect(fn() {
+        @ui_protocol.emit_set_semantics(pill.id(), {
+          ..@ui_protocol.A11yProps::empty(),
+          role: Some(@ui_protocol.A11yRole::Alert),
+          label: Some(msg_text_fn()),
+          state_bits: Some(@ui_protocol.A11Y_STATE_LIVE_POLITE),
+        })
       })
-      pill
+      let msg_spacer = @ui_dsl.row(
+        style=@ui_dsl.Style::of([
+          @ui_dsl.h(8.0),
+          @ui_dsl.flex_shrink(0.0),
+          @ui_dsl.pointer_events_none(),
+        ]),
+        children=[],
+      )
+      let msg_slot = @ui_dsl.column(
+        style=@ui_dsl.Style::of([
+          @ui_dsl.flex_shrink(0.0),
+          @ui_dsl.align(@ui_protocol.Align::Center),
+          @ui_dsl.align_self(@ui_protocol.Align::Center),
+          @ui_dsl.pointer_events_none(),
+        ]),
+        children=[pill, msg_spacer],
+      )
+      @ui_dsl.animate_enter(
+        msg_slot,
+        from_opacity=0.0,
+        from_tx=0.0,
+        from_ty=-14.0,
+        transition=@ui_protocol.Transition::spring_duration(
+          duration_s=0.24,
+          bounce=0.08,
+        ),
+      )
+      msg_slot
     },
-    gap=8.0,
-    enter_tx=0.0,
-    enter_ty=-14.0,
-    enter_transition=@ui_protocol.Transition::spring_duration(
-      duration_s=0.22,
-      bounce=0.10,
-    ),
-    exit_tx=0.0,
-    exit_ty=-14.0,
+    gap=0.0,
     exit_transition=@ui_protocol.Transition::Tween(
-      duration_ms=160.0,
-      easing=@ui_protocol.Easing::EaseIn,
+      duration_ms=260.0,
+      easing=@ui_protocol.Easing::CubicBezier(0.4, 0.0, 0.2, 1.0),
     ),
+    exit_opacity=0.0,
+    exit_ty=-10.0,
+    exit_collapse_height=true,
   )
   @ui_dsl.overlay(
     position=@ui_protocol.PositionMode::Fixed,
@@ -595,6 +966,7 @@ pub fn message_host(
     width=@ui_protocol.Size::Fill,
     align=@ui_protocol.Align::Center,
     z_index=910,
+    style=@ui_dsl.Style::of([@ui_dsl.pointer_events_none()]),
     test_id?,
     children=[list],
   )
@@ -625,9 +997,33 @@ pub fn split_pane(
       v
     }
   }
+  let handle_hovered = @ui_reactive.use_signal(false)
+  let handle_dragging = @ui_reactive.use_signal(false)
+  let drag_start_pos : Ref[Float] = Ref(0.0)
+  let drag_start_ratio : Ref[Float] = Ref(ratio.peek())
+  let root_rect_ref : Ref[@ui_dsl.NodeRect] = Ref({
+    x: 0.0,
+    y: 0.0,
+    width: 0.0,
+    height: 0.0,
+  })
+  let resize_cursor = if vertical {
+    @ui_protocol.CursorIcon::NsResize
+  } else {
+    @ui_protocol.CursorIcon::EwResize
+  }
   let handle = @ui_dsl.column(
     style=@ui_dsl.Style::of([
-      @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().border }),
+      @ui_dsl.cursor(resize_cursor),
+      @ui_dsl.bg_dyn(fn() {
+        let t = @ui_dsl.use_theme()
+        if handle_hovered.get() || handle_dragging.get() {
+          t.accent_primary
+        } else {
+          t.border
+        }
+      }),
+      @ui_dsl.animate(@ui_dsl.theme_transition()),
     ]),
     width=if vertical {
       @ui_protocol.Size::Fill
@@ -647,6 +1043,47 @@ pub fn split_pane(
   )
   let handle_hid = @ui_protocol.register_handler(fn(ev) {
     match ev {
+      @ui_protocol.EventFrame::Pointer(
+        kind=@ui_protocol.EventKind::PointerEnter,
+        ..
+      ) => handle_hovered.set(true)
+      @ui_protocol.EventFrame::Pointer(
+        kind=@ui_protocol.EventKind::PointerLeave,
+        ..
+      ) => handle_hovered.set(false)
+      @ui_protocol.EventFrame::Pointer(
+        kind=@ui_protocol.EventKind::PointerDown,
+        x~,
+        y~,
+        button~,
+        ..
+      ) if button == b'\x00' => {
+        handle_dragging.set(true)
+        drag_start_pos.val = if vertical { y } else { x }
+        drag_start_ratio.val = ratio.peek()
+      }
+      @ui_protocol.EventFrame::Pointer(
+        kind=@ui_protocol.EventKind::PointerMove,
+        x~,
+        y~,
+        ..
+      ) =>
+        if handle_dragging.peek() {
+          let r = root_rect_ref.val
+          let span_raw = if vertical { r.height } else { r.width }
+          let span = if span_raw > (12.0 : Float) {
+            span_raw - (6.0 : Float)
+          } else {
+            (400.0 : Float)
+          }
+          let cur_pos = if vertical { y } else { x }
+          let delta = cur_pos - drag_start_pos.val
+          ratio.set(clamp_ratio(drag_start_ratio.val + delta / span))
+        }
+      @ui_protocol.EventFrame::Pointer(
+        kind=@ui_protocol.EventKind::PointerUp,
+        ..
+      ) => handle_dragging.set(false)
       @ui_protocol.EventFrame::Key(
         kind=@ui_protocol.EventKind::KeyDown,
         key_code~,
@@ -663,6 +1100,31 @@ pub fn split_pane(
       _ => ()
     }
   })
+  @ui_protocol.emit_bind_event(
+    handle.id,
+    @ui_protocol.EventKind::PointerEnter,
+    handle_hid,
+  )
+  @ui_protocol.emit_bind_event(
+    handle.id,
+    @ui_protocol.EventKind::PointerLeave,
+    handle_hid,
+  )
+  @ui_protocol.emit_bind_event(
+    handle.id,
+    @ui_protocol.EventKind::PointerDown,
+    handle_hid,
+  )
+  @ui_protocol.emit_bind_event(
+    handle.id,
+    @ui_protocol.EventKind::PointerMove,
+    handle_hid,
+  )
+  @ui_protocol.emit_bind_event(
+    handle.id,
+    @ui_protocol.EventKind::PointerUp,
+    handle_hid,
+  )
   @ui_protocol.emit_bind_event(
     handle.id,
     @ui_protocol.EventKind::KeyDown,
@@ -701,7 +1163,7 @@ pub fn split_pane(
       ),
     }
   })
-  if vertical {
+  let root = if vertical {
     @ui_dsl.column(
       width=@ui_protocol.Size::Fill,
       height=@ui_protocol.Size::Fill,
@@ -716,6 +1178,9 @@ pub fn split_pane(
       children=[first_pane, handle, second_pane],
     )
   }
+  let rect_sig = @ui_dsl.use_node_rect(root)
+  let _ = @ui_reactive.use_effect(fn() { root_rect_ref.val = rect_sig.get() })
+  root
 }
 
 ///|
@@ -862,14 +1327,21 @@ fn desktop_menu_item_row(
   let t0 = @ui_dsl.use_theme_peek()
   let mut shortcut = ""
   let mut destructive = false
+  let mut icon = ""
   for item in items {
     if item.id == mi.id {
       shortcut = item.shortcut
       destructive = item.destructive
+      icon = item.icon
     }
   }
+  let display_lbl = if icon.is_empty() {
+    mi.label
+  } else {
+    "\{icon} \{mi.label}"
+  }
   let label_node = @ui_dsl.text(
-    mi.label,
+    display_lbl,
     size=13.0,
     weight=@ui_protocol.FontWeight::Medium,
     color=if destructive { t0.danger } else { t0.text_primary },
@@ -969,15 +1441,38 @@ pub fn drawer(
   title~ : String = "",
   side~ : DrawerSide = DrawerSide::Right,
   size~ : Float = 360.0,
+  min_size~ : Float = 220.0,
+  max_size~ : Float = 720.0,
+  resizable~ : Bool = false,
+  header_extra? : () -> @ui_dsl.Node,
+  footer? : () -> @ui_dsl.Node,
   show_mask~ : Bool = true,
   mask_closable~ : Bool = true,
   close_on_esc~ : Bool = true,
+  focus_trap? : @ui_base.FocusTrapState,
+  restore_focus_to? : @ui_protocol.NodeId,
   test_id? : String,
   on_close~ : () -> Unit = fn() {  },
   children~ : () -> Array[@ui_dsl.Node] = fn() { [] },
 ) -> @ui_dsl.Node {
+  let eff_min_size = if min_size <= max_size { min_size } else { max_size }
+  let eff_max_size = if max_size >= min_size { max_size } else { min_size }
+  let cur_size = @ui_reactive.use_signal(size)
+  let trap = match focus_trap {
+    Some(t) => t
+    None =>
+      @ui_base.FocusTrapState::new(focusable_ids=[
+        "drawer-panel", "drawer-close",
+      ])
+  }
+  let _ = @ui_reactive.use_effect(fn() {
+    if !open.get() && trap.is_active() {
+      let _ = trap.deactivate()
+    }
+  })
   let close = fn() {
     if open.peek() {
+      let _ = trap.deactivate()
       open.set(false)
       on_close()
     }
@@ -1101,6 +1596,16 @@ pub fn drawer(
             monospace: false,
           }
         })
+        let close_btn = desktop_close_icon_button(
+          label="Close",
+          test_id?=close_tid,
+          on_press=close,
+        )
+        let header_right_kids : Array[@ui_dsl.Node] = []
+        if header_extra is Some(he) {
+          header_right_kids.push(he())
+        }
+        header_right_kids.push(close_btn)
         let header_row = @ui_dsl.row(
           style=@ui_dsl.Style::of([
             @ui_dsl.w_fill(),
@@ -1110,10 +1615,10 @@ pub fn drawer(
           ]),
           children=[
             title_node,
-            desktop_close_icon_button(
-              label="Close",
-              test_id?=close_tid,
-              on_press=close,
+            @ui_dsl.row(
+              gap=8.0,
+              align=@ui_protocol.Align::Center,
+              children=header_right_kids,
             ),
           ],
         )
@@ -1126,16 +1631,164 @@ pub fn drawer(
           ]),
           children=[],
         )
+        let body_scroll = @ui_dsl.scroll_container(
+          style=@ui_dsl.Style::of([
+            @ui_dsl.flex_grow(1.0),
+            @ui_dsl.min_height(@ui_protocol.Size::Px(0.0)),
+          ]),
+          width=@ui_protocol.Size::Fill,
+          children=[
+            @ui_dsl.column(
+              width=@ui_protocol.Size::Fill,
+              gap=10.0,
+              children=children(),
+            ),
+          ],
+        )
         let panel_children : Array[@ui_dsl.Node] = [
-          header_row,
-          hairline,
-          @ui_dsl.column(
-            width=@ui_protocol.Size::Fill,
-            flex_grow=1.0,
-            gap=10.0,
-            children=children(),
-          ),
+          header_row, hairline, body_scroll,
         ]
+        if footer is Some(ftr) {
+          panel_children.push(
+            @ui_dsl.row(
+              width=@ui_protocol.Size::Fill,
+              height=@ui_protocol.Size::Px(1.0),
+              style=@ui_dsl.Style::of([
+                @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().border_subtle }),
+              ]),
+              children=[],
+            ),
+          )
+          panel_children.push(
+            @ui_dsl.row(
+              width=@ui_protocol.Size::Fill,
+              gap=8.0,
+              align=@ui_protocol.Align::Center,
+              justify=@ui_protocol.Justify::End,
+              test_id?=test_id.map(fn(p) { "\{p}-footer" }),
+              children=[ftr()],
+            ),
+          )
+        }
+        if resizable {
+          let is_horiz = side == DrawerSide::Left || side == DrawerSide::Right
+          let handle_cursor = if is_horiz {
+            @ui_protocol.CursorIcon::EwResize
+          } else {
+            @ui_protocol.CursorIcon::NsResize
+          }
+          let resizer = match side {
+            Right =>
+              @ui_dsl.row(
+                position=@ui_protocol.PositionMode::Absolute,
+                left=0.0,
+                top=0.0,
+                bottom=0.0,
+                width=@ui_protocol.Size::Px(6.0),
+                style=@ui_dsl.Style::of([@ui_dsl.cursor(handle_cursor)]),
+                test_id?=test_id.map(fn(p) { "\{p}-resizer" }),
+                children=[],
+              )
+            Left =>
+              @ui_dsl.row(
+                position=@ui_protocol.PositionMode::Absolute,
+                right=0.0,
+                top=0.0,
+                bottom=0.0,
+                width=@ui_protocol.Size::Px(6.0),
+                style=@ui_dsl.Style::of([@ui_dsl.cursor(handle_cursor)]),
+                test_id?=test_id.map(fn(p) { "\{p}-resizer" }),
+                children=[],
+              )
+            Bottom =>
+              @ui_dsl.row(
+                position=@ui_protocol.PositionMode::Absolute,
+                left=0.0,
+                right=0.0,
+                top=0.0,
+                height=@ui_protocol.Size::Px(6.0),
+                style=@ui_dsl.Style::of([@ui_dsl.cursor(handle_cursor)]),
+                test_id?=test_id.map(fn(p) { "\{p}-resizer" }),
+                children=[],
+              )
+            Top =>
+              @ui_dsl.row(
+                position=@ui_protocol.PositionMode::Absolute,
+                left=0.0,
+                right=0.0,
+                bottom=0.0,
+                height=@ui_protocol.Size::Px(6.0),
+                style=@ui_dsl.Style::of([@ui_dsl.cursor(handle_cursor)]),
+                test_id?=test_id.map(fn(p) { "\{p}-resizer" }),
+                children=[],
+              )
+          }
+          let dragging : Ref[Bool] = Ref(false)
+          let start_coord : Ref[Float] = Ref(0.0)
+          let start_sz : Ref[Float] = Ref(size)
+          let r_hid = @ui_protocol.register_handler(fn(ev) {
+            match ev {
+              @ui_protocol.EventFrame::Pointer(
+                kind=@ui_protocol.EventKind::PointerDown,
+                button~,
+                x~,
+                y~,
+                ..
+              ) if button == b'\x00' => {
+                dragging.val = true
+                start_coord.val = if is_horiz { x } else { y }
+                start_sz.val = cur_size.peek()
+              }
+              @ui_protocol.EventFrame::Pointer(
+                kind=@ui_protocol.EventKind::PointerMove,
+                x~,
+                y~,
+                ..
+              ) =>
+                if dragging.val {
+                  let delta = match side {
+                    Right => start_coord.val - x
+                    Left => x - start_coord.val
+                    Bottom => start_coord.val - y
+                    Top => y - start_coord.val
+                  }
+                  let raw = start_sz.val + delta
+                  let clamped = if raw < eff_min_size {
+                    eff_min_size
+                  } else if raw > eff_max_size {
+                    eff_max_size
+                  } else {
+                    raw
+                  }
+                  cur_size.set(clamped)
+                }
+              @ui_protocol.EventFrame::Pointer(
+                kind=@ui_protocol.EventKind::PointerUp,
+                ..
+              ) => dragging.val = false
+              _ => ()
+            }
+          })
+          @ui_protocol.emit_bind_event(
+            resizer.id(),
+            @ui_protocol.EventKind::PointerDown,
+            r_hid,
+          )
+          @ui_protocol.emit_bind_event(
+            resizer.id(),
+            @ui_protocol.EventKind::PointerMove,
+            r_hid,
+          )
+          @ui_protocol.emit_bind_event(
+            resizer.id(),
+            @ui_protocol.EventKind::PointerUp,
+            r_hid,
+          )
+          @ui_reactive.on_cleanup(fn() {
+            @ui_protocol.unregister_handler(r_hid)
+          })
+          panel_children.push(resizer)
+        }
         let panel_style = @ui_dsl.Style::of([
           @ui_dsl.pad(20.0),
           @ui_dsl.gap(14.0),
@@ -1159,7 +1812,7 @@ pub fn drawer(
               left=0.0,
               top=0.0,
               bottom=0.0,
-              width=@ui_protocol.Size::Px(size),
+              width=@ui_protocol.Size::Px(cur_size.peek()),
               z_index=600,
               style=panel_style,
               test_id?,
@@ -1171,7 +1824,7 @@ pub fn drawer(
               right=0.0,
               top=0.0,
               bottom=0.0,
-              width=@ui_protocol.Size::Px(size),
+              width=@ui_protocol.Size::Px(cur_size.peek()),
               z_index=600,
               style=panel_style,
               test_id?,
@@ -1183,7 +1836,7 @@ pub fn drawer(
               left=0.0,
               right=0.0,
               top=0.0,
-              height=@ui_protocol.Size::Px(size),
+              height=@ui_protocol.Size::Px(cur_size.peek()),
               z_index=600,
               style=panel_style,
               test_id?,
@@ -1195,13 +1848,33 @@ pub fn drawer(
               left=0.0,
               right=0.0,
               bottom=0.0,
-              height=@ui_protocol.Size::Px(size),
+              height=@ui_protocol.Size::Px(cur_size.peek()),
               z_index=600,
               style=panel_style,
               test_id?,
               children=panel_children,
             )
         }
+        if resizable {
+          @ui_dsl.bind_layout_style(panel, fn() {
+            let sz = cur_size.get()
+            match side {
+              Left | Right =>
+                {
+                  ..@ui_protocol.LayoutStyle::empty(),
+                  width: Some(@ui_protocol.Size::Px(sz)),
+                }
+              Top | Bottom =>
+                {
+                  ..@ui_protocol.LayoutStyle::empty(),
+                  height: Some(@ui_protocol.Size::Px(sz)),
+                }
+            }
+          })
+        }
+        trap.set_focusable_nodes([panel.id(), close_btn.id()])
+        trap.activate(restore_node?=restore_focus_to)
+        @ui_reactive.on_cleanup(fn() { let _ = trap.deactivate() })
         @ui_protocol.emit_set_semantics(panel.id(), {
           role: Some(@ui_protocol.A11yRole::Dialog),
           label: Some(title),
@@ -1209,26 +1882,30 @@ pub fn drawer(
           description: None,
           state_bits: Some(@ui_protocol.A11Y_STATE_FOCUSABLE),
         })
-        if close_on_esc {
-          let key_hid = @ui_protocol.register_handler(fn(ev) {
-            match ev {
-              @ui_protocol.EventFrame::Key(
-                kind=@ui_protocol.EventKind::KeyDown,
-                key_code~,
-                ..
-              ) if key_code == @ui_protocol.KEY_ESCAPE => close()
-              _ => ()
-            }
-          })
-          @ui_protocol.emit_bind_event(
-            panel.id(),
-            @ui_protocol.EventKind::KeyDown,
-            key_hid,
-          )
-          @ui_reactive.on_cleanup(fn() {
-            @ui_protocol.unregister_handler(key_hid)
-          })
-        }
+        let key_hid = @ui_protocol.register_handler(fn(ev) {
+          match ev {
+            @ui_protocol.EventFrame::Key(
+              kind=@ui_protocol.EventKind::KeyDown,
+              key_code~,
+              modifiers~,
+              ..
+            ) =>
+              if close_on_esc && key_code == @ui_protocol.KEY_ESCAPE {
+                close()
+              } else {
+                ignore(trap.handle_tab(key_code, modifiers))
+              }
+            _ => ()
+          }
+        })
+        @ui_protocol.emit_bind_event(
+          panel.id(),
+          @ui_protocol.EventKind::KeyDown,
+          key_hid,
+        )
+        @ui_reactive.on_cleanup(fn() {
+          @ui_protocol.unregister_handler(key_hid)
+        })
         @ui_protocol.request_focus(panel.id())
         @ui_dsl.on_mounted(fn() {
           if open.peek() {
@@ -1347,42 +2024,18 @@ pub fn command_palette(
 }
 
 ///|
-/// Hover tooltip wrapping a trigger node with viewport-aware `Fixed` placement,
-/// ancestor-diffed `PointerEnter`/`PointerLeave`, and `pointer_events_none` overlay.
+/// Hover tooltip wrapping a trigger node with 12-way `@ui_base.FloatingPlacement`,
+/// viewport-aware `flip`/`shift` clamping, optional `delay_ms`, optional arrow,
+/// Naive UI light-mode dark inverted surface (`inverted=true`), and `pointer_events_none`.
 pub fn tooltip(
   text : String,
   trigger : @ui_dsl.Node,
+  placement~ : @ui_base.FloatingPlacement = @ui_base.FloatingPlacement::Top,
+  delay_ms~ : Float = 0.0,
+  show_arrow~ : Bool = true,
+  inverted~ : Bool = true,
   test_id? : String,
 ) -> @ui_dsl.Node {
-  let visible = @ui_reactive.use_signal(false)
-  let wrapper = @ui_dsl.column(test_id?, children=[trigger])
-  let enter_hid = @ui_protocol.register_handler(fn(_ev) { visible.set(true) })
-  let leave_hid = @ui_protocol.register_handler(fn(_ev) { visible.set(false) })
-  @ui_protocol.emit_bind_event(
-    wrapper.id,
-    @ui_protocol.EventKind::PointerEnter,
-    enter_hid,
-  )
-  @ui_protocol.emit_bind_event(
-    wrapper.id,
-    @ui_protocol.EventKind::PointerLeave,
-    leave_hid,
-  )
-  @ui_reactive.on_cleanup(fn() {
-    @ui_protocol.unregister_handler(enter_hid)
-    @ui_protocol.unregister_handler(leave_hid)
-    @ui_protocol.emit_bind_event(
-      wrapper.id,
-      @ui_protocol.EventKind::PointerEnter,
-      @ui_protocol.HandlerId::new(0U),
-    )
-    @ui_protocol.emit_bind_event(
-      wrapper.id,
-      @ui_protocol.EventKind::PointerLeave,
-      @ui_protocol.HandlerId::new(0U),
-    )
-  })
-  let rect_sig = @ui_dsl.use_node_rect(wrapper)
   let mut char_units : Double = 0.0
   for ch in text {
     if ch.to_int() > 127 {
@@ -1407,21 +2060,52 @@ pub fn tooltip(
     Some(tid) => Some("\{tid}-content")
     None => None
   }
-  let tip_host = @ui_dsl.show(
-    fn() { visible.get() },
+  let tip_bg = fn(t : @ui_dsl.ThemeTokens) -> @ui_protocol.Color {
+    if inverted && t.mode == @ui_dsl.ThemeMode::Light {
+      @ui_protocol.Color::hex(0x1F2225U)
+    } else {
+      t.bg_surface_elevated
+    }
+  }
+  let tip_fg = fn(t : @ui_dsl.ThemeTokens) -> @ui_protocol.Color {
+    if inverted && t.mode == @ui_dsl.ThemeMode::Light {
+      @ui_protocol.Color::hex(0xF8FAFCU)
+    } else {
+      t.text_primary
+    }
+  }
+  let tip_border = fn(t : @ui_dsl.ThemeTokens) -> @ui_protocol.Color {
+    if inverted && t.mode == @ui_dsl.ThemeMode::Light {
+      @ui_protocol.Color::hex(0x1F2225U)
+    } else {
+      t.border_subtle
+    }
+  }
+  @ui_base.headless_tooltip(
+    placement~,
+    offset=8.0,
+    padding=8.0,
+    flip=true,
+    shift=true,
+    delay_ms~,
+    fallback_width=est_w,
+    fallback_height=est_h,
+    z_index=800,
     exit_transition=@ui_protocol.Transition::Tween(
       duration_ms=120.0,
-      easing=@ui_protocol.Easing::EaseOut,
+      easing=@ui_dsl.easing_accelerate(),
     ),
     exit_opacity=0.0,
     exit_ty=4.0,
-    fn() {
+    test_id?,
+    render_trigger=fn(_) { trigger },
+    render_content=fn(resolved_placement) {
       let t0 = @ui_dsl.use_theme_peek()
       let tip_text = @ui_dsl.text(
         text,
         size=12.5,
         weight=@ui_protocol.FontWeight::Medium,
-        color=t0.text_primary,
+        color=tip_fg(t0),
         animate=@ui_dsl.theme_transition(),
       )
       @ui_dsl.bind_text_style(tip_text, fn() {
@@ -1429,11 +2113,21 @@ pub fn tooltip(
         {
           font_size: 12.5,
           weight: @ui_protocol.FontWeight::Medium,
-          color: t.text_primary,
+          color: tip_fg(t),
           align: @ui_protocol.TextAlign::Left,
           monospace: false,
         }
       })
+      let tip_children : Array[@ui_dsl.Node] = [tip_text]
+      if show_arrow {
+        tip_children.push(
+          popover_arrow_node_dyn(
+            resolved_placement,
+            fn() { tip_bg(@ui_dsl.use_theme()) },
+            fn() { tip_border(@ui_dsl.use_theme()) },
+          ),
+        )
+      }
       let tip = @ui_dsl.overlay(
         position=@ui_protocol.PositionMode::Fixed,
         z_index=800,
@@ -1442,9 +2136,9 @@ pub fn tooltip(
           @ui_dsl.pad_xy(10.0, 6.0),
           @ui_dsl.pointer_events_none(),
           @ui_dsl.radius_dyn(fn() { @ui_dsl.use_theme().radius_sm }),
-          @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface_elevated }),
+          @ui_dsl.bg_dyn(fn() { tip_bg(@ui_dsl.use_theme()) }),
           @ui_dsl.border_dyn(fn() {
-            ((1.0 : Float), @ui_dsl.use_theme().border_subtle)
+            ((1.0 : Float), tip_border(@ui_dsl.use_theme()))
           }),
           @ui_dsl.shadow(
             @ui_protocol.BoxShadow::new(
@@ -1456,64 +2150,20 @@ pub fn tooltip(
           @ui_dsl.animate(@ui_dsl.theme_transition()),
         ]),
         test_id?=tip_tid,
-        children=[tip_text],
+        children=tip_children,
       )
-      let tip_rect_sig = @ui_dsl.use_node_rect(tip)
-      @ui_dsl.bind_layout_style(tip, fn() {
-        let r = rect_sig.get()
-        let tr = tip_rect_sig.get()
-        let (vp_w_raw, vp_h_raw) = @ui_protocol.viewport_size()
-        let vp_w = if vp_w_raw > (0.0 : Float) {
-          vp_w_raw
-        } else {
-          (1280.0 : Float)
-        }
-        let vp_h = if vp_h_raw > (0.0 : Float) {
-          vp_h_raw
-        } else {
-          (720.0 : Float)
-        }
-        let tip_w = if tr.width > (1.0 : Float) { tr.width } else { est_w }
-        let tip_h = if tr.height > (1.0 : Float) { tr.height } else { est_h }
-        let mut left_px = r.x + r.width * (0.5 : Float) - tip_w * (0.5 : Float)
-        let max_left = vp_w - tip_w - (8.0 : Float)
-        if left_px > max_left {
-          left_px = max_left
-        }
-        if left_px < (8.0 : Float) {
-          left_px = (8.0 : Float)
-        }
-        let mut top_px = if r.y < tip_h + (12.0 : Float) {
-          r.y + r.height + (8.0 : Float)
-        } else {
-          r.y - tip_h - (8.0 : Float)
-        }
-        let max_top = vp_h - tip_h - (8.0 : Float)
-        if top_px > max_top {
-          top_px = max_top
-        }
-        if top_px < (8.0 : Float) {
-          top_px = (8.0 : Float)
-        }
-        {
-          ..@ui_protocol.LayoutStyle::empty(),
-          left: Some(left_px),
-          top: Some(top_px),
-        }
-      })
       @ui_dsl.animate_enter(
         tip,
         from_opacity=0.0,
         from_ty=4.0,
         transition=@ui_protocol.Transition::Tween(
           duration_ms=140.0,
-          easing=@ui_protocol.Easing::EaseOut,
+          easing=@ui_dsl.easing_decelerate(),
         ),
       )
       tip
     },
   )
-  @ui_dsl.group(children=[wrapper, tip_host])
 }
 
 ///|
@@ -1523,6 +2173,10 @@ pub(all) struct MenuActionItem {
   shortcut : String
   disabled : Bool
   destructive : Bool
+  icon : String
+  is_divider : Bool
+  group_label : String
+  children : Array[MenuActionItem]
   on_select : () -> Unit
 }
 
@@ -1533,16 +2187,68 @@ pub fn MenuActionItem::new(
   shortcut~ : String = "",
   disabled~ : Bool = false,
   destructive~ : Bool = false,
+  icon~ : String = "",
+  children~ : Array[MenuActionItem] = [],
   on_select : () -> Unit,
 ) -> MenuActionItem {
-  { id, label, shortcut, disabled, destructive, on_select, }
+  {
+    id,
+    label,
+    shortcut,
+    disabled,
+    destructive,
+    icon,
+    is_divider: false,
+    group_label: "",
+    children,
+    on_select,
+  }
 }
 
 ///|
-/// Dropdown menu with shortcut badges and keyboard dismissal.
+/// Construct a horizontal divider separator inside `dropdown_menu` / `context_menu`.
+pub fn MenuActionItem::divider(id~ : String = "divider") -> MenuActionItem {
+  {
+    id,
+    label: "",
+    shortcut: "",
+    disabled: true,
+    destructive: false,
+    icon: "",
+    is_divider: true,
+    group_label: "",
+    children: [],
+    on_select: fn() {  },
+  }
+}
+
+///|
+/// Construct a non-interactive section group header inside `dropdown_menu`.
+pub fn MenuActionItem::group(id~ : String, label~ : String) -> MenuActionItem {
+  {
+    id,
+    label,
+    shortcut: "",
+    disabled: true,
+    destructive: false,
+    icon: "",
+    is_divider: false,
+    group_label: label,
+    children: [],
+    on_select: fn() {  },
+  }
+}
+
+///|
+/// Dropdown menu with shortcut badges, custom `trigger_node` slot, `Hover`/`Click` trigger,
+/// viewport `flip`/`shift` collision avoidance, dividers, group labels, icons, submenus,
+/// and keyboard dismissal.
 pub fn dropdown_menu(
   trigger_label : String,
   items : Array[MenuActionItem],
+  trigger_node? : @ui_dsl.Node,
+  trigger_mode~ : PopoverTrigger = PopoverTrigger::Click,
+  placement~ : @ui_base.FloatingPlacement = @ui_base.FloatingPlacement::BottomStart,
   open? : @ui_reactive.Signal[Bool],
   test_id? : String,
 ) -> @ui_dsl.Node {
@@ -1551,9 +2257,56 @@ pub fn dropdown_menu(
     None => @ui_reactive.use_signal(false)
   }
   let base_items : Array[@ui_base.HeadlessMenuItem] = []
+  let non_closing_ids : Array[String] = []
   for item in items {
     base_items.push({ id: item.id, label: item.label, disabled: item.disabled, })
+    if !item.children.is_empty() ||
+      item.is_divider ||
+      !item.group_label.is_empty() {
+      non_closing_ids.push(item.id)
+    }
   }
+  let trig_hov : Ref[Bool] = Ref(false)
+  let menu_hov : Ref[Bool] = Ref(false)
+  let hover_closing : Ref[Bool] = Ref(false)
+  let hover_elapsed : Ref[Double] = Ref(0.0)
+  let hover_timer_on : Ref[Bool] = Ref(false)
+  let stop_hover_timer = fn() {
+    hover_closing.val = false
+    hover_elapsed.val = 0.0
+    if hover_timer_on.val {
+      hover_timer_on.val = false
+      @ui_protocol.end_frame_timer()
+    }
+  }
+  let schedule_hover_close = fn() {
+    if trig_hov.val || menu_hov.val {
+      return
+    }
+    hover_closing.val = true
+    hover_elapsed.val = 0.0
+    if !hover_timer_on.val {
+      hover_timer_on.val = true
+      @ui_protocol.begin_frame_timer()
+    }
+  }
+  if trigger_mode == PopoverTrigger::Hover {
+    @ui_dsl.on_frame_step(fn(dt_ms) {
+      if !hover_closing.val || dt_ms <= 0.0 {
+        return
+      }
+      if trig_hov.val || menu_hov.val {
+        stop_hover_timer()
+        return
+      }
+      hover_elapsed.val = hover_elapsed.val + dt_ms
+      if hover_elapsed.val >= 120.0 {
+        stop_hover_timer()
+        open_sig.set(false)
+      }
+    })
+  }
+  @ui_reactive.on_cleanup(fn() { stop_hover_timer() })
   let clean_label = if trigger_label.has_suffix(" v") ||
     trigger_label.has_suffix(" ▾") {
     trigger_label[0:trigger_label.length() - 2].to_owned()
@@ -1561,65 +2314,155 @@ pub fn dropdown_menu(
     trigger_label
   }
   let t0 = @ui_dsl.use_theme_peek()
-  let label_node = @ui_dsl.text(
-    clean_label,
-    size=13.5,
-    weight=@ui_protocol.FontWeight::Medium,
-    color=t0.text_primary,
-    animate=@ui_dsl.theme_transition(),
-  )
-  @ui_dsl.bind_text_style(label_node, fn() {
-    let t = @ui_dsl.use_theme()
-    {
-      font_size: 13.5,
-      weight: @ui_protocol.FontWeight::Medium,
-      color: t.text_primary,
-      align: @ui_protocol.TextAlign::Left,
-      monospace: false,
-    }
-  })
-  let chevron_node = @ui_dsl.text(
-    "▾",
-    size=12.0,
-    weight=@ui_protocol.FontWeight::Medium,
-    color=t0.text_muted,
-    align=@ui_protocol.TextAlign::Center,
-    animate=@ui_dsl.theme_transition(),
-  )
-  @ui_dsl.bind_text_style(chevron_node, fn() {
-    let t = @ui_dsl.use_theme()
-    {
-      font_size: 12.0,
-      weight: @ui_protocol.FontWeight::Medium,
-      color: t.text_muted,
-      align: @ui_protocol.TextAlign::Center,
-      monospace: false,
-    }
-  })
   let trigger_tid = match test_id {
     Some(tid) => "\{tid}-trigger"
     None => "dropdown-trigger"
   }
-  let trigger_row = @ui_dsl.row(
-    style=@ui_dsl.Style::of([
-      @ui_dsl.gap(8.0),
-      @ui_dsl.pad_xy(12.0, 7.0),
-      @ui_dsl.align(@ui_protocol.Align::Center),
-      @ui_dsl.justify(@ui_protocol.Justify::SpaceBetween),
-      @ui_dsl.cursor(@ui_protocol.CursorIcon::Pointer),
-      @ui_dsl.radius_dyn(fn() { @ui_dsl.use_theme().radius_sm }),
-      @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface_secondary }),
-      @ui_dsl.border_dyn(fn() {
-        ((1.0 : Float), @ui_dsl.use_theme().border_subtle)
-      }),
-      @ui_dsl.animate(@ui_dsl.theme_transition()),
-    ]),
-    test_id=trigger_tid,
-    children=[label_node, chevron_node],
-  )
-  let trigger = @ui_base.headless_button(trigger_row, clean_label, on_press=fn() {
-    open_sig.update(fn(v) { !v })
-  })
+  let trigger = match trigger_node {
+    Some(custom_node) => {
+      let wrap = @ui_dsl.row(test_id=trigger_tid, children=[custom_node])
+      if trigger_mode == PopoverTrigger::Hover {
+        let hid = @ui_protocol.register_handler(fn(ev) {
+          match ev {
+            @ui_protocol.EventFrame::Pointer(
+              kind=@ui_protocol.EventKind::PointerEnter,
+              ..
+            ) => {
+              trig_hov.val = true
+              stop_hover_timer()
+              open_sig.set(true)
+            }
+            @ui_protocol.EventFrame::Pointer(
+              kind=@ui_protocol.EventKind::PointerLeave,
+              ..
+            ) => {
+              trig_hov.val = false
+              schedule_hover_close()
+            }
+            @ui_protocol.EventFrame::Pointer(
+              kind=@ui_protocol.EventKind::Click,
+              ..
+            ) => open_sig.update(fn(v) { !v })
+            _ => ()
+          }
+        })
+        @ui_protocol.emit_bind_event(
+          wrap.id(),
+          @ui_protocol.EventKind::PointerEnter,
+          hid,
+        )
+        @ui_protocol.emit_bind_event(
+          wrap.id(),
+          @ui_protocol.EventKind::PointerLeave,
+          hid,
+        )
+        @ui_protocol.emit_bind_event(
+          wrap.id(),
+          @ui_protocol.EventKind::Click,
+          hid,
+        )
+        @ui_reactive.on_cleanup(fn() { @ui_protocol.unregister_handler(hid) })
+        wrap
+      } else {
+        @ui_base.headless_button(wrap, clean_label, on_press=fn() {
+          open_sig.update(fn(v) { !v })
+        })
+      }
+    }
+    None => {
+      let label_node = @ui_dsl.text(
+        clean_label,
+        size=13.5,
+        weight=@ui_protocol.FontWeight::Medium,
+        color=t0.text_primary,
+        animate=@ui_dsl.theme_transition(),
+      )
+      @ui_dsl.bind_text_style(label_node, fn() {
+        let t = @ui_dsl.use_theme()
+        {
+          font_size: 13.5,
+          weight: @ui_protocol.FontWeight::Medium,
+          color: t.text_primary,
+          align: @ui_protocol.TextAlign::Left,
+          monospace: false,
+        }
+      })
+      let chevron_node = @ui_dsl.text(
+        "▾",
+        size=12.0,
+        weight=@ui_protocol.FontWeight::Medium,
+        color=t0.text_muted,
+        align=@ui_protocol.TextAlign::Center,
+        animate=@ui_dsl.theme_transition(),
+      )
+      @ui_dsl.bind_text_style(chevron_node, fn() {
+        let t = @ui_dsl.use_theme()
+        {
+          font_size: 12.0,
+          weight: @ui_protocol.FontWeight::Medium,
+          color: t.text_muted,
+          align: @ui_protocol.TextAlign::Center,
+          monospace: false,
+        }
+      })
+      let trigger_row = @ui_dsl.row(
+        style=@ui_dsl.Style::of([
+          @ui_dsl.gap(8.0),
+          @ui_dsl.pad_xy(12.0, 7.0),
+          @ui_dsl.align(@ui_protocol.Align::Center),
+          @ui_dsl.justify(@ui_protocol.Justify::SpaceBetween),
+          @ui_dsl.cursor(@ui_protocol.CursorIcon::Pointer),
+          @ui_dsl.radius_dyn(fn() { @ui_dsl.use_theme().radius_sm }),
+          @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface_secondary }),
+          @ui_dsl.border_dyn(fn() {
+            ((1.0 : Float), @ui_dsl.use_theme().border_subtle)
+          }),
+          @ui_dsl.animate(@ui_dsl.theme_transition()),
+        ]),
+        test_id=trigger_tid,
+        children=[label_node, chevron_node],
+      )
+      if trigger_mode == PopoverTrigger::Hover {
+        let hov_hid = @ui_protocol.register_handler(fn(ev) {
+          match ev {
+            @ui_protocol.EventFrame::Pointer(
+              kind=@ui_protocol.EventKind::PointerEnter,
+              ..
+            ) => {
+              trig_hov.val = true
+              stop_hover_timer()
+              open_sig.set(true)
+            }
+            @ui_protocol.EventFrame::Pointer(
+              kind=@ui_protocol.EventKind::PointerLeave,
+              ..
+            ) => {
+              trig_hov.val = false
+              schedule_hover_close()
+            }
+            _ => ()
+          }
+        })
+        @ui_protocol.emit_bind_event(
+          trigger_row.id(),
+          @ui_protocol.EventKind::PointerEnter,
+          hov_hid,
+        )
+        @ui_protocol.emit_bind_event(
+          trigger_row.id(),
+          @ui_protocol.EventKind::PointerLeave,
+          hov_hid,
+        )
+        @ui_reactive.on_cleanup(fn() {
+          @ui_protocol.unregister_handler(hov_hid)
+        })
+      }
+      @ui_base.headless_button(trigger_row, clean_label, on_press=fn() {
+        open_sig.update(fn(v) { !v })
+      })
+    }
+  }
+  let trigger_rect = @ui_dsl.use_node_rect(trigger)
   let backdrop_tid = match test_id {
     Some(tid) => Some("\{tid}-backdrop")
     None => None
@@ -1628,49 +2471,60 @@ pub fn dropdown_menu(
     Some(tid) => Some("\{tid}-menu")
     None => None
   }
-  let backdrop_layer = @ui_dsl.show(fn() { open_sig.get() }, fn() {
-    let backdrop = @ui_dsl.overlay(
-      position=@ui_protocol.PositionMode::Fixed,
-      left=0.0,
-      right=0.0,
-      top=0.0,
-      bottom=0.0,
-      z_index=719,
-      test_id?=backdrop_tid,
-      children=[],
-    )
-    let bd_hid = @ui_protocol.register_handler(fn(ev) {
-      match ev {
-        @ui_protocol.EventFrame::Pointer(kind=@ui_protocol.EventKind::Click, ..) =>
-          open_sig.set(false)
-        @ui_protocol.EventFrame::Key(
-          kind=@ui_protocol.EventKind::KeyDown,
-          key_code~,
-          ..
-        ) if key_code == @ui_protocol.KEY_ESCAPE => open_sig.set(false)
-        _ => ()
-      }
+  let backdrop_layer = if trigger_mode == PopoverTrigger::Hover {
+    @ui_dsl.group(children=[])
+  } else {
+    @ui_dsl.show(fn() { open_sig.get() }, fn() {
+      let backdrop = @ui_dsl.overlay(
+        position=@ui_protocol.PositionMode::Fixed,
+        left=0.0,
+        right=0.0,
+        top=0.0,
+        bottom=0.0,
+        z_index=719,
+        test_id?=backdrop_tid,
+        children=[],
+      )
+      let bd_hid = @ui_protocol.register_handler(fn(ev) {
+        match ev {
+          @ui_protocol.EventFrame::Pointer(
+            kind=@ui_protocol.EventKind::Click,
+            ..
+          ) => open_sig.set(false)
+          @ui_protocol.EventFrame::Key(
+            kind=@ui_protocol.EventKind::KeyDown,
+            key_code~,
+            ..
+          ) if key_code == @ui_protocol.KEY_ESCAPE => open_sig.set(false)
+          _ => ()
+        }
+      })
+      @ui_protocol.emit_bind_event(
+        backdrop.id(),
+        @ui_protocol.EventKind::Click,
+        bd_hid,
+      )
+      @ui_protocol.emit_bind_event(
+        backdrop.id(),
+        @ui_protocol.EventKind::KeyDown,
+        bd_hid,
+      )
+      @ui_reactive.on_cleanup(fn() { @ui_protocol.unregister_handler(bd_hid) })
+      backdrop
     })
-    @ui_protocol.emit_bind_event(
-      backdrop.id(),
-      @ui_protocol.EventKind::Click,
-      bd_hid,
-    )
-    @ui_protocol.emit_bind_event(
-      backdrop.id(),
-      @ui_protocol.EventKind::KeyDown,
-      bd_hid,
-    )
-    @ui_reactive.on_cleanup(fn() { @ui_protocol.unregister_handler(bd_hid) })
-    backdrop
-  })
+  }
   let menu_layer = @ui_base.headless_menu(
     open_sig,
     base_items,
+    non_closing_ids~,
     label=clean_label,
     on_select=fn(chosen_id) {
       for item in items {
-        if item.id == chosen_id && !item.disabled {
+        if item.id == chosen_id &&
+          !item.disabled &&
+          item.children.is_empty() &&
+          !item.is_divider &&
+          item.group_label.is_empty() {
           (item.on_select)()
         }
       }
@@ -1684,16 +2538,163 @@ pub fn dropdown_menu(
     exit_sy=0.94,
     exit_ty=-4.0,
     render_item=fn(mi, highlighted) {
-      desktop_menu_item_row(mi, items, highlighted, "menu-item-\{mi.id}")
+      let mut matched_item : MenuActionItem? = None
+      for it in items {
+        if it.id == mi.id {
+          matched_item = Some(it)
+          break
+        }
+      }
+      match matched_item {
+        Some(it) if it.is_divider =>
+          @ui_dsl.row(
+            width=@ui_protocol.Size::Fill,
+            padding=@ui_protocol.Edge::symmetric(vertical=4.0, horizontal=6.0),
+            children=[divider()],
+          )
+        Some(it) if !it.group_label.is_empty() => {
+          let grp_txt = @ui_dsl.text(
+            it.group_label,
+            size=11.0,
+            weight=@ui_protocol.FontWeight::SemiBold,
+            color=@ui_dsl.use_theme_peek().text_muted,
+          )
+          @ui_dsl.bind_text_style(grp_txt, fn() {
+            let t = @ui_dsl.use_theme()
+            {
+              font_size: 11.0,
+              weight: @ui_protocol.FontWeight::SemiBold,
+              color: t.text_muted,
+              align: @ui_protocol.TextAlign::Left,
+              monospace: false,
+            }
+          })
+          @ui_dsl.row(
+            width=@ui_protocol.Size::Fill,
+            padding=@ui_protocol.Edge::symmetric(vertical=4.0, horizontal=10.0),
+            children=[grp_txt],
+          )
+        }
+        Some(it) if !it.children.is_empty() => {
+          let sub_open = @ui_reactive.use_signal(false)
+          let sub_lbl = @ui_dsl.text(
+            if it.icon.is_empty() {
+              it.label
+            } else {
+              "\{it.icon} \{it.label}"
+            },
+            size=13.0,
+            color=@ui_dsl.use_theme_peek().text_primary,
+          )
+          @ui_dsl.bind_text_style(sub_lbl, fn() {
+            let t = @ui_dsl.use_theme()
+            {
+              font_size: 13.0,
+              weight: @ui_protocol.FontWeight::Regular,
+              color: t.text_primary,
+              align: @ui_protocol.TextAlign::Left,
+              monospace: false,
+            }
+          })
+          let sub_chev = @ui_dsl.text_dyn(
+            fn() { if sub_open.get() { "▾" } else { "▸" } },
+            size=11.0,
+            color=@ui_dsl.use_theme_peek().text_muted,
+          )
+          @ui_dsl.bind_text_style(sub_chev, fn() {
+            let t = @ui_dsl.use_theme()
+            {
+              font_size: 11.0,
+              weight: @ui_protocol.FontWeight::Regular,
+              color: t.text_muted,
+              align: @ui_protocol.TextAlign::Center,
+              monospace: false,
+            }
+          })
+          let hdr = @ui_dsl.row(
+            style=@ui_dsl.Style::of([
+              @ui_dsl.w_fill(),
+              @ui_dsl.pad_xy(10.0, 6.0),
+              @ui_dsl.justify(@ui_protocol.Justify::SpaceBetween),
+              @ui_dsl.align(@ui_protocol.Align::Center),
+              @ui_dsl.cursor(@ui_protocol.CursorIcon::Pointer),
+              @ui_dsl.radius_dyn(fn() { @ui_dsl.use_theme().radius_sm }),
+              @ui_dsl.bg_dyn(fn() {
+                let t = @ui_dsl.use_theme()
+                if sub_open.get() || highlighted() {
+                  t.bg_surface_secondary
+                } else {
+                  @ui_protocol.Color::rgba(0, 0, 0, 0.0)
+                }
+              }),
+            ]),
+            test_id="menu-item-\{mi.id}",
+            children=[sub_lbl, sub_chev],
+          )
+          let sub_hid = @ui_protocol.register_handler(fn(ev) {
+            match ev {
+              @ui_protocol.EventFrame::Pointer(
+                kind=@ui_protocol.EventKind::Click,
+                ..
+              ) => sub_open.update(fn(v) { !v })
+              _ => ()
+            }
+          })
+          @ui_protocol.emit_bind_event(
+            hdr.id(),
+            @ui_protocol.EventKind::Click,
+            sub_hid,
+          )
+          @ui_reactive.on_cleanup(fn() {
+            @ui_protocol.unregister_handler(sub_hid)
+          })
+          @ui_dsl.column(width=@ui_protocol.Size::Fill, children=[
+            hdr,
+            @ui_dsl.show(fn() { sub_open.get() }, fn() {
+              // Build child nodes lazily inside `show` so re-opening never reuses destroyed NodeIds.
+              let sub_rows : Array[@ui_dsl.Node] = []
+              for child in it.children {
+                let ch = child
+                sub_rows.push(
+                  button(
+                    ch.label,
+                    variant=if ch.destructive {
+                      ButtonVariant::Danger
+                    } else {
+                      ButtonVariant::Ghost
+                    },
+                    size=@ui_dsl.ControlSize::Small,
+                    disabled=ch.disabled,
+                    test_id="menu-item-\{ch.id}",
+                    on_click=fn() {
+                      open_sig.set(false)
+                      (ch.on_select)()
+                    },
+                  ),
+                )
+              }
+              @ui_dsl.column(
+                width=@ui_protocol.Size::Fill,
+                padding=@ui_protocol.Edge::only(left=12.0),
+                gap=2.0,
+                children=sub_rows,
+              )
+            }),
+          ])
+        }
+        _ => desktop_menu_item_row(mi, items, highlighted, "menu-item-\{mi.id}")
+      }
     },
     render_container=fn(menu_children) {
       let menu_card = @ui_dsl.overlay(
-        position=@ui_protocol.PositionMode::Absolute,
-        top=38.0,
+        position=@ui_protocol.PositionMode::Fixed,
         left=0.0,
+        top=0.0,
         z_index=720,
         style=@ui_dsl.Style::of([
+          @ui_dsl.w(216.0),
           @ui_dsl.min_width(@ui_protocol.Size::Px(176.0)),
+          @ui_dsl.max_width(@ui_protocol.Size::Px(280.0)),
           @ui_dsl.pad(4.0),
           @ui_dsl.gap(2.0),
           @ui_dsl.radius_dyn(fn() { @ui_dsl.use_theme().radius_md }),
@@ -1714,6 +2715,90 @@ pub fn dropdown_menu(
         test_id?=menu_tid,
         children=menu_children,
       )
+      let card_rect = @ui_dsl.use_node_rect(menu_card)
+      let card_size = @ui_reactive.use_memo(fn() {
+        let cr = card_rect.get()
+        (
+          if cr.width > (1.0 : Float) {
+            cr.width
+          } else {
+            (196.0 : Float)
+          },
+          if cr.height > (1.0 : Float) {
+            cr.height
+          } else {
+            Float::from_int(items.length() * 32 + 12)
+          },
+        )
+      })
+      @ui_dsl.bind_layout_style(menu_card, fn() {
+        let ar = trigger_rect.get()
+        let (mw, mh) = card_size.get()
+        let (vp_w_raw, vp_h_raw) = @ui_protocol.viewport_size()
+        let vp_w = if vp_w_raw > (0.0 : Float) {
+          vp_w_raw
+        } else {
+          (1280.0 : Float)
+        }
+        let vp_h = if vp_h_raw > (0.0 : Float) {
+          vp_h_raw
+        } else {
+          (720.0 : Float)
+        }
+        let pos = @ui_base.compute_floating_position(
+          anchor=ar,
+          floating_width=mw,
+          floating_height=mh,
+          viewport_width=vp_w,
+          viewport_height=vp_h,
+          placement~,
+          offset=6.0,
+          padding=8.0,
+          flip=true,
+          shift=true,
+        )
+        {
+          ..@ui_protocol.LayoutStyle::empty(),
+          left: Some(pos.x),
+          top: Some(pos.y),
+          z_index: Some(720),
+        }
+      })
+      if trigger_mode == PopoverTrigger::Hover {
+        let mhov_hid = @ui_protocol.register_handler(fn(ev) {
+          match ev {
+            @ui_protocol.EventFrame::Pointer(
+              kind=@ui_protocol.EventKind::PointerEnter,
+              ..
+            ) => {
+              menu_hov.val = true
+              stop_hover_timer()
+            }
+            @ui_protocol.EventFrame::Pointer(
+              kind=@ui_protocol.EventKind::PointerLeave,
+              ..
+            ) => {
+              menu_hov.val = false
+              schedule_hover_close()
+            }
+            _ => ()
+          }
+        })
+        @ui_protocol.emit_bind_event(
+          menu_card.id(),
+          @ui_protocol.EventKind::PointerEnter,
+          mhov_hid,
+        )
+        @ui_protocol.emit_bind_event(
+          menu_card.id(),
+          @ui_protocol.EventKind::PointerLeave,
+          mhov_hid,
+        )
+        @ui_reactive.on_cleanup(fn() {
+          menu_hov.val = false
+          @ui_protocol.unregister_handler(mhov_hid)
+        })
+      }
       let card_hid = @ui_protocol.register_handler(fn(ev) {
         match ev {
           @ui_protocol.EventFrame::Key(
@@ -1743,7 +2828,7 @@ pub fn dropdown_menu(
         from_ty=-4.0,
         transition=@ui_protocol.Transition::Tween(
           duration_ms=150.0,
-          easing=@ui_protocol.Easing::EaseOut,
+          easing=@ui_dsl.easing_decelerate(),
         ),
       )
       menu_card
@@ -1837,9 +2922,8 @@ pub fn context_menu(
       match ev {
         @ui_protocol.EventFrame::Pointer(
           kind=@ui_protocol.EventKind::PointerDown,
-          button~,
           ..
-        ) if button != b'\x00' => open.set(false)
+        ) => open.set(false)
         @ui_protocol.EventFrame::Pointer(kind=@ui_protocol.EventKind::Click, ..) =>
           open.set(false)
         @ui_protocol.EventFrame::Key(
@@ -2042,11 +3126,26 @@ pub fn alert_dialog(
   confirm_label~ : String = "Confirm",
   cancel_label~ : String = "Cancel",
   destructive~ : Bool = false,
+  focus_trap? : @ui_base.FocusTrapState,
+  restore_focus_to? : @ui_protocol.NodeId,
   test_id? : String,
   on_confirm~ : () -> Unit,
   on_cancel~ : () -> Unit = fn() {  },
 ) -> @ui_dsl.Node {
+  let trap = match focus_trap {
+    Some(t) => t
+    None =>
+      @ui_base.FocusTrapState::new(focusable_ids=[
+        "alert-cancel", "alert-confirm", "alert-close",
+      ])
+  }
+  let _ = @ui_reactive.use_effect(fn() {
+    if !open.get() && trap.is_active() {
+      let _ = trap.deactivate()
+    }
+  })
   let close = fn() {
+    let _ = trap.deactivate()
     open.set(false)
     on_cancel()
   }
@@ -2173,6 +3272,11 @@ pub fn alert_dialog(
           monospace: false,
         }
       })
+      let close_btn = desktop_close_icon_button(
+        label="Close",
+        test_id?=close_tid,
+        on_press=close,
+      )
       let header_row = @ui_dsl.row(
         style=@ui_dsl.Style::of([
           @ui_dsl.w_fill(),
@@ -2180,14 +3284,7 @@ pub fn alert_dialog(
           @ui_dsl.justify(@ui_protocol.Justify::SpaceBetween),
           @ui_dsl.gap(12.0),
         ]),
-        children=[
-          title_node,
-          desktop_close_icon_button(
-            label="Close",
-            test_id?=close_tid,
-            on_press=close,
-          ),
-        ],
+        children=[title_node, close_btn],
       )
       let hairline = @ui_dsl.row(
         width=@ui_protocol.Size::Fill,
@@ -2198,6 +3295,27 @@ pub fn alert_dialog(
         ]),
         children=[],
       )
+      let cancel_btn = button(
+        cancel_label,
+        variant=ButtonVariant::Secondary,
+        test_id=cancel_tid,
+        on_click=close,
+      )
+      let confirm_btn = button(
+        confirm_label,
+        variant=if destructive {
+          ButtonVariant::Danger
+        } else {
+          ButtonVariant::Primary
+        },
+        destructive~,
+        test_id=confirm_tid,
+        on_click=fn() {
+          let _ = trap.deactivate()
+          open.set(false)
+          on_confirm()
+        },
+      )
       let action_row = @ui_dsl.row(
         style=@ui_dsl.Style::of([
           @ui_dsl.w_fill(),
@@ -2205,34 +3323,14 @@ pub fn alert_dialog(
           @ui_dsl.justify(@ui_protocol.Justify::End),
           @ui_dsl.pad_edge(@ui_protocol.Edge::only(top=4.0)),
         ]),
-        children=[
-          button(
-            cancel_label,
-            variant=ButtonVariant::Secondary,
-            test_id=cancel_tid,
-            on_click=close,
-          ),
-          button(
-            confirm_label,
-            variant=if destructive {
-              ButtonVariant::Danger
-            } else {
-              ButtonVariant::Primary
-            },
-            destructive~,
-            test_id=confirm_tid,
-            on_click=fn() {
-              open.set(false)
-              on_confirm()
-            },
-          ),
-        ],
+        children=[cancel_btn, confirm_btn],
       )
       let dialog_card = @ui_dsl.column(
         style=@ui_dsl.Style::of([
           @ui_dsl.w(420.0),
           @ui_dsl.pad(20.0),
           @ui_dsl.gap(14.0),
+          @ui_dsl.pointer_events_none(enabled=false),
           @ui_dsl.radius_dyn(fn() { @ui_dsl.use_theme().radius_lg }),
           @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface_elevated }),
           @ui_dsl.border_dyn(fn() {
@@ -2250,6 +3348,14 @@ pub fn alert_dialog(
         test_id?,
         children=[header_row, hairline, desc_node, action_row],
       )
+      trap.set_focusable_nodes([
+        dialog_card.id(),
+        cancel_btn.id(),
+        confirm_btn.id(),
+        close_btn.id(),
+      ])
+      trap.activate(restore_node?=restore_focus_to)
+      @ui_reactive.on_cleanup(fn() { let _ = trap.deactivate() })
       @ui_protocol.emit_set_semantics(dialog_card.id(), {
         role: Some(@ui_protocol.A11yRole::Dialog),
         label: Some(title),
@@ -2262,8 +3368,14 @@ pub fn alert_dialog(
           @ui_protocol.EventFrame::Key(
             kind=@ui_protocol.EventKind::KeyDown,
             key_code~,
+            modifiers~,
             ..
-          ) if key_code == @ui_protocol.KEY_ESCAPE => close()
+          ) =>
+            if key_code == @ui_protocol.KEY_ESCAPE {
+              close()
+            } else {
+              ignore(trap.handle_tab(key_code, modifiers))
+            }
           _ => ()
         }
       })
@@ -2295,6 +3407,7 @@ pub fn alert_dialog(
         z_index=650,
         align=@ui_protocol.Align::Center,
         justify=@ui_protocol.Justify::Center,
+        style=@ui_dsl.Style::of([@ui_dsl.pointer_events_none()]),
         children=[dialog_card],
       )
       animate_enter_zoom(
@@ -2315,18 +3428,49 @@ pub fn alert_dialog(
 }
 
 ///|
-/// Floating confirmation popover anchored to a trigger button (`PositionMode::Fixed`,
-/// zero layout shift, click-outside backdrop, and Naive UI symmetric zoom + fade enter/exit).
+/// Floating confirmation popover anchored to any trigger button or arbitrary `trigger_node`
+/// (`PositionMode::Fixed`, 12-way placement with flip/shift, compact small buttons,
+/// optional `confirm_variant`, async `loading` state, and click-outside backdrop).
 pub fn popconfirm(
   trigger_label : String,
   message : String,
   confirm_label~ : String = "Confirm",
   cancel_label~ : String = "Cancel",
+  trigger_node? : @ui_dsl.Node,
+  placement~ : @ui_base.FloatingPlacement = @ui_base.FloatingPlacement::Top,
+  confirm_variant~ : ButtonVariant = ButtonVariant::Danger,
+  open? : @ui_reactive.Signal[Bool],
+  loading? : @ui_reactive.Signal[Bool],
+  on_cancel~ : () -> Unit = fn() {  },
   test_id? : String,
   on_confirm~ : () -> Unit,
 ) -> @ui_dsl.Node {
-  let open = @ui_reactive.use_signal(false)
-  let close = fn() { open.set(false) }
+  let open = match open {
+    Some(s) => s
+    None => @ui_reactive.use_signal(false)
+  }
+  let is_loading = fn() {
+    match loading {
+      Some(s) => s.get()
+      None => false
+    }
+  }
+  let close = fn() {
+    if !@ui_reactive.untracked(is_loading) {
+      open.set(false)
+    }
+  }
+  // Auto-close when async `loading` transitions from true -> false.
+  let was_loading : Ref[Bool] = Ref(false)
+  if loading is Some(load_sig) {
+    let _ = @ui_reactive.use_effect(fn() {
+      let cur = load_sig.get()
+      if was_loading.val && !cur && open.peek() {
+        open.set(false)
+      }
+      was_loading.val = cur
+    })
+  }
   let trigger_tid = match test_id {
     Some(tid) => Some("\{tid}-trigger")
     None => None
@@ -2347,12 +3491,21 @@ pub fn popconfirm(
     Some(tid) => Some("\{tid}-confirm")
     None => None
   }
-  let trigger = button(
-    trigger_label,
-    variant=ButtonVariant::Danger,
-    test_id?=trigger_tid,
-    on_click=fn() { open.update(fn(v) { !v }) },
-  )
+  let trigger = match trigger_node {
+    Some(custom) => {
+      let wrap = @ui_dsl.row(test_id?=trigger_tid, children=[custom])
+      @ui_base.headless_button(wrap, trigger_label, on_press=fn() {
+        open.update(fn(v) { !v })
+      })
+    }
+    None =>
+      button(
+        trigger_label,
+        variant=ButtonVariant::Danger,
+        test_id?=trigger_tid,
+        on_click=fn() { open.update(fn(v) { !v }) },
+      )
+  }
   let _ = @ui_reactive.use_effect(fn() {
     let is_open = open.get()
     let mut bits = @ui_protocol.A11Y_STATE_FOCUSABLE
@@ -2487,26 +3640,53 @@ pub fn popconfirm(
               button(
                 cancel_label,
                 variant=ButtonVariant::Secondary,
+                size=@ui_dsl.ControlSize::Small,
+                disabled_when=is_loading,
                 test_id?=cancel_tid,
-                on_click=close,
-              ),
-              button(
-                confirm_label,
-                variant=ButtonVariant::Danger,
-                test_id?=confirm_tid,
                 on_click=fn() {
                   close()
-                  on_confirm()
+                  on_cancel()
                 },
               ),
+              @ui_dsl.row(gap=6.0, align=@ui_protocol.Align::Center, children=[
+                @ui_dsl.show(is_loading, fn() { loading_arc_spinner(14.0, 2.0) }),
+                button(
+                  confirm_label,
+                  variant=confirm_variant,
+                  size=@ui_dsl.ControlSize::Small,
+                  disabled_when=is_loading,
+                  test_id?=confirm_tid,
+                  on_click=fn() {
+                    if loading is None {
+                      open.set(false)
+                    }
+                    on_confirm()
+                  },
+                ),
+              ]),
             ],
           ),
         ],
       )
       let card_rect_sig = @ui_dsl.use_node_rect(card)
+      let card_size = @ui_reactive.use_memo(fn() {
+        let cr = card_rect_sig.get()
+        (
+          if cr.width > (1.0 : Float) {
+            cr.width
+          } else {
+            est_w
+          },
+          if cr.height > (1.0 : Float) {
+            cr.height
+          } else {
+            est_h
+          },
+        )
+      })
       @ui_dsl.bind_layout_style(card, fn() {
         let r = rect_sig.get()
-        let cr = card_rect_sig.get()
+        let (card_w, card_h) = card_size.get()
         let (vp_w_raw, vp_h_raw) = @ui_protocol.viewport_size()
         let vp_w = if vp_w_raw > (0.0 : Float) {
           vp_w_raw
@@ -2518,34 +3698,23 @@ pub fn popconfirm(
         } else {
           (720.0 : Float)
         }
-        let card_w = if cr.width > (1.0 : Float) { cr.width } else { est_w }
-        let card_h = if cr.height > (1.0 : Float) { cr.height } else { est_h }
-        let mut left_px = r.x + r.width * (0.5 : Float) - card_w * (0.5 : Float)
-        let max_left = vp_w - card_w - (8.0 : Float)
-        if left_px > max_left {
-          left_px = max_left
-        }
-        if left_px < (8.0 : Float) {
-          left_px = (8.0 : Float)
-        }
-        let above_top = r.y - card_h - (8.0 : Float)
-        let below_top = r.y + r.height + (8.0 : Float)
-        let mut top_px = if above_top < (8.0 : Float) {
-          below_top
-        } else {
-          above_top
-        }
-        let max_top = vp_h - card_h - (8.0 : Float)
-        if top_px > max_top {
-          top_px = max_top
-        }
-        if top_px < (8.0 : Float) {
-          top_px = (8.0 : Float)
-        }
+        let pos = @ui_base.compute_floating_position(
+          anchor=r,
+          floating_width=card_w,
+          floating_height=card_h,
+          viewport_width=vp_w,
+          viewport_height=vp_h,
+          placement~,
+          offset=8.0,
+          padding=8.0,
+          flip=true,
+          shift=true,
+        )
         {
           ..@ui_protocol.LayoutStyle::empty(),
-          left: Some(left_px),
-          top: Some(top_px),
+          left: Some(pos.x),
+          top: Some(pos.y),
+          z_index: Some(720),
         }
       })
       let card_hid = @ui_protocol.register_handler(fn(ev) {
@@ -2763,9 +3932,10 @@ pub(all) enum NumberInputButtonPlacement {
 }
 
 ///|
-/// Size preset for `number_input` (`Small` 28px, `Medium` 34px, `Large` 40px).
+/// Size preset for `number_input` (`Tiny` 22px, `Small` 28px, `Medium` 34px, `Large` 40px).
 #derive(Eq, Debug)
 pub(all) enum NumberInputSize {
+  Tiny
   Small
   Medium
   Large
@@ -2984,18 +4154,41 @@ pub fn number_input(
   placeholder~ : String = "",
   precision? : Int32,
   clearable~ : Bool = false,
+  nullable~ : Bool = false,
   disabled~ : Bool = false,
   read_only~ : Bool = false,
   loading~ : Bool = false,
+  loading_signal? : @ui_reactive.Signal[Bool],
   width~ : @ui_protocol.Size = @ui_protocol.Size::Px(180.0),
   prefix? : () -> @ui_dsl.Node,
   suffix? : () -> @ui_dsl.Node,
   validator? : (Double) -> Bool,
   parse? : (String) -> Double?,
   format? : (Double) -> String,
+  on_clear? : () -> Unit,
   test_id? : String,
   on_change~ : (Double) -> Unit = fn(_) {  },
 ) -> @ui_dsl.Node {
+  let form_ctx = @ui_dsl.use_form_control_context()
+  let disabled = match form_ctx {
+    Some(ctx) => disabled || ctx.disabled
+    None => disabled
+  }
+  let resolved_status = fn() -> NumberInputStatus {
+    match status {
+      NumberInputStatus::Default =>
+        match form_ctx {
+          Some(ctx) =>
+            match (ctx.status)() {
+              @ui_dsl.FormStatus::Error => NumberInputStatus::Error
+              @ui_dsl.FormStatus::Warning => NumberInputStatus::Warning
+              @ui_dsl.FormStatus::Default => NumberInputStatus::Default
+            }
+          None => NumberInputStatus::Default
+        }
+      explicit => explicit
+    }
+  }
   let base_id = match test_id {
     Some(tid) => tid
     None => "number-input"
@@ -3007,6 +4200,7 @@ pub fn number_input(
     Float,
     Float,
   ) = match size {
+    Tiny => (22.0, 11.5, 6.0, 18.0, 11.5)
     Small => (28.0, 12.5, 8.0, 22.0, 13.0)
     Medium => (34.0, 14.0, 10.0, 26.0, 14.0)
     Large => (40.0, 15.0, 12.0, 30.0, 15.5)
@@ -3059,6 +4253,7 @@ pub fn number_input(
   let invalid_draft = @ui_reactive.use_signal(false)
   let focused = @ui_reactive.use_signal(false)
   let hovered = @ui_reactive.use_signal(false)
+  let clear_hovered = @ui_reactive.use_signal(false)
   let container_id : Ref[@ui_protocol.NodeId?] = Ref(None)
   let t0 = @ui_dsl.use_theme_peek()
   let input_cursor = if disabled {
@@ -3085,6 +4280,7 @@ pub fn number_input(
     }
   }
 
+  let cleared_empty = @ui_reactive.use_signal(false)
   let commit_value = fn(candidate : Double, do_clamp : Bool) -> Bool {
     let target = if do_clamp {
       clamp_and_round(candidate)
@@ -3096,6 +4292,7 @@ pub fn number_input(
     }
     let prev = value.peek()
     let formatted = format_val(target)
+    cleared_empty.set(false)
     value.set(target)
     editing.set(false)
     draft.set(formatted)
@@ -3108,22 +4305,46 @@ pub fn number_input(
   }
 
   let revert_draft = fn() -> Unit {
-    let formatted = format_val(value.peek())
-    editing.set(false)
-    draft.set(formatted)
-    invalid_draft.set(false)
-    editor.sync_external(formatted)
+    if nullable && cleared_empty.peek() {
+      editing.set(false)
+      draft.set("")
+      invalid_draft.set(false)
+      editor.sync_external("")
+    } else {
+      let formatted = format_val(value.peek())
+      editing.set(false)
+      draft.set(formatted)
+      invalid_draft.set(false)
+      editor.sync_external(formatted)
+    }
   }
 
   let commit_draft = fn() -> Unit {
     if !editing.peek() {
-      let formatted = format_val(value.peek())
-      draft.set(formatted)
-      invalid_draft.set(false)
-      editor.sync_external(formatted)
+      if nullable && cleared_empty.peek() {
+        draft.set("")
+        invalid_draft.set(false)
+        editor.sync_external("")
+      } else {
+        let formatted = format_val(value.peek())
+        draft.set(formatted)
+        invalid_draft.set(false)
+        editor.sync_external(formatted)
+      }
       return
     }
     let raw_s = draft.peek()
+    if nullable && raw_s.trim().length() == 0 {
+      cleared_empty.set(true)
+      editing.set(false)
+      draft.set("")
+      invalid_draft.set(false)
+      editor.sync_external("")
+      if on_clear is Some(cb) {
+        cb()
+      }
+      return
+    }
     match parse_raw(raw_s) {
       Some(parsed) => if !commit_value(parsed, true) { revert_draft() }
       None => revert_draft()
@@ -3139,6 +4360,12 @@ pub fn number_input(
         Some(p) => p
         None => value.peek()
       }
+    } else if nullable && cleared_empty.peek() {
+      if 0.0 >= min && 0.0 <= max {
+        0.0
+      } else {
+        min
+      }
     } else {
       value.peek()
     }
@@ -3153,6 +4380,17 @@ pub fn number_input(
     if disabled || read_only {
       return
     }
+    if nullable {
+      cleared_empty.set(true)
+      editing.set(false)
+      draft.set("")
+      invalid_draft.set(false)
+      editor.sync_external("")
+      if on_clear is Some(cb) {
+        cb()
+      }
+      return
+    }
     let reset_target = if 0.0 >= min && 0.0 <= max {
       clamp_and_round(0.0)
     } else {
@@ -3160,6 +4398,9 @@ pub fn number_input(
     }
     if passes_validator(reset_target) {
       let _ = commit_value(reset_target, true)
+      if on_clear is Some(cb) {
+        cb()
+      }
     } else {
       revert_draft()
     }
@@ -3168,15 +4409,20 @@ pub fn number_input(
   let text_node = @ui_dsl.text_dyn(
     fn() {
       let is_ed = editing.get()
+      let is_clr = nullable && cleared_empty.get()
       let cur_text = if is_ed {
         draft.get()
+      } else if is_clr {
+        editor.sync_external("")
+        ""
       } else {
         let f = format_val(value.get())
         editor.sync_external(f)
         f
       }
       if container_id.val is Some(cid) {
-        let is_inv = status == NumberInputStatus::Error || invalid_draft.get()
+        let is_inv = resolved_status() == NumberInputStatus::Error ||
+          invalid_draft.get()
         let mut st = @ui_protocol.A11Y_STATE_FOCUSABLE
         if disabled {
           st = st | @ui_protocol.A11Y_STATE_DISABLED
@@ -3210,6 +4456,8 @@ pub fn number_input(
     let t = @ui_dsl.use_theme()
     let is_empty = if editing.get() {
       draft.get().length() == 0
+    } else if nullable && cleared_empty.get() {
+      true
     } else {
       format_val(value.get()).length() == 0
     }
@@ -3317,7 +4565,12 @@ pub fn number_input(
       test_id=tid,
       children=[glyph],
     )
+    let handled_on_down : Ref[Bool] = Ref(false)
     let btn = @ui_base.headless_button(btn_box, a11y_label, disabled~, on_press=fn() {
+      if handled_on_down.val {
+        handled_on_down.val = false
+        return
+      }
       if !@ui_reactive.untracked(is_btn_disabled) {
         on_press()
       }
@@ -3346,6 +4599,33 @@ pub fn number_input(
         state_bits: Some(bits),
       })
     })
+    let holding : Ref[Bool] = Ref(false)
+    let hold_elapsed : Ref[Double] = Ref(0.0)
+    let hold_repeating : Ref[Bool] = Ref(false)
+    let stop_hold = fn() {
+      if holding.val {
+        holding.val = false
+        hold_repeating.val = false
+        hold_elapsed.val = 0.0
+        @ui_protocol.end_frame_timer()
+      }
+    }
+    @ui_dsl.on_frame_step(fn(dt_ms) {
+      if !holding.val || dt_ms <= 0.0 {
+        return
+      }
+      if @ui_reactive.untracked(is_btn_disabled) {
+        stop_hold()
+        return
+      }
+      hold_elapsed.val = hold_elapsed.val + dt_ms
+      let threshold = if hold_repeating.val { 80.0 } else { 400.0 }
+      if hold_elapsed.val >= threshold {
+        hold_elapsed.val = hold_elapsed.val - threshold
+        hold_repeating.val = true
+        on_press()
+      }
+    })
     let hov_hid = @ui_protocol.register_handler(fn(evt) {
       match evt {
         @ui_protocol.EventFrame::Pointer(
@@ -3355,7 +4635,29 @@ pub fn number_input(
         @ui_protocol.EventFrame::Pointer(
           kind=@ui_protocol.EventKind::PointerLeave,
           ..
-        ) => btn_hov.set(false)
+        ) => {
+          btn_hov.set(false)
+          stop_hold()
+        }
+        @ui_protocol.EventFrame::Pointer(
+          kind=@ui_protocol.EventKind::PointerDown,
+          button~,
+          ..
+        ) if button == b'\x00' =>
+          if !@ui_reactive.untracked(is_btn_disabled) {
+            handled_on_down.val = true
+            on_press()
+            if !holding.val {
+              holding.val = true
+              hold_repeating.val = false
+              hold_elapsed.val = 0.0
+              @ui_protocol.begin_frame_timer()
+            }
+          }
+        @ui_protocol.EventFrame::Pointer(
+          kind=@ui_protocol.EventKind::PointerUp,
+          ..
+        ) => stop_hold()
         _ => ()
       }
     })
@@ -3369,7 +4671,20 @@ pub fn number_input(
       @ui_protocol.EventKind::PointerLeave,
       hov_hid,
     )
-    @ui_reactive.on_cleanup(fn() { @ui_protocol.unregister_handler(hov_hid) })
+    @ui_protocol.emit_bind_event(
+      btn_box.id(),
+      @ui_protocol.EventKind::PointerDown,
+      hov_hid,
+    )
+    @ui_protocol.emit_bind_event(
+      btn_box.id(),
+      @ui_protocol.EventKind::PointerUp,
+      hov_hid,
+    )
+    @ui_reactive.on_cleanup(fn() {
+      stop_hold()
+      @ui_protocol.unregister_handler(hov_hid)
+    })
     btn
   }
 
@@ -3401,112 +4716,48 @@ pub fn number_input(
 
   // Optional clearable inline × button
   if clearable && !disabled && !read_only {
-    let clear_node = @ui_dsl.show(fn() { hovered.get() || focused.get() }, fn() {
-      let clr_hov = @ui_reactive.use_signal(false)
-      let clr_glyph = @ui_dsl.text(
-        "×",
-        size=12.0,
-        weight=@ui_protocol.FontWeight::Medium,
-        color=t0.text_muted,
-        align=@ui_protocol.TextAlign::Center,
-      )
-      @ui_dsl.bind_text_style(clr_glyph, fn() {
-        let t = @ui_dsl.use_theme()
-        {
-          font_size: 12.0,
-          weight: @ui_protocol.FontWeight::Medium,
-          color: if clr_hov.get() {
-            t.text_primary
-          } else {
-            t.text_muted
-          },
-          align: @ui_protocol.TextAlign::Center,
-          monospace: false,
+    // Mount whenever non-empty (not toggled by hover/focus) so moving onto `×` or
+    // losing focus during `PointerDown` never unmounts/disposes the clear handler,
+    // and `PointerDown` is captured directly by `input_clear_button` rather than
+    // falling through to the outer input's text drag-selection handler.
+    let clear_node = @ui_dsl.show(
+      fn() {
+        if editing.get() {
+          draft.get().length() > 0
+        } else if nullable && cleared_empty.get() {
+          false
+        } else {
+          true
         }
-      })
-      let clr_box = @ui_dsl.row(
-        style=@ui_dsl.Style::of([
-          @ui_dsl.w(16.0),
-          @ui_dsl.h(16.0),
-          @ui_dsl.flex_shrink(0.0),
-          @ui_dsl.radius(999.0),
-          @ui_dsl.align(@ui_protocol.Align::Center),
-          @ui_dsl.justify(@ui_protocol.Justify::Center),
-          @ui_dsl.cursor(@ui_protocol.CursorIcon::Pointer),
-          @ui_dsl.bg_dyn(fn() {
-            let t = @ui_dsl.use_theme()
-            if clr_hov.get() {
-              widget_color_alpha(t.text_primary, 0.14)
-            } else {
-              widget_color_alpha(t.text_primary, 0.07)
+      },
+      fn() {
+        input_clear_button(
+          clear_hovered,
+          fn() { hovered.get() || clear_hovered.get() || focused.get() },
+          test_id="\{base_id}-clear",
+          fn() {
+            clear_value()
+            editor.set_caret(0, select=false)
+            sync_selection()
+            if container_id.val is Some(cid) {
+              @ui_protocol.request_focus(cid)
             }
-          }),
-          @ui_dsl.animate(input_transition),
-        ]),
-        test_id="\{base_id}-clear",
-        children=[clr_glyph],
-      )
-      let clr_hid = @ui_protocol.register_handler(fn(evt) {
-        match evt {
-          @ui_protocol.EventFrame::Pointer(
-            kind=@ui_protocol.EventKind::PointerEnter,
-            ..
-          ) => clr_hov.set(true)
-          @ui_protocol.EventFrame::Pointer(
-            kind=@ui_protocol.EventKind::PointerLeave,
-            ..
-          ) => clr_hov.set(false)
-          _ => ()
-        }
-      })
-      @ui_protocol.emit_bind_event(
-        clr_box.id(),
-        @ui_protocol.EventKind::PointerEnter,
-        clr_hid,
-      )
-      @ui_protocol.emit_bind_event(
-        clr_box.id(),
-        @ui_protocol.EventKind::PointerLeave,
-        clr_hid,
-      )
-      @ui_reactive.on_cleanup(fn() { @ui_protocol.unregister_handler(clr_hid) })
-      @ui_base.headless_button(clr_box, "Clear", on_press=clear_value)
-    })
+          },
+        )
+      },
+    )
     children.push(clear_node)
   }
 
-  // Optional inline loading indicator
-  if loading {
-    let dot_alphas : Array[Byte] = [b'\xFF', b'\x99', b'\x4D']
-    let dots : Array[@ui_dsl.Node] = []
-    for i in 0..<3 {
-      let da = dot_alphas[i]
-      let dot = @ui_dsl.column(
-        style=@ui_dsl.Style::of([
-          @ui_dsl.w(4.0),
-          @ui_dsl.h(4.0),
-          @ui_dsl.radius(999.0),
-          @ui_dsl.bg_dyn(fn() {
-            color_with_alpha(@ui_dsl.use_theme().accent_primary, da)
-          }),
-        ]),
-      )
-      @ui_dsl.animate_enter(
-        dot,
-        from_opacity=0.2,
-        from_ty=-2.5,
-        delay_ms=Float::from_int(i) * 80.0,
-        transition=motion_spring_pop(),
-      )
-      dots.push(dot)
-    }
+  // Optional inline loading indicator (matches `text_input` animated spinner)
+  if loading || loading_signal is Some(_) {
     children.push(
-      @ui_dsl.row(
-        gap=2.5,
-        align=@ui_protocol.Align::Center,
-        flex_shrink=0.0,
+      loading_indicator_slot(
+        loading,
+        loading_signal,
+        15.0,
+        2.0,
         test_id="\{base_id}-loading",
-        children=dots,
       ),
     )
   }
@@ -3602,7 +4853,7 @@ pub fn number_input(
     let eff_status = if invalid_draft.get() {
       NumberInputStatus::Error
     } else {
-      status
+      resolved_status()
     }
     let border_col = if disabled {
       t.border
@@ -3625,23 +4876,7 @@ pub fn number_input(
       Warning => t.warning
       Default => t.border_focus
     }
-    let focus_shadow = if is_focused {
-      @ui_protocol.BoxShadow::new(
-        offset_x=0.0,
-        offset_y=0.0,
-        blur=4.0,
-        spread=2.0,
-        color=widget_color_alpha(glow_base, 0.22),
-      )
-    } else {
-      @ui_protocol.BoxShadow::new(
-        offset_x=0.0,
-        offset_y=0.0,
-        blur=0.0,
-        spread=0.0,
-        color=@ui_protocol.Color::rgba(0, 0, 0, 0.0),
-      )
-    }
+    let focus_shadow = t.focus_ring_shadow(is_focused, color=glow_base)
     {
       ..@ui_protocol.VisualStyle::empty(),
       bg_color: Some(
@@ -4012,29 +5247,171 @@ pub fn segmented_control(
 }
 
 ///|
-/// Hierarchical breadcrumb bar.
+/// Hierarchical breadcrumb bar with hover highlight, pointer cursor on navigable ancestors,
+/// bold non-clickable current leaf, optional per-item leading `icons`, global or per-item
+/// custom separators (`separator` / `item_separators` / `render_separator`), and optional
+/// per-item `dropdowns` submenus (Naive UI `NBreadcrumb` + `NDropdown`).
 pub fn breadcrumb(
   items : Array[(String, () -> Unit)],
   separator~ : String = "/",
+  item_separators~ : Array[String] = [],
+  render_separator? : (Int32) -> @ui_dsl.Node,
+  icons~ : Array[String] = [],
+  dropdowns~ : Array[Array[MenuActionItem]] = [],
   test_id? : String,
 ) -> @ui_dsl.Node {
+  let t0 = @ui_dsl.use_theme_peek()
   let nodes : Array[@ui_dsl.Node] = []
-  for i in 0..<items.length() {
+  let n = items.length()
+  for i in 0..<n {
     if i > 0 {
-      nodes.push(
-        @ui_dsl.text(
-          separator,
-          size=12.0,
-          color=@ui_dsl.use_theme_peek().text_secondary,
-        ),
-      )
+      let prev_idx = i - 1
+      match render_separator {
+        Some(rs) => nodes.push(rs(prev_idx))
+        None => {
+          let sep_str = if prev_idx < item_separators.length() &&
+            !item_separators[prev_idx].is_empty() {
+            item_separators[prev_idx]
+          } else {
+            separator
+          }
+          let sep = @ui_dsl.text(sep_str, size=12.0, color=t0.text_muted)
+          @ui_dsl.bind_text_style(sep, fn() {
+            let t = @ui_dsl.use_theme()
+            {
+              font_size: 12.0,
+              weight: @ui_protocol.FontWeight::Regular,
+              color: t.text_muted,
+              align: @ui_protocol.TextAlign::Center,
+              monospace: false,
+            }
+          })
+          nodes.push(sep)
+        }
+      }
     }
     let item = items[i]
-    let btn = @ui_dsl.text(item.0, size=13.0)
-    nodes.push(@ui_base.headless_button(btn, item.0, on_press=item.1))
+    let is_last = i == n - 1
+    let has_dropdown = i < dropdowns.length() && !dropdowns[i].is_empty()
+    let icon_prefix = if i < icons.length() && !icons[i].is_empty() {
+      "\{icons[i]} "
+    } else {
+      ""
+    }
+    let suffix_caret = if has_dropdown { " ▾" } else { "" }
+    let display = "\{icon_prefix}\{item.0}\{suffix_caret}"
+    if is_last && !has_dropdown {
+      let cur_txt = @ui_dsl.text(
+        display,
+        size=13.0,
+        weight=@ui_protocol.FontWeight::SemiBold,
+        color=t0.text_primary,
+      )
+      @ui_dsl.bind_text_style(cur_txt, fn() {
+        let t = @ui_dsl.use_theme()
+        {
+          font_size: 13.0,
+          weight: @ui_protocol.FontWeight::SemiBold,
+          color: t.text_primary,
+          align: @ui_protocol.TextAlign::Left,
+          monospace: false,
+        }
+      })
+      nodes.push(cur_txt)
+    } else {
+      let hov = @ui_reactive.use_signal(false)
+      let txt_weight = if is_last {
+        @ui_protocol.FontWeight::SemiBold
+      } else {
+        @ui_protocol.FontWeight::Regular
+      }
+      let txt = @ui_dsl.text(
+        display,
+        size=13.0,
+        weight=txt_weight,
+        color=if is_last { t0.text_primary } else { t0.text_secondary },
+      )
+      @ui_dsl.bind_text_style(txt, fn() {
+        let t = @ui_dsl.use_theme()
+        {
+          font_size: 13.0,
+          weight: txt_weight,
+          color: if hov.get() {
+            t.accent_primary
+          } else if is_last {
+            t.text_primary
+          } else {
+            t.text_secondary
+          },
+          align: @ui_protocol.TextAlign::Left,
+          monospace: false,
+        }
+      })
+      let chip = @ui_dsl.row(
+        style=@ui_dsl.Style::of([
+          @ui_dsl.pad_xy(4.0, 2.0),
+          @ui_dsl.radius(4.0),
+          @ui_dsl.cursor(@ui_protocol.CursorIcon::Pointer),
+          @ui_dsl.animate(@ui_dsl.motion_color_transition()),
+          @ui_dsl.bg_dyn(fn() {
+            if hov.get() {
+              @ui_dsl.use_theme().bg_surface_secondary
+            } else {
+              @ui_protocol.Color::rgba(0, 0, 0, 0.0)
+            }
+          }),
+        ]),
+        children=[txt],
+      )
+      let h_hid = @ui_protocol.register_handler(fn(evt) {
+        match evt {
+          @ui_protocol.EventFrame::Pointer(
+            kind=@ui_protocol.EventKind::PointerEnter,
+            ..
+          ) => hov.set(true)
+          @ui_protocol.EventFrame::Pointer(
+            kind=@ui_protocol.EventKind::PointerLeave,
+            ..
+          ) => hov.set(false)
+          _ => ()
+        }
+      })
+      @ui_protocol.emit_bind_event(
+        chip.id(),
+        @ui_protocol.EventKind::PointerEnter,
+        h_hid,
+      )
+      @ui_protocol.emit_bind_event(
+        chip.id(),
+        @ui_protocol.EventKind::PointerLeave,
+        h_hid,
+      )
+      @ui_reactive.on_cleanup(fn() { @ui_protocol.unregister_handler(h_hid) })
+      let chip_btn = @ui_base.headless_button(chip, item.0, on_press=item.1)
+      if has_dropdown {
+        let idx_i = i
+        let dd_items = dropdowns[i]
+        let dd_tid = match test_id {
+          Some(p) => Some("\{p}-dropdown-\{idx_i}")
+          None => None
+        }
+        nodes.push(
+          dropdown_menu(
+            item.0,
+            dd_items,
+            trigger_node=chip_btn,
+            trigger_mode=PopoverTrigger::Hover,
+            placement=@ui_base.FloatingPlacement::BottomStart,
+            test_id?=dd_tid,
+          ),
+        )
+      } else {
+        nodes.push(chip_btn)
+      }
+    }
   }
   @ui_dsl.row(
-    gap=6.0,
+    gap=4.0,
     align=@ui_protocol.Align::Center,
     test_id?,
     children=nodes,
@@ -4042,58 +5419,237 @@ pub fn breadcrumb(
 }
 
 ///|
-/// Page navigator with previous/next controls and page bounds clamping.
+/// Compute compact Naive UI pagination slot sequence for `current` in `1..=total_pages`.
+/// Negative sentinels: `-1` = fast-prev (`«`), `-2` = fast-next (`»`).
+fn pagination_slots(
+  current : Int32,
+  total_pages : Int32,
+  max_slots : Int32,
+) -> Array[Int32] {
+  let slots = if max_slots < 5 { 5 } else { max_slots }
+  let out : Array[Int32] = []
+  if total_pages <= slots {
+    for p in 1..<=total_pages {
+      out.push(p)
+    }
+    return out
+  }
+  out.push(1)
+  let middle_budget = slots - 2
+  let half = middle_budget / 2
+  let mut start = current - half
+  let mut end = current + (middle_budget - 1 - half)
+  if start <= 2 {
+    start = 2
+    end = start + middle_budget - 1
+  } else if end >= total_pages - 1 {
+    end = total_pages - 1
+    start = end - middle_budget + 1
+  }
+  if start > 2 {
+    out.push(-1)
+    start = start + 1
+  }
+  if end < total_pages - 1 {
+    end = end - 1
+  }
+  for p in start..<=end {
+    if p > 1 && p < total_pages {
+      out.push(p)
+    }
+  }
+  if end < total_pages - 1 {
+    out.push(-2)
+  }
+  out.push(total_pages)
+  out
+}
+
+///|
+/// Reorderable section identifier for `pagination(..., display_order=...)` (Naive UI `display-order`).
+#derive(Eq, Debug)
+pub(all) enum PaginationSection {
+  Pages
+  SizePicker
+  QuickJumper
+}
+
+///|
+/// Full Naive UI-aligned page navigator (`n-pagination`) with numbered page buttons,
+/// ellipsis fast-jump (`«`/`»`), `size` (`Small`/`Medium`/`Large`), reactive `item_count` +
+/// `page_size` + `page_sizes` (`show_size_picker`), `show_quick_jumper`, `display_order`,
+/// custom `prefix`/`suffix`/`prev_node`/`next_node` slots, `page_slot` count, `simple`
+/// editable page jumper mode, and disabled state.
 pub fn pagination(
   page : @ui_reactive.Signal[Int32],
   total_pages : Int32,
+  size~ : @ui_dsl.ControlSize = @ui_dsl.ControlSize::Medium,
+  page_size? : @ui_reactive.Signal[Int32],
+  page_sizes~ : Array[Int32] = [],
+  show_size_picker~ : Bool = false,
+  on_page_size_change~ : (Int32) -> Unit = fn(_) {  },
+  show_quick_jumper~ : Bool = false,
+  item_count? : Int32,
+  page_slot~ : Int32 = 9,
+  display_order~ : Array[PaginationSection] = [
+    PaginationSection::Pages,
+    PaginationSection::SizePicker,
+    PaginationSection::QuickJumper,
+  ],
+  prefix? : (Int32, Int32, Int32, Int32) -> @ui_dsl.Node,
+  suffix? : (Int32, Int32, Int32, Int32) -> @ui_dsl.Node,
+  prev_node? : () -> @ui_dsl.Node,
+  next_node? : () -> @ui_dsl.Node,
+  disabled~ : Bool = false,
+  simple~ : Bool = false,
   test_id? : String,
   on_change~ : (Int32) -> Unit = fn(_) {  },
 ) -> @ui_dsl.Node {
-  let max_p = if total_pages < 1 { 1 } else { total_pages }
+  let eff_page_sizes = if !page_sizes.is_empty() {
+    page_sizes
+  } else if show_size_picker {
+    [10, 20, 30, 40]
+  } else {
+    []
+  }
+  let ps_sig = match page_size {
+    Some(s) => s
+    None =>
+      @ui_reactive.use_signal(
+        if !eff_page_sizes.is_empty() {
+          eff_page_sizes[0]
+        } else {
+          10
+        },
+      )
+  }
+  let effective_total_pages_get = fn() -> Int32 {
+    match item_count {
+      Some(ic) if ic >= 0 &&
+        (show_size_picker || !eff_page_sizes.is_empty() || total_pages <= 1) => {
+        let ps = if ps_sig.get() > 0 { ps_sig.get() } else { 10 }
+        let calc = (ic + ps - 1) / ps
+        if calc < 1 {
+          1
+        } else {
+          calc
+        }
+      }
+      _ => if total_pages < 1 { 1 } else { total_pages }
+    }
+  }
+  let effective_total_pages_peek = fn() -> Int32 {
+    @ui_reactive.untracked(effective_total_pages_get)
+  }
+  let (btn_dim, btn_font, btn_pad_h, jumper_size) : (
+    Float,
+    Float,
+    Float,
+    InputSize,
+  ) = match size {
+    Tiny | Small => (24.0, 12.0, 6.0, InputSize::Tiny)
+    Medium => (28.0, 13.5, 7.0, InputSize::Small)
+    Large => (34.0, 14.5, 9.0, InputSize::Medium)
+  }
   let base_id = match test_id {
     Some(tid) => tid
     None => "pagination"
   }
+  let clamp_page = fn(p : Int32, hi : Int32) -> Int32 {
+    if p < 1 {
+      1
+    } else if p > hi {
+      hi
+    } else {
+      p
+    }
+  }
+  let go_to = fn(target : Int32) {
+    if disabled {
+      return
+    }
+    let next = clamp_page(target, effective_total_pages_peek())
+    if next != page.peek() {
+      page.set(next)
+      on_change(next)
+    }
+  }
   let t0 = @ui_dsl.use_theme_peek()
-  let make_nav_btn = fn(
+  let make_page_btn = fn(
     text_label : String,
     a11y_label : String,
     tid : String,
+    custom_child : (() -> @ui_dsl.Node)?,
+    is_active : () -> Bool,
     is_disabled : () -> Bool,
     on_press : () -> Unit,
   ) -> @ui_dsl.Node {
-    let lbl = @ui_dsl.text(
-      text_label,
-      size=13.0,
-      weight=@ui_protocol.FontWeight::Medium,
-      color=t0.text_primary,
-      align=@ui_protocol.TextAlign::Center,
-      animate=@ui_dsl.theme_transition(),
-    )
-    @ui_dsl.bind_text_style(lbl, fn() {
-      let t = @ui_dsl.use_theme()
-      {
-        font_size: 13.0,
-        weight: @ui_protocol.FontWeight::Medium,
-        color: t.text_primary,
-        align: @ui_protocol.TextAlign::Center,
-        monospace: false,
+    let hov = @ui_reactive.use_signal(false)
+    let inner : @ui_dsl.Node = match custom_child {
+      Some(render_c) => render_c()
+      None => {
+        let lbl = @ui_dsl.text(
+          text_label,
+          size=btn_font,
+          weight=@ui_protocol.FontWeight::Regular,
+          color=t0.text_primary,
+          align=@ui_protocol.TextAlign::Center,
+          animate=@ui_dsl.theme_transition(),
+        )
+        @ui_dsl.bind_text_style(lbl, fn() {
+          let t = @ui_dsl.use_theme()
+          let act = is_active()
+          let is_h = hov.get() && !is_disabled()
+          {
+            font_size: btn_font,
+            weight: if act {
+              @ui_protocol.FontWeight::Medium
+            } else {
+              @ui_protocol.FontWeight::Regular
+            },
+            color: if act || is_h {
+              t.accent_primary
+            } else {
+              t.text_primary
+            },
+            align: @ui_protocol.TextAlign::Center,
+            monospace: false,
+          }
+        })
+        lbl
       }
-    })
+    }
     let box = @ui_dsl.row(
       style=@ui_dsl.Style::of([
-        @ui_dsl.height(@ui_protocol.Size::Px(30.0)),
-        @ui_dsl.pad_xy(10.0, 4.0),
+        @ui_dsl.min_width(@ui_protocol.Size::Px(btn_dim)),
+        @ui_dsl.height(@ui_protocol.Size::Px(btn_dim)),
+        @ui_dsl.pad_xy(btn_pad_h, 0.0),
         @ui_dsl.align(@ui_protocol.Align::Center),
         @ui_dsl.justify(@ui_protocol.Justify::Center),
         @ui_dsl.radius_dyn(fn() { @ui_dsl.use_theme().radius_sm }),
-        @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface }),
+        @ui_dsl.bg_dyn(fn() {
+          let t = @ui_dsl.use_theme()
+          if is_active() {
+            @ui_protocol.Color::rgba(0, 0, 0, 0.0)
+          } else if hov.get() && !is_disabled() {
+            t.bg_surface_secondary
+          } else {
+            @ui_protocol.Color::rgba(0, 0, 0, 0.0)
+          }
+        }),
         @ui_dsl.border_dyn(fn() {
-          ((1.0 : Float), @ui_dsl.use_theme().border_subtle)
+          let t = @ui_dsl.use_theme()
+          if is_active() {
+            ((1.0 : Float), t.accent_primary)
+          } else if hov.get() && !is_disabled() {
+            ((1.0 : Float), t.border_strong)
+          } else {
+            ((1.0 : Float), t.border_subtle)
+          }
         }),
         @ui_dsl.opacity_dyn(fn() {
           if is_disabled() {
-            (0.45 : Float)
+            (0.42 : Float)
           } else {
             (1.0 : Float)
           }
@@ -4101,72 +5657,312 @@ pub fn pagination(
         @ui_dsl.animate(@ui_dsl.theme_transition()),
       ]),
       test_id=tid,
-      children=[lbl],
+      children=[inner],
     )
-    @ui_base.headless_button(box, a11y_label, on_press~)
+    let h_hid = @ui_protocol.register_handler(fn(evt) {
+      match evt {
+        @ui_protocol.EventFrame::Pointer(
+          kind=@ui_protocol.EventKind::PointerEnter,
+          ..
+        ) => hov.set(true)
+        @ui_protocol.EventFrame::Pointer(
+          kind=@ui_protocol.EventKind::PointerLeave,
+          ..
+        ) => hov.set(false)
+        _ => ()
+      }
+    })
+    @ui_protocol.emit_bind_event(
+      box.id(),
+      @ui_protocol.EventKind::PointerEnter,
+      h_hid,
+    )
+    @ui_protocol.emit_bind_event(
+      box.id(),
+      @ui_protocol.EventKind::PointerLeave,
+      h_hid,
+    )
+    @ui_reactive.on_cleanup(fn() { @ui_protocol.unregister_handler(h_hid) })
+    let btn = @ui_base.headless_button(box, a11y_label, disabled~, on_press=fn() {
+      if !@ui_reactive.untracked(is_disabled) {
+        on_press()
+      }
+    })
+    let _ = @ui_reactive.use_effect(fn() {
+      let dis = is_disabled()
+      @ui_protocol.emit_set_visual(box.id(), {
+        ..@ui_protocol.VisualStyle::empty(),
+        cursor: Some(
+          if dis {
+            @ui_protocol.CursorIcon::NotAllowed
+          } else {
+            @ui_protocol.CursorIcon::Pointer
+          },
+        ),
+      })
+      let mut bits = @ui_protocol.A11Y_STATE_FOCUSABLE
+      if dis {
+        bits = bits | @ui_protocol.A11Y_STATE_DISABLED
+      }
+      @ui_protocol.emit_set_semantics(btn.id(), {
+        role: Some(@ui_protocol.A11yRole::Button),
+        label: Some(a11y_label),
+        value: None,
+        description: None,
+        state_bits: Some(bits),
+      })
+    })
+    btn
   }
-  let prev_btn = make_nav_btn(
-    "‹ Prev",
-    "Prev",
-    "\{base_id}-prev",
-    fn() { page.get() <= 1 },
-    fn() {
-      let cur = page.peek()
-      if cur > 1 {
-        page.set(cur - 1)
-        on_change(cur - 1)
-      }
-    },
-  )
-  let next_btn = make_nav_btn(
-    "Next ›",
-    "Next",
-    "\{base_id}-next",
-    fn() { page.get() >= max_p },
-    fn() {
-      let cur = page.peek()
-      if cur < max_p {
-        page.set(cur + 1)
-        on_change(cur + 1)
-      }
-    },
-  )
-  let indicator_text = @ui_dsl.text_dyn(
-    fn() { "\{page.get()} / \{max_p}" },
-    size=13.0,
-    weight=@ui_protocol.FontWeight::Medium,
-    color=t0.text_primary,
-    align=@ui_protocol.TextAlign::Center,
-    animate=@ui_dsl.theme_transition(),
-  )
-  @ui_dsl.bind_text_style(indicator_text, fn() {
-    let t = @ui_dsl.use_theme()
-    {
-      font_size: 13.0,
-      weight: @ui_protocol.FontWeight::Medium,
-      color: t.text_primary,
-      align: @ui_protocol.TextAlign::Center,
-      monospace: false,
+  let parse_int = fn(s : String) -> Int32? {
+    let t = s.trim()
+    if t.length() == 0 {
+      return None
     }
-  })
-  let indicator_pill = @ui_dsl.row(
-    style=@ui_dsl.Style::of([
-      @ui_dsl.height(@ui_protocol.Size::Px(30.0)),
-      @ui_dsl.pad_xy(10.0, 4.0),
-      @ui_dsl.align(@ui_protocol.Align::Center),
-      @ui_dsl.justify(@ui_protocol.Justify::Center),
-      @ui_dsl.radius_dyn(fn() { @ui_dsl.use_theme().radius_sm }),
-      @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface_secondary }),
-      @ui_dsl.border_dyn(fn() {
-        ((1.0 : Float), @ui_dsl.use_theme().border_subtle)
-      }),
-      @ui_dsl.animate(@ui_dsl.theme_transition()),
-    ]),
-    children=[indicator_text],
+    let mut acc = 0
+    for ch in t {
+      if ch < '0' || ch > '9' {
+        return None
+      }
+      if acc >= 100000000 {
+        return Some(effective_total_pages_peek())
+      }
+      acc = acc * 10 + (ch.to_int() - '0'.to_int())
+    }
+    Some(acc)
+  }
+  let row_children : Array[@ui_dsl.Node] = []
+  match prefix {
+    Some(pf) =>
+      row_children.push(
+        pf(
+          page.peek(),
+          ps_sig.peek(),
+          item_count.unwrap_or(0),
+          effective_total_pages_peek(),
+        ),
+      )
+    None =>
+      if item_count is Some(total_items) {
+        let total_txt = @ui_dsl.text(
+          "Total \{total_items}",
+          size=btn_font,
+          color=t0.text_secondary,
+          test_id="\{base_id}-total",
+        )
+        @ui_dsl.bind_text_style(total_txt, fn() {
+          let t = @ui_dsl.use_theme()
+          {
+            font_size: btn_font,
+            weight: @ui_protocol.FontWeight::Regular,
+            color: t.text_secondary,
+            align: @ui_protocol.TextAlign::Left,
+            monospace: false,
+          }
+        })
+        row_children.push(total_txt)
+      }
+  }
+  let build_pages_section = fn() -> @ui_dsl.Node {
+    let sec_kids : Array[@ui_dsl.Node] = []
+    let prev_btn = make_page_btn(
+      "‹",
+      "Prev",
+      "\{base_id}-prev",
+      prev_node,
+      fn() { false },
+      fn() { disabled || page.get() <= 1 },
+      fn() { go_to(page.peek() - 1) },
+    )
+    sec_kids.push(prev_btn)
+    if simple {
+      let simple_input_val = @ui_reactive.use_signal("\{page.peek()}")
+      let _ = @ui_reactive.use_effect(fn() {
+        let s = "\{page.get()}"
+        if simple_input_val.peek() != s {
+          simple_input_val.set(s)
+        }
+      })
+      let slash_txt = @ui_dsl.text_dyn(
+        fn() { "/ \{effective_total_pages_get()}" },
+        size=btn_font,
+        color=t0.text_secondary,
+        align=@ui_protocol.TextAlign::Center,
+      )
+      sec_kids.push(
+        @ui_dsl.row(gap=6.0, align=@ui_protocol.Align::Center, children=[
+          text_input(
+            simple_input_val,
+            size=jumper_size,
+            disabled~,
+            width=@ui_protocol.Size::Px(48.0),
+            test_id="\{base_id}-simple-input",
+            on_submit=fn(raw) {
+              if parse_int(raw) is Some(target) {
+                go_to(target)
+              } else {
+                simple_input_val.set("\{page.peek()}")
+              }
+            },
+          ),
+          slash_txt,
+        ]),
+      )
+    } else {
+      let page_nums = @ui_dsl.for_each(
+        fn() {
+          let tot = effective_total_pages_get()
+          pagination_slots(clamp_page(page.get(), tot), tot, page_slot)
+        },
+        key=fn(slot) { slot },
+        direction=@ui_protocol.Direction::Row,
+        gap=4.0,
+        fn(slot) {
+          if slot == -1 {
+            make_page_btn(
+              "•••",
+              "Previous 5 pages",
+              "\{base_id}-fast-prev",
+              None,
+              fn() { false },
+              fn() { disabled },
+              fn() { go_to(page.peek() - 5) },
+            )
+          } else if slot == -2 {
+            make_page_btn(
+              "•••",
+              "Next 5 pages",
+              "\{base_id}-fast-next",
+              None,
+              fn() { false },
+              fn() { disabled },
+              fn() { go_to(page.peek() + 5) },
+            )
+          } else {
+            make_page_btn(
+              "\{slot}",
+              "Page \{slot}",
+              "\{base_id}-page-\{slot}",
+              None,
+              fn() { page.get() == slot },
+              fn() { disabled },
+              fn() { go_to(slot) },
+            )
+          }
+        },
+      )
+      sec_kids.push(page_nums)
+    }
+    let next_btn = make_page_btn(
+      "›",
+      "Next",
+      "\{base_id}-next",
+      next_node,
+      fn() { false },
+      fn() { disabled || page.get() >= effective_total_pages_get() },
+      fn() { go_to(page.peek() + 1) },
+    )
+    sec_kids.push(next_btn)
+    @ui_dsl.row(gap=4.0, align=@ui_protocol.Align::Center, children=sec_kids)
+  }
+  for sec in display_order {
+    match sec {
+      PaginationSection::Pages => row_children.push(build_pages_section())
+      PaginationSection::SizePicker =>
+        if !eff_page_sizes.is_empty() {
+          let ps_str = @ui_reactive.use_signal("\{ps_sig.peek()}")
+          let _ = @ui_reactive.use_effect(fn() {
+            let next_s = "\{ps_sig.get()}"
+            if ps_str.peek() != next_s {
+              ps_str.set(next_s)
+            }
+          })
+          let opts : Array[(String, String)] = []
+          for sz in eff_page_sizes {
+            opts.push(("\{sz}", "\{sz} / page"))
+          }
+          row_children.push(
+            select(
+              ps_str,
+              opts,
+              size~,
+              width=112.0,
+              disabled~,
+              test_id="\{base_id}-size-picker",
+              on_change=fn(raw) {
+                for sz in eff_page_sizes {
+                  if "\{sz}" == raw {
+                    ps_sig.set(sz)
+                    on_page_size_change(sz)
+                    let new_tot = effective_total_pages_peek()
+                    if page.peek() > new_tot {
+                      page.set(new_tot)
+                      on_change(new_tot)
+                    }
+                    break
+                  }
+                }
+              },
+            ),
+          )
+        }
+      PaginationSection::QuickJumper =>
+        if show_quick_jumper {
+          let jump_text = @ui_reactive.use_signal("")
+          let goto_lbl = @ui_dsl.text(
+            "Go to",
+            size=btn_font - (0.5 : Float),
+            color=t0.text_secondary,
+          )
+          @ui_dsl.bind_text_style(goto_lbl, fn() {
+            let t = @ui_dsl.use_theme()
+            {
+              font_size: btn_font - (0.5 : Float),
+              weight: @ui_protocol.FontWeight::Regular,
+              color: t.text_secondary,
+              align: @ui_protocol.TextAlign::Left,
+              monospace: false,
+            }
+          })
+          row_children.push(
+            @ui_dsl.row(gap=6.0, align=@ui_protocol.Align::Center, children=[
+              goto_lbl,
+              text_input(
+                jump_text,
+                placeholder="Page",
+                size=jumper_size,
+                disabled~,
+                width=@ui_protocol.Size::Px(64.0),
+                test_id="\{base_id}-jumper",
+                on_submit=fn(raw) {
+                  if parse_int(raw) is Some(target) {
+                    go_to(target)
+                    jump_text.set("")
+                  }
+                },
+              ),
+            ]),
+          )
+        }
+    }
+  }
+  if suffix is Some(sf) {
+    row_children.push(
+      sf(
+        page.peek(),
+        ps_sig.peek(),
+        item_count.unwrap_or(0),
+        effective_total_pages_peek(),
+      ),
+    )
+  }
+  @ui_dsl.row(
+    gap=8.0,
+    align=@ui_protocol.Align::Center,
+    flex_wrap=@ui_protocol.FlexWrap::Wrap,
+    test_id?,
+    children=row_children,
   )
-  @ui_dsl.row(gap=6.0, align=@ui_protocol.Align::Center, test_id?, children=[
-    prev_btn, indicator_pill, next_btn,
-  ])
 }
 
 ///|

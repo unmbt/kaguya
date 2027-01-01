@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
 #include <emmintrin.h>
 #endif
@@ -4495,4 +4496,30 @@ MOONBIT_FFI_EXPORT uint64_t kaguya_process_resident_memory_bytes(void) {
 #else
   return 0ULL;
 #endif
+}
+
+MOONBIT_FFI_EXPORT void kaguya_win_local_datetime(int32_t *out6) {
+  if (!out6 || Moonbit_array_length(out6) < 6) return;
+  time_t now = time(NULL);
+  struct tm local_tm;
+  memset(&local_tm, 0, sizeof(local_tm));
+#if defined(_WIN32)
+  if (localtime_s(&local_tm, &now) != 0) {
+    out6[0] = 2026; out6[1] = 1; out6[2] = 1;
+    out6[3] = 9; out6[4] = 0; out6[5] = 0;
+    return;
+  }
+#else
+  if (localtime_r(&now, &local_tm) == NULL) {
+    out6[0] = 2026; out6[1] = 1; out6[2] = 1;
+    out6[3] = 9; out6[4] = 0; out6[5] = 0;
+    return;
+  }
+#endif
+  out6[0] = (int32_t)(local_tm.tm_year + 1900);
+  out6[1] = (int32_t)(local_tm.tm_mon + 1);
+  out6[2] = (int32_t)(local_tm.tm_mday);
+  out6[3] = (int32_t)(local_tm.tm_hour);
+  out6[4] = (int32_t)(local_tm.tm_min);
+  out6[5] = (int32_t)(local_tm.tm_sec);
 }

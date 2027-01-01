@@ -28,3 +28,8 @@ fn transport_install_event_bridge(
 ) -> Unit {
   ()
 }
+
+///|
+fn transport_local_datetime() -> (Int32, Int32, Int32, Int32, Int32, Int32) {
+  (2026, 1, 1, 9, 0, 0)
+}

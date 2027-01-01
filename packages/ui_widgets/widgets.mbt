@@ -1,11 +1,14 @@
 ///|
-/// Visual hierarchy variants for standard button widgets.
+/// Visual hierarchy variants for standard button widgets (Naive UI semantic matrix).
 #derive(Eq, Debug)
 pub(all) enum ButtonVariant {
   Primary
   Secondary
   Ghost
   Danger
+  Info
+  Success
+  Warning
 }
 
 ///|
@@ -14,27 +17,6 @@ fn widget_color_alpha(
   alpha : Double,
 ) -> @ui_protocol.Color {
   @ui_protocol.Color::rgba(c.r.to_int(), c.g.to_int(), c.b.to_int(), alpha)
-}
-
-///|
-fn widget_brighten_color(
-  c : @ui_protocol.Color,
-  delta : Int32,
-) -> @ui_protocol.Color {
-  let clamp = fn(v : Int32) -> Int32 {
-    if v < 0 {
-      0
-    } else if v > 255 {
-      255
-    } else {
-      v
-    }
-  }
-  @ui_protocol.Color::rgb(
-    clamp(c.r.to_int() + delta),
-    clamp(c.g.to_int() + delta),
-    clamp(c.b.to_int() + delta),
-  )
 }
 
 ///|
@@ -130,10 +112,46 @@ pub fn attach_click_ripple(
 /// `Secondary`/`Ghost`), smooth hover transitions, reactive `disabled_when`, and accessible
 /// click/keyboard handler.
 /// Pass `destructive=true` for irreversible actions so Agent automation enforces
+
+///|
+let joined_radius_overrides : Map[@ui_protocol.NodeId, Float] = Map([])
+
+///|
+fn register_joined_radius(
+  node_id : @ui_protocol.NodeId,
+  radius : Float,
+) -> Unit {
+  joined_radius_overrides[node_id] = radius
+  @ui_reactive.on_cleanup(fn() { joined_radius_overrides.remove(node_id) })
+}
+
+///|
+fn resolve_joined_radius(
+  node_id : @ui_protocol.NodeId,
+  fallback : Float,
+) -> Float {
+  match joined_radius_overrides.get(node_id) {
+    Some(r) => r
+    None => fallback
+  }
+}
+
+///|
 /// two-phase confirmation (`CONFIRM_REQUIRED` + one-time `confirm_token`).
 pub fn button(
   label : String,
   variant~ : ButtonVariant = Primary,
+  size~ : @ui_dsl.ControlSize = @ui_dsl.ControlSize::Medium,
+  tertiary~ : Bool = false,
+  quaternary~ : Bool = false,
+  dashed~ : Bool = false,
+  text_only~ : Bool = false,
+  round~ : Bool = false,
+  circle~ : Bool = false,
+  block~ : Bool = false,
+  loading~ : Bool = false,
+  icon? : () -> @ui_dsl.Node,
+  icon_after? : () -> @ui_dsl.Node,
   disabled~ : Bool = false,
   disabled_when? : () -> Bool,
   destructive~ : Bool = false,
@@ -143,8 +161,11 @@ pub fn button(
   let initial_theme = @ui_dsl.use_theme_peek()
   let theme_sig_opt = @ui_dsl.use_theme_signal()
   let hovered = @ui_reactive.use_signal(false)
+  let pressed = @ui_reactive.use_signal(false)
+  let focused = @ui_reactive.use_signal(false)
+  let prev_focused : Ref[Bool] = Ref(false)
   let is_disabled = fn() -> Bool {
-    if disabled {
+    if disabled || loading {
       true
     } else {
       match disabled_when {
@@ -154,7 +175,7 @@ pub fn button(
     }
   }
   let is_disabled_peek = fn() -> Bool {
-    if disabled {
+    if disabled || loading {
       true
     } else {
       match disabled_when {
@@ -168,25 +189,139 @@ pub fn button(
     duration_ms=200.0,
     easing=@ui_protocol.Easing::EaseInOut,
   )
+  let btn_height = size.height(initial_theme)
+  let btn_font = size.font_size(initial_theme)
+  let btn_px = if circle { (0.0 : Float) } else { size.padding_x() }
+  let btn_radius = fn(t : @ui_dsl.ThemeTokens) -> Float {
+    if circle || round {
+      (999.0 : Float)
+    } else {
+      size.radius(t)
+    }
+  }
+  let tone_triad = fn(
+    t : @ui_dsl.ThemeTokens,
+  ) -> (@ui_protocol.Color, @ui_protocol.Color, @ui_protocol.Color) {
+    match variant {
+      Primary => (t.accent_primary, t.accent_hover, t.accent_pressed)
+      Info => (t.info, t.info_hover, t.info_pressed)
+      Success => (t.success, t.success_hover, t.success_pressed)
+      Warning => (t.warning, t.warning_hover, t.warning_pressed)
+      Danger => (t.danger, t.danger_hover, t.danger_pressed)
+      Secondary => (t.text_primary, t.accent_primary, t.accent_pressed)
+      Ghost => (t.text_primary, t.text_primary, t.text_primary)
+    }
+  }
   let resolve_bg = fn(
     t : @ui_dsl.ThemeTokens,
     is_hov : Bool,
+    is_act : Bool,
   ) -> @ui_protocol.Color? {
+    let transparent = @ui_protocol.Color::rgba(0, 0, 0, 0.0)
+    if text_only {
+      return Some(transparent)
+    }
+    if quaternary {
+      let (base, _, _) = tone_triad(t)
+      return Some(
+        if is_act {
+          widget_color_alpha(base, 0.18)
+        } else if is_hov {
+          widget_color_alpha(base, 0.12)
+        } else {
+          transparent
+        },
+      )
+    }
+    if tertiary {
+      let (base, _, _) = tone_triad(t)
+      return Some(
+        if is_act {
+          widget_color_alpha(base, 0.28)
+        } else if is_hov {
+          widget_color_alpha(base, 0.20)
+        } else {
+          widget_color_alpha(base, 0.12)
+        },
+      )
+    }
+    if dashed {
+      let (base, _, _) = tone_triad(t)
+      return Some(
+        if is_act {
+          widget_color_alpha(base, 0.14)
+        } else if is_hov {
+          widget_color_alpha(base, 0.08)
+        } else {
+          t.bg_surface
+        },
+      )
+    }
     match variant {
-      Primary => Some(if is_hov { t.accent_hover } else { t.accent_primary })
-      Secondary => Some(t.bg_surface_secondary)
+      Primary =>
+        Some(
+          if is_act {
+            t.accent_pressed
+          } else if is_hov {
+            t.accent_hover
+          } else {
+            t.accent_primary
+          },
+        )
+      Info =>
+        Some(
+          if is_act {
+            t.info_pressed
+          } else if is_hov {
+            t.info_hover
+          } else {
+            t.info
+          },
+        )
+      Success =>
+        Some(
+          if is_act {
+            t.success_pressed
+          } else if is_hov {
+            t.success_hover
+          } else {
+            t.success
+          },
+        )
+      Warning =>
+        Some(
+          if is_act {
+            t.warning_pressed
+          } else if is_hov {
+            t.warning_hover
+          } else {
+            t.warning
+          },
+        )
+      Secondary =>
+        Some(
+          if is_act {
+            widget_color_alpha(t.accent_primary, 0.12)
+          } else {
+            t.bg_surface_secondary
+          },
+        )
       Ghost =>
         Some(
-          if is_hov {
+          if is_act {
+            widget_color_alpha(t.text_primary, 0.14)
+          } else if is_hov {
             widget_color_alpha(t.text_primary, 0.08)
           } else {
-            @ui_protocol.Color::rgba(0, 0, 0, 0.0)
+            transparent
           },
         )
       Danger =>
         Some(
-          if is_hov {
-            widget_brighten_color(t.danger, 18)
+          if is_act {
+            t.danger_pressed
+          } else if is_hov {
+            t.danger_hover
           } else {
             t.danger
           },
@@ -194,40 +329,146 @@ pub fn button(
     }
   }
   let resolve_fg = fn(t : @ui_dsl.ThemeTokens) -> @ui_protocol.Color {
+    if text_only || tertiary || quaternary || dashed {
+      let (base, _, _) = tone_triad(t)
+      return base
+    }
     match variant {
-      Primary | Danger => t.text_on_accent
+      Primary | Info | Success | Warning | Danger => t.text_on_accent
       Secondary | Ghost => t.text_primary
     }
   }
   let resolve_border = fn(
     t : @ui_dsl.ThemeTokens,
     is_hov : Bool,
+    is_act : Bool,
   ) -> (Float, @ui_protocol.Color) {
+    let transparent = @ui_protocol.Color::rgba(0, 0, 0, 0.0)
+    if text_only || tertiary || quaternary {
+      return ((0.0 : Float), transparent)
+    }
+    if dashed {
+      let (base, hov, act) = tone_triad(t)
+      return (
+        (1.5 : Float),
+        if is_act {
+          act
+        } else if is_hov {
+          hov
+        } else {
+          base
+        },
+      )
+    }
     match variant {
       Primary =>
-        ((1.0 : Float), if is_hov { t.accent_hover } else { t.accent_primary })
+        (
+          (1.0 : Float),
+          if is_act {
+            t.accent_pressed
+          } else if is_hov {
+            t.accent_hover
+          } else {
+            t.accent_primary
+          },
+        )
+      Info =>
+        (
+          (1.0 : Float),
+          if is_act {
+            t.info_pressed
+          } else if is_hov {
+            t.info_hover
+          } else {
+            t.info
+          },
+        )
+      Success =>
+        (
+          (1.0 : Float),
+          if is_act {
+            t.success_pressed
+          } else if is_hov {
+            t.success_hover
+          } else {
+            t.success
+          },
+        )
+      Warning =>
+        (
+          (1.0 : Float),
+          if is_act {
+            t.warning_pressed
+          } else if is_hov {
+            t.warning_hover
+          } else {
+            t.warning
+          },
+        )
       Secondary =>
-        ((1.0 : Float), if is_hov { t.accent_primary } else { t.border_subtle })
+        (
+          (1.0 : Float),
+          if is_act {
+            t.accent_pressed
+          } else if is_hov {
+            t.accent_primary
+          } else {
+            t.border_subtle
+          },
+        )
       Danger =>
         (
           (1.0 : Float),
-          if is_hov {
-            widget_brighten_color(t.danger, 18)
+          if is_act {
+            t.danger_pressed
+          } else if is_hov {
+            t.danger_hover
           } else {
             t.danger
           },
         )
-      Ghost => ((0.0 : Float), @ui_protocol.Color::rgba(0, 0, 0, 0.0))
+      Ghost => ((0.0 : Float), transparent)
     }
   }
-  let (bw0, bc0) = resolve_border(initial_theme, false)
-  let label_node = @ui_dsl.text(
-    label,
-    size=14.0,
-    weight=@ui_protocol.FontWeight::Medium,
-    color=resolve_fg(initial_theme),
-    animate=@ui_dsl.theme_transition(),
-  )
+  let (bw0, bc0) = resolve_border(initial_theme, false, false)
+  let btn_children : Array[@ui_dsl.Node] = []
+  if loading {
+    btn_children.push(loading_arc_spinner(btn_font, 2.0, color_fn=resolve_fg))
+  } else if icon is Some(render_icon) {
+    btn_children.push(render_icon())
+  }
+  if !label.is_empty() {
+    let label_node = @ui_dsl.text(
+      label,
+      size=btn_font,
+      weight=@ui_protocol.FontWeight::Medium,
+      color=resolve_fg(initial_theme),
+      animate=@ui_dsl.theme_transition(),
+    )
+    if @ui_dsl.use_theme_signal() is Some(_) {
+      @ui_dsl.bind_text_style(label_node, fn() {
+        let t = @ui_dsl.use_theme()
+        {
+          font_size: size.font_size(t),
+          weight: @ui_protocol.FontWeight::Medium,
+          color: resolve_fg(t),
+          align: @ui_protocol.TextAlign::Left,
+          monospace: false,
+        }
+      })
+    }
+    btn_children.push(label_node)
+  }
+  if icon_after is Some(render_after) {
+    btn_children.push(render_after())
+  }
+  let btn_width : @ui_protocol.Size = if circle {
+    @ui_protocol.Size::Px(btn_height)
+  } else if block {
+    @ui_protocol.Size::Fill
+  } else {
+    @ui_protocol.Size::Auto
+  }
   let node = @ui_dsl.row(
     style=@ui_dsl.Style::of([
       @ui_dsl.cursor(
@@ -238,29 +479,51 @@ pub fn button(
         },
       ),
     ]),
-    padding=@ui_protocol.Edge::symmetric(vertical=8.0, horizontal=16.0),
+    width=btn_width,
+    height=@ui_protocol.Size::Px(btn_height),
+    gap=6.0,
+    padding=@ui_protocol.Edge::symmetric(vertical=0.0, horizontal=btn_px),
     align=@ui_protocol.Align::Center,
     justify=@ui_protocol.Justify::Center,
-    bg?=resolve_bg(initial_theme, false),
-    radius=initial_theme.radius_md,
+    bg?=resolve_bg(initial_theme, false, false),
+    radius=btn_radius(initial_theme),
     border_width=bw0,
     border_color=bc0,
     opacity?=if init_disabled { Some((0.5 : Float)) } else { None },
     animate=btn_transition,
     test_id?,
-    children=[label_node],
+    children=btn_children,
   )
   @ui_dsl.bind_visual_style(node, fn() {
     let t = @ui_dsl.use_theme()
     let dis = is_disabled()
     let hov = !dis && hovered.get()
-    let (bw, bc) = resolve_border(t, hov)
+    let act = !dis && pressed.get()
+    let foc = !dis && focused.get()
+    let was_foc = prev_focused.val
+    prev_focused.val = foc
+    let (bw, bc) = resolve_border(t, hov, act)
+    let focus_color = match variant {
+      Danger => t.danger
+      Info => t.info
+      Success => t.success
+      Warning => t.warning
+      _ => t.border_focus
+    }
+    let shadow : @ui_protocol.BoxShadow? = if foc {
+      Some(t.focus_ring_shadow(true, color=focus_color))
+    } else if was_foc {
+      Some(t.focus_ring_shadow(false))
+    } else {
+      None
+    }
     {
       ..@ui_protocol.VisualStyle::empty(),
-      bg_color: resolve_bg(t, hov),
-      radius: Some(t.radius_md),
+      bg_color: resolve_bg(t, hov, act),
+      radius: Some(resolve_joined_radius(node.id(), btn_radius(t))),
       border_width: Some(bw),
-      border_color: Some(bc),
+      border_color: Some(if foc { focus_color } else { bc }),
+      shadow,
       opacity: Some(if dis { (0.5 : Float) } else { (1.0 : Float) }),
       cursor: Some(
         if dis {
@@ -271,18 +534,6 @@ pub fn button(
       ),
     }
   })
-  if @ui_dsl.use_theme_signal() is Some(_) {
-    @ui_dsl.bind_text_style(label_node, fn() {
-      let t = @ui_dsl.use_theme()
-      {
-        font_size: 14.0,
-        weight: @ui_protocol.FontWeight::Medium,
-        color: resolve_fg(t),
-        align: @ui_protocol.TextAlign::Left,
-        monospace: false,
-      }
-    })
-  }
   let emit_btn_semantics = fn(dis : Bool) {
     let mut state = @ui_protocol.A11Y_STATE_FOCUSABLE
     if dis {
@@ -302,11 +553,11 @@ pub fn button(
     Some(_) => {
       let _ = @ui_reactive.use_effect(fn() { emit_btn_semantics(is_disabled()) })
     }
-    None => emit_btn_semantics(disabled)
+    None => emit_btn_semantics(disabled || loading)
   }
-  if !disabled {
+  if !disabled && !loading {
     let trigger_feedback : (Float, Float) -> Unit = match variant {
-      Primary | Danger =>
+      Primary | Info | Success | Warning | Danger =>
         fn(_local_x : Float, _local_y : Float) -> Unit {
           let t = match theme_sig_opt {
             Some(sig) => sig.peek()
@@ -314,6 +565,9 @@ pub fn button(
           }
           let wave_color = match variant {
             Danger => t.danger
+            Info => t.info
+            Success => t.success
+            Warning => t.warning
             _ => t.accent_primary
           }
           let is_dark = t.bg_canvas.r.to_int() +
@@ -362,7 +616,7 @@ pub fn button(
         }
       Secondary | Ghost =>
         attach_click_ripple(node, color_fn=fn(t) {
-          widget_color_alpha(t.accent_primary, 0.24)
+          widget_color_alpha(t.accent_suppl, 0.24)
         })
     }
     let handler_id = @ui_protocol.register_handler(fn(evt) {
@@ -374,7 +628,31 @@ pub fn button(
         @ui_protocol.EventFrame::Pointer(
           kind=@ui_protocol.EventKind::PointerLeave,
           ..
-        ) => hovered.set(false)
+        ) => {
+          hovered.set(false)
+          pressed.set(false)
+        }
+        @ui_protocol.EventFrame::Pointer(
+          kind=@ui_protocol.EventKind::PointerDown,
+          button~,
+          ..
+        ) if button == b'\x00' => if !is_disabled_peek() { pressed.set(true) }
+        @ui_protocol.EventFrame::Pointer(
+          kind=@ui_protocol.EventKind::PointerUp,
+          local_x~,
+          local_y~,
+          button~,
+          ..
+        ) if button == b'\x00' => {
+          let was_pressed = pressed.peek()
+          pressed.set(false)
+          if was_pressed && !is_disabled_peek() {
+            trigger_feedback(local_x, local_y)
+            on_click()
+          }
+        }
+        @ui_protocol.EventFrame::Focus(focused=is_foc) =>
+          focused.set(is_foc && !is_disabled_peek())
         @ui_protocol.EventFrame::Pointer(
           kind=@ui_protocol.EventKind::Click,
           local_x~,
@@ -405,6 +683,16 @@ pub fn button(
     })
     @ui_protocol.emit_bind_event(
       node.id(),
+      @ui_protocol.EventKind::PointerDown,
+      handler_id,
+    )
+    @ui_protocol.emit_bind_event(
+      node.id(),
+      @ui_protocol.EventKind::PointerUp,
+      handler_id,
+    )
+    @ui_protocol.emit_bind_event(
+      node.id(),
       @ui_protocol.EventKind::Click,
       handler_id,
     )
@@ -423,15 +711,22 @@ pub fn button(
       @ui_protocol.EventKind::PointerLeave,
       handler_id,
     )
+    @ui_protocol.emit_bind_event(
+      node.id(),
+      @ui_protocol.EventKind::FocusChange,
+      handler_id,
+    )
     @ui_reactive.on_cleanup(fn() { @ui_protocol.unregister_handler(handler_id) })
   }
   node
 }
 
 ///|
-/// Size presets for `text_input`, `input_group_label`, and `input_pair` (Naive UI `28px` / `34px` / `40px`).
+/// Size presets for `text_input`, `input_group_label`, and `input_pair`
+/// (Naive UI `22px` / `28px` / `34px` / `40px`).
 #derive(Eq, Debug)
 pub(all) enum InputSize {
+  Tiny
   Small
   Medium
   Large
@@ -460,6 +755,7 @@ fn input_size_metrics(
   round : Bool,
 ) -> (Float, Float, Float, Float, Float) {
   let (h, fs, px, py, vph) : (Float, Float, Float, Float, Float) = match size {
+    Tiny => (22.0, 11.5, 8.0, 2.0, 16.0)
     Small => (28.0, 12.0, 10.0, 4.0, 18.0)
     Medium => (34.0, 14.0, 12.0, 6.0, 20.0)
     Large => (40.0, 15.0, 14.0, 8.0, 22.0)
@@ -574,23 +870,7 @@ fn input_status_border_and_glow(
     Error => t.danger
     Default => t.border_focus
   }
-  let focus_shadow = if is_focused {
-    @ui_protocol.BoxShadow::new(
-      offset_x=0.0,
-      offset_y=0.0,
-      blur=4.0,
-      spread=2.0,
-      color=widget_color_alpha(glow_base, 0.25),
-    )
-  } else {
-    @ui_protocol.BoxShadow::new(
-      offset_x=0.0,
-      offset_y=0.0,
-      blur=0.0,
-      spread=0.0,
-      color=@ui_protocol.Color::rgba(0, 0, 0, 0.0),
-    )
-  }
+  let focus_shadow = t.focus_ring_shadow(is_focused, color=glow_base)
   (border_col, focus_shadow)
 }
 
@@ -954,14 +1234,15 @@ pub fn text_input(
   disabled~ : Bool = false,
   read_only~ : Bool = false,
   secret~ : Bool = false,
-  size~ : InputSize = InputSize::Medium,
-  status~ : InputStatus = InputStatus::Default,
+  size? : InputSize,
+  status? : InputStatus,
   round~ : Bool = false,
   clearable~ : Bool = false,
   show_password_on? : PasswordToggleMode,
   prefix? : () -> @ui_dsl.Node,
   suffix? : () -> @ui_dsl.Node,
   loading~ : Bool = false,
+  loading_signal? : @ui_reactive.Signal[Bool],
   max_length? : Int32,
   show_count~ : Bool = false,
   allow_input? : (String) -> Bool,
@@ -973,20 +1254,50 @@ pub fn text_input(
   on_clear? : () -> Unit,
   on_submit~ : (String) -> Unit = fn(_) {  },
 ) -> @ui_dsl.Node {
+  let form_ctx = @ui_dsl.use_form_control_context()
+  let eff_size : InputSize = match size {
+    Some(s) => s
+    None =>
+      match form_ctx {
+        Some(c) => control_size_to_input_size(c.size)
+        None => InputSize::Medium
+      }
+  }
+  let eff_disabled = disabled ||
+    (match form_ctx {
+      Some(c) => c.disabled
+      None => false
+    })
+  let eff_status_fn = fn() -> InputStatus {
+    match status {
+      Some(st) => st
+      None =>
+        match form_ctx {
+          Some(c) =>
+            match (c.status)() {
+              @ui_dsl.FormStatus::Default => InputStatus::Default
+              @ui_dsl.FormStatus::Warning => InputStatus::Warning
+              @ui_dsl.FormStatus::Error => InputStatus::Error
+            }
+          None => InputStatus::Default
+        }
+    }
+  }
   text_input_impl(
     value,
     placeholder~,
-    disabled~,
+    disabled=eff_disabled,
     read_only~,
     secret~,
-    size~,
-    status~,
+    size=eff_size,
+    status_fn=eff_status_fn,
     round~,
     clearable~,
     show_password_on?,
     prefix?,
     suffix?,
     loading~,
+    loading_signal?,
     max_length?,
     show_count~,
     allow_input?,
@@ -1009,13 +1320,14 @@ fn text_input_impl(
   read_only~ : Bool,
   secret~ : Bool,
   size~ : InputSize,
-  status~ : InputStatus,
+  status_fn~ : () -> InputStatus,
   round~ : Bool,
   clearable~ : Bool,
   show_password_on? : PasswordToggleMode,
   prefix? : () -> @ui_dsl.Node,
   suffix? : () -> @ui_dsl.Node,
   loading~ : Bool,
+  loading_signal? : @ui_reactive.Signal[Bool],
   max_length? : Int32,
   show_count~ : Bool,
   allow_input? : (String) -> Bool,
@@ -1300,16 +1612,15 @@ fn text_input_impl(
     )
   }
 
-  if loading {
+  if loading || loading_signal is Some(_) {
     let load_tid = test_id.map(fn(p) { "\{p}-loading" })
     row_children.push(
-      @ui_dsl.row(
-        style=@ui_dsl.Style::of([
-          @ui_dsl.flex_shrink(0.0),
-          @ui_dsl.align(@ui_protocol.Align::Center),
-        ]),
+      loading_indicator_slot(
+        loading,
+        loading_signal,
+        15.0,
+        2.0,
         test_id?=load_tid,
-        children=[spinner(size=SpinnerSize::Sm)],
       ),
     )
   }
@@ -1338,8 +1649,9 @@ fn text_input_impl(
     )
   }
 
+  let init_status = @ui_reactive.untracked(status_fn)
   let (init_border_col, _) = input_status_border_and_glow(
-    initial_theme, status, disabled, false, false,
+    initial_theme, init_status, disabled, false, false,
   )
   let init_radius = if borderless {
     (0.0 : Float)
@@ -1394,12 +1706,25 @@ fn text_input_impl(
       let is_focused = !disabled && focused.get()
       let is_hovered = !disabled && hovered.get()
       let (border_col, focus_shadow) = input_status_border_and_glow(
-        t, status, disabled, is_focused, is_hovered,
+        t,
+        status_fn(),
+        disabled,
+        is_focused,
+        is_hovered,
       )
       {
         ..@ui_protocol.VisualStyle::empty(),
         bg_color: Some(t.bg_surface),
-        radius: Some(if round { (999.0 : Float) } else { t.radius_sm }),
+        radius: Some(
+          resolve_joined_radius(
+            node.id(),
+            if round {
+              (999.0 : Float)
+            } else {
+              t.radius_sm
+            },
+          ),
+        ),
         border_width: Some((1.0 : Float)),
         border_color: Some(border_col),
         shadow: Some(focus_shadow),
@@ -1429,6 +1754,25 @@ fn text_input_impl(
     }
   })
   container_id.val = Some(node.id())
+  let _ = @ui_reactive.use_effect(fn() {
+    let mut input_state = @ui_protocol.A11Y_STATE_FOCUSABLE
+    if disabled {
+      input_state = input_state | @ui_protocol.A11Y_STATE_DISABLED
+    }
+    if read_only {
+      input_state = input_state | @ui_protocol.A11Y_STATE_READ_ONLY
+    }
+    if secret {
+      input_state = input_state | @ui_protocol.A11Y_STATE_SECRET
+    }
+    if status_fn() == InputStatus::Error {
+      input_state = input_state | @ui_protocol.A11Y_STATE_INVALID
+    }
+    @ui_protocol.emit_set_semantics(node.id(), {
+      ..@ui_protocol.A11yProps::empty(),
+      state_bits: Some(input_state),
+    })
+  })
   let mut input_state = @ui_protocol.A11Y_STATE_FOCUSABLE
   if disabled {
     input_state = input_state | @ui_protocol.A11Y_STATE_DISABLED
@@ -1439,7 +1783,7 @@ fn text_input_impl(
   if secret {
     input_state = input_state | @ui_protocol.A11Y_STATE_SECRET
   }
-  if status == InputStatus::Error {
+  if @ui_reactive.untracked(status_fn) == InputStatus::Error {
     input_state = input_state | @ui_protocol.A11Y_STATE_INVALID
   }
   @ui_protocol.emit_set_semantics(node.id(), {
@@ -1904,12 +2248,19 @@ pub fn input_group(
   test_id? : String,
 ) -> @ui_dsl.Node {
   let n = children.length()
+  let r_sm = @ui_dsl.use_theme_peek().radius_sm
   if n > 1 {
     for i in 0..<n {
       let cid = children[i].id()
+      let child_radius : Float = if i == 0 || i == n - 1 {
+        r_sm
+      } else {
+        register_joined_radius(cid, (0.0 : Float))
+        (0.0 : Float)
+      }
       @ui_protocol.emit_set_visual(cid, {
         ..@ui_protocol.VisualStyle::empty(),
-        radius: Some((0.0 : Float)),
+        radius: Some(child_radius),
       })
       if i > 0 {
         @ui_protocol.emit_set_layout(cid, {
@@ -1923,7 +2274,6 @@ pub fn input_group(
     style=@ui_dsl.Style::of([
       @ui_dsl.align(@ui_protocol.Align::Center),
       @ui_dsl.radius_dyn(fn() { @ui_dsl.use_theme().radius_sm }),
-      @ui_dsl.clip_overflow(),
     ]),
     gap=0.0,
     width~,
@@ -2007,7 +2357,7 @@ pub fn input_pair(
     read_only=false,
     secret=false,
     size~,
-    status~,
+    status_fn=fn() { status },
     round=false,
     clearable=false,
     loading=false,
@@ -2051,7 +2401,7 @@ pub fn input_pair(
     read_only=false,
     secret=false,
     size~,
-    status~,
+    status_fn=fn() { status },
     round=false,
     clearable=false,
     loading=false,
@@ -2171,362 +2521,47 @@ pub fn input_pair(
 }
 
 ///|
-/// Multiline controlled text editor widget bound to a reactive `Signal[String]`.
-/// Supports multiline editing (`Enter` newline, `Tab` indent, `Ctrl+Enter` submit),
-/// Up/Down column-preserving navigation, mouse drag selection, clipboard Copy/Cut/Paste,
-/// Undo/Redo history, Naive UI hover/focus glow transitions, scrollable viewport, and IME composition.
-pub fn text_area(
-  value : @ui_reactive.Signal[String],
-  placeholder~ : String = "",
-  disabled~ : Bool = false,
-  read_only~ : Bool = false,
-  width~ : @ui_protocol.Size = @ui_protocol.Size::Fill,
-  height~ : @ui_protocol.Size = @ui_protocol.Size::Px(140.0),
-  font_size~ : Float = 14.0,
-  test_id? : String,
-  on_submit~ : (String) -> Unit = fn(_) {  },
-) -> @ui_dsl.Node {
-  let editor = TextEditState::new(initial=value.peek(), multiline=true)
-  let container_id : Ref[@ui_protocol.NodeId?] = Ref(None)
-  let focused = @ui_reactive.use_signal(false)
-  let hovered = @ui_reactive.use_signal(false)
-  let initial_theme = @ui_dsl.use_theme_peek()
-  let init_val = value.peek()
-  let area_cursor = if disabled {
-    @ui_protocol.CursorIcon::NotAllowed
-  } else {
-    @ui_protocol.CursorIcon::Text
-  }
-  let area_transition = @ui_protocol.Transition::Tween(
-    duration_ms=200.0,
-    easing=@ui_protocol.Easing::EaseInOut,
-  )
-  let text_node = @ui_dsl.text_dyn(
-    fn() {
-      let cur = value.get()
-      editor.sync_external(cur)
-      if container_id.val is Some(cid) {
-        @ui_protocol.emit_set_semantics(cid, {
-          ..@ui_protocol.A11yProps::empty(),
-          value: Some(cur),
-        })
-      }
-      if cur.length() == 0 {
-        placeholder
-      } else {
-        cur
-      }
-    },
-    size=font_size,
-    color=if init_val.length() == 0 {
-      initial_theme.text_muted
-    } else {
-      initial_theme.text_primary
-    },
-    cursor=area_cursor,
-    animate=@ui_dsl.theme_transition(),
-  )
-  let sync_selection = fn() {
-    let (sel_lo, sel_hi) = editor.selection_range()
-    @ui_protocol.emit_set_text_selection(
-      text_node.id(),
-      editor.caret(),
-      sel_lo,
-      sel_hi,
-    )
-  }
-  sync_selection()
-  let inner = @ui_dsl.column(
-    padding=@ui_protocol.Edge::symmetric(vertical=8.0, horizontal=12.0),
-    width=@ui_protocol.Size::Fill,
-    children=[text_node],
-  )
-  let node = @ui_dsl.scroll_container(
-    style=@ui_dsl.Style::of([@ui_dsl.cursor(area_cursor)]),
-    width~,
-    height~,
-    bg=initial_theme.bg_surface,
-    radius=initial_theme.radius_sm,
-    border_width=1.0,
-    border_color=initial_theme.border,
-    animate=area_transition,
-    test_id?,
-    children=[inner],
-  )
-  @ui_dsl.bind_visual_style(node, fn() {
-    let t = @ui_dsl.use_theme()
-    let is_focused = !disabled && focused.get()
-    let is_hovered = !disabled && hovered.get()
-    let border_col = if disabled {
-      t.border
-    } else if is_focused {
-      t.border_focus
-    } else if is_hovered {
-      t.accent_hover
-    } else {
-      t.border
-    }
-    let focus_shadow = if is_focused {
-      @ui_protocol.BoxShadow::new(
-        offset_x=0.0,
-        offset_y=0.0,
-        blur=4.0,
-        spread=2.0,
-        color=widget_color_alpha(t.border_focus, 0.25),
-      )
-    } else {
-      @ui_protocol.BoxShadow::new(
-        offset_x=0.0,
-        offset_y=0.0,
-        blur=0.0,
-        spread=0.0,
-        color=@ui_protocol.Color::rgba(0, 0, 0, 0.0),
-      )
-    }
-    {
-      ..@ui_protocol.VisualStyle::empty(),
-      bg_color: Some(t.bg_surface),
-      radius: Some(t.radius_sm),
-      border_width: Some((1.0 : Float)),
-      border_color: Some(border_col),
-      shadow: Some(focus_shadow),
-      opacity: if disabled {
-        Some((0.5 : Float))
-      } else {
-        Some((1.0 : Float))
-      },
-      cursor: Some(area_cursor),
-    }
-  })
-  @ui_dsl.bind_text_style(text_node, fn() {
-    let t = @ui_dsl.use_theme()
-    let is_empty = value.get().length() == 0
-    {
-      font_size,
-      weight: @ui_protocol.FontWeight::Regular,
-      color: if is_empty {
-        t.text_muted
-      } else {
-        t.text_primary
-      },
-      align: @ui_protocol.TextAlign::Left,
-      monospace: false,
-    }
-  })
-  container_id.val = Some(node.id())
-  let mut area_state = @ui_protocol.A11Y_STATE_FOCUSABLE
-  if disabled {
-    area_state = area_state | @ui_protocol.A11Y_STATE_DISABLED
-  }
-  if read_only {
-    area_state = area_state | @ui_protocol.A11Y_STATE_READ_ONLY
-  }
-  @ui_protocol.emit_set_semantics(node.id(), {
-    role: Some(@ui_protocol.A11yRole::MultilineTextInput),
-    label: Some(placeholder),
-    value: Some(init_val),
-    description: None,
-    state_bits: Some(area_state),
-  })
-  if !disabled {
-    let owner_id = text_node.id().value
-    let dragging : Ref[Bool] = Ref(false)
-    let dragged : Ref[Bool] = Ref(false)
-    let clear_selection = fn() {
-      dragging.val = false
-      dragged.val = false
-      editor.set_caret(editor.caret(), select=false)
-      sync_selection()
-    }
-    let hit_pos = fn(local_x : Float, local_y : Float) -> Int32 {
-      if editor.text().length() == 0 {
-        return 0
-      }
-      match
-        @ui_protocol.hit_test_text(
-          text_node.id(),
-          local_x - (12.0 : Float),
-          local_y - (8.0 : Float),
-        ) {
-        Some(idx) => idx
-        None => editor.hit_test_approx(local_x, local_y, font_size, 12.0, 8.0)
-      }
-    }
-    let input_handler = @ui_protocol.register_handler(fn(evt) {
-      editor.sync_external(value.peek())
-      match evt {
-        @ui_protocol.EventFrame::Focus(focused=is_f) => {
-          focused.set(is_f)
-          if !is_f {
-            clear_selection()
-            release_active_text_selection(owner_id)
-          }
-        }
-        @ui_protocol.EventFrame::Pointer(
-          kind=@ui_protocol.EventKind::PointerEnter,
-          ..
-        ) => hovered.set(true)
-        @ui_protocol.EventFrame::Pointer(
-          kind=@ui_protocol.EventKind::PointerLeave,
-          ..
-        ) => hovered.set(false)
-        @ui_protocol.EventFrame::Text(content~, ..) =>
-          if !read_only && editor.insert_text(content) {
-            value.set(editor.text())
-            sync_selection()
-          }
-        @ui_protocol.EventFrame::Key(
-          kind=@ui_protocol.EventKind::KeyDown,
-          key_code~,
-          modifiers~,
-          ..
-        ) =>
-          match editor.handle_key(key_code, modifiers, read_only~) {
-            TextKeyAction::TextChanged => {
-              value.set(editor.text())
-              sync_selection()
-            }
-            TextKeyAction::CursorMoved => {
-              if editor.has_selection() {
-                claim_active_text_selection(owner_id, clear_selection)
-              }
-              sync_selection()
-            }
-            TextKeyAction::Submit => on_submit(editor.text())
-            TextKeyAction::Ignored => ()
-          }
-        @ui_protocol.EventFrame::Pointer(
-          kind=@ui_protocol.EventKind::PointerDown,
-          local_x~,
-          local_y~,
-          modifiers~,
-          ..
-        ) => {
-          @ui_protocol.request_focus(node.id())
-          claim_active_text_selection(owner_id, clear_selection)
-          let shift = (modifiers.to_int() & @ui_protocol.KEY_MOD_SHIFT.to_int()) !=
-            0
-          let pos = hit_pos(local_x, local_y)
-          editor.set_caret(pos, select=shift)
-          dragging.val = true
-          dragged.val = false
-          sync_selection()
-        }
-        @ui_protocol.EventFrame::Pointer(
-          kind=@ui_protocol.EventKind::PointerMove,
-          local_x~,
-          local_y~,
-          ..
-        ) =>
-          if dragging.val {
-            let pos = hit_pos(local_x, local_y)
-            if pos != editor.caret() {
-              dragged.val = true
-            }
-            editor.set_caret(pos, select=true)
-            sync_selection()
-          }
-        @ui_protocol.EventFrame::Pointer(
-          kind=@ui_protocol.EventKind::PointerUp,
-          ..
-        ) => dragging.val = false
-        @ui_protocol.EventFrame::Pointer(
-          kind=@ui_protocol.EventKind::Click,
-          local_x~,
-          local_y~,
-          modifiers~,
-          ..
-        ) =>
-          if dragged.val {
-            dragged.val = false
-          } else {
-            @ui_protocol.request_focus(node.id())
-            claim_active_text_selection(owner_id, clear_selection)
-            let shift = (
-                modifiers.to_int() & @ui_protocol.KEY_MOD_SHIFT.to_int()
-              ) !=
-              0
-            let pos = hit_pos(local_x, local_y)
-            editor.set_caret(pos, select=shift)
-            sync_selection()
-          }
-        _ => ()
-      }
-    })
-    @ui_protocol.emit_bind_event(
-      node.id(),
-      @ui_protocol.EventKind::FocusChange,
-      input_handler,
-    )
-    @ui_protocol.emit_bind_event(
-      node.id(),
-      @ui_protocol.EventKind::PointerEnter,
-      input_handler,
-    )
-    @ui_protocol.emit_bind_event(
-      node.id(),
-      @ui_protocol.EventKind::PointerLeave,
-      input_handler,
-    )
-    @ui_protocol.emit_bind_event(
-      node.id(),
-      @ui_protocol.EventKind::PointerDown,
-      input_handler,
-    )
-    @ui_protocol.emit_bind_event(
-      node.id(),
-      @ui_protocol.EventKind::PointerMove,
-      input_handler,
-    )
-    @ui_protocol.emit_bind_event(
-      node.id(),
-      @ui_protocol.EventKind::PointerUp,
-      input_handler,
-    )
-    @ui_protocol.emit_bind_event(
-      node.id(),
-      @ui_protocol.EventKind::TextInput,
-      input_handler,
-    )
-    @ui_protocol.emit_bind_event(
-      node.id(),
-      @ui_protocol.EventKind::ImeCommit,
-      input_handler,
-    )
-    @ui_protocol.emit_bind_event(
-      node.id(),
-      @ui_protocol.EventKind::KeyDown,
-      input_handler,
-    )
-    @ui_protocol.emit_bind_event(
-      node.id(),
-      @ui_protocol.EventKind::Click,
-      input_handler,
-    )
-    @ui_reactive.on_cleanup(fn() {
-      release_active_text_selection(owner_id)
-      @ui_protocol.unregister_handler(input_handler)
-    })
-  }
-  node
-}
-
-///|
-/// Scrollable container widget.
+/// Scrollable container widget with optional horizontal scrolling (`x_scrollable`)
+/// and live `(scroll_x, scroll_y)` scroll callback (`on_scroll`).
 pub fn scroll_view(
   width~ : @ui_protocol.Size = @ui_protocol.Size::Fill,
   height~ : @ui_protocol.Size = @ui_protocol.Size::Fill,
   scrollbar_mode~ : @ui_protocol.ScrollbarMode = @ui_protocol.ScrollbarMode::Overlay,
+  x_scrollable~ : Bool = false,
+  on_scroll? : (Float, Float) -> Unit,
   test_id? : String,
   children~ : Array[@ui_dsl.Node] = [],
 ) -> @ui_dsl.Node {
-  @ui_dsl.scroll_container(
+  let content = if x_scrollable {
+    [
+      @ui_dsl.row(
+        width=@ui_protocol.Size::Auto,
+        align=@ui_protocol.Align::Start,
+        children~,
+      ),
+    ]
+  } else {
+    children
+  }
+  let sc = @ui_dsl.scroll_container(
     width~,
     height~,
     scrollbar_mode~,
     test_id?,
-    children~,
+    children=content,
   )
+  if on_scroll is Some(cb) {
+    let hid = @ui_protocol.register_handler(fn(ev) {
+      match ev {
+        @ui_protocol.EventFrame::Scroll(scroll_x~, scroll_y~, ..) =>
+          cb(scroll_x, scroll_y)
+        _ => ()
+      }
+    })
+    @ui_protocol.emit_bind_event(sc.id(), @ui_protocol.EventKind::Scroll, hid)
+    @ui_reactive.on_cleanup(fn() { @ui_protocol.unregister_handler(hid) })
+  }
+  sc
 }
 
 ///|

@@ -708,3 +708,20 @@ test "TextStyle monospace flag round-trips cleanly via SetTextStyle binary codec
   let (_, cmds) = @ui_protocol.decode_batch(writer.finish())
   assert_eq(cmds, [c_sans, c_mono])
 }
+
+///|
+test "Easing::CubicBezier round-trips losslessly through CommandWriter and decode_batch" {
+  let writer = @ui_protocol.CommandWriter::new()
+  let nid = @ui_protocol.NodeId::new(77U)
+  let tr = @ui_protocol.Transition::Tween(
+    duration_ms=260.0,
+    easing=@ui_protocol.Easing::CubicBezier(0.4, 0.0, 0.2, 1.0),
+  )
+  writer.write_command(
+    @ui_protocol.Command::SetTransition(id=nid, prop_bits=0xFFU, transition=tr),
+  )
+  let (_, cmds) = @ui_protocol.decode_batch(writer.finish())
+  assert_eq(cmds, [
+    @ui_protocol.Command::SetTransition(id=nid, prop_bits=0xFFU, transition=tr),
+  ])
+}

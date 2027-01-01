@@ -306,235 +306,334 @@ fn render_date_picker_page(
 }
 
 ///|
-/// Dedicated showcase page for `@ui_widgets.hex_color_picker` and `@ui_widgets.color_picker`.
+/// Dedicated showcase page for `@ui_widgets.hex_color_picker` and `@ui_widgets.color_picker`
+/// (all 9 Naive UI non-native ColorPicker demos).
 fn render_color_picker_page(
   ctx : @core.StudioContext,
 ) -> (@ui_dsl.Node, Array[(String, String)]) {
   let zh = ctx.is_zh_peek()
-  let hex_color_sig = @ui_reactive.use_signal("#18A058CC")
-  let opaque_hex_sig = @ui_reactive.use_signal("#2080F0")
-  let locked_hex_sig = @ui_reactive.use_signal("#8A2BE2FF")
+  let basic_sig = @ui_reactive.use_signal("#18A058FF")
+  let alpha_sig = @ui_reactive.use_signal("#2080F0")
+  let sz_sm = @ui_reactive.use_signal("#18A058FF")
+  let sz_md = @ui_reactive.use_signal("#2080F0FF")
+  let sz_lg = @ui_reactive.use_signal("#8A2BE2FF")
+  let dis_sig = @ui_reactive.use_signal("#18A058CC")
+  let m_hex = @ui_reactive.use_signal("#18A058FF")
+  let m_rgb = @ui_reactive.use_signal("#2080F0CC")
+  let m_hsl = @ui_reactive.use_signal("#F0A020FF")
+  let m_hsv = @ui_reactive.use_signal("#D03050FF")
+  let act_confirm = @ui_reactive.use_signal("#18A058FF")
+  let act_both = @ui_reactive.use_signal("#2080F0FF")
+  let sw_sig = @ui_reactive.use_signal("#18A058FF")
+  let trig_sig = @ui_reactive.use_signal("#8A2BE2FF")
+  let lbl_sig = @ui_reactive.use_signal("#10B981FF")
+  let form_col = @ui_reactive.use_signal("#18A058FF")
   let color_sig = @ui_reactive.use_signal(
     @ui_dsl.use_theme_peek().accent_primary,
   )
 
-  let hex_code =
-    #|let hex = @ui_reactive.use_signal("#18A058CC")
-    #|@ui_widgets.hex_color_picker(
-    #|  hex,
-    #|  show_alpha=true,
-    #|  presets=["#18A058FF", "#2080F0FF", "#8A2BE2FF", "#F0A020FF", "#D03050FF"],
-    #|  width=186.0,
-    #|  test_id="demo-hex-color-picker",
-    #|)
-  let hex_card = @chrome.demo_card(
+  let basic_card = @chrome.demo_card(
     ctx,
-    title=ci_pick(
-      zh, "HSV + Alpha 取色器 (hex_color_picker)", "HSV + Alpha Color Picker (hex_color_picker)",
-    ),
+    title=ci_pick(zh, "基础用法", "Basic"),
     description=ci_pick(
-      zh, "Naive UI 完整取色器：内置二维拖拽 SV 饱和度/明度画布、彩虹色相滑条、Alpha 透明度滑条与精选色板，双向绑定 #RRGGBBAA。",
-      "Full Naive UI-grade picker with draggable 2D SV canvas, rainbow Hue slider, Alpha slider, and curated presets bound to #RRGGBBAA.",
+      zh, "完整的二维 SV 画布、连续彩虹色相条、棋盘格透明度条与模式切换输入。",
+      "Full 2D SV canvas, rainbow Hue bar, checkerboard Alpha slider, and mode-aware input.",
     ),
-    code=hex_code,
+    code="#|@ui_widgets.hex_color_picker(val, show_alpha=true, show_preview=true)",
     test_id="demo-hex-color-picker-card",
     fn() {
-      let hex_presets : Array[String] = [
-        "#18A058FF", "#2080F0FF", "#8A2BE2FF", "#F0A020FF", "#D03050FF", "#0EA5E9CC",
-        "#10B98199", "#F43F5ECC",
-      ]
-      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=12.0, children=[
-        @ui_dsl.row(
-          gap=12.0,
-          align=@ui_protocol.Align::Center,
-          flex_wrap=@ui_protocol.FlexWrap::Wrap,
-          children=[
-            @ui_widgets.hex_color_picker(
-              hex_color_sig,
-              show_alpha=true,
-              presets=hex_presets,
-              width=186.0,
-              test_id="picker-demo-hex-color",
-              on_change=fn(hex) {
-                ctx.message(
-                  ci_pick(
-                    ctx.is_zh_peek(),
-                    "已更新颜色：\{hex}",
-                    "Updated color: \{hex}",
-                  ),
-                  variant=@ui_widgets.ToastVariant::Info,
-                )
-              },
-            ),
-            @ui_dsl.row(
-              style=@ui_dsl.Style::of([
-                @ui_dsl.pad_xy(10.0, 6.0),
-                @ui_dsl.gap(8.0),
-                @ui_dsl.align(@ui_protocol.Align::Center),
-                @ui_dsl.radius_dyn(fn() { @ui_dsl.use_theme().radius_sm }),
-                @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface_secondary }),
-                @ui_dsl.border_dyn(fn() {
-                  (1.0, @ui_dsl.use_theme().border_subtle)
-                }),
-                @ui_dsl.animate(@ui_dsl.theme_transition()),
-              ]),
-              children=[
-                @ui_dsl.row(
-                  style=@ui_dsl.Style::of([
-                    @ui_dsl.w(24.0),
-                    @ui_dsl.h(24.0),
-                    @ui_dsl.radius(5.0),
-                    @ui_dsl.bg_dyn(fn() {
-                      match @ui_widgets.parse_hex_rgba(hex_color_sig.get()) {
-                        Some(c) => c
-                        None => @ui_dsl.use_theme().accent_primary
-                      }
-                    }),
-                    @ui_dsl.border_dyn(fn() {
-                      (1.0, @ui_dsl.use_theme().border_strong)
-                    }),
-                    @ui_dsl.animate(@ui_protocol.Transition::snappy()),
-                  ]),
-                  test_id="picker-demo-hex-swatch",
-                ),
-                ci_text_dyn(
-                  fn() { hex_color_sig.get() },
-                  size=12.5,
-                  weight=@ui_protocol.FontWeight::SemiBold,
-                  test_id="picker-demo-hex-value",
-                ),
-              ],
-            ),
-          ],
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=10.0, children=[
+        @ui_widgets.hex_color_picker(
+          basic_sig,
+          show_alpha=true,
+          show_preview=true,
+          width=210.0,
+          test_id="picker-demo-hex-color",
         ),
-        ci_wrap_row(
-          [
-            @ui_widgets.button(
-              "Emerald 80%",
-              variant=@ui_widgets.ButtonVariant::Secondary,
-              test_id="picker-demo-hex-p1",
-              on_click=fn() { hex_color_sig.set("#18A058CC") },
-            ),
-            @ui_widgets.button(
-              "Ocean 100%",
-              variant=@ui_widgets.ButtonVariant::Secondary,
-              test_id="picker-demo-hex-p2",
-              on_click=fn() { hex_color_sig.set("#2080F0FF") },
-            ),
-            @ui_widgets.button(
-              "Violet 60%",
-              variant=@ui_widgets.ButtonVariant::Ghost,
-              test_id="picker-demo-hex-p3",
-              on_click=fn() { hex_color_sig.set("#8A2BE299") },
-            ),
-          ],
-          gap=8.0,
+        ci_readout_chip(
+          fn() { "value = \{basic_sig.get()}" },
+          tone=CiTone::Accent,
+          test_id="picker-demo-hex-value",
         ),
       ])
     },
   )
 
-  let swatch_code =
-    #|let picked = @ui_reactive.use_signal(@ui_dsl.use_theme_peek().accent_primary)
-    #|@ui_widgets.color_picker(picked, show_hex_input=true, test_id="demo-color-picker")
-    #|// Opaque #RRGGBB mode (show_alpha=false) & disabled
-    #|@ui_widgets.hex_color_picker(opaque, show_alpha=false, width=176.0)
-    #|@ui_widgets.hex_color_picker(locked, disabled=true, width=176.0)
-  let swatch_card = @chrome.demo_card(
+  let alpha_card = @chrome.demo_card(
     ctx,
-    title=ci_pick(
-      zh, "色板取色器 color_picker 与不透明模式", "Swatch ColorPicker & Opaque Mode",
-    ),
+    title=ci_pick(zh, "不透明度", "Alpha"),
     description=ci_pick(
-      zh, "color_picker 直接绑定强类型 Signal[Color] 并附带预设色板；hex_color_picker 支持 show_alpha=false 纯 #RRGGBB 与 disabled=true。",
-      "color_picker binds directly to typed Signal[Color] with swatches; hex_color_picker supports opaque #RRGGBB (show_alpha=false) and disabled states.",
+      zh, "设置 show_alpha=false 关闭透明度通道，仅输出不透明 #RRGGBB 色值。",
+      "Set show_alpha=false to hide the Alpha channel and output opaque #RRGGBB values.",
     ),
-    code=swatch_code,
+    code="#|@ui_widgets.hex_color_picker(val, show_alpha=false)",
+    test_id="demo-color-picker-alpha",
+    fn() {
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=10.0, children=[
+        @ui_widgets.hex_color_picker(
+          alpha_sig,
+          show_alpha=false,
+          width=210.0,
+          test_id="picker-demo-hex-opaque",
+        ),
+        ci_readout_chip(fn() { "opaque = \{alpha_sig.get()}" }),
+      ])
+    },
+  )
+
+  let size_card = @chrome.demo_card(
+    ctx,
+    title=ci_pick(zh, "尺寸", "Size"),
+    description=ci_pick(
+      zh, "支持 Small / Medium / Large 三种触发器高度，与表单控件尺寸体系一致。",
+      "Supports Small, Medium, and Large trigger heights matching Naive UI form controls.",
+    ),
+    code="#|@ui_widgets.hex_color_picker(v, size=@ui_dsl.ControlSize::Small)",
+    test_id="demo-color-picker-size",
+    fn() {
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=10.0, children=[
+        @ui_widgets.hex_color_picker(
+          sz_sm,
+          size=@ui_dsl.ControlSize::Small,
+          width=210.0,
+          test_id="picker-demo-size-sm",
+        ),
+        @ui_widgets.hex_color_picker(
+          sz_md,
+          size=@ui_dsl.ControlSize::Medium,
+          width=210.0,
+          test_id="picker-demo-size-md",
+        ),
+        @ui_widgets.hex_color_picker(
+          sz_lg,
+          size=@ui_dsl.ControlSize::Large,
+          width=210.0,
+          test_id="picker-demo-size-lg",
+        ),
+      ])
+    },
+  )
+
+  let disabled_card = @chrome.demo_card(
+    ctx,
+    title=ci_pick(zh, "禁用", "Disabled"),
+    description=ci_pick(
+      zh, "设置 disabled=true 锁定颜色选择器，禁止打开浮层面板。",
+      "Set disabled=true to lock the color picker and prevent opening the popover.",
+    ),
+    code="#|@ui_widgets.hex_color_picker(val, disabled=true)",
+    test_id="demo-color-picker-disabled",
+    fn() {
+      @ui_widgets.hex_color_picker(
+        dis_sig,
+        disabled=true,
+        width=210.0,
+        test_id="picker-demo-hex-disabled",
+      )
+    },
+  )
+
+  let modes_card = @chrome.demo_card(
+    ctx,
+    title=ci_pick(zh, "颜色模式 (Modes)", "Modes"),
+    description=ci_pick(
+      zh, "支持 Hex / Rgb / Hsl / Hsv 多种格式组合，点击面板内模式标签实时切换。",
+      "Configure allowed color formats (Hex, Rgb, Hsl, Hsv) and switch live inside the popover.",
+    ),
+    code="#|@ui_widgets.hex_color_picker(v, modes=[Hex, Rgb, Hsl, Hsv])",
+    test_id="demo-color-picker-modes",
+    fn() {
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=8.0, children=[
+        @ui_widgets.hex_color_picker(
+          m_hex,
+          modes=[@ui_widgets.ColorPickerMode::Hex],
+          width=220.0,
+          test_id="picker-demo-mode-hex",
+        ),
+        @ui_widgets.hex_color_picker(
+          m_rgb,
+          modes=[
+            @ui_widgets.ColorPickerMode::Rgb,
+            @ui_widgets.ColorPickerMode::Hex,
+          ],
+          width=220.0,
+          test_id="picker-demo-mode-rgb",
+        ),
+        @ui_widgets.hex_color_picker(
+          m_hsl,
+          modes=[@ui_widgets.ColorPickerMode::Hsl],
+          width=220.0,
+          test_id="picker-demo-mode-hsl",
+        ),
+        @ui_widgets.hex_color_picker(
+          m_hsv,
+          modes=[@ui_widgets.ColorPickerMode::Hsv],
+          width=220.0,
+          test_id="picker-demo-mode-hsv",
+        ),
+      ])
+    },
+  )
+
+  let actions_card = @chrome.demo_card(
+    ctx,
+    title=ci_pick(zh, "操作按钮 (Actions)", "Actions"),
+    description=ci_pick(
+      zh, "通过 actions 展示底部的「清除 / 确定」按钮，支持 on_confirm 与 on_clear 回调。",
+      "Show footer Confirm / Clear buttons via actions with on_confirm and on_clear callbacks.",
+    ),
+    code="#|@ui_widgets.hex_color_picker(v, actions=[Clear, Confirm])",
+    test_id="demo-color-picker-actions",
+    fn() {
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=10.0, children=[
+        @ui_widgets.hex_color_picker(
+          act_confirm,
+          actions=[@ui_widgets.ColorPickerAction::Confirm],
+          width=210.0,
+          test_id="picker-demo-act-confirm",
+          on_change=fn(c) {
+            ctx.message(
+              "Confirmed: \{c}",
+              variant=@ui_widgets.ToastVariant::Success,
+            )
+          },
+        ),
+        @ui_widgets.hex_color_picker(
+          act_both,
+          actions=[
+            @ui_widgets.ColorPickerAction::Clear,
+            @ui_widgets.ColorPickerAction::Confirm,
+          ],
+          width=210.0,
+          test_id="picker-demo-act-both",
+          on_change=fn(c) {
+            ctx.message("Updated: \{c}", variant=@ui_widgets.ToastVariant::Info)
+          },
+        ),
+      ])
+    },
+  )
+
+  let swatches_card = @chrome.demo_card(
+    ctx,
+    title=ci_pick(zh, "色板与预览块 (Swatches)", "Swatches & Preview"),
+    description=ci_pick(
+      zh, "内置自定义预设色板与 show_preview 实时对比色块；亦支持强类型 color_picker。",
+      "Curated preset swatches with show_preview comparison block, plus typed Signal[Color] color_picker.",
+    ),
+    code="#|@ui_widgets.hex_color_picker(v, show_preview=true, presets=[...])",
     test_id="demo-color-picker-card",
     fn() {
-      let t0 = @ui_dsl.use_theme_peek()
-      let presets : Array[@ui_protocol.Color] = [
-        t0.accent_primary,
-        t0.success,
-        t0.warning,
-        t0.danger,
-        @ui_protocol.Color::hex(@core.StudioPreset::Emerald.accent_hex(true)),
-        @ui_protocol.Color::hex(@core.StudioPreset::Ocean.accent_hex(true)),
-        @ui_protocol.Color::hex(@core.StudioPreset::Violet.accent_hex(true)),
-        @ui_protocol.Color::hex(@core.StudioPreset::Amber.accent_hex(true)),
+      let presets : Array[String] = [
+        "#FFFFFF", "#18A058", "#2080F0", "#F0A020", "#D03050", "#8A2BE2", "#0EA5E9CC",
+        "#10B98199",
       ]
-      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=12.0, children=[
-        @ui_dsl.row(
-          gap=12.0,
-          align=@ui_protocol.Align::Center,
-          flex_wrap=@ui_protocol.FlexWrap::Wrap,
-          children=[
-            @ui_widgets.color_picker(
-              color_sig,
-              presets~,
-              show_hex_input=true,
-              test_id="picker-demo-color",
-              on_change=fn(c) {
-                ctx.message(
-                  "Color: \{ci_color_hex(c)}",
-                  variant=@ui_widgets.ToastVariant::Info,
-                )
-              },
-            ),
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=10.0, children=[
+        @ui_widgets.hex_color_picker(
+          sw_sig,
+          show_preview=true,
+          presets~,
+          width=210.0,
+          test_id="picker-demo-swatches",
+        ),
+        @ui_widgets.color_picker(
+          color_sig,
+          show_hex_input=true,
+          test_id="picker-demo-color",
+        ),
+        ci_readout_chip(fn() { "color = \{ci_color_hex(color_sig.get())}" }),
+      ])
+    },
+  )
+
+  let trigger_card = @chrome.demo_card(
+    ctx,
+    title=ci_pick(zh, "自定义触发器与标签", "Custom Trigger & Label"),
+    description=ci_pick(
+      zh, "通过 render_trigger 完全自定义触发元素，或使用 render_label 定制默认触发框内部文案。",
+      "Replace the trigger entirely via render_trigger, or customize inner trigger text with render_label.",
+    ),
+    code="#|@ui_widgets.hex_color_picker(v, render_trigger=fn(c, s) { ... })",
+    test_id="demo-color-picker-trigger",
+    fn() {
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=10.0, children=[
+        @ui_widgets.hex_color_picker(
+          trig_sig,
+          render_trigger=fn(c, s) {
             @ui_dsl.row(
               style=@ui_dsl.Style::of([
-                @ui_dsl.pad_xy(10.0, 6.0),
+                @ui_dsl.pad_xy(12.0, 6.0),
                 @ui_dsl.gap(8.0),
+                @ui_dsl.radius(999.0),
                 @ui_dsl.align(@ui_protocol.Align::Center),
-                @ui_dsl.radius_dyn(fn() { @ui_dsl.use_theme().radius_sm }),
                 @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface_secondary }),
                 @ui_dsl.border_dyn(fn() {
-                  (1.0, @ui_dsl.use_theme().border_subtle)
+                  ((1.0 : Float), @ui_dsl.use_theme().border)
                 }),
-                @ui_dsl.animate(@ui_dsl.theme_transition()),
               ]),
               children=[
                 @ui_dsl.row(
-                  style=@ui_dsl.Style::of([
-                    @ui_dsl.w(24.0),
-                    @ui_dsl.h(24.0),
-                    @ui_dsl.radius(5.0),
-                    @ui_dsl.bg_dyn(fn() { color_sig.get() }),
-                    @ui_dsl.border_dyn(fn() {
-                      (1.0, @ui_dsl.use_theme().border_strong)
-                    }),
-                    @ui_dsl.animate(@ui_protocol.Transition::snappy()),
-                  ]),
-                  test_id="picker-demo-color-swatch",
+                  width=@ui_protocol.Size::Px(14.0),
+                  height=@ui_protocol.Size::Px(14.0),
+                  radius=999.0,
+                  bg=c,
                 ),
-                ci_text_dyn(
-                  fn() { ci_color_hex(color_sig.get()) },
+                ci_text(
+                  ci_pick(zh, "自定义按钮: \{s}", "Custom Trigger: \{s}"),
                   size=12.5,
-                  weight=@ui_protocol.FontWeight::SemiBold,
-                  test_id="picker-demo-color-hex",
                 ),
               ],
-            ),
-          ],
+            )
+          },
+          test_id="picker-demo-hex-custom-trigger",
         ),
-        @ui_widgets.divider(),
-        ci_wrap_row(
-          [
-            @ui_widgets.hex_color_picker(
-              opaque_hex_sig,
-              show_alpha=false,
-              width=176.0,
-              test_id="picker-demo-hex-opaque",
-            ),
-            @ui_widgets.hex_color_picker(
-              locked_hex_sig,
-              disabled=true,
-              width=176.0,
-              test_id="picker-demo-hex-disabled",
-            ),
-          ],
-          gap=10.0,
+        @ui_widgets.hex_color_picker(
+          lbl_sig,
+          render_label=fn(s) {
+            ci_text(
+              ci_pick(zh, "品牌色 · \{s}", "Brand · \{s}"),
+              size=12.5,
+              weight=@ui_protocol.FontWeight::Medium,
+            )
+          },
+          width=210.0,
+          test_id="picker-demo-custom-label",
         ),
+      ])
+    },
+  )
+
+  let form_card = @chrome.demo_card(
+    ctx,
+    title=ci_pick(zh, "在表单中使用", "In Form"),
+    description=ci_pick(
+      zh, "搭配标签、实时色块预览与重置按钮，无缝融入表单校验工作流。",
+      "Integrates cleanly with form layouts, live preview swatches, and reset actions.",
+    ),
+    code="#|@ui_widgets.hex_color_picker(theme_color, show_preview=true, actions=[Confirm])",
+    test_id="demo-color-picker-form",
+    fn() {
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=10.0, children=[
+        ci_text(
+          ci_pick(zh, "主题主色：", "Primary Theme Color:"),
+          size=12.5,
+          tone=CiTone::Secondary,
+        ),
+        ci_wrap_row([
+          @ui_widgets.hex_color_picker(
+            form_col,
+            show_preview=true,
+            actions=[@ui_widgets.ColorPickerAction::Confirm],
+            width=200.0,
+            test_id="picker-demo-form-color",
+          ),
+          @ui_widgets.button(
+            ci_pick(zh, "重置默认", "Reset"),
+            variant=@ui_widgets.ButtonVariant::Secondary,
+            size=@ui_dsl.ControlSize::Small,
+            on_click=fn() { form_col.set("#18A058FF") },
+          ),
+        ]),
       ])
     },
   )
@@ -544,36 +643,47 @@ fn render_color_picker_page(
     title="hex_color_picker & color_picker API",
     [
       (
-        "hex_color_picker",
-        "(Signal[String], show_alpha?, presets?, disabled?, width?, test_id?, on_change?)",
-        "show_alpha=true, width=176",
-        ci_pick(
-          zh, "HSV 2D 画布 + 色相/透明度滑条 + 预设色板，绑定 #RRGGBB 或 #RRGGBBAA",
-          "Full HSV 2D canvas + Hue/Alpha sliders + presets bound to #RRGGBB / #RRGGBBAA",
-        ),
-      ),
-      (
-        "color_picker",
-        "(Signal[Color], presets?, show_hex_input?, on_change?, test_id?)",
-        "show_hex_input=true",
-        ci_pick(
-          zh, "强类型 Color 预设色板与 Hex 双向颜色选择器", "Typed Signal[Color] swatch popover and two-way Hex picker",
-        ),
-      ),
-      (
-        "parse_hex_rgba / format_hex_rgba",
-        "(String) -> Color? / (Color, include_alpha?) -> String",
-        "include_alpha=true",
-        ci_pick(
-          zh, "纯 MoonBit Hex 颜色解析与格式化工具函数", "Pure MoonBit hex RGBA parse and format helpers",
-        ),
-      ),
-      (
-        "rgb_to_hsv / hsv_to_rgb",
-        "(Int32, Int32, Int32) <-> (Double, Double, Double)",
+        "value",
+        "Signal[String]",
         "-",
         ci_pick(
-          zh, "色彩空间双向换算函数", "Bidirectional RGB/HSV conversion utilities",
+          zh, "受控颜色字符串信号", "Controlled color string signal",
+        ),
+      ),
+      (
+        "show_alpha / show_preview",
+        "Bool / Bool",
+        "true / false",
+        ci_pick(
+          zh, "Alpha 通道开关与颜色预览对比块", "Toggle Alpha slider and preview swatch",
+        ),
+      ),
+      (
+        "modes",
+        "Array[ColorPickerMode]",
+        "[Hex, Rgb, Hsl]",
+        ci_pick(zh, "支持的色彩模式列表", "Allowed color format modes"),
+      ),
+      (
+        "actions",
+        "Array[ColorPickerAction]",
+        "[]",
+        ci_pick(
+          zh, "底部操作按钮（Confirm / Clear）", "Footer Confirm / Clear action buttons",
+        ),
+      ),
+      (
+        "size / disabled",
+        "ControlSize / Bool",
+        "Medium / false",
+        ci_pick(zh, "尺寸与禁用态", "Trigger size and disabled state"),
+      ),
+      (
+        "render_trigger / render_label",
+        "Fn?",
+        "None",
+        ci_pick(
+          zh, "自定义触发器与内部标签渲染", "Custom trigger node or inner label renderer",
         ),
       ),
     ],
@@ -584,221 +694,254 @@ fn render_color_picker_page(
       @chrome.page_header(
         title=ci_pick(zh, "颜色选择器 ColorPicker", "ColorPicker"),
         subtitle=ci_pick(
-          zh, "提供 HSV+Alpha 二维画布取色器（hex_color_picker）与强类型色板取色器（color_picker），开箱支持 #RRGGBB / #RRGGBBAA。",
-          "Full HSV+Alpha 2D canvas picker (`hex_color_picker`) and typed swatch picker (`color_picker`) supporting #RRGGBB and #RRGGBBAA.",
+          zh, "对标 Naive UI 的全功能取色器：二维 SV 画布、连续彩虹色相条与棋盘格透明度条、Hex/RGB/HSL/HSV 多模式、色板预览与自定义触发器。",
+          "Full Naive UI ColorPicker parity with 2D SV canvas, rainbow Hue & checkerboard Alpha sliders, Hex/RGB/HSL/HSV modes, swatches, actions, and custom triggers.",
         ),
         badge="ui_widgets",
         test_id="page-header-color-picker",
       ),
-      @chrome.demo_grid([hex_card, swatch_card]),
+      @chrome.demo_grid([
+        basic_card, alpha_card, size_card, disabled_card, modes_card, actions_card,
+        swatches_card, trigger_card, form_card,
+      ]),
       api,
     ],
     test_id="page-comp-color-picker",
   )
 
   let toc : Array[(String, String)] = [
-    ("hsv-alpha", "HSV + Alpha"),
-    ("swatches", ci_pick(zh, "色板与不透明模式", "Swatches & Opaque")),
+    ("basic", ci_pick(zh, "基础与不透明度", "Basic & Alpha")),
+    ("modes", ci_pick(zh, "模式与操作按钮", "Modes & Actions")),
+    (
+      "trigger",
+      ci_pick(zh, "色板与自定义触发器", "Swatches & Custom Trigger"),
+    ),
     ("api", "API"),
   ]
   (page, toc)
 }
 
 ///|
-/// Dedicated showcase page for `@ui_widgets.rate`.
+/// Dedicated showcase page for `@ui_widgets.rate` (all 8 Naive UI Rate demos).
 fn render_rate_page(
   ctx : @core.StudioContext,
 ) -> (@ui_dsl.Node, Array[(String, String)]) {
   let zh = ctx.is_zh_peek()
-  let full_val = @ui_reactive.use_signal(4.0)
-  let half_val = @ui_reactive.use_signal(4.5)
-  let custom_val = @ui_reactive.use_signal(3.5)
-  let ro_val = @ui_reactive.use_signal(4.5)
+  let basic_v = @ui_reactive.use_signal(3.0)
+  let sz_sm = @ui_reactive.use_signal(3.0)
+  let sz_md = @ui_reactive.use_signal(4.0)
+  let sz_lg = @ui_reactive.use_signal(5.0)
+  let col_v = @ui_reactive.use_signal(4.0)
+  let icon_v = @ui_reactive.use_signal(3.0)
+  let half_v = @ui_reactive.use_signal(3.5)
+  let ro_v = @ui_reactive.use_signal(4.5)
+  let clr_v = @ui_reactive.use_signal(3.0)
+  let hov_v = @ui_reactive.use_signal(2.0)
+  let hov_preview : @ui_reactive.Signal[Double?] = @ui_reactive.use_signal(None)
 
-  let half_code =
-    #|let rating = @ui_reactive.use_signal(4.5)
-    #|@ui_widgets.rate(
-    #|  rating,
-    #|  count=5,
-    #|  allow_half=true,
-    #|  allow_clear=true,
-    #|  size=24.0,
-    #|  test_id="demo-rate-half",
-    #|)
-  let half_card = @chrome.demo_card(
+  let basic_card = @chrome.demo_card(
     ctx,
-    title=ci_pick(
-      zh, "半星评分与再次点击清空", "Half-Star & Clearable",
-    ),
+    title=ci_pick(zh, "基础用法", "Basic"),
     description=ci_pick(
-      zh, "开启 allow_half=true 支持左右半星悬停预览，allow_clear=true 支持再次点击当前分值归零，附带 120Hz 弹簧缩放反馈。",
-      "Supports left/right half-star hover preview (allow_half=true), click-again clear (allow_clear=true), and 120Hz spring pop feedback.",
+      zh, "最基础的五星评分交互，支持键盘左右方向键微调。",
+      "Standard 5-star rating control with arrow-key support.",
     ),
-    code=half_code,
-    test_id="demo-rate-card",
+    code="#|@ui_widgets.rate(score)",
+    test_id="demo-rate-basic",
     fn() {
-      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=12.0, children=[
-        @ui_dsl.row(
-          gap=12.0,
-          align=@ui_protocol.Align::Center,
-          flex_wrap=@ui_protocol.FlexWrap::Wrap,
-          children=[
-            @ui_widgets.rate(
-              half_val,
-              count=5,
-              allow_half=true,
-              allow_clear=true,
-              size=24.0,
-              test_id="picker-demo-rate",
-              on_change=fn(score) {
-                ctx.message(
-                  ci_pick(
-                    ctx.is_zh_peek(),
-                    "当前评分：\{score} / 5.0",
-                    "Rated: \{score} / 5.0",
-                  ),
-                  variant=@ui_widgets.ToastVariant::Success,
-                )
+      @ui_widgets.rate(basic_v, allow_clear=false, test_id="rate-demo-full")
+    },
+  )
+
+  let size_card = @chrome.demo_card(
+    ctx,
+    title=ci_pick(zh, "尺寸", "Size"),
+    description=ci_pick(
+      zh, "通过 size 自定义图标大小（小 16px / 中 22px / 大 28px）。",
+      "Customize star icon sizes via `size` (16 / 22 / 28px).",
+    ),
+    code="#|@ui_widgets.rate(v, size=16.0)\n#|@ui_widgets.rate(v, size=22.0)\n#|@ui_widgets.rate(v, size=28.0)",
+    test_id="demo-rate-size",
+    fn() {
+      @ui_dsl.column(gap=8.0, children=[
+        @ui_widgets.rate(sz_sm, size=16.0),
+        @ui_widgets.rate(sz_md, size=22.0),
+        @ui_widgets.rate(sz_lg, size=28.0),
+      ])
+    },
+  )
+
+  let color_card = @chrome.demo_card(
+    ctx,
+    title=ci_pick(zh, "颜色", "Color"),
+    description=ci_pick(
+      zh, "自定义激活态高亮色，适配不同品牌视觉风格。", "Customize active highlight tint via `color`.",
+    ),
+    code="#|@ui_widgets.rate(v, color=@ui_protocol.Color::hex(0x4FB233U))",
+    test_id="demo-rate-color",
+    fn() {
+      @ui_widgets.rate(
+        col_v,
+        color=@ui_protocol.Color::hex(0x4FB233U),
+        size=24.0,
+        test_id="rate-demo-custom",
+      )
+    },
+  )
+
+  let icon_card = @chrome.demo_card(
+    ctx,
+    title=ci_pick(zh, "自定义图标", "Custom Icon"),
+    description=ci_pick(
+      zh, "支持 icon_char / icon_node / render_icon 自定义任意图标、SVG 或按索引差异化渲染。",
+      "Customize rating glyphs via `icon_char`, `icon_node`, or dynamic `render_icon(index, active)`.",
+    ),
+    code="#|@ui_widgets.rate(v, render_icon=fn(i, active) { ... })",
+    test_id="demo-rate-icon",
+    fn() {
+      @ui_dsl.column(gap=10.0, children=[
+        @ui_widgets.rate(
+          icon_v,
+          color=@ui_protocol.Color::hex(0xE03E52U),
+          size=24.0,
+          render_icon=fn(_idx, active) {
+            @ui_dsl.text(
+              if active {
+                "♥"
+              } else {
+                "♡"
               },
-            ),
-            ci_readout_chip(
-              fn() {
-                let s = half_val.get()
-                if ctx.is_zh() {
-                  "评分：\{s} / 5.0"
-                } else {
-                  "Score: \{s} / 5.0"
-                }
+              size=22.0,
+              color=if active {
+                @ui_protocol.Color::hex(0xE03E52U)
+              } else {
+                @ui_dsl.use_theme_peek().text_muted
               },
-              tone=CiTone::Accent,
-              test_id="picker-demo-rate-readout",
-            ),
-          ],
+            )
+          },
+          test_id="rate-demo-icon-heart",
         ),
-        ci_wrap_row(
-          [
-            @ui_widgets.button(
-              "2.5 ★",
-              variant=@ui_widgets.ButtonVariant::Secondary,
-              test_id="picker-demo-rate-25",
-              on_click=fn() { half_val.set(2.5) },
-            ),
-            @ui_widgets.button(
-              "4.5 ★",
-              variant=@ui_widgets.ButtonVariant::Secondary,
-              test_id="picker-demo-rate-45",
-              on_click=fn() { half_val.set(4.5) },
-            ),
-            @ui_widgets.button(
-              "5.0 ★",
-              variant=@ui_widgets.ButtonVariant::Secondary,
-              test_id="picker-demo-rate-50",
-              on_click=fn() { half_val.set(5.0) },
-            ),
-            @ui_widgets.button(
-              ci_pick(zh, "归零", "Clear"),
-              variant=@ui_widgets.ButtonVariant::Ghost,
-              test_id="picker-demo-rate-clear",
-              on_click=fn() { half_val.set(0.0) },
-            ),
-          ],
-          gap=8.0,
+        @ui_widgets.rate(
+          icon_v,
+          icon_char="⚡",
+          color=@ui_protocol.Color::hex(0xF59E0BU),
+          size=22.0,
+          test_id="rate-demo-icon-bolt",
         ),
       ])
     },
   )
 
-  let basic_code =
-    #|let score = @ui_reactive.use_signal(4.0)
-    #|@ui_widgets.rate(score, count=5, allow_half=false, size=22.0)
-    #|// Custom color, larger size, and read-only display
-    #|@ui_widgets.rate(custom, count=5, allow_half=true, size=28.0, color=@ui_protocol.Color::hex(0xD03050))
-    #|@ui_widgets.rate(ro, count=5, allow_half=true, read_only=true, size=20.0)
-  let basic_card = @chrome.demo_card(
+  let half_card = @chrome.demo_card(
     ctx,
-    title=ci_pick(
-      zh, "整星、自定义颜色尺寸与只读", "Full-Star, Custom Color/Size & Read-Only",
-    ),
+    title=ci_pick(zh, "允许半星", "Allow Half"),
     description=ci_pick(
-      zh, "支持整星模式、自定义星星尺寸与高亮色（color）以及 read_only=true 纯展示模式。",
-      "Demonstrates integer-star mode, custom star size & tint color, and read_only=true display mode.",
+      zh, "开启 allow_half=true 支持 0.5 精度左右半星悬停预览与选择。",
+      "Enable 0.5 half-star precision hover preview and selection.",
     ),
-    code=basic_code,
+    code="#|@ui_widgets.rate(v, allow_half=true)",
+    test_id="demo-rate-card",
+    fn() {
+      @ui_dsl.row(gap=12.0, align=@ui_protocol.Align::Center, children=[
+        @ui_widgets.rate(
+          half_v,
+          allow_half=true,
+          size=24.0,
+          test_id="picker-demo-rate",
+        ),
+        ci_readout_chip(
+          fn() { "\{half_v.get()} / 5.0" },
+          tone=CiTone::Accent,
+          test_id="picker-demo-rate-readout",
+        ),
+      ])
+    },
+  )
+
+  let readonly_card = @chrome.demo_card(
+    ctx,
+    title=ci_pick(zh, "只读", "Read-Only"),
+    description=ci_pick(
+      zh, "设置 read_only=true 仅用于展示静态评分结果。", "Display-only mode blocking pointer and keyboard edits.",
+    ),
+    code="#|@ui_widgets.rate(v, allow_half=true, read_only=true)",
     test_id="demo-rate-variants",
     fn() {
-      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=12.0, children=[
-        @ui_dsl.row(
-          gap=12.0,
-          align=@ui_protocol.Align::Center,
-          flex_wrap=@ui_protocol.FlexWrap::Wrap,
-          children=[
-            ci_text(
-              ci_pick(zh, "整星基础", "Full-Star"),
-              size=12.5,
-              tone=CiTone::Secondary,
-            ),
-            @ui_widgets.rate(
-              full_val,
-              count=5,
-              allow_half=false,
-              size=22.0,
-              test_id="rate-demo-full",
-            ),
-            ci_text_dyn(
-              fn() { "\{full_val.get()} / 5" },
-              size=12.0,
-              tone=CiTone::Muted,
-            ),
-          ],
+      @ui_dsl.row(gap=10.0, align=@ui_protocol.Align::Center, children=[
+        @ui_widgets.rate(
+          ro_v,
+          allow_half=true,
+          read_only=true,
+          size=22.0,
+          test_id="rate-demo-readonly",
         ),
-        @ui_widgets.divider(),
-        @ui_dsl.row(
-          gap=12.0,
-          align=@ui_protocol.Align::Center,
-          flex_wrap=@ui_protocol.FlexWrap::Wrap,
-          children=[
-            ci_text(
-              ci_pick(zh, "大尺寸自定义色", "Large Custom Color"),
-              size=12.5,
-              tone=CiTone::Secondary,
-            ),
-            @ui_widgets.rate(
-              custom_val,
-              count=5,
-              allow_half=true,
-              size=28.0,
-              color=@ui_protocol.Color::hex(0xD03050U),
-              test_id="rate-demo-custom",
-            ),
-          ],
+        @ui_widgets.badge(
+          "4.5 / 5.0",
+          variant=@ui_widgets.BadgeVariant::Warning,
         ),
-        @ui_widgets.divider(),
-        @ui_dsl.row(
-          gap=12.0,
-          align=@ui_protocol.Align::Center,
-          flex_wrap=@ui_protocol.FlexWrap::Wrap,
-          children=[
-            ci_text(
-              ci_pick(
-                zh, "只读展示 (read_only=true)", "Read-Only (read_only=true)",
-              ),
-              size=12.5,
-              tone=CiTone::Secondary,
-            ),
-            @ui_widgets.rate(
-              ro_val,
-              count=5,
-              allow_half=true,
-              read_only=true,
-              size=20.0,
-              test_id="rate-demo-readonly",
-            ),
-            @ui_widgets.badge(
-              "4.5 / 5.0",
-              variant=@ui_widgets.BadgeVariant::Warning,
-            ),
-          ],
+      ])
+    },
+  )
+
+  let clearable_card = @chrome.demo_card(
+    ctx,
+    title=ci_pick(zh, "可清空 (Clearable)", "Clearable"),
+    description=ci_pick(
+      zh, "开启 clearable=true 后，再次点击当前已选星星可将评分归零。",
+      "With clearable=true, clicking the active star resets the score to 0.",
+    ),
+    code="#|@ui_widgets.rate(v, clearable=true)",
+    test_id="demo-rate-clearable",
+    fn() {
+      @ui_dsl.row(gap=12.0, align=@ui_protocol.Align::Center, children=[
+        @ui_widgets.rate(
+          clr_v,
+          clearable=true,
+          size=24.0,
+          test_id="rate-demo-clearable",
         ),
+        ci_readout_chip(fn() {
+          if clr_v.get() <= 0.0 {
+            ci_pick(zh, "已清空 (0)", "Cleared (0)")
+          } else {
+            "\{clr_v.get()} ★"
+          }
+        }),
+      ])
+    },
+  )
+
+  let hover_card = @chrome.demo_card(
+    ctx,
+    title=ci_pick(zh, "悬浮数值 (Hover Value)", "Hover Value"),
+    description=ci_pick(
+      zh, "通过 on_hover_change 实时捕获鼠标悬停的临时评分值。",
+      "Track live hovered rating preview via `on_hover_change`.",
+    ),
+    code="#|@ui_widgets.rate(v, on_hover_change=fn(hv) { preview.set(hv) })",
+    test_id="demo-rate-hover",
+    fn() {
+      let labels = ["Terrible", "Poor", "Average", "Good", "Excellent"]
+      @ui_dsl.row(gap=12.0, align=@ui_protocol.Align::Center, children=[
+        @ui_widgets.rate(
+          hov_v,
+          clearable=true,
+          size=24.0,
+          on_hover_change=fn(hv) { hov_preview.set(hv) },
+          test_id="rate-demo-hover",
+        ),
+        ci_readout_chip(fn() {
+          let active_n = match hov_preview.get() {
+            Some(h) => h
+            None => hov_v.get()
+          }
+          let idx = active_n.to_int() - 1
+          if idx >= 0 && idx < labels.length() {
+            "\{active_n} · \{labels[idx]}"
+          } else {
+            "—"
+          }
+        }),
       ])
     },
   )
@@ -808,60 +951,38 @@ fn render_rate_page(
       "value",
       "Signal[Double]",
       "-",
+      ci_pick(zh, "受控分值信号", "Controlled score signal"),
+    ),
+    (
+      "count / size / color",
+      "Int32 / Float / Color?",
+      "5 / 22.0 / None",
       ci_pick(
-        zh, "受控分值信号（如 0.0..5.0）", "Controlled numeric score signal",
+        zh, "数量、尺寸与高亮色", "Icon count, size, and active color",
       ),
     ),
     (
-      "count",
-      "Int32",
-      "5",
-      ci_pick(zh, "星星总数", "Total number of stars"),
-    ),
-    (
-      "allow_half",
+      "allow_half / clearable / read_only",
       "Bool",
-      "false",
+      "false / true / false",
       ci_pick(
-        zh, "是否允许 0.5 半星选择与预览", "Allow 0.5 half-star precision and preview",
+        zh, "半星、再次点击清空与只读", "Half-star, click-to-clear, and readonly",
       ),
     ),
     (
-      "allow_clear",
-      "Bool",
-      "true",
+      "icon_char / icon_node / render_icon",
+      "String / Fn?",
+      "\"★\" / None",
       ci_pick(
-        zh, "再次点击当前分值时归零", "Reset to 0.0 when clicking current score again",
+        zh, "自定义图标字符、静态节点或动态渲染闭包", "Custom glyph, static node, or index/active renderer",
       ),
     ),
     (
-      "read_only",
-      "Bool",
-      "false",
-      ci_pick(
-        zh, "只读展示模式，禁止修改", "Display-only mode blocking pointer/keyboard changes",
-      ),
-    ),
-    (
-      "size / color",
-      "Float / Color?",
-      "20.0 / None",
-      ci_pick(
-        zh, "星星尺寸（px）与自定义高亮颜色", "Star icon size in px and custom active tint",
-      ),
-    ),
-    (
-      "on_change",
-      "(Double) -> Unit",
-      "fn(_) {}",
-      ci_pick(zh, "评分变更回调", "Callback invoked on score change"),
-    ),
-    (
-      "test_id",
-      "String?",
+      "on_hover_change / on_change",
+      "Fn?",
       "None",
       ci_pick(
-        zh, "自动化测试定位 ID", "Stable selector ID for automation",
+        zh, "悬浮预览与分值提交回调", "Hover preview and change callbacks",
       ),
     ),
   ])
@@ -871,24 +992,25 @@ fn render_rate_page(
       @chrome.page_header(
         title=ci_pick(zh, "评分 Rate", "Rate"),
         subtitle=ci_pick(
-          zh, "星级评分输入与展示组件，支持半星悬停预览、再次点击清空、自定义颜色尺寸与键盘方向键调节。",
-          "Star rating control supporting half-star hover preview, click-to-clear, custom color/size, and arrow-key navigation.",
+          zh, "完整对标 Naive UI 的 8 组星级评分演示：基础、尺寸、颜色、自定义图标、半星、只读、可清空与悬浮值回调。",
+          "Full 8-demo Naive UI Rate showcase: basic, size, color, custom icon, allow-half, readonly, clearable, and hover value.",
         ),
         badge="ui_widgets",
         test_id="page-header-rate",
       ),
-      @chrome.demo_grid([half_card, basic_card]),
+      @chrome.demo_grid([
+        basic_card, size_card, color_card, icon_card, half_card, readonly_card, clearable_card,
+        hover_card,
+      ]),
       api,
     ],
     test_id="page-comp-rate",
   )
 
   let toc : Array[(String, String)] = [
-    ("half-star", ci_pick(zh, "半星与清空", "Half-Star & Clearable")),
-    (
-      "variants",
-      ci_pick(zh, "自定义颜色与只读", "Custom Color & Read-Only"),
-    ),
+    ("basic", ci_pick(zh, "基础与尺寸颜色", "Basic, Size & Color")),
+    ("icon", ci_pick(zh, "自定义图标与半星", "Custom Icon & Half")),
+    ("clearable", ci_pick(zh, "可清空与悬浮值", "Clearable & Hover")),
     ("api", "API"),
   ]
   (page, toc)
@@ -972,6 +1094,30 @@ fn render_input_otp_page(
               variant=@ui_widgets.ToastVariant::Success,
             )
           },
+        ),
+        ci_text(
+          ci_pick(
+            zh, "通栏与自定义分隔符 (block=true, separator, allow_input 仅数字)",
+            "Block + Custom Separator + Digits-Only Pattern",
+          ),
+          size=12.0,
+          weight=@ui_protocol.FontWeight::Medium,
+          tone=CiTone::Secondary,
+        ),
+        @ui_widgets.input_otp(
+          pin6_sig,
+          length=6,
+          block=true,
+          placeholder="·",
+          allow_input=fn(c) { c >= '0' && c <= '9' },
+          separator=fn(idx) {
+            if idx == 2 {
+              Some(ci_text("—", size=14.0, tone=CiTone::Muted))
+            } else {
+              None
+            }
+          },
+          test_id="picker-demo-pin-block",
         ),
         ci_text(
           ci_pick(zh, "禁用态 (disabled=true)", "Disabled (disabled=true)"),

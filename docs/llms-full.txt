@@ -249,6 +249,8 @@ pub fn finish_scope_exit(ReactiveScope) -> Unit
 
 pub fn format_diagnostic(ReactiveDiagnostic) -> String
 
+pub fn has_active_scope() -> Bool
+
 pub fn has_pending_ui_tasks() -> Bool
 
 pub fn is_diagnostics_enabled() -> Bool
@@ -271,6 +273,8 @@ pub fn[T, R] provide(Context[T], T, () -> R) -> R
 
 pub fn[K : Eq + Hash, T : Eq] reconcile_array(KeyedStore[K, T], Array[T]) -> ReconcileStats
 
+pub fn register_ui_poller(String, () -> Int32) -> Unit
+
 pub fn reset_effect_run_count() -> Unit
 
 pub fn schedule_on_ui(() -> Unit) -> Unit
@@ -292,6 +296,8 @@ pub fn snapshot_reactive_graph() -> ReactiveGraphSnapshot
 pub fn take_diagnostics() -> Array[ReactiveDiagnostic]
 
 pub fn take_trace_events() -> Array[SignalMutationEvent]
+
+pub fn unregister_ui_poller(String) -> Unit
 
 pub fn[T] untracked(() -> T) -> T
 
@@ -473,6 +479,7 @@ pub(all) struct StateStoreHook {
 
 pub struct UiChannel[T] {
   mut buffer : Array[T]
+  mut head : Int32
   mut closed : Bool
   mut drain_scheduled : Bool
   on_message : ((T) -> Unit)?
@@ -512,7 +519,6 @@ Purpose: Single-source binary protocol, LayoutStyle, VisualStyle, Transition, A1
 package "unmbt/kaguya/packages/ui_protocol"
 
 import {
-  "moonbitlang/core/buffer",
   "moonbitlang/core/debug",
 }
 
@@ -631,6 +637,8 @@ pub const LAYOUT_MASK_FLEX_WRAP : UInt32 = 512
 
 pub const LAYOUT_MASK_GAP : UInt32 = 2
 
+pub const LAYOUT_MASK_GRID_AUTO_FIT : UInt32 = 16777216
+
 pub const LAYOUT_MASK_GRID_COLUMNS : UInt32 = 262144
 
 pub const LAYOUT_MASK_GRID_ROWS : UInt32 = 524288
@@ -657,6 +665,8 @@ pub const LAYOUT_MASK_PADDING : UInt32 = 4
 
 pub const LAYOUT_MASK_POSITION : UInt32 = 2097152
 
+pub const LAYOUT_MASK_SCROLLBAR_MODE : UInt32 = 33554432
+
 pub const LAYOUT_MASK_WIDTH : UInt32 = 32
 
 pub const LAYOUT_MASK_Z_INDEX : UInt32 = 8388608
@@ -681,17 +691,25 @@ pub const VISUAL_MASK_BORDER_WIDTH : UInt32 = 8
 
 pub const VISUAL_MASK_CLIP_OVERFLOW : UInt32 = 1024
 
+pub const VISUAL_MASK_CURSOR : UInt32 = 131072
+
 pub const VISUAL_MASK_EFFECT : UInt32 = 2048
 
 pub const VISUAL_MASK_INSET_SHADOW : UInt32 = 256
 
 pub const VISUAL_MASK_OPACITY : UInt32 = 4
 
+pub const VISUAL_MASK_POINTER_EVENTS : UInt32 = 524288
+
 pub const VISUAL_MASK_RADIUS : UInt32 = 2
 
 pub const VISUAL_MASK_SHADOW : UInt32 = 32
 
 pub const VISUAL_MASK_SHARED_ID : UInt32 = 32768
+
+pub const VISUAL_MASK_SHIMMER : UInt32 = 1048576
+
+pub const VISUAL_MASK_TEXT_OVERFLOW : UInt32 = 262144
 
 pub const VISUAL_MASK_TRANSITION_DELAY : UInt32 = 65536
 
@@ -704,6 +722,8 @@ pub fn active_transport() -> String
 pub fn alloc_node_id() -> NodeId
 
 pub fn begin_async_task() -> Unit
+
+pub fn begin_frame_timer() -> Unit
 
 pub fn clear_batch_sink() -> Unit
 
@@ -720,6 +740,8 @@ pub fn clipboard_get_text() -> String
 pub fn clipboard_set_image(ClipboardImage) -> Unit
 
 pub fn clipboard_set_text(String) -> Unit
+
+pub fn current_local_datetime() -> (Int32, Int32, Int32, Int32, Int32, Int32)
 
 pub fn decode_batch(Bytes) -> (BatchHeader, Array[Command]) raise ProtocolError
 
@@ -785,11 +807,17 @@ pub fn encode_event(EventFrame) -> Bytes
 
 pub fn end_async_task() -> Unit
 
+pub fn end_frame_timer() -> Unit
+
 pub fn flush_chunk() -> Int32
 
 pub fn flush_frame() -> Int32
 
+pub fn has_active_frame_timers() -> Bool
+
 pub fn hash_rgba_image(Int32, Int32, Bytes) -> UInt32
+
+pub fn hit_test_text(NodeId, Float, Float) -> Int32?
 
 pub fn install_event_bridge() -> Unit
 
@@ -806,6 +834,8 @@ pub fn register_list_controller(NodeId, SemanticListController) -> Unit
 pub fn request_focus(NodeId) -> Unit
 
 pub fn reset_bridge() -> Unit
+
+pub fn scroll_to(NodeId, Float, Float, smooth? : Bool) -> Unit
 
 pub fn set_async_task_hooks((() -> Unit)?, (() -> Unit)?) -> Unit
 
@@ -825,7 +855,13 @@ pub fn set_frame_step_hook(((Double) -> Unit)?) -> Unit
 
 pub fn set_post_layout_hook((() -> Unit)?) -> Unit
 
+pub fn set_scroll_to_hook(((NodeId, Float, Float, Bool) -> Unit)?) -> Unit
+
+pub fn set_text_hit_test_hook(((NodeId, Float, Float) -> Int32?)?) -> Unit
+
 pub fn set_viewport_size(Float, Float) -> Unit
+
+pub fn set_wall_clock_hook((() -> (Int32, Int32, Int32, Int32, Int32, Int32))?) -> Unit
 
 pub fn unregister_handler(HandlerId) -> Unit
 
@@ -990,7 +1026,7 @@ pub(all) enum Command {
 pub struct CommandWriter {
   mut flags : Byte
   mut cmd_count : UInt32
-  buf : @buffer.Buffer
+  // private fields
 }
 pub fn CommandWriter::byte_len(Self) -> Int32
 pub fn CommandWriter::command_count(Self) -> UInt32
@@ -999,6 +1035,25 @@ pub fn CommandWriter::new(capacity? : Int32, flags? : Byte) -> Self
 pub fn CommandWriter::reset(Self, flags? : Byte) -> Unit
 pub fn CommandWriter::set_flags(Self, Byte) -> Unit
 pub fn CommandWriter::write_command(Self, Command) -> Unit
+
+#derive(Eq, @debug.Debug)
+pub(all) enum CursorIcon {
+  Auto
+  Default
+  Pointer
+  Text
+  Grab
+  Grabbing
+  NotAllowed
+  Move
+  Crosshair
+  EwResize
+  NsResize
+  Wait
+}
+pub fn CursorIcon::from_byte(Byte) -> Self raise ProtocolError
+pub fn CursorIcon::to_byte(Self) -> Byte
+pub fn CursorIcon::to_int(Self) -> Int32
 
 #derive(Eq, @debug.Debug)
 pub(all) enum Direction {
@@ -1023,6 +1078,7 @@ pub(all) enum Easing {
   EaseIn
   EaseOut
   EaseInOut
+  CubicBezier(Float, Float, Float, Float)
 }
 pub fn Easing::from_byte(Byte) -> Self raise ProtocolError
 pub fn Easing::to_byte(Self) -> Byte
@@ -1075,6 +1131,8 @@ pub(all) enum EventKind {
   WindowResize
   LayoutChanged
   FileDrop
+  PointerEnter
+  PointerLeave
 }
 pub fn EventKind::from_byte(Byte) -> Self raise ProtocolError
 pub fn EventKind::to_byte(Self) -> Byte
@@ -1175,6 +1233,8 @@ pub(all) struct LayoutStyle {
   bottom : Float?
   left : Float?
   z_index : Int32?
+  grid_auto_fit_min : Float?
+  scrollbar_mode : ScrollbarMode?
 }
 pub fn LayoutStyle::empty() -> Self
 
@@ -1234,6 +1294,15 @@ pub(all) enum PositionMode {
 pub fn PositionMode::from_byte(Byte) -> Self raise ProtocolError
 pub fn PositionMode::to_byte(Self) -> Byte
 
+#derive(Eq, @debug.Debug)
+pub(all) enum ScrollbarMode {
+  Overlay
+  Fixed
+  Hidden
+}
+pub fn ScrollbarMode::from_byte(Byte) -> Self raise ProtocolError
+pub fn ScrollbarMode::to_byte(Self) -> Byte
+
 pub(all) struct SemanticListController {
   scroll_to_index : (Int32) -> Bool
   scroll_page : (Bool) -> Bool
@@ -1257,11 +1326,21 @@ pub fn TextAlign::from_byte(Byte) -> Self raise ProtocolError
 pub fn TextAlign::to_byte(Self) -> Byte
 
 #derive(Eq, @debug.Debug)
+pub(all) enum TextOverflow {
+  Wrap
+  Clip
+  Ellipsis
+}
+pub fn TextOverflow::from_byte(Byte) -> Self raise ProtocolError
+pub fn TextOverflow::to_byte(Self) -> Byte
+
+#derive(Eq, @debug.Debug)
 pub(all) struct TextStyle {
   font_size : Float
   weight : FontWeight
   color : Color
   align : TextAlign
+  monospace : Bool
 }
 pub fn TextStyle::default() -> Self
 
@@ -1318,6 +1397,10 @@ pub(all) struct VisualStyle {
   animate_layout : Bool?
   shared_id : String?
   transition_delay_ms : Float?
+  cursor : CursorIcon?
+  text_overflow : TextOverflow?
+  pointer_events_none : Bool?
+  shimmer : Bool?
 }
 pub fn VisualStyle::empty() -> Self
 
@@ -1382,7 +1465,7 @@ pub fn animate(@ui_protocol.Transition) -> StyleProp
 
 pub fn animate_enter(Node, from_opacity? : Float, from_tx? : Float, from_ty? : Float, delay_ms? : Float, transition? : @ui_protocol.Transition) -> Unit
 
-pub fn animate_exit(Node, to_opacity? : Float, to_tx? : Float, to_ty? : Float, delay_ms? : Float, transition? : @ui_protocol.Transition) -> Unit
+pub fn animate_exit(Node, to_opacity? : Float, to_tx? : Float, to_ty? : Float, to_sx? : Float, to_sy? : Float, delay_ms? : Float, transition? : @ui_protocol.Transition) -> Unit
 
 pub fn animate_layout(enabled? : Bool) -> StyleProp
 
@@ -1424,6 +1507,8 @@ pub fn border_width(Float) -> StyleProp
 
 pub fn bottom(Float) -> StyleProp
 
+pub fn classify_breakpoint(Float, compact_max? : Float, medium_max? : Float) -> Breakpoint
+
 pub fn clear_bg() -> StyleProp
 
 pub fn clear_bg_gradient() -> StyleProp
@@ -1446,6 +1531,18 @@ pub fn cross_gap(Float) -> StyleProp
 
 pub fn crt_glass(scanlines? : Float, curvature? : Float, vignette? : Float) -> StyleProp
 
+pub fn cursor(@ui_protocol.CursorIcon) -> StyleProp
+
+pub fn dispatch_frame_step_listeners(Double) -> Int32
+
+pub fn easing_accelerate() -> @ui_protocol.Easing
+
+pub fn easing_decelerate() -> @ui_protocol.Easing
+
+pub fn easing_standard() -> @ui_protocol.Easing
+
+pub fn ellipsis() -> StyleProp
+
 pub fn escape_instance_key(String) -> String
 
 pub fn external_gpu_viewport(handle~ : UInt64, generation~ : UInt64, source_width~ : Int32, source_height~ : Int32, opacity? : Float, style? : Style, width? : @ui_protocol.Size, height? : @ui_protocol.Size, radius? : Float, label? : String, test_id? : String, children? : Array[Node]) -> Node
@@ -1460,7 +1557,7 @@ pub fn fling_spring(Node, to_tx? : Float, to_ty? : Float, vx? : Float, vy? : Flo
 
 pub fn flush_post_layout() -> Int32
 
-pub fn[T, K : Eq + Hash] for_each(() -> Array[T], key~ : (T) -> K, (T) -> Node, direction? : @ui_protocol.Direction, gap? : Float, stagger_ms? : Float, enter_ty? : Float, enter_transition? : @ui_protocol.Transition, test_id? : String, key_id? : (K) -> String) -> Node
+pub fn[T, K : Eq + Hash] for_each(() -> Array[T], key~ : (T) -> K, (T) -> Node, direction? : @ui_protocol.Direction, gap? : Float, stagger_ms? : Float, enter_tx? : Float, enter_ty? : Float, enter_transition? : @ui_protocol.Transition, exit_tx? : Float, exit_ty? : Float, exit_transition? : @ui_protocol.Transition, test_id? : String, key_id? : (K) -> String) -> Node
 
 pub fn[T : Eq, K : Eq + Hash] for_each_reactive(() -> Array[T], key~ : (T) -> K, (K, @ui_reactive.Memo[T]) -> Node, direction? : @ui_protocol.Direction, gap? : Float, test_id? : String, key_id? : (K) -> String) -> Node
 
@@ -1468,7 +1565,9 @@ pub fn frost_glass(strength? : Float, blur? : Float, rim_intensity? : Float, tin
 
 pub fn gap(Float) -> StyleProp
 
-pub fn grid(style? : Style, columns? : Array[@ui_protocol.GridTrack], rows? : Array[@ui_protocol.GridTrack], gap? : Float, row_gap? : Float, padding? : @ui_protocol.Edge, align? : @ui_protocol.Align, justify? : @ui_protocol.Justify, width? : @ui_protocol.Size, height? : @ui_protocol.Size, margin? : @ui_protocol.Edge, position? : @ui_protocol.PositionMode, top? : Float, right? : Float, bottom? : Float, left? : Float, z_index? : Int32, bg? : @ui_protocol.Color, radius? : Float, opacity? : Float, border_width? : Float, border_color? : @ui_protocol.Color, shadow? : @ui_protocol.BoxShadow, animate? : @ui_protocol.Transition, test_id? : String, children? : Array[Node]) -> Node
+pub fn grid(style? : Style, columns? : Array[@ui_protocol.GridTrack], rows? : Array[@ui_protocol.GridTrack], auto_fit_min? : Float, gap? : Float, row_gap? : Float, padding? : @ui_protocol.Edge, align? : @ui_protocol.Align, justify? : @ui_protocol.Justify, width? : @ui_protocol.Size, height? : @ui_protocol.Size, margin? : @ui_protocol.Edge, position? : @ui_protocol.PositionMode, top? : Float, right? : Float, bottom? : Float, left? : Float, z_index? : Int32, bg? : @ui_protocol.Color, radius? : Float, opacity? : Float, border_width? : Float, border_color? : @ui_protocol.Color, shadow? : @ui_protocol.BoxShadow, animate? : @ui_protocol.Transition, test_id? : String, children? : Array[Node]) -> Node
+
+pub fn grid_auto_fit(Float) -> StyleProp
 
 pub fn grid_column_span(UInt16) -> StyleProp
 
@@ -1520,6 +1619,18 @@ pub fn min_height(@ui_protocol.Size) -> StyleProp
 
 pub fn min_width(@ui_protocol.Size) -> StyleProp
 
+pub fn motion_color_transition() -> @ui_protocol.Transition
+
+pub fn motion_fade_down() -> @ui_protocol.Transition
+
+pub fn motion_fade_in_scale_up() -> @ui_protocol.Transition
+
+pub fn motion_height_expand() -> @ui_protocol.Transition
+
+pub fn motion_icon_switch() -> @ui_protocol.Transition
+
+pub fn motion_spring_pop() -> @ui_protocol.Transition
+
 pub fn next_frame(() -> Unit) -> Unit
 
 pub fn node_from_id(@ui_protocol.NodeId) -> Node
@@ -1529,6 +1640,8 @@ pub fn on_activated(() -> Unit) -> Unit
 pub fn on_deactivated(() -> Unit) -> Unit
 
 pub fn on_file_drop(Node, (Array[String], Float, Float) -> Unit) -> Unit
+
+pub fn on_frame_step((Double) -> Unit) -> Unit
 
 pub fn on_hmr_restore(() -> Unit) -> Unit
 
@@ -1548,9 +1661,15 @@ pub fn pad_edge(@ui_protocol.Edge) -> StyleProp
 
 pub fn pad_xy(Float, Float) -> StyleProp
 
+pub fn pointer_events_none(enabled? : Bool) -> StyleProp
+
 pub fn position(@ui_protocol.PositionMode) -> StyleProp
 
+pub fn provide_form_control_context(FormControlContext, () -> Node) -> Node
+
 pub fn provide_theme(@ui_reactive.Signal[ThemeTokens], () -> Node) -> Node
+
+pub fn[T] provide_viewport_size(@ui_reactive.Signal[(Float, Float)], () -> T) -> T
 
 pub fn[T] provide_window_metrics(@ui_reactive.Signal[@ui_protocol.WindowMetrics], () -> T) -> T
 
@@ -1570,21 +1689,29 @@ pub fn right(Float) -> StyleProp
 
 pub fn row(style? : Style, gap? : Float, padding? : @ui_protocol.Edge, align? : @ui_protocol.Align, justify? : @ui_protocol.Justify, width? : @ui_protocol.Size, height? : @ui_protocol.Size, flex_grow? : Float, flex_shrink? : Float, flex_wrap? : @ui_protocol.FlexWrap, cross_gap? : Float, margin? : @ui_protocol.Edge, align_self? : @ui_protocol.Align, min_width? : @ui_protocol.Size, max_width? : @ui_protocol.Size, min_height? : @ui_protocol.Size, max_height? : @ui_protocol.Size, grid_column_span? : UInt16, grid_row_span? : UInt16, position? : @ui_protocol.PositionMode, top? : Float, right? : Float, bottom? : Float, left? : Float, z_index? : Int32, bg? : @ui_protocol.Color, radius? : Float, opacity? : Float, border_width? : Float, border_color? : @ui_protocol.Color, shadow? : @ui_protocol.BoxShadow, animate? : @ui_protocol.Transition, test_id? : String, children? : Array[Node]) -> Node
 
-pub fn schedule_exit_transition(Node, @ui_reactive.ReactiveScope, @ui_protocol.Transition, to_opacity? : Float, to_tx? : Float, to_ty? : Float) -> Unit
+pub fn schedule_exit_transition(Node, @ui_reactive.ReactiveScope, @ui_protocol.Transition, to_opacity? : Float, to_tx? : Float, to_ty? : Float, to_sx? : Float, to_sy? : Float) -> Unit
 
-pub fn scroll_container(style? : Style, width? : @ui_protocol.Size, height? : @ui_protocol.Size, bg? : @ui_protocol.Color, radius? : Float, border_width? : Float, border_color? : @ui_protocol.Color, animate? : @ui_protocol.Transition, test_id? : String, children? : Array[Node]) -> Node
+pub fn scroll_container(style? : Style, width? : @ui_protocol.Size, height? : @ui_protocol.Size, scrollbar_mode? : @ui_protocol.ScrollbarMode, bg? : @ui_protocol.Color, radius? : Float, border_width? : Float, border_color? : @ui_protocol.Color, animate? : @ui_protocol.Transition, test_id? : String, children? : Array[Node]) -> Node
+
+pub fn scrollbar_mode(@ui_protocol.ScrollbarMode) -> StyleProp
 
 pub fn shadow(@ui_protocol.BoxShadow) -> StyleProp
 
 pub fn shared_id(String) -> StyleProp
 
-pub fn show(() -> Bool, fallback? : () -> Node, exit_transition? : @ui_protocol.Transition, () -> Node) -> Node
+pub fn shimmer(enabled? : Bool) -> StyleProp
+
+pub fn show(() -> Bool, fallback? : () -> Node, exit_transition? : @ui_protocol.Transition, exit_opacity? : Float, exit_tx? : Float, exit_ty? : Float, exit_sx? : Float, exit_sy? : Float, () -> Node) -> Node
+
+pub fn shrinkable() -> StyleProp
 
 pub fn streaming_surface(surface_id~ : UInt32, source_width~ : Int32, source_height~ : Int32, filter? : @ui_protocol.FilterMode, style? : Style, width? : @ui_protocol.Size, height? : @ui_protocol.Size, radius? : Float, effect? : @ui_protocol.VisualEffect, label? : String, test_id? : String, children? : Array[Node]) -> Node
 
-pub fn text(String, size? : Float, weight? : @ui_protocol.FontWeight, color? : @ui_protocol.Color, align? : @ui_protocol.TextAlign, animate? : @ui_protocol.Transition, test_id? : String) -> Node
+pub fn text(String, size? : Float, weight? : @ui_protocol.FontWeight, color? : @ui_protocol.Color, align? : @ui_protocol.TextAlign, overflow? : @ui_protocol.TextOverflow, cursor? : @ui_protocol.CursorIcon, monospace? : Bool, animate? : @ui_protocol.Transition, test_id? : String) -> Node
 
-pub fn text_dyn(() -> String, size? : Float, weight? : @ui_protocol.FontWeight, color? : @ui_protocol.Color, align? : @ui_protocol.TextAlign, animate? : @ui_protocol.Transition, test_id? : String) -> Node
+pub fn text_dyn(() -> String, size? : Float, weight? : @ui_protocol.FontWeight, color? : @ui_protocol.Color, align? : @ui_protocol.TextAlign, overflow? : @ui_protocol.TextOverflow, cursor? : @ui_protocol.CursorIcon, monospace? : Bool, animate? : @ui_protocol.Transition, test_id? : String) -> Node
+
+pub fn text_overflow(@ui_protocol.TextOverflow) -> StyleProp
 
 pub fn theme_accent_primary() -> @ui_protocol.Color
 
@@ -1610,6 +1737,10 @@ pub fn transform_dyn(() -> @ui_protocol.Transform2D) -> StyleProp
 
 pub fn transition_delay(Float) -> StyleProp
 
+pub fn use_container_breakpoint(Node, compact_max? : Float, medium_max? : Float) -> @ui_reactive.Memo[Breakpoint]
+
+pub fn use_form_control_context() -> FormControlContext?
+
 pub fn use_node_rect(Node) -> @ui_reactive.ReadonlySignal[NodeRect]
 
 pub fn[T] use_sortable_list(@ui_reactive.Signal[Array[T]]) -> SortableList[T]
@@ -1619,6 +1750,8 @@ pub fn use_theme() -> ThemeTokens
 pub fn use_theme_peek() -> ThemeTokens
 
 pub fn use_theme_signal() -> @ui_reactive.Signal[ThemeTokens]?
+
+pub fn use_window_breakpoint(compact_max? : Float, medium_max? : Float) -> @ui_reactive.Memo[Breakpoint]
 
 pub fn use_window_metrics() -> @ui_protocol.WindowMetrics
 
@@ -1646,11 +1779,45 @@ pub fn window_region(@ui_protocol.WindowRegion) -> StyleProp
 
 pub fn with_semantics(Node, role? : @ui_protocol.A11yRole, label? : String, value? : String, description? : String, state_bits? : UInt32) -> Node
 
+pub fn wrap(style? : Style, gap? : Float, padding? : @ui_protocol.Edge, align? : @ui_protocol.Align, justify? : @ui_protocol.Justify, width? : @ui_protocol.Size, height? : @ui_protocol.Size, flex_grow? : Float, flex_shrink? : Float, flex_wrap? : @ui_protocol.FlexWrap, cross_gap? : Float, margin? : @ui_protocol.Edge, align_self? : @ui_protocol.Align, min_width? : @ui_protocol.Size, max_width? : @ui_protocol.Size, min_height? : @ui_protocol.Size, max_height? : @ui_protocol.Size, grid_column_span? : UInt16, grid_row_span? : UInt16, position? : @ui_protocol.PositionMode, top? : Float, right? : Float, bottom? : Float, left? : Float, z_index? : Int32, bg? : @ui_protocol.Color, radius? : Float, opacity? : Float, border_width? : Float, border_color? : @ui_protocol.Color, shadow? : @ui_protocol.BoxShadow, animate? : @ui_protocol.Transition, test_id? : String, children? : Array[Node]) -> Node
+
 pub fn z_index(Int32) -> StyleProp
 
 // Errors
 
 // Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum Breakpoint {
+  Compact
+  Medium
+  Expanded
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ControlSize {
+  Tiny
+  Small
+  Medium
+  Large
+}
+pub fn ControlSize::font_size(Self, ThemeTokens) -> Float
+pub fn ControlSize::height(Self, ThemeTokens) -> Float
+pub fn ControlSize::padding_x(Self) -> Float
+pub fn ControlSize::radius(Self, ThemeTokens) -> Float
+
+pub(all) struct FormControlContext {
+  size : ControlSize
+  disabled : Bool
+  status : () -> FormStatus
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum FormStatus {
+  Default
+  Warning
+  Error
+}
+
 #derive(Eq, @debug.Debug)
 pub struct Node {
   id : @ui_protocol.NodeId
@@ -1714,7 +1881,10 @@ pub enum StyleProp {
   AlignSelf(@ui_protocol.Align)
   FlexGrow(Float)
   FlexShrink(Float)
+  Shrinkable
   FlexWrap(@ui_protocol.FlexWrap)
+  GridAutoFitMin(Float)
+  ScrollbarMode(@ui_protocol.ScrollbarMode)
   GridColumnSpan(UInt16)
   GridRowSpan(UInt16)
   Position(@ui_protocol.PositionMode)
@@ -1747,6 +1917,10 @@ pub enum StyleProp {
   AnimateLayout(Bool)
   SharedId(String)
   TransitionDelay(Float)
+  Cursor(@ui_protocol.CursorIcon)
+  TextOverflow(@ui_protocol.TextOverflow)
+  PointerEventsNone(Bool)
+  Shimmer(Bool)
   Animate(@ui_protocol.Transition)
   BgDyn(() -> @ui_protocol.Color)
   BgOptDyn(() -> @ui_protocol.Color?)
@@ -1791,9 +1965,24 @@ pub(all) struct ThemeTokens {
   text_on_accent : @ui_protocol.Color
   accent_primary : @ui_protocol.Color
   accent_hover : @ui_protocol.Color
+  accent_pressed : @ui_protocol.Color
+  accent_suppl : @ui_protocol.Color
+  info : @ui_protocol.Color
+  info_hover : @ui_protocol.Color
+  info_pressed : @ui_protocol.Color
+  info_suppl : @ui_protocol.Color
   success : @ui_protocol.Color
+  success_hover : @ui_protocol.Color
+  success_pressed : @ui_protocol.Color
+  success_suppl : @ui_protocol.Color
   warning : @ui_protocol.Color
+  warning_hover : @ui_protocol.Color
+  warning_pressed : @ui_protocol.Color
+  warning_suppl : @ui_protocol.Color
   danger : @ui_protocol.Color
+  danger_hover : @ui_protocol.Color
+  danger_pressed : @ui_protocol.Color
+  danger_suppl : @ui_protocol.Color
   radius_sm : Float
   radius_md : Float
   radius_lg : Float
@@ -1807,8 +1996,19 @@ pub(all) struct ThemeTokens {
   font_md : Float
   font_lg : Float
   font_xl : Float
+  height_tiny : Float
+  height_sm : Float
+  height_md : Float
+  height_lg : Float
+  focus_ring_blur : Float
+  focus_ring_spread : Float
+  focus_ring_alpha : Float
+  motion_fast_ms : Float
+  motion_normal_ms : Float
+  motion_slow_ms : Float
 }
 pub fn ThemeTokens::dark() -> Self
+pub fn ThemeTokens::focus_ring_shadow(Self, Bool, color? : @ui_protocol.Color) -> @ui_protocol.BoxShadow
 pub fn ThemeTokens::light() -> Self
 pub fn ThemeTokens::resolve(ThemePreference, system_dark~ : Bool) -> Self
 
@@ -1831,6 +2031,7 @@ package "unmbt/kaguya/packages/ui_base"
 import {
   "moonbitlang/core/debug",
   "unmbt/kaguya/packages/ui_dsl",
+  "unmbt/kaguya/packages/ui_protocol",
   "unmbt/kaguya/packages/ui_reactive",
 }
 
@@ -1841,19 +2042,39 @@ pub fn handle_roving_key(UInt32, Int32, Int32, orientation? : NavOrientation, wr
 
 pub fn headless_button(@ui_dsl.Node, String, disabled? : Bool, destructive? : Bool, bind_keyboard? : Bool, on_press? : () -> Unit) -> @ui_dsl.Node
 
+pub fn headless_checkbox(@ui_reactive.Signal[Bool], indeterminate? : () -> Bool, label? : String, disabled? : Bool, on_change? : (Bool) -> Unit, render~ : (@ui_reactive.Signal[Bool], @ui_reactive.Signal[Bool]) -> @ui_dsl.Node) -> @ui_dsl.Node
+
+pub fn headless_collapse(Array[HeadlessCollapseItem], expanded? : @ui_reactive.Signal[Array[String]], accordion? : Bool, on_change? : (Array[String]) -> Unit, render_item~ : (Int32, HeadlessCollapseItem, () -> Bool, @ui_reactive.Signal[Bool], () -> Unit) -> (@ui_dsl.Node, @ui_dsl.Node), render_group~ : (Array[@ui_dsl.Node]) -> @ui_dsl.Node) -> @ui_dsl.Node
+
+pub fn headless_combobox(@ui_reactive.Signal[String], (String) -> Array[String], label? : String, disabled? : Bool, backdrop_z_index? : Int32, exit_transition? : @ui_protocol.Transition, exit_opacity? : Float, exit_ty? : Float, on_change? : (String) -> Unit, on_select? : (String) -> Unit, test_id? : String, render_input~ : (HeadlessComboboxState) -> @ui_dsl.Node, render_popup~ : (HeadlessComboboxState, @ui_reactive.ReadonlySignal[@ui_dsl.NodeRect]) -> @ui_dsl.Node) -> @ui_dsl.Node
+
 pub fn headless_dialog(@ui_reactive.Signal[Bool], title? : String, focus_trap? : FocusTrapState, on_close? : () -> Unit, render~ : (FocusTrapState, () -> Unit) -> @ui_dsl.Node) -> @ui_dsl.Node
 
-pub fn headless_menu(@ui_reactive.Signal[Bool], Array[HeadlessMenuItem], label? : String, on_select? : (String) -> Unit, render_item~ : (HeadlessMenuItem, () -> Bool) -> @ui_dsl.Node, render_container? : (Array[@ui_dsl.Node]) -> @ui_dsl.Node) -> @ui_dsl.Node
+pub fn headless_disclosure(expanded? : @ui_reactive.Signal[Bool], default_expanded? : Bool, label? : String, disabled? : Bool, on_change? : (Bool) -> Unit, render_trigger~ : (@ui_reactive.Signal[Bool], @ui_reactive.Signal[Bool], () -> Unit) -> @ui_dsl.Node, render_content~ : (@ui_reactive.Signal[Bool]) -> @ui_dsl.Node, render_container~ : (@ui_dsl.Node, @ui_dsl.Node) -> @ui_dsl.Node) -> @ui_dsl.Node
 
-pub fn headless_popover(open? : @ui_reactive.Signal[Bool], default_open? : Bool, label? : String, on_open_change? : (Bool) -> Unit, render_trigger~ : (@ui_reactive.Signal[Bool], () -> Unit) -> @ui_dsl.Node, render_content~ : (() -> Unit) -> @ui_dsl.Node, test_id? : String) -> @ui_dsl.Node
+pub fn headless_floating_popover(open? : @ui_reactive.Signal[Bool], trigger_mode? : FloatingTriggerMode, placement? : FloatingPlacement, offset? : Float, padding? : Float, flip? : Bool, shift? : Bool, delay_ms? : Float, leave_delay_ms? : Float, close_on_outside_click? : Bool, fallback_width? : Float, fallback_height? : Float, trigger_label? : String, backdrop_z_index? : Int32, exit_transition? : @ui_protocol.Transition, exit_opacity? : Float, exit_sx? : Float, exit_sy? : Float, on_open_change? : (Bool) -> Unit, test_id? : String, render_trigger~ : (@ui_reactive.Signal[Bool]) -> @ui_dsl.Node, render_content~ : (() -> Unit, @ui_reactive.Signal[FloatingPlacement]) -> @ui_dsl.Node) -> @ui_dsl.Node
+
+pub fn headless_menu(@ui_reactive.Signal[Bool], Array[HeadlessMenuItem], label? : String, non_closing_ids? : Array[String], on_select? : (String) -> Unit, exit_transition? : @ui_protocol.Transition, exit_opacity? : Float, exit_tx? : Float, exit_ty? : Float, exit_sx? : Float, exit_sy? : Float, render_item~ : (HeadlessMenuItem, () -> Bool) -> @ui_dsl.Node, render_container? : (Array[@ui_dsl.Node]) -> @ui_dsl.Node) -> @ui_dsl.Node
+
+pub fn headless_popover(open? : @ui_reactive.Signal[Bool], default_open? : Bool, label? : String, on_open_change? : (Bool) -> Unit, exit_transition? : @ui_protocol.Transition, exit_opacity? : Float, exit_tx? : Float, exit_ty? : Float, exit_sx? : Float, exit_sy? : Float, render_trigger~ : (@ui_reactive.Signal[Bool], () -> Unit) -> @ui_dsl.Node, render_content~ : (() -> Unit) -> @ui_dsl.Node, test_id? : String) -> @ui_dsl.Node
+
+pub fn headless_radio_group(@ui_reactive.Signal[String], Array[(String, String)], disabled? : Bool, disabled_values? : Array[String], on_change? : (String) -> Unit, render_item~ : (Int32, String, String, Bool, @ui_reactive.Signal[Bool]) -> @ui_dsl.Node, render_group~ : (Array[@ui_dsl.Node]) -> @ui_dsl.Node) -> @ui_dsl.Node
+
+pub fn headless_range_slider(@ui_reactive.Signal[(Float, Float)], min? : Float, max? : Float, step? : Float, thumb_size? : Float, track_length? : Float, label? : String, disabled? : Bool, on_change? : ((Float, Float)) -> Unit, render~ : (HeadlessRangeSliderState) -> @ui_dsl.Node) -> @ui_dsl.Node
 
 pub fn headless_select(selected? : @ui_reactive.Signal[String], default_value? : String, Array[(String, String)], label? : String, disabled? : Bool, on_change? : (String) -> Unit, render_trigger~ : (HeadlessSelectState) -> @ui_dsl.Node, render_menu~ : (HeadlessSelectState) -> @ui_dsl.Node, test_id? : String) -> @ui_dsl.Node
+
+pub fn headless_slider(@ui_reactive.Signal[Float], min? : Float, max? : Float, step? : Float, vertical? : Bool, thumb_size? : Float, fallback_length? : Float, use_measured_length? : Bool, label? : String, disabled? : Bool, on_change? : (Float) -> Unit, on_drag_change? : (Bool) -> Unit, render~ : (HeadlessSliderState) -> @ui_dsl.Node) -> @ui_dsl.Node
 
 pub fn headless_switch(checked? : @ui_reactive.Signal[Bool], default_checked? : Bool, label? : String, disabled? : Bool, on_change? : (Bool) -> Unit, render~ : (@ui_reactive.Signal[Bool]) -> @ui_dsl.Node) -> @ui_dsl.Node
 
 pub fn headless_tabs(active? : @ui_reactive.Signal[String], default_tab? : String, Array[HeadlessTabSpec], orientation? : NavOrientation, on_change? : (String) -> Unit, render_tab~ : (HeadlessTabSpec, () -> Bool) -> @ui_dsl.Node, render_panel~ : (String) -> @ui_dsl.Node, render_list? : (Array[@ui_dsl.Node]) -> @ui_dsl.Node, test_id? : String) -> @ui_dsl.Node
 
-pub fn headless_tree(Array[HeadlessTreeItem], selected? : @ui_reactive.Signal[String], expanded? : @ui_reactive.Signal[Array[String]], label? : String, on_select? : (String) -> Unit, on_toggle_expand? : (String, Bool) -> Unit, render_item~ : (HeadlessTreeItem, () -> Bool, () -> Bool) -> @ui_dsl.Node, test_id? : String) -> @ui_dsl.Node
+pub fn headless_tooltip(placement? : FloatingPlacement, offset? : Float, padding? : Float, flip? : Bool, shift? : Bool, delay_ms? : Float, fallback_width? : Float, fallback_height? : Float, z_index? : Int32, exit_transition? : @ui_protocol.Transition, exit_opacity? : Float, exit_ty? : Float, test_id? : String, render_trigger~ : (@ui_reactive.Signal[Bool]) -> @ui_dsl.Node, render_content~ : (@ui_reactive.Signal[FloatingPlacement]) -> @ui_dsl.Node) -> @ui_dsl.Node
+
+pub fn headless_tree(Array[HeadlessTreeItem], selected? : @ui_reactive.Signal[String], expanded? : @ui_reactive.Signal[Array[String]], disabled_ids? : Array[String], label? : String, on_select? : (String) -> Unit, on_toggle_expand? : (String, Bool) -> Unit, render_item~ : (HeadlessTreeItem, () -> Bool, () -> Bool) -> @ui_dsl.Node, test_id? : String) -> @ui_dsl.Node
+
+pub fn roving_next_enabled(Int32, Int32, Int32, (Int32) -> Bool) -> Int32
 
 pub fn roving_next_index(Int32, Int32, wrap? : Bool) -> Int32
 
@@ -1889,25 +2110,70 @@ pub(all) struct FloatingPosition {
   shifted : Bool
 }
 
+#derive(Eq, @debug.Debug)
+pub(all) enum FloatingTriggerMode {
+  Hover
+  Click
+  Focus
+  Manual
+}
+
 pub struct FocusTrapState {
   mut active : Bool
   mut focusable_ids : Array[String]
+  mut focusable_nodes : Array[@ui_protocol.NodeId]
   mut current_index : Int32
+  mut current_node_index : Int32
   mut restore_target : String?
+  mut restore_node : @ui_protocol.NodeId?
 }
-pub fn FocusTrapState::activate(Self, restore_target? : String) -> Unit
+pub fn FocusTrapState::activate(Self, restore_target? : String, restore_node? : @ui_protocol.NodeId) -> Unit
 pub fn FocusTrapState::current_focus(Self) -> String?
 pub fn FocusTrapState::deactivate(Self) -> String?
 pub fn FocusTrapState::handle_tab(Self, UInt32, Byte) -> String?
 pub fn FocusTrapState::is_active(Self) -> Bool
 pub fn FocusTrapState::new(focusable_ids? : Array[String]) -> Self
+pub fn FocusTrapState::set_focusable_nodes(Self, Array[@ui_protocol.NodeId]) -> Unit
 pub fn FocusTrapState::set_focusables(Self, Array[String]) -> Unit
+
+pub(all) struct HeadlessCollapseItem {
+  id : String
+  label : String
+  disabled : Bool
+}
+
+pub struct HeadlessComboboxState {
+  value : @ui_reactive.Signal[String]
+  open : @ui_reactive.Signal[Bool]
+  highlighted_index : @ui_reactive.Signal[Int32]
+  suggestions : @ui_reactive.Memo[Array[String]]
+  disabled : Bool
+  // private fields
+}
+pub fn HeadlessComboboxState::close(Self) -> Unit
+pub fn HeadlessComboboxState::commit(Self, String) -> Unit
+pub fn HeadlessComboboxState::handle_input(Self, String) -> Unit
+pub fn HeadlessComboboxState::submit(Self, String) -> Unit
 
 pub(all) struct HeadlessMenuItem {
   id : String
   label : String
   disabled : Bool
 }
+
+pub struct HeadlessRangeSliderState {
+  value : @ui_reactive.Signal[(Float, Float)]
+  hovered : @ui_reactive.Signal[Bool]
+  focused : @ui_reactive.Signal[Bool]
+  dragging : @ui_reactive.Signal[Bool]
+  min : Float
+  max : Float
+  step : Float
+  disabled : Bool
+  thumb_size : Float
+  track_length : Float
+}
+pub fn HeadlessRangeSliderState::ratio_of(Self, Float) -> Float
 
 pub struct HeadlessSelectState {
   selected : @ui_reactive.Signal[String]
@@ -1919,6 +2185,27 @@ pub struct HeadlessSelectState {
 }
 pub fn HeadlessSelectState::choose_index(Self, Int32) -> Unit
 pub fn HeadlessSelectState::handle_key(Self, UInt32) -> Bool
+
+pub struct HeadlessSliderState {
+  value : @ui_reactive.Signal[Float]
+  hovered : @ui_reactive.Signal[Bool]
+  focused : @ui_reactive.Signal[Bool]
+  dragging : @ui_reactive.Signal[Bool]
+  min : Float
+  max : Float
+  step : Float
+  vertical : Bool
+  disabled : Bool
+  thumb_size : Float
+  fallback_length : Float
+  use_measured_length : Bool
+  // private fields
+}
+pub fn HeadlessSliderState::commit(Self, Float) -> Unit
+pub fn HeadlessSliderState::length(Self) -> Float
+pub fn HeadlessSliderState::length_peek(Self) -> Float
+pub fn HeadlessSliderState::ratio(Self) -> Float
+pub fn HeadlessSliderState::ratio_of(Self, Float) -> Float
 
 pub(all) struct HeadlessTabSpec {
   id : String
@@ -1976,19 +2263,39 @@ pub fn accordion(@ui_reactive.Signal[Bool], title? : String, test_id? : String, 
 
 pub fn alert(String, description? : String, variant? : AlertVariant, closable? : Bool, visible? : @ui_reactive.Signal[Bool], on_close? : () -> Unit, test_id? : String) -> @ui_dsl.Node
 
-pub fn alert_dialog(@ui_reactive.Signal[Bool], title~ : String, description~ : String, confirm_label? : String, cancel_label? : String, destructive? : Bool, test_id? : String, on_confirm~ : () -> Unit, on_cancel? : () -> Unit) -> @ui_dsl.Node
+pub fn alert_dialog(@ui_reactive.Signal[Bool], title~ : String, description~ : String, confirm_label? : String, cancel_label? : String, destructive? : Bool, focus_trap? : @ui_base.FocusTrapState, restore_focus_to? : @ui_protocol.NodeId, test_id? : String, on_confirm~ : () -> Unit, on_cancel? : () -> Unit) -> @ui_dsl.Node
 
-pub fn avatar(String, image_rgba? : Bytes, img_width? : Int32, img_height? : Int32, size? : Float, round? : Bool, status? : AvatarStatus, bg_color? : @ui_protocol.Color, test_id? : String) -> @ui_dsl.Node
+pub fn attach_click_ripple(@ui_dsl.Node, color_fn? : (@ui_dsl.ThemeTokens) -> @ui_protocol.Color) -> (Float, Float) -> Unit
+
+pub fn auto_complete(@ui_reactive.Signal[String], (String) -> Array[String], placeholder? : String, size? : @ui_dsl.ControlSize, status? : InputStatus, clearable? : Bool, disabled? : Bool, width? : Float, test_id? : String, on_change? : (String) -> Unit, on_select? : (String) -> Unit) -> @ui_dsl.Node
+
+pub fn avatar(String, image_node? : () -> @ui_dsl.Node, image_rgba? : Bytes, img_width? : Int32, img_height? : Int32, size? : Float, round? : Bool, status? : AvatarStatus, bg_color? : @ui_protocol.Color, test_id? : String) -> @ui_dsl.Node
+
+pub fn avatar_group(Array[AvatarGroupItem], max? : Int32, size? : Float, round? : Bool, test_id? : String) -> @ui_dsl.Node
+
+pub fn back_top(@ui_reactive.Signal[Float], on_click? : () -> Unit, visibility_height? : Float, right? : Float, bottom? : Float, test_id? : String) -> @ui_dsl.Node
 
 pub fn badge(String, variant? : BadgeVariant, test_id? : String) -> @ui_dsl.Node
 
-pub fn breadcrumb(Array[(String, () -> Unit)], separator? : String, test_id? : String) -> @ui_dsl.Node
+pub fn badge_overlay(@ui_dsl.Node, count? : () -> Int32, max? : Int32, dot? : Bool, show_zero? : Bool, processing? : Bool, variant? : BadgeVariant, offset_x? : Float, offset_y? : Float, value_text? : () -> String, test_id? : String) -> @ui_dsl.Node
 
-pub fn button(String, variant? : ButtonVariant, disabled? : Bool, destructive? : Bool, test_id? : String, on_click? : () -> Unit) -> @ui_dsl.Node
+pub fn breadcrumb(Array[(String, () -> Unit)], separator? : String, icons? : Array[String], dropdowns? : Array[Array[MenuActionItem]], test_id? : String) -> @ui_dsl.Node
 
-pub fn card(padding? : @ui_protocol.Edge, gap? : Float, width? : @ui_protocol.Size, height? : @ui_protocol.Size, elevated? : Bool, test_id? : String, children? : Array[@ui_dsl.Node]) -> @ui_dsl.Node
+pub fn button(String, variant? : ButtonVariant, size? : @ui_dsl.ControlSize, tertiary? : Bool, quaternary? : Bool, dashed? : Bool, text_only? : Bool, round? : Bool, circle? : Bool, block? : Bool, loading? : Bool, icon? : () -> @ui_dsl.Node, icon_after? : () -> @ui_dsl.Node, disabled? : Bool, disabled_when? : () -> Bool, destructive? : Bool, test_id? : String, on_click? : () -> Unit) -> @ui_dsl.Node
 
-pub fn checkbox(@ui_reactive.Signal[Bool], label? : String, disabled? : Bool, test_id? : String, on_change? : (Bool) -> Unit) -> @ui_dsl.Node
+pub fn button_group(Array[@ui_dsl.Node], vertical? : Bool, test_id? : String) -> @ui_dsl.Node
+
+pub fn card(padding? : @ui_protocol.Edge, gap? : Float, width? : @ui_protocol.Size, height? : @ui_protocol.Size, elevated? : Bool, title? : String, header_extra? : () -> @ui_dsl.Node, cover? : () -> @ui_dsl.Node, footer? : () -> @ui_dsl.Node, action? : () -> @ui_dsl.Node, size? : @ui_dsl.ControlSize, hoverable? : Bool, closable? : Bool, on_close? : () -> Unit, bordered? : Bool, segmented? : Bool, embedded? : Bool, test_id? : String, children? : Array[@ui_dsl.Node]) -> @ui_dsl.Node
+
+pub fn cascader(@ui_reactive.Signal[Array[String]], Array[CascaderOption], separator? : String, placeholder? : String, size? : @ui_dsl.ControlSize, status? : InputStatus, clearable? : Bool, expand_on_hover? : Bool, filterable? : Bool, on_load? : (Array[String]) -> Unit, disabled? : Bool, width? : Float, test_id? : String, on_change? : (Array[String]) -> Unit) -> @ui_dsl.Node
+
+pub fn checkbox(@ui_reactive.Signal[Bool], label? : String, indeterminate? : Bool, indeterminate_when? : () -> Bool, disabled? : Bool, test_id? : String, on_change? : (Bool) -> Unit) -> @ui_dsl.Node
+
+pub fn checkbox_group(@ui_reactive.Signal[Array[String]], Array[(String, String)], min? : Int32, max? : Int32, direction? : @ui_protocol.Direction, disabled? : Bool, disabled_values? : Array[String], test_id? : String, on_change? : (Array[String]) -> Unit) -> @ui_dsl.Node
+
+pub fn code_block(String, language? : String, show_line_numbers? : Bool, word_wrap? : Bool, copyable? : Bool, font_size? : Float, test_id? : String) -> @ui_dsl.Node
+
+pub fn collapse(Array[CollapseItem], expanded? : @ui_reactive.Signal[Array[String]], accordion? : Bool, arrow_placement? : CollapseArrowPlacement, bordered? : Bool, lazy_mount? : Bool, on_change? : (Array[String]) -> Unit, test_id? : String) -> @ui_dsl.Node
 
 pub fn color_picker(@ui_reactive.Signal[@ui_protocol.Color], presets? : Array[@ui_protocol.Color], show_hex_input? : Bool, on_change? : (@ui_protocol.Color) -> Unit, test_id? : String) -> @ui_dsl.Node
 
@@ -1996,27 +2303,75 @@ pub fn combobox(@ui_reactive.Signal[String], Array[(String, String)], placeholde
 
 pub fn command_palette(@ui_reactive.Signal[Bool], Array[CommandItem], placeholder? : String, test_id? : String, on_close? : () -> Unit) -> @ui_dsl.Node
 
-pub fn context_menu(@ui_reactive.Signal[Bool], Array[MenuActionItem], anchor_x? : Float, anchor_y? : Float, test_id? : String) -> @ui_dsl.Node
+pub fn context_menu(@ui_reactive.Signal[Bool], Array[MenuActionItem], anchor_x? : Float, anchor_y? : Float, anchor_x_sig? : @ui_reactive.Signal[Float], anchor_y_sig? : @ui_reactive.Signal[Float], width? : Float, test_id? : String, on_select? : (String) -> Unit) -> @ui_dsl.Node
 
-pub fn date_picker(@ui_reactive.Signal[String], placeholder? : String, test_id? : String, on_change? : (String) -> Unit) -> @ui_dsl.Node
+pub fn context_menu_area(@ui_dsl.Node, Array[MenuActionItem], open? : @ui_reactive.Signal[Bool], width? : Float, test_id? : String, on_select? : (String) -> Unit) -> @ui_dsl.Node
 
-pub fn descriptions(Array[DescriptionItem], title? : String, columns? : Int32, bordered? : Bool, test_id? : String) -> @ui_dsl.Node
+pub fn date_picker(@ui_reactive.Signal[String], mode? : DatePickerMode, placeholder? : String, size? : @ui_dsl.ControlSize, status? : InputStatus, disabled? : Bool, clearable? : Bool, width? : @ui_protocol.Size, today? : (Int32, Int32, Int32), now_time? : (Int32, Int32, Int32), is_date_disabled? : (Int32, Int32, Int32) -> Bool, shortcuts? : Array[(String, String)], use_12_hours? : Bool, test_id? : String, on_change? : (String) -> Unit) -> @ui_dsl.Node
 
-pub fn divider(vertical? : Bool, thickness? : Float, test_id? : String) -> @ui_dsl.Node
+pub fn date_range_picker(@ui_reactive.Signal[(String, String)], start_placeholder? : String, end_placeholder? : String, separator? : String, clearable? : Bool, disabled? : Bool, today? : (Int32, Int32, Int32), is_date_disabled? : (Int32, Int32, Int32) -> Bool, shortcuts? : Array[(String, (String, String))], test_id? : String, on_change? : ((String, String)) -> Unit) -> @ui_dsl.Node
 
-pub fn drawer(@ui_reactive.Signal[Bool], title? : String, side? : DrawerSide, size? : Float, test_id? : String, on_close? : () -> Unit, children? : () -> Array[@ui_dsl.Node]) -> @ui_dsl.Node
+pub fn datetime_picker(@ui_reactive.Signal[String], placeholder? : String, size? : @ui_dsl.ControlSize, status? : InputStatus, disabled? : Bool, clearable? : Bool, width? : @ui_protocol.Size, today? : (Int32, Int32, Int32), now_time? : (Int32, Int32, Int32), is_date_disabled? : (Int32, Int32, Int32) -> Bool, shortcuts? : Array[(String, String)], use_12_hours? : Bool, test_id? : String, on_change? : (String) -> Unit) -> @ui_dsl.Node
 
-pub fn dropdown_menu(String, Array[MenuActionItem], open? : @ui_reactive.Signal[Bool], test_id? : String) -> @ui_dsl.Node
+pub fn datetime_range_picker(@ui_reactive.Signal[(String, String)], start_placeholder? : String, end_placeholder? : String, separator? : String, clearable? : Bool, disabled? : Bool, today? : (Int32, Int32, Int32), now_time? : (Int32, Int32, Int32), is_date_disabled? : (Int32, Int32, Int32) -> Bool, shortcuts? : Array[(String, (String, String))], test_id? : String, on_change? : ((String, String)) -> Unit) -> @ui_dsl.Node
 
-pub fn empty_state(String, description? : String, icon_text? : String, action_label? : String, on_action? : () -> Unit, test_id? : String) -> @ui_dsl.Node
+pub fn demo_image_rgba(Int32, width? : Int32, height? : Int32) -> Bytes
+
+pub fn descriptions(Array[DescriptionItem], title? : String, columns? : Int32, size? : @ui_dsl.ControlSize, label_placement? : String, render_value? : (Int32, DescriptionItem) -> @ui_dsl.Node, bordered? : Bool, test_id? : String) -> @ui_dsl.Node
+
+pub fn divider(vertical? : Bool, thickness? : Float, title? : String, title_placement? : DividerTitlePlacement, dashed? : Bool, test_id? : String) -> @ui_dsl.Node
+
+pub fn drawer(@ui_reactive.Signal[Bool], title? : String, side? : DrawerSide, size? : Float, min_size? : Float, max_size? : Float, resizable? : Bool, header_extra? : () -> @ui_dsl.Node, footer? : () -> @ui_dsl.Node, show_mask? : Bool, mask_closable? : Bool, close_on_esc? : Bool, focus_trap? : @ui_base.FocusTrapState, restore_focus_to? : @ui_protocol.NodeId, test_id? : String, on_close? : () -> Unit, children? : () -> Array[@ui_dsl.Node]) -> @ui_dsl.Node
+
+pub fn dropdown_menu(String, Array[MenuActionItem], trigger_node? : @ui_dsl.Node, trigger_mode? : PopoverTrigger, placement? : @ui_base.FloatingPlacement, open? : @ui_reactive.Signal[Bool], test_id? : String) -> @ui_dsl.Node
+
+pub fn[T : Eq] dynamic_input(@ui_reactive.Signal[Array[T]], () -> T, (T, Int32, (T) -> Unit) -> @ui_dsl.Node, min? : Int32, max? : Int32, add_label? : String, show_sort_button? : Bool, disabled? : Bool, test_id? : String, on_change? : (Array[T]) -> Unit) -> @ui_dsl.Node
+
+pub fn dynamic_tags(@ui_reactive.Signal[Array[String]], max? : Int32, size? : @ui_dsl.ControlSize, variant? : TagVariant, round? : Bool, closable? : Bool, add_label? : String, placeholder? : String, disabled? : Bool, test_id? : String, on_change? : (Array[String]) -> Unit) -> @ui_dsl.Node
+
+pub fn ellipsis(String, max_width? : Float, line_clamp? : Int32, show_tooltip? : Bool, size? : Float, test_id? : String) -> @ui_dsl.Node
+
+pub fn empty_state(String, description? : String, icon_text? : String, icon_node? : () -> @ui_dsl.Node, size? : @ui_dsl.ControlSize, action_label? : String, on_action? : () -> Unit, test_id? : String) -> @ui_dsl.Node
 
 pub fn file_dropzone(@ui_reactive.Signal[Array[String]], accept_extensions? : Array[String], title? : String, hint? : String, multiple? : Bool, on_files? : (Array[String]) -> Unit, on_rejected? : (Array[String]) -> Unit, test_id? : String) -> @ui_dsl.Node
 
+pub fn format_hex_rgba(@ui_protocol.Color, include_alpha? : Bool) -> String
+
+pub fn hex_color_picker(@ui_reactive.Signal[String], show_alpha? : Bool, presets? : Array[String], disabled? : Bool, width? : Float, test_id? : String, on_change? : (String) -> Unit) -> @ui_dsl.Node
+
+pub fn hsv_to_rgb(Double, Double, Double) -> (Int32, Int32, Int32)
+
+pub fn icon_wrapper(@ui_dsl.Node, size? : Float, border_radius? : Float, color? : @ui_protocol.Color, test_id? : String) -> @ui_dsl.Node
+
+pub fn image_group(Array[ImagePreviewItem], thumb_width? : Float, thumb_height? : Float, gap? : Float, radius? : Float, on_download? : (Int32, ImagePreviewItem) -> Unit, test_id? : String) -> @ui_dsl.Node
+
+pub fn image_preview(@ui_reactive.Signal[Bool], title? : String, src_label? : String, width? : Float, height? : Float, zoom_step? : Float, counter_label? : String, show_toolbar_tooltip? : Bool, test_id? : String, on_download? : () -> Unit, on_prev? : () -> Unit, on_next? : () -> Unit, on_close? : () -> Unit, content? : () -> @ui_dsl.Node) -> @ui_dsl.Node
+
+pub fn image_preview_gallery(@ui_reactive.Signal[Bool], Array[ImagePreviewItem], current_index? : @ui_reactive.Signal[Int32], zoom_step? : Float, show_toolbar_tooltip? : Bool, test_id? : String, on_download? : (Int32, ImagePreviewItem) -> Unit, on_close? : () -> Unit) -> @ui_dsl.Node
+
+pub fn input_group(Array[@ui_dsl.Node], width? : @ui_protocol.Size, test_id? : String) -> @ui_dsl.Node
+
+pub fn input_group_label(String, size? : InputSize, test_id? : String) -> @ui_dsl.Node
+
+pub fn input_otp(@ui_reactive.Signal[String], length? : Int32, mask? : Bool, size? : @ui_dsl.ControlSize, status? : InputStatus, clearable? : Bool, disabled? : Bool, on_change? : (String) -> Unit, on_complete? : (String) -> Unit, test_id? : String) -> @ui_dsl.Node
+
+pub fn input_pair(@ui_reactive.Signal[String], @ui_reactive.Signal[String], start_placeholder? : String, end_placeholder? : String, separator? : String, size? : InputSize, round? : Bool, clearable? : Bool, status? : InputStatus, disabled? : Bool, width? : @ui_protocol.Size, test_id? : String) -> @ui_dsl.Node
+
 pub fn kbd(Array[String], separator? : String, test_id? : String) -> @ui_dsl.Node
+
+pub fn list(Array[@ui_dsl.Node], header? : () -> @ui_dsl.Node, footer? : () -> @ui_dsl.Node, bordered? : Bool, show_divider? : Bool, test_id? : String) -> @ui_dsl.Node
+
+pub fn list_item(Array[@ui_dsl.Node], prefix? : () -> @ui_dsl.Node, suffix? : () -> @ui_dsl.Node, hoverable? : Bool, on_click? : () -> Unit, test_id? : String) -> @ui_dsl.Node
+
+pub fn loading_bar_container(LoadingBarController, height? : Float, style? : @ui_dsl.Style, test_id? : String, Array[@ui_dsl.Node]) -> @ui_dsl.Node
+
+pub fn loading_bar_host(LoadingBarController, fixed? : Bool, height? : Float, top_offset? : Float, color_loading? : @ui_protocol.Color, color_error? : @ui_protocol.Color, z_index? : Int32, test_id? : String) -> @ui_dsl.Node
 
 pub fn menubar(Array[MenubarMenu], active_menu? : @ui_reactive.Signal[String], test_id? : String) -> @ui_dsl.Node
 
-pub fn modal(@ui_reactive.Signal[Bool], title? : String, width? : Float, animation? : ModalAnimation, close_on_backdrop? : Bool, test_id? : String, on_close? : () -> Unit, children? : () -> Array[@ui_dsl.Node]) -> @ui_dsl.Node
+pub fn message_host(ToastStore, top_offset? : Float, keep_alive_on_hover? : Bool, test_id? : String) -> @ui_dsl.Node
+
+pub fn modal(@ui_reactive.Signal[Bool], title? : String, width? : Float, animation? : ModalAnimation, draggable? : Bool, close_on_backdrop? : Bool, focus_trap? : @ui_base.FocusTrapState, restore_focus_to? : @ui_protocol.NodeId, test_id? : String, on_close? : () -> Unit, children? : () -> Array[@ui_dsl.Node]) -> @ui_dsl.Node
 
 pub fn motion_color_transition() -> @ui_protocol.Transition
 
@@ -2030,67 +2385,125 @@ pub fn motion_icon_switch() -> @ui_protocol.Transition
 
 pub fn motion_spring_pop() -> @ui_protocol.Transition
 
-pub fn number_input(@ui_reactive.Signal[Double], min? : Double, max? : Double, step? : Double, test_id? : String, on_change? : (Double) -> Unit) -> @ui_dsl.Node
+pub fn multi_select(@ui_reactive.Signal[Array[String]], Array[(String, String)], placeholder? : String, size? : @ui_dsl.ControlSize, status? : InputStatus, searchable? : Bool, max_tag_count? : Int32, max_selection? : Int32, tag_creatable? : Bool, disabled_values? : Array[String], render_option? : (String, String) -> @ui_dsl.Node, disabled? : Bool, width? : Float, test_id? : String, on_change? : (Array[String]) -> Unit) -> @ui_dsl.Node
 
-pub fn pagination(@ui_reactive.Signal[Int32], Int32, test_id? : String, on_change? : (Int32) -> Unit) -> @ui_dsl.Node
+pub fn nav_menu(Array[NavMenuItem], @ui_reactive.Signal[String], expanded? : @ui_reactive.Signal[Array[String]], accordion? : Bool, collapsed? : Bool, horizontal? : Bool, inverted? : Bool, indent? : Float, width? : Float, test_id? : String, on_select? : (String) -> Unit) -> @ui_dsl.Node
+
+pub fn number_input(@ui_reactive.Signal[Double], min? : Double, max? : Double, step? : Double, size? : NumberInputSize, status? : NumberInputStatus, button_placement? : NumberInputButtonPlacement, show_button? : Bool, placeholder? : String, precision? : Int32, clearable? : Bool, nullable? : Bool, disabled? : Bool, read_only? : Bool, loading? : Bool, width? : @ui_protocol.Size, prefix? : () -> @ui_dsl.Node, suffix? : () -> @ui_dsl.Node, validator? : (Double) -> Bool, parse? : (String) -> Double?, format? : (Double) -> String, on_clear? : () -> Unit, test_id? : String, on_change? : (Double) -> Unit) -> @ui_dsl.Node
+
+pub fn pagination(@ui_reactive.Signal[Int32], Int32, page_size? : @ui_reactive.Signal[Int32], page_sizes? : Array[Int32], on_page_size_change? : (Int32) -> Unit, show_quick_jumper? : Bool, item_count? : Int32, page_slot? : Int32, disabled? : Bool, simple? : Bool, test_id? : String, on_change? : (Int32) -> Unit) -> @ui_dsl.Node
 
 pub fn parse_hex_color(String) -> @ui_protocol.Color?
 
-pub fn pin_input(@ui_reactive.Signal[String], length? : Int32, mask? : Bool, on_change? : (String) -> Unit, on_complete? : (String) -> Unit, test_id? : String) -> @ui_dsl.Node
+pub fn parse_hex_rgba(String) -> @ui_protocol.Color?
 
-pub fn popconfirm(String, String, confirm_label? : String, cancel_label? : String, test_id? : String, on_confirm~ : () -> Unit) -> @ui_dsl.Node
+pub fn pin_input(@ui_reactive.Signal[String], length? : Int32, mask? : Bool, size? : @ui_dsl.ControlSize, status? : InputStatus, clearable? : Bool, disabled? : Bool, on_change? : (String) -> Unit, on_complete? : (String) -> Unit, test_id? : String) -> @ui_dsl.Node
 
-pub fn progress_bar(() -> Float, max? : Float, width? : Float, height? : Float, label? : String, test_id? : String) -> @ui_dsl.Node
+pub fn popconfirm(String, String, confirm_label? : String, cancel_label? : String, trigger_node? : @ui_dsl.Node, placement? : @ui_base.FloatingPlacement, confirm_variant? : ButtonVariant, open? : @ui_reactive.Signal[Bool], loading? : @ui_reactive.Signal[Bool], on_cancel? : () -> Unit, test_id? : String, on_confirm~ : () -> Unit) -> @ui_dsl.Node
 
-pub fn radio_group(@ui_reactive.Signal[String], Array[(String, String)], direction? : @ui_protocol.Direction, disabled? : Bool, test_id? : String, on_change? : (String) -> Unit) -> @ui_dsl.Node
+pub fn popover(trigger~ : () -> @ui_dsl.Node, content~ : () -> @ui_dsl.Node, placement? : @ui_base.FloatingPlacement, trigger_mode? : PopoverTrigger, show_arrow? : Bool, delay_ms? : Float, offset? : Float, width? : Float, header? : () -> @ui_dsl.Node, footer? : () -> @ui_dsl.Node, open? : @ui_reactive.Signal[Bool], on_open_change? : (Bool) -> Unit, test_id? : String) -> @ui_dsl.Node
 
-pub fn result_view(ResultStatus, String, subtitle? : String, actions? : Array[@ui_dsl.Node], test_id? : String) -> @ui_dsl.Node
+pub fn popselect(@ui_reactive.Signal[String], Array[(String, String)], trigger~ : () -> @ui_dsl.Node, placement? : @ui_base.FloatingPlacement, trigger_mode? : PopoverTrigger, disabled_values? : Array[String], max_height? : Float, width? : Float, test_id? : String, on_change? : (String) -> Unit) -> @ui_dsl.Node
 
-pub fn scroll_view(width? : @ui_protocol.Size, height? : @ui_protocol.Size, test_id? : String, children? : Array[@ui_dsl.Node]) -> @ui_dsl.Node
+pub fn previewable_image(ImagePreviewItem, thumb_width? : Float, thumb_height? : Float, radius? : Float, preview_disabled? : Bool, on_download? : (ImagePreviewItem) -> Unit, test_id? : String) -> @ui_dsl.Node
+
+pub fn progress_bar(() -> Float, max? : Float, width? : Float, height? : Float, status? : ProgressStatus, show_indicator? : Bool, processing? : Bool, fill_width? : Bool, label? : String, test_id? : String) -> @ui_dsl.Node
+
+pub fn progress_circle(() -> Float, max? : Float, size? : Float, stroke_width? : Float, circle_type? : ProgressCircleType, status? : ProgressStatus, show_indicator? : Bool, indicator? : (Float) -> @ui_dsl.Node, indicator_dyn? : () -> @ui_dsl.Node, label? : String, test_id? : String) -> @ui_dsl.Node
+
+pub fn[T] provide_loading_bar(LoadingBarController, () -> T) -> T
+
+pub fn radio_button_group(@ui_reactive.Signal[String], Array[(String, String)], size? : @ui_dsl.ControlSize, disabled? : Bool, disabled_values? : Array[String], test_id? : String, on_change? : (String) -> Unit) -> @ui_dsl.Node
+
+pub fn radio_group(@ui_reactive.Signal[String], Array[(String, String)], direction? : @ui_protocol.Direction, disabled? : Bool, disabled_values? : Array[String], bordered? : Bool, test_id? : String, on_change? : (String) -> Unit) -> @ui_dsl.Node
+
+pub fn range_slider(@ui_reactive.Signal[(Float, Float)], min? : Float, max? : Float, step? : Float, width? : Float, show_tooltip? : Bool, marks? : Array[(Float, String)], label? : String, disabled? : Bool, test_id? : String, on_change? : ((Float, Float)) -> Unit) -> @ui_dsl.Node
+
+pub fn rate(@ui_reactive.Signal[Double], count? : Int32, allow_half? : Bool, allow_clear? : Bool, read_only? : Bool, size? : Float, color? : @ui_protocol.Color, icon_char? : String, icon_node? : () -> @ui_dsl.Node, tooltips? : Array[String], test_id? : String, on_change? : (Double) -> Unit) -> @ui_dsl.Node
+
+pub fn result_view(ResultStatus, String, subtitle? : String, size? : @ui_dsl.ControlSize, icon_node? : () -> @ui_dsl.Node, actions? : Array[@ui_dsl.Node], test_id? : String) -> @ui_dsl.Node
+
+pub fn rgb_to_hsv(Int32, Int32, Int32) -> (Double, Double, Double)
+
+pub fn scroll_view(width? : @ui_protocol.Size, height? : @ui_protocol.Size, scrollbar_mode? : @ui_protocol.ScrollbarMode, x_scrollable? : Bool, on_scroll? : (Float, Float) -> Unit, test_id? : String, children? : Array[@ui_dsl.Node]) -> @ui_dsl.Node
 
 pub fn segmented_control(@ui_reactive.Signal[String], Array[(String, String)], test_id? : String, on_change? : (String) -> Unit) -> @ui_dsl.Node
 
-pub fn select(@ui_reactive.Signal[String], Array[(String, String)], placeholder? : String, width? : Float, disabled? : Bool, test_id? : String, on_change? : (String) -> Unit) -> @ui_dsl.Node
+pub fn select(@ui_reactive.Signal[String], Array[(String, String)], placeholder? : String, width? : Float, size? : @ui_dsl.ControlSize, status? : InputStatus, clearable? : Bool, filterable? : Bool, disabled_values? : Array[String], groups? : Array[(String, Array[(String, String)])], render_option? : (String, String) -> @ui_dsl.Node, disabled? : Bool, test_id? : String, on_change? : (String) -> Unit) -> @ui_dsl.Node
+
+pub fn selectable_text(String, size? : Float, weight? : @ui_protocol.FontWeight, color? : @ui_protocol.Color, color_fn? : (@ui_dsl.ThemeTokens) -> @ui_protocol.Color, align? : @ui_protocol.TextAlign, test_id? : String) -> @ui_dsl.Node
+
+pub fn selectable_text_dyn(() -> String, size? : Float, weight? : @ui_protocol.FontWeight, color? : @ui_protocol.Color, color_fn? : (@ui_dsl.ThemeTokens) -> @ui_protocol.Color, align? : @ui_protocol.TextAlign, test_id? : String) -> @ui_dsl.Node
 
 pub fn sidebar(@ui_reactive.Signal[String], Array[SidebarItem], collapsed? : @ui_reactive.Signal[Bool], width? : Float, collapsed_width? : Float, header? : () -> @ui_dsl.Node, footer? : () -> @ui_dsl.Node, on_select? : (String) -> Unit, test_id? : String) -> @ui_dsl.Node
 
-pub fn skeleton(width? : @ui_protocol.Size, height? : @ui_protocol.Size, radius? : Float, test_id? : String) -> @ui_dsl.Node
+pub fn skeleton(width? : @ui_protocol.Size, height? : @ui_protocol.Size, radius? : Float, animated? : Bool, circle? : Bool, round? : Bool, sharp? : Bool, repeat? : Int32, text? : Bool, test_id? : String) -> @ui_dsl.Node
 
-pub fn slider(@ui_reactive.Signal[Float], min? : Float, max? : Float, step? : Float, width? : Float, label? : String, disabled? : Bool, test_id? : String, on_change? : (Float) -> Unit) -> @ui_dsl.Node
+pub fn slider(@ui_reactive.Signal[Float], min? : Float, max? : Float, step? : Float, width? : Float, height? : Float, vertical? : Bool, fill_width? : Bool, show_tooltip? : Bool, marks? : Array[(Float, String)], label? : String, disabled? : Bool, test_id? : String, on_change? : (Float) -> Unit) -> @ui_dsl.Node
+
+pub fn spin_box(() -> Bool, @ui_dsl.Node, size? : SpinnerSize, description? : String, delay_ms? : Float, test_id? : String) -> @ui_dsl.Node
+
+pub fn spin_overlay(() -> Bool, @ui_dsl.Node, size? : SpinnerSize, description? : String, delay_ms? : Float, test_id? : String) -> @ui_dsl.Node
 
 pub fn spinner(size? : SpinnerSize, label? : String, test_id? : String) -> @ui_dsl.Node
 
 pub fn split_pane(@ui_reactive.Signal[Float], () -> @ui_dsl.Node, () -> @ui_dsl.Node, vertical? : Bool, min_ratio? : Float, max_ratio? : Float, collapsed? : @ui_reactive.Signal[Bool], test_id? : String) -> @ui_dsl.Node
 
-pub fn stat_card(String, () -> String, trend? : String, trend_positive? : Bool, subtitle? : String, test_id? : String) -> @ui_dsl.Node
+pub fn stat_card(String, () -> String, value_node? : () -> @ui_dsl.Node, size? : @ui_dsl.ControlSize, trend? : String, trend_positive? : Bool, subtitle? : String, test_id? : String) -> @ui_dsl.Node
 
 pub fn status_bar(left? : Array[StatusBarItem], right? : Array[StatusBarItem], height? : Float, test_id? : String) -> @ui_dsl.Node
 
 pub fn steps(@ui_reactive.Signal[Int32], Array[StepItem], vertical? : Bool, on_step_click? : (Int32) -> Unit, test_id? : String) -> @ui_dsl.Node
 
-pub fn switch_toggle(@ui_reactive.Signal[Bool], label? : String, disabled? : Bool, test_id? : String, on_change? : (Bool) -> Unit) -> @ui_dsl.Node
+pub fn switch_toggle(@ui_reactive.Signal[Bool], label? : String, size? : @ui_dsl.ControlSize, loading? : Bool, round? : Bool, checked_label? : String, unchecked_label? : String, disabled? : Bool, test_id? : String, on_change? : (Bool) -> Unit) -> @ui_dsl.Node
 
-pub fn tabs(@ui_reactive.Signal[String], Array[TabItem], test_id? : String, on_change? : (String) -> Unit) -> @ui_dsl.Node
+pub fn tabs(@ui_reactive.Signal[String], Array[TabItem], variant? : TabsVariant, placement? : TabsPlacement, disabled_ids? : Array[String], closable? : Bool, addable? : Bool, on_close? : (String) -> Unit, on_add? : () -> Unit, prefix? : () -> @ui_dsl.Node, suffix? : () -> @ui_dsl.Node, animated? : Bool, test_id? : String, on_change? : (String) -> Unit) -> @ui_dsl.Node
+
+pub fn tag(String, variant? : TagVariant, size? : @ui_dsl.ControlSize, closable? : Bool, checkable? : Bool, checked? : @ui_reactive.Signal[Bool], round? : Bool, bordered? : Bool, disabled? : Bool, icon? : () -> @ui_dsl.Node, on_close? : () -> Unit, on_checked_change? : (Bool) -> Unit, test_id? : String) -> @ui_dsl.Node
 
 pub fn tag_input(@ui_reactive.Signal[Array[String]], placeholder? : String, test_id? : String, on_change? : (Array[String]) -> Unit) -> @ui_dsl.Node
 
 pub fn text_area(@ui_reactive.Signal[String], placeholder? : String, disabled? : Bool, read_only? : Bool, width? : @ui_protocol.Size, height? : @ui_protocol.Size, font_size? : Float, test_id? : String, on_submit? : (String) -> Unit) -> @ui_dsl.Node
 
-pub fn text_input(@ui_reactive.Signal[String], placeholder? : String, disabled? : Bool, read_only? : Bool, secret? : Bool, width? : @ui_protocol.Size, test_id? : String, on_submit? : (String) -> Unit) -> @ui_dsl.Node
+pub fn text_input(@ui_reactive.Signal[String], placeholder? : String, disabled? : Bool, read_only? : Bool, secret? : Bool, size? : InputSize, status? : InputStatus, round? : Bool, clearable? : Bool, show_password_on? : PasswordToggleMode, prefix? : () -> @ui_dsl.Node, suffix? : () -> @ui_dsl.Node, loading? : Bool, max_length? : Int32, show_count? : Bool, allow_input? : (String) -> Bool, width? : @ui_protocol.Size, test_id? : String, on_input? : (String) -> Unit, on_focus? : () -> Unit, on_blur? : () -> Unit, on_clear? : () -> Unit, on_submit? : (String) -> Unit) -> @ui_dsl.Node
 
-pub fn timeline(Array[TimelineItem], stagger_ms? : Float, test_id? : String) -> @ui_dsl.Node
+pub fn textarea(@ui_reactive.Signal[String], placeholder? : String, size? : @ui_dsl.ControlSize, status? : InputStatus, clearable? : Bool, autosize? : Bool, min_rows? : Int32, max_rows? : Int32, max_length? : Int32, show_count? : Bool, disabled? : Bool, read_only? : Bool, width? : @ui_protocol.Size, font_size? : Float, test_id? : String, on_change? : (String) -> Unit, on_submit? : (String) -> Unit) -> @ui_dsl.Node
 
-pub fn toast_host(ToastStore, test_id? : String) -> @ui_dsl.Node
+pub fn thing(avatar_slot? : () -> @ui_dsl.Node, header? : () -> @ui_dsl.Node, header_extra? : () -> @ui_dsl.Node, description? : () -> @ui_dsl.Node, content? : () -> @ui_dsl.Node, footer? : () -> @ui_dsl.Node, action? : () -> @ui_dsl.Node, test_id? : String) -> @ui_dsl.Node
+
+pub fn time_picker(@ui_reactive.Signal[String], placeholder? : String, size? : @ui_dsl.ControlSize, status? : InputStatus, disabled? : Bool, clearable? : Bool, use_12_hours? : Bool, width? : @ui_protocol.Size, now_time? : (Int32, Int32, Int32), test_id? : String, on_change? : (String) -> Unit) -> @ui_dsl.Node
+
+pub fn timeline(Array[TimelineItem], horizontal? : Bool, alternate? : Bool, dashed? : Bool, render_icon? : (Int32, TimelineItem) -> @ui_dsl.Node, stagger_ms? : Float, test_id? : String) -> @ui_dsl.Node
+
+pub fn toast_host(ToastStore, placement? : ToastPlacement, top_offset? : Float, keep_alive_on_hover? : Bool, action_label? : String, on_action? : (ToastItem) -> Unit, render_action? : (ToastItem) -> @ui_dsl.Node?, test_id? : String) -> @ui_dsl.Node
 
 pub fn toolbar(left? : Array[@ui_dsl.Node], center? : Array[@ui_dsl.Node], right? : Array[@ui_dsl.Node], height? : Float, bordered? : Bool, test_id? : String) -> @ui_dsl.Node
 
-pub fn tooltip(String, @ui_dsl.Node, test_id? : String) -> @ui_dsl.Node
+pub fn tooltip(String, @ui_dsl.Node, placement? : @ui_base.FloatingPlacement, delay_ms? : Float, show_arrow? : Bool, inverted? : Bool, test_id? : String) -> @ui_dsl.Node
 
-pub fn tree_view(Array[@ui_base.HeadlessTreeItem], selected? : @ui_reactive.Signal[String], expanded? : @ui_reactive.Signal[Array[String]], label? : String, indent_px? : Float, on_select? : (String) -> Unit, on_toggle_expand? : (String, Bool) -> Unit, test_id? : String) -> @ui_dsl.Node
+pub fn tree_collect_all_ids(Array[@ui_base.HeadlessTreeItem]) -> Array[String]
 
-pub fn virtual_list(() -> Int32, item_height~ : Float, viewport_height~ : Float, width? : @ui_protocol.Size, overscan? : Int32, label? : String, test_id? : String, on_agent_query? : (String) -> Array[Int32], (Int32) -> @ui_dsl.Node) -> @ui_dsl.Node
+pub fn tree_node_check_state(Array[@ui_base.HeadlessTreeItem], Array[String], String) -> TreeCheckState
 
-pub fn virtual_list_dynamic(() -> Int32, state~ : VirtualListState, viewport_height~ : Float, width? : @ui_protocol.Size, overscan? : Int32, label? : String, test_id? : String, on_agent_query? : (String) -> Array[Int32], (Int32) -> @ui_dsl.Node) -> @ui_dsl.Node
+pub fn tree_select(@ui_reactive.Signal[String], Array[@ui_base.HeadlessTreeItem], placeholder? : String, size? : @ui_dsl.ControlSize, status? : InputStatus, clearable? : Bool, filterable? : Bool, disabled? : Bool, width? : Float, test_id? : String, on_change? : (String) -> Unit) -> @ui_dsl.Node
+
+pub fn tree_view(Array[@ui_base.HeadlessTreeItem], selected? : @ui_reactive.Signal[String], expanded? : @ui_reactive.Signal[Array[String]], label? : String, indent_px? : Float, show_line? : Bool, disabled_ids? : Array[String], prefix_icon? : (String) -> @ui_dsl.Node, suffix_node? : (String) -> @ui_dsl.Node, on_context_menu? : (String) -> Unit, on_load? : (String) -> Unit, checkable? : Bool, checked? : @ui_reactive.Signal[Array[String]], on_check? : (Array[String]) -> Unit, filter_query? : @ui_reactive.Signal[String], on_select? : (String) -> Unit, on_toggle_expand? : (String, Bool) -> Unit, test_id? : String) -> @ui_dsl.Node
+
+pub fn typo_heading(String, level? : Int32, prefix_bar? : Bool, tone? : TypographyTone, test_id? : String) -> @ui_dsl.Node
+
+pub fn typo_text(String, tone? : TypographyTone, depth? : Int32, strong? : Bool, underline? : Bool, delete? : Bool, code? : Bool, size? : Float, test_id? : String) -> @ui_dsl.Node
+
+pub fn upload(@ui_reactive.Signal[Array[UploadFileItem]], trigger_mode? : UploadTriggerMode, list_type? : UploadListType, dragger_title? : String, dragger_subtitle? : String, accept_hint? : String, accept_extensions? : Array[String], max_files? : Int32, disabled? : Bool, show_file_list? : Bool, show_download_button? : Bool, show_remove_button? : Bool, default_upload? : Bool, submit_label? : String, render_thumbnail? : (UploadFileItem) -> @ui_dsl.Node, test_id? : String, on_pick? : () -> Unit, on_submit? : () -> Unit, on_download? : (UploadFileItem) -> Unit, on_remove? : (String) -> Unit, on_drop_paths? : (Array[String]) -> Unit, on_rejected? : (Array[String]) -> Unit) -> @ui_dsl.Node
+
+pub fn upload_dropzone(@ui_reactive.Signal[Array[UploadFileItem]], title? : String, subtitle? : String, accept_hint? : String, max_files? : Int32, disabled? : Bool, test_id? : String, on_pick? : () -> Unit, on_remove? : (String) -> Unit, on_drop_paths? : (Array[String]) -> Unit) -> @ui_dsl.Node
+
+pub fn use_loading_bar() -> LoadingBarController?
+
+pub fn virtual_list(() -> Int32, item_height~ : Float, viewport_height~ : Float, width? : @ui_protocol.Size, overscan? : Int32, scrollbar_mode? : @ui_protocol.ScrollbarMode, label? : String, test_id? : String, on_agent_query? : (String) -> Array[Int32], (Int32) -> @ui_dsl.Node) -> @ui_dsl.Node
+
+pub fn virtual_list_dynamic(() -> Int32, state~ : VirtualListState, viewport_height~ : Float, width? : @ui_protocol.Size, overscan? : Int32, scrollbar_mode? : @ui_protocol.ScrollbarMode, auto_row_height? : Bool, label? : String, test_id? : String, on_agent_query? : (String) -> Array[Int32], (Int32) -> @ui_dsl.Node) -> @ui_dsl.Node
+
+pub fn watermark(String, Array[@ui_dsl.Node], lines? : Array[String], font_size? : Float, opacity? : Float, rotate? : Float, fullscreen? : Bool, rows? : Int32, columns? : Int32, gap_x? : Float, gap_y? : Float, test_id? : String) -> @ui_dsl.Node
 
 // Errors
 
@@ -2104,6 +2517,15 @@ pub(all) enum AlertVariant {
 }
 
 #derive(Eq, @debug.Debug)
+pub(all) struct AvatarGroupItem {
+  name : String
+  image_rgba : Bytes?
+  image_width : Int32
+  image_height : Int32
+}
+pub fn AvatarGroupItem::new(name~ : String, image_rgba? : Bytes, image_width? : Int32, image_height? : Int32) -> Self
+
+#derive(Eq, @debug.Debug)
 pub(all) enum AvatarStatus {
   Online
   Offline
@@ -2115,6 +2537,7 @@ pub(all) enum AvatarStatus {
 pub(all) enum BadgeVariant {
   Neutral
   Accent
+  Info
   Success
   Warning
   Danger
@@ -2126,7 +2549,34 @@ pub(all) enum ButtonVariant {
   Secondary
   Ghost
   Danger
+  Info
+  Success
+  Warning
 }
+
+#derive(Eq, @debug.Debug)
+pub(all) struct CascaderOption {
+  value : String
+  label : String
+  children : Array[CascaderOption]
+  disabled : Bool
+}
+pub fn CascaderOption::new(value~ : String, label~ : String, children? : Array[Self], disabled? : Bool) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum CollapseArrowPlacement {
+  Left
+  Right
+}
+
+pub(all) struct CollapseItem {
+  id : String
+  title : String
+  content : () -> @ui_dsl.Node
+  extra : (() -> @ui_dsl.Node)?
+  disabled : Bool
+}
+pub fn CollapseItem::new(id~ : String, title~ : String, extra? : () -> @ui_dsl.Node, disabled? : Bool, () -> @ui_dsl.Node) -> Self
 
 pub(all) struct CommandItem {
   id : String
@@ -2138,6 +2588,13 @@ pub(all) struct CommandItem {
 pub fn CommandItem::new(id~ : String, label~ : String, shortcut? : String, group? : String, () -> Unit) -> Self
 
 #derive(Eq, @debug.Debug)
+pub(all) enum DatePickerMode {
+  Date
+  Time
+  DateTime
+}
+
+#derive(Eq, @debug.Debug)
 pub(all) struct DescriptionItem {
   label : String
   value : String
@@ -2146,10 +2603,72 @@ pub(all) struct DescriptionItem {
 pub fn DescriptionItem::new(label~ : String, value~ : String, span? : UInt16) -> Self
 
 #derive(Eq, @debug.Debug)
+pub(all) enum DividerTitlePlacement {
+  Left
+  Center
+  Right
+}
+
+#derive(Eq, @debug.Debug)
 pub(all) enum DrawerSide {
   Left
   Right
+  Top
   Bottom
+}
+
+pub(all) struct ImagePreviewItem {
+  title : String
+  src_label : String
+  width : Float
+  height : Float
+  rgba : Bytes?
+  img_w : Int32
+  img_h : Int32
+  content : (() -> @ui_dsl.Node)?
+}
+pub fn ImagePreviewItem::new(title? : String, src_label? : String, width? : Float, height? : Float, rgba? : Bytes, img_w? : Int32, img_h? : Int32, content? : () -> @ui_dsl.Node) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum InputSize {
+  Tiny
+  Small
+  Medium
+  Large
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum InputStatus {
+  Default
+  Warning
+  Error
+}
+
+pub struct LoadingBarController {
+  status : @ui_reactive.Signal[LoadingBarStatus]
+  progress : @ui_reactive.Signal[Float]
+  visible : @ui_reactive.Signal[Bool]
+  generation : @ui_reactive.Signal[Int32]
+}
+pub fn LoadingBarController::error(Self) -> Unit
+pub fn LoadingBarController::finish(Self) -> Unit
+pub fn LoadingBarController::is_visible(Self) -> Bool
+pub fn LoadingBarController::is_visible_peek(Self) -> Bool
+pub fn LoadingBarController::new() -> Self
+pub fn LoadingBarController::progress(Self) -> Float
+pub fn LoadingBarController::progress_peek(Self) -> Float
+pub fn LoadingBarController::reset(Self) -> Unit
+pub fn LoadingBarController::start(Self) -> Unit
+pub fn LoadingBarController::status(Self) -> LoadingBarStatus
+pub fn LoadingBarController::status_peek(Self) -> LoadingBarStatus
+pub fn LoadingBarController::update(Self, Float) -> Unit
+
+#derive(Eq, @debug.Debug)
+pub(all) enum LoadingBarStatus {
+  Idle
+  Loading
+  Finishing
+  Error
 }
 
 pub(all) struct MenuActionItem {
@@ -2158,9 +2677,15 @@ pub(all) struct MenuActionItem {
   shortcut : String
   disabled : Bool
   destructive : Bool
+  icon : String
+  is_divider : Bool
+  group_label : String
+  children : Array[MenuActionItem]
   on_select : () -> Unit
 }
-pub fn MenuActionItem::new(id~ : String, label~ : String, shortcut? : String, disabled? : Bool, destructive? : Bool, () -> Unit) -> Self
+pub fn MenuActionItem::divider(id? : String) -> Self
+pub fn MenuActionItem::group(id~ : String, label~ : String) -> Self
+pub fn MenuActionItem::new(id~ : String, label~ : String, shortcut? : String, disabled? : Bool, destructive? : Bool, icon? : String, children? : Array[Self], () -> Unit) -> Self
 
 pub(all) struct MenubarMenu {
   id : String
@@ -2173,6 +2698,65 @@ pub fn MenubarMenu::new(id~ : String, label~ : String, Array[MenuActionItem]) ->
 pub(all) enum ModalAnimation {
   FromCursor
   FromCenter
+}
+
+pub(all) struct NavMenuItem {
+  id : String
+  label : String
+  icon : String
+  disabled : Bool
+  children : Array[NavMenuItem]
+}
+pub fn NavMenuItem::new(id~ : String, label~ : String, icon? : String, disabled? : Bool, children? : Array[Self]) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum NumberInputButtonPlacement {
+  Right
+  Both
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum NumberInputSize {
+  Tiny
+  Small
+  Medium
+  Large
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum NumberInputStatus {
+  Default
+  Warning
+  Error
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum PasswordToggleMode {
+  Click
+  Mousedown
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum PopoverTrigger {
+  Hover
+  Click
+  Focus
+  Manual
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ProgressCircleType {
+  Circle
+  Dashboard
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ProgressStatus {
+  Default
+  Info
+  Success
+  Warning
+  Error
 }
 
 #derive(Eq, @debug.Debug)
@@ -2232,6 +2816,32 @@ pub(all) struct TabItem {
   content : () -> @ui_dsl.Node
 }
 pub fn TabItem::new(id~ : String, label~ : String, () -> @ui_dsl.Node) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum TabsPlacement {
+  Top
+  Bottom
+  Left
+  Right
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum TabsVariant {
+  Line
+  Bar
+  Card
+  Segment
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum TagVariant {
+  Default
+  Primary
+  Info
+  Success
+  Warning
+  Danger
+}
 
 #derive(Eq, @debug.Debug)
 pub(all) struct TextEditSnapshot {
@@ -2313,6 +2923,18 @@ pub(all) struct ToastItem {
   title : String
   description : String
   variant : ToastVariant
+  duration_ms : Double
+  closable : Bool
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ToastPlacement {
+  TopLeft
+  TopCenter
+  TopRight
+  BottomLeft
+  BottomCenter
+  BottomRight
 }
 
 pub struct ToastStore {
@@ -2321,8 +2943,10 @@ pub struct ToastStore {
 }
 pub fn ToastStore::clear(Self) -> Unit
 pub fn ToastStore::dismiss(Self, Int32) -> Unit
-pub fn ToastStore::new() -> Self
-pub fn ToastStore::push(Self, String, description? : String, variant? : ToastVariant) -> Int32
+pub fn ToastStore::items_signal(Self) -> @ui_reactive.Signal[Array[ToastItem]]
+pub fn ToastStore::new(max_count? : Int32) -> Self
+pub fn ToastStore::push(Self, String, description? : String, variant? : ToastVariant, duration_ms? : Double, closable? : Bool) -> Int32
+pub fn ToastStore::update(Self, Int32, title? : String, description? : String, variant? : ToastVariant, duration_ms? : Double, closable? : Bool) -> Unit
 
 #derive(Eq, @debug.Debug)
 pub(all) enum ToastVariant {
@@ -2330,6 +2954,58 @@ pub(all) enum ToastVariant {
   Success
   Warning
   Danger
+  Loading
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum TreeCheckState {
+  Unchecked
+  Indeterminate
+  Checked
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum TypographyTone {
+  Default
+  Primary
+  Info
+  Success
+  Warning
+  Danger
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct UploadFileItem {
+  id : String
+  name : String
+  size_bytes : Int64
+  progress : Float
+  status : UploadFileStatus
+  error_msg : String
+  path : String
+  url : String
+}
+pub fn UploadFileItem::new(id~ : String, name~ : String, size_bytes? : Int64, progress? : Float, status? : UploadFileStatus, error_msg? : String, path? : String, url? : String) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum UploadFileStatus {
+  Pending
+  Uploading
+  Done
+  Error
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum UploadListType {
+  Text
+  Image
+  ImageCard
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum UploadTriggerMode {
+  Button(String)
+  Dragger
 }
 
 pub struct VirtualListState {
@@ -2339,6 +3015,7 @@ pub struct VirtualListState {
   mut anchor_top_delta : Double
   height_overrides : Map[Int32, Double]
   override_version : @ui_reactive.Signal[Int32]
+  // private fields
 }
 pub fn VirtualListState::anchor(Self) -> (Int32, Double)
 pub fn VirtualListState::item_offset(Self, Int32) -> Double
@@ -2377,11 +3054,27 @@ import {
 }
 
 // Values
-pub fn virtual_table(() -> Int32, state~ : TableState, cell_text~ : (Int32, String) -> String, viewport_height? : Float, width? : @ui_protocol.Size, label? : String, test_id? : String, on_row_select? : (Int32) -> Unit) -> @ui_dsl.Node
+pub fn table(Array[String], Array[Array[@ui_dsl.Node]], striped? : Bool, bordered? : Bool, size? : @ui_dsl.ControlSize, test_id? : String) -> @ui_dsl.Node
+
+pub fn virtual_table(() -> Int32, state~ : TableState, cell_text~ : (Int32, String) -> String, render_cell? : (Int32, String) -> @ui_dsl.Node, sorter? : (String, Int32, Int32) -> Int32, viewport_height? : Float, width? : @ui_protocol.Size, label? : String, selectable? : Bool, striped? : Bool, loading? : () -> Bool, empty_state? : () -> @ui_dsl.Node, summary? : (Array[Int32]) -> Array[(String, @ui_dsl.Node)], paginated? : Bool, page_sizes? : Array[Int32], show_quick_jumper? : Bool, render_expanded? : (Int32) -> @ui_dsl.Node, test_id? : String, on_row_select? : (Int32) -> Unit) -> @ui_dsl.Node
 
 // Errors
 
 // Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum ColumnAlign {
+  Left
+  Center
+  Right
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ColumnFixed {
+  None
+  Left
+  Right
+}
+
 #derive(Eq, @debug.Debug)
 pub(all) enum SortDirection {
   None
@@ -2397,8 +3090,11 @@ pub(all) struct TableColumn {
   min_width : Float
   sortable : Bool
   frozen : Bool
+  align : ColumnAlign
+  fixed : ColumnFixed
+  filter_options : Array[(String, String)]
 }
-pub fn TableColumn::new(id~ : String, title~ : String, width? : Float, min_width? : Float, sortable? : Bool, frozen? : Bool) -> Self
+pub fn TableColumn::new(id~ : String, title~ : String, width? : Float, min_width? : Float, sortable? : Bool, frozen? : Bool, align? : ColumnAlign, fixed? : ColumnFixed, filter_options? : Array[(String, String)]) -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) struct TableSort {
@@ -2411,15 +3107,31 @@ pub struct TableState {
   col_widths : @ui_reactive.Signal[Map[String, Float]]
   sort : @ui_reactive.Signal[TableSort?]
   filter_query : @ui_reactive.Signal[String]
+  column_filters : @ui_reactive.Signal[Map[String, String]]
   selected_row : @ui_reactive.Signal[Int32]
+  selected_rows : @ui_reactive.Signal[Array[Int32]]
+  expanded_rows : @ui_reactive.Signal[Array[Int32]]
+  page : @ui_reactive.Signal[Int32]
+  page_size : @ui_reactive.Signal[Int32]
   list_state : @ui_widgets.VirtualListState
+  // private fields
 }
+pub fn TableState::clear_selection(Self) -> Unit
 pub fn TableState::column_width(Self, String) -> Float
-pub fn TableState::new(Array[TableColumn], row_height? : Double) -> Self
+pub fn TableState::column_width_peek(Self, String) -> Float
+pub fn TableState::is_row_expanded(Self, Int32) -> Bool
+pub fn TableState::is_row_selected(Self, Int32) -> Bool
+pub fn TableState::new(Array[TableColumn], row_height? : Double, page_size? : Int32) -> Self
 pub fn TableState::ordered_columns(Self) -> Array[TableColumn]
-pub fn TableState::projected_indices(Self, Int32, (Int32, String) -> String) -> Array[Int32]
+pub fn TableState::projected_indices(Self, Int32, (Int32, String) -> String, sorter? : (String, Int32, Int32) -> Int32) -> Array[Int32]
 pub fn TableState::resize_column(Self, String, Float) -> Float
+pub fn TableState::select_all_rows(Self, Int32) -> Unit
+pub fn TableState::selection_state(Self, Int32) -> (Bool, Bool)
+pub fn TableState::set_column_filter(Self, String, String) -> Unit
+pub fn TableState::set_column_width(Self, String, Float) -> Unit
 pub fn TableState::set_filter(Self, String) -> Unit
+pub fn TableState::toggle_row_expand(Self, Int32) -> Unit
+pub fn TableState::toggle_row_selection(Self, Int32) -> Unit
 pub fn TableState::toggle_sort(Self, String) -> TableSort?
 
 // Type aliases
@@ -2445,15 +3157,15 @@ import {
 }
 
 // Values
-pub fn markdown_view(@ui_reactive.Signal[String], test_id? : String) -> @ui_dsl.Node
+pub fn markdown_view(@ui_reactive.Signal[String], on_link_click? : (String) -> Unit, test_id? : String) -> @ui_dsl.Node
 
 pub fn parse_inlines(String) -> Array[MarkdownInline]
 
 pub fn parse_markdown(String) -> Array[MarkdownBlock]
 
-pub fn render_markdown_block(MarkdownBlock) -> @ui_dsl.Node
+pub fn render_markdown_block(MarkdownBlock, on_link_click? : (String) -> Unit) -> @ui_dsl.Node
 
-pub fn streaming_markdown_view(StreamingMarkdownState, test_id? : String) -> @ui_dsl.Node
+pub fn streaming_markdown_view(StreamingMarkdownState, on_link_click? : (String) -> Unit, test_id? : String) -> @ui_dsl.Node
 
 // Errors
 
@@ -2464,6 +3176,7 @@ pub(all) enum MarkdownBlock {
   Paragraph(inlines~ : Array[MarkdownInline])
   CodeBlock(lang~ : String, code~ : String)
   BulletList(items~ : Array[Array[MarkdownInline]])
+  OrderedList(items~ : Array[Array[MarkdownInline]], start~ : Int32)
   BlockQuote(inlines~ : Array[MarkdownInline])
   Table(headers~ : Array[String], rows~ : Array[Array[String]])
   ThematicBreak
@@ -2482,12 +3195,15 @@ pub struct StreamingMarkdownState {
   mut full_buffer : String
   settled_blocks : @ui_reactive.Signal[Array[(Int32, MarkdownBlock)]]
   tail_block : @ui_reactive.Signal[MarkdownBlock?]
+  // private fields
 }
 pub fn StreamingMarkdownState::append_chunk(Self, String) -> Unit
 pub fn StreamingMarkdownState::finish(Self) -> Unit
 pub fn StreamingMarkdownState::new(initial? : String) -> Self
 pub fn StreamingMarkdownState::reset(Self) -> Unit
 pub fn StreamingMarkdownState::settled_count(Self) -> Int32
+pub fn StreamingMarkdownState::source_text(Self) -> String
+pub fn StreamingMarkdownState::tail_buffer_len(Self) -> Int32
 
 // Type aliases
 
@@ -2512,7 +3228,7 @@ import {
 }
 
 // Values
-pub fn code_editor(CodeEditorState, width? : @ui_protocol.Size, height? : @ui_protocol.Size, show_line_numbers? : Bool, label? : String, test_id? : String) -> @ui_dsl.Node
+pub fn code_editor(CodeEditorState, width? : @ui_protocol.Size, height? : @ui_protocol.Size, show_line_numbers? : Bool, read_only? : Bool, label? : String, test_id? : String) -> @ui_dsl.Node
 
 pub fn highlight_line(SyntaxLanguage, String) -> Array[SyntaxSpan]
 
@@ -2522,14 +3238,30 @@ pub fn highlight_line(SyntaxLanguage, String) -> Array[SyntaxSpan]
 type CodeEditorState
 pub fn CodeEditorState::add_cursor(Self, Int32) -> Unit
 pub fn CodeEditorState::backspace_at_cursors(Self) -> Unit
+pub fn CodeEditorState::clear_selection(Self) -> Unit
 pub fn CodeEditorState::commit_preedit(Self, String) -> Unit
+pub fn CodeEditorState::copy_selection_or_all(Self) -> String
 pub fn CodeEditorState::cursors(Self) -> Array[EditorCursor]
+pub fn CodeEditorState::delete_forward_at_cursors(Self) -> Unit
+pub fn CodeEditorState::has_selection(Self) -> Bool
 pub fn CodeEditorState::highlighted_lines(Self) -> Array[Array[SyntaxSpan]]
 pub fn CodeEditorState::insert_at_cursors(Self, String) -> Unit
+pub fn CodeEditorState::move_down(Self, extend_selection? : Bool) -> Unit
+pub fn CodeEditorState::move_left(Self, extend_selection? : Bool) -> Unit
+pub fn CodeEditorState::move_line_end(Self, extend_selection? : Bool) -> Unit
+pub fn CodeEditorState::move_line_start(Self, extend_selection? : Bool) -> Unit
+pub fn CodeEditorState::move_right(Self, extend_selection? : Bool) -> Unit
+pub fn CodeEditorState::move_up(Self, extend_selection? : Bool) -> Unit
 pub fn CodeEditorState::new(initial? : String, language? : SyntaxLanguage) -> Self
+pub fn CodeEditorState::primary_cursor(Self) -> EditorCursor
 pub fn CodeEditorState::redo(Self) -> Bool
+pub fn CodeEditorState::select_all(Self) -> Unit
+pub fn CodeEditorState::select_line(Self, Int32) -> Unit
+pub fn CodeEditorState::selected_text(Self) -> String
+pub fn CodeEditorState::selection_range(Self) -> (Int32, Int32)
 pub fn CodeEditorState::set_cursors(Self, Array[Int32]) -> Unit
 pub fn CodeEditorState::set_preedit(Self, String) -> Unit
+pub fn CodeEditorState::set_selection(Self, Int32, Int32) -> Unit
 pub fn CodeEditorState::text(Self) -> String
 pub fn CodeEditorState::undo(Self) -> Bool
 
@@ -2676,6 +3408,8 @@ pub const ANIM_BIT_RADIUS : UInt32 = 64
 
 pub const ANIM_BIT_ROTATION : UInt32 = 16
 
+pub const ANIM_BIT_SHADOW : UInt32 = 8192
+
 pub const ANIM_BIT_SX : UInt32 = 4
 
 pub const ANIM_BIT_SY : UInt32 = 8
@@ -2720,11 +3454,25 @@ pub const ANIM_PROP_EFFECT_TINT_R : Byte = b'\x18'
 
 pub const ANIM_PROP_HEIGHT : Byte = b'\x14'
 
+pub const ANIM_PROP_MAX_HEIGHT : Byte = b'\x22'
+
 pub const ANIM_PROP_OPACITY : Byte = b'\x05'
 
 pub const ANIM_PROP_RADIUS : Byte = b'\x06'
 
 pub const ANIM_PROP_ROTATION : Byte = b'\x04'
+
+pub const ANIM_PROP_SHADOW_A : Byte = b'\x21'
+
+pub const ANIM_PROP_SHADOW_B : Byte = b'\x20'
+
+pub const ANIM_PROP_SHADOW_BLUR : Byte = b'\x1C'
+
+pub const ANIM_PROP_SHADOW_G : Byte = b'\x1F'
+
+pub const ANIM_PROP_SHADOW_R : Byte = b'\x1E'
+
+pub const ANIM_PROP_SHADOW_SPREAD : Byte = b'\x1D'
 
 pub const ANIM_PROP_SX : Byte = b'\x02'
 
@@ -2834,6 +3582,18 @@ pub fn alloc_streaming_surface_id() -> UInt32
 
 pub fn analytic_box_shadow_coverage(Float, Float, Rect, Float, Float) -> Float
 
+pub fn apply_window_frame_rgba(Bytes, Int32, Int32, radius? : Float, border_color? : @ui_protocol.Color, border_width? : Float) -> Bytes
+
+pub fn bidi_apply_l1(Array[Int32], Array[BidiClass], Int32) -> Array[Int32]
+
+pub fn bidi_class_of(Int32) -> BidiClass
+
+pub fn bidi_l2_reorder_indices(Array[Int32]) -> Array[Int32]
+
+pub fn bidi_mirror_char(Char) -> Char
+
+pub fn bidi_reorder_line_indices(Array[Int32], Array[BidiClass], Int32) -> Array[Int32]
+
 pub fn break_shaped_lines(ShapedParagraph, Float?, @ui_protocol.TextAlign) -> LaidOutText
 
 pub fn clear_custom_animators() -> Unit
@@ -2862,9 +3622,13 @@ pub fn diff_framebuffer_visual(Framebuffer, Framebuffer, tolerance? : Int32) -> 
 
 pub fn encode_png(Framebuffer) -> Bytes
 
+pub fn encode_png_rgba(Int32, Int32, Bytes) -> Bytes
+
 pub fn erf_approx(Float) -> Float
 
 pub fn error_overlay_action_rects(Float, Float) -> Array[(ErrorOverlayAction, Rect)]
+
+pub fn eval_cubic_bezier(Double, Double, Double, Double, Double) -> Double
 
 pub fn format_causal_frame_trace(CausalFrameTrace) -> String
 
@@ -2894,25 +3658,29 @@ pub fn inspector_hit_test_signal_row(Float, Float, InspectorConfig, Float, Float
 
 pub fn install_deterministic_headless_font() -> Unit
 
+pub fn is_bidi_control(Int32) -> Bool
+
 pub fn is_external_texture_generation_valid(UInt64) -> Bool
 
 pub fn is_gpu_custom_effects_active() -> Bool
 
 pub fn list_active_effects() -> Array[ActiveEffectInfo]
 
-pub fn lookup_or_rasterize_glyph(String, Float, @ui_protocol.FontWeight) -> RasterizedGlyph?
+pub fn lookup_or_rasterize_glyph(String, Float, @ui_protocol.FontWeight, monospace? : Bool) -> RasterizedGlyph?
 
-pub fn measure_ascii_width_fast(String, Float, weight? : @ui_protocol.FontWeight) -> Float?
+pub fn measure_ascii_width_fast(String, Float, weight? : @ui_protocol.FontWeight, monospace? : Bool) -> Float?
 
-pub fn measure_deterministic_cluster(String, Float, @ui_protocol.FontWeight) -> Float
+pub fn measure_deterministic_cluster(String, Float, @ui_protocol.FontWeight, monospace? : Bool) -> Float
 
 pub fn measure_text_intrinsic(String, Float) -> (Float, Float)
 
 pub fn native_glyph_rasterizer_epoch() -> Int32
 
-pub fn rasterize_deterministic_glyph(String, Float, @ui_protocol.FontWeight) -> RasterizedGlyph?
+pub fn rasterize_deterministic_glyph(String, Float, @ui_protocol.FontWeight, monospace? : Bool) -> RasterizedGlyph?
 
 pub fn rasterize_display_list(Int32, Int32, Array[DisplayOp], bg? : @ui_protocol.Color, scale_factor? : Double, effect_quality? : @ui_protocol.EffectQuality) -> Framebuffer
+
+pub fn register_ambient_animator(@ui_protocol.NodeId, (Double, Int32, Int32) -> CustomFrameOutput?) -> Unit
 
 pub fn register_custom_animator(@ui_protocol.NodeId, (Double, Int32, Int32) -> CustomFrameOutput?) -> Unit
 
@@ -2930,6 +3698,8 @@ pub fn register_gpu_effect_texture(GpuCustomEffectTexture) -> Unit
 
 pub fn remove_gpu_effect_node(@ui_protocol.NodeId) -> Unit
 
+pub fn resolve_bidi_paragraph(Array[Int32], base_dir? : Bool) -> BidiParagraph
+
 pub fn set_active_effect_param(String, Int32, Float) -> Bool
 
 pub fn set_device_generation(UInt64) -> Unit
@@ -2942,17 +3712,23 @@ pub fn set_gpu_effect_node(@ui_protocol.NodeId, GpuCustomEffectNodeState) -> Uni
 
 pub fn set_native_cluster_measurer(((String, Float, @ui_protocol.FontWeight) -> Float)?) -> Unit
 
+pub fn set_native_cluster_measurer_ex(((String, Float, @ui_protocol.FontWeight, Bool) -> Float)?) -> Unit
+
 pub fn set_native_glyph_rasterizer(((String, Float, @ui_protocol.FontWeight) -> RasterizedGlyph?)?) -> Unit
+
+pub fn set_native_glyph_rasterizer_ex(((String, Float, @ui_protocol.FontWeight, Bool) -> RasterizedGlyph?)?) -> Unit
 
 pub fn set_native_glyph_scale(Float) -> Unit
 
-pub fn shape_text(String, Float, weight? : @ui_protocol.FontWeight) -> ShapedParagraph
+pub fn shape_text(String, Float, weight? : @ui_protocol.FontWeight, monospace? : Bool) -> ShapedParagraph
 
 pub fn snap_rect_to_physical(Rect, Float) -> Rect
 
 pub fn stitch_horizontal_strip(Array[Framebuffer], gap? : Int32, bg? : @ui_protocol.Color) -> Framebuffer
 
 pub fn streaming_surface_count() -> Int32
+
+pub fn truncate_text_ellipsis(String, @ui_protocol.TextStyle, Float) -> String
 
 pub fn uninstall_deterministic_headless_font() -> Unit
 
@@ -3052,11 +3828,17 @@ pub struct AnimationTrackArena {
   param_a : Array[Float]
   param_b : Array[Float]
   param_c : Array[Float]
+  bezier_x1 : Array[Float]
+  bezier_y1 : Array[Float]
+  bezier_x2 : Array[Float]
+  bezier_y2 : Array[Float]
   delay_remaining : Array[Float]
   active_indices : Array[Int32]
   free_list : Array[Int32]
+  // private fields
 }
 pub fn AnimationTrackArena::active_count(Self) -> Int32
+pub fn AnimationTrackArena::cancel_prop(Self, Int32, UInt32, Byte) -> Unit
 pub fn AnimationTrackArena::clone_snapshot(Self) -> Self
 pub fn AnimationTrackArena::new() -> Self
 pub fn AnimationTrackArena::reap_node(Self, Int32) -> Unit
@@ -3192,6 +3974,41 @@ pub(all) enum AutomationTarget {
 }
 
 #derive(Eq, @debug.Debug)
+pub(all) enum BidiClass {
+  L
+  R
+  AL
+  EN
+  ES
+  ET
+  AN
+  CS
+  NSM
+  BN
+  B
+  S
+  WS
+  ON
+  LRE
+  LRO
+  RLE
+  RLO
+  PDF
+  LRI
+  RLI
+  FSI
+  PDI
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct BidiParagraph {
+  base_level : Int32
+  base_rtl : Bool
+  levels : Array[Int32]
+  orig_classes : Array[BidiClass]
+}
+
+#derive(Eq, @debug.Debug)
 pub(all) struct BoxModelMetrics {
   content : Rect
   padding_box : Rect
@@ -3267,7 +4084,7 @@ pub(all) enum DisplayOp {
   DrawStreamingSurface(rect~ : Rect, radius~ : Float, surface_id~ : UInt32, revision~ : UInt32, img_width~ : Int32, img_height~ : Int32, filter~ : @ui_protocol.FilterMode, rgba~ : Bytes, opacity~ : Float)
   DrawExternalTexture(rect~ : Rect, radius~ : Float, handle~ : UInt64, generation~ : UInt64, width~ : Int32, height~ : Int32, opacity~ : Float)
   DrawCustomEffect(node_id~ : UInt32, effect_id~ : UInt32, x~ : Float, y~ : Float, width~ : Float, height~ : Float, radius~ : Float, bleed~ : Float, opacity~ : Float, needs_backdrop~ : Bool, needs_history~ : Bool)
-  DrawText(x~ : Float, y~ : Float, content~ : String, style~ : @ui_protocol.TextStyle, opacity~ : Float, scale_x~ : Float, scale_y~ : Float)
+  DrawText(x~ : Float, y~ : Float, content~ : String, style~ : @ui_protocol.TextStyle, opacity~ : Float, scale_x~ : Float, scale_y~ : Float, max_width~ : Float?)
   PushClip(rect~ : Rect)
   PushRoundedClip(rect~ : Rect, radius~ : Float)
   PopClip
@@ -3515,6 +4332,7 @@ pub struct HeadlessApp {
   mut hovered_wc_gen : UInt32
   mut pressed_wc_slot : Int32
   mut pressed_wc_gen : UInt32
+  mut current_cursor : @ui_protocol.CursorIcon
   desktop_mocks : HeadlessDesktopMocks
   causal_traces : Array[CausalFrameTrace]
   mut event_dispatcher : (@ui_protocol.HandlerId, @ui_protocol.EventFrame) -> Unit
@@ -3537,10 +4355,12 @@ pub fn HeadlessApp::causal_traces(Self) -> Array[CausalFrameTrace]
 pub fn HeadlessApp::click(Self, Float, Float) -> Bool
 pub fn HeadlessApp::click_by_id(Self, String) -> Unit raise HeadlessError
 pub fn HeadlessApp::confirmation_highlight_node(Self) -> @ui_protocol.NodeId?
+pub fn HeadlessApp::cursor_at(Self, Float, Float) -> @ui_protocol.CursorIcon
 pub fn HeadlessApp::desktop_mocks(Self) -> HeadlessDesktopMocks
 pub fn HeadlessApp::dirty_heatmap_entries(Self) -> Array[DirtyHeatmapEntry]
 pub fn HeadlessApp::dispatch_a11y_action(Self, @ui_protocol.NodeId, @ui_protocol.A11yAction) -> Bool
 pub fn HeadlessApp::drop_files(Self, @ui_protocol.NodeId, Array[String], x? : Float, y? : Float) -> Bool
+pub fn HeadlessApp::drop_files_at(Self, Float, Float, Array[String]) -> Bool
 pub fn HeadlessApp::dump_tree(Self) -> String
 pub fn HeadlessApp::effect_quality(Self) -> @ui_protocol.EffectQuality
 pub fn HeadlessApp::end_async_task(Self) -> Unit
@@ -3550,6 +4370,8 @@ pub fn HeadlessApp::focus_next(Self) -> @ui_protocol.NodeId?
 pub fn HeadlessApp::focus_prev(Self) -> @ui_protocol.NodeId?
 pub fn HeadlessApp::frame_count(Self) -> Int32
 pub fn HeadlessApp::handle_error_overlay_key(Self, UInt32) -> ErrorOverlayAction?
+pub fn HeadlessApp::has_active_ambient_animations(Self) -> Bool
+pub fn HeadlessApp::has_focused_editable_text(Self) -> Bool
 pub fn HeadlessApp::hit_test_error_overlay(Self, Float, Float) -> ErrorOverlayAction?
 pub fn HeadlessApp::ime_cancel(Self) -> Unit
 pub fn HeadlessApp::ime_commit(Self, String) -> Bool
@@ -3565,20 +4387,24 @@ pub fn HeadlessApp::inspector_hit_test_signal(Self, Float, Float) -> InspectorSi
 pub fn HeadlessApp::inspector_tweak_style(Self, id? : @ui_protocol.NodeId, gap? : Float, padding? : @ui_protocol.Edge, radius? : Float, bg_color? : @ui_protocol.Color, border_width? : Float, border_color? : @ui_protocol.Color, opacity? : Float) -> Bool
 pub fn HeadlessApp::is_idle(Self) -> Bool
 pub fn HeadlessApp::is_minimized(Self) -> Bool
+pub fn HeadlessApp::last_a11y_snapshot(Self) -> A11yTreeSnapshot?
 pub fn HeadlessApp::last_causal_trace(Self) -> CausalFrameTrace?
 pub fn HeadlessApp::live_node_count(Self) -> Int32
 pub fn HeadlessApp::new(width? : Int32, height? : Int32, scale_factor? : Double) -> Self
 pub fn HeadlessApp::pending_tasks(Self) -> Int32
-pub fn HeadlessApp::pointer_down(Self, Float, Float, button? : Byte) -> Bool
-pub fn HeadlessApp::pointer_move(Self, Float, Float) -> Bool
-pub fn HeadlessApp::pointer_up(Self, Float, Float, button? : Byte) -> Bool
+pub fn HeadlessApp::pointer_down(Self, Float, Float, button? : Byte, modifiers? : Byte) -> Bool
+pub fn HeadlessApp::pointer_leave_window(Self) -> Bool
+pub fn HeadlessApp::pointer_move(Self, Float, Float, modifiers? : Byte) -> Bool
+pub fn HeadlessApp::pointer_up(Self, Float, Float, button? : Byte, modifiers? : Byte) -> Bool
 pub fn HeadlessApp::pointer_velocity(Self) -> (Float, Float)
 pub fn HeadlessApp::press_key(Self, UInt32, modifiers? : Byte, repeat? : Bool) -> Bool
 pub fn HeadlessApp::query_rect(Self, String) -> Rect?
 pub fn HeadlessApp::record_causal_trace(Self, Array[CausalMutation], frame_ms? : Double) -> CausalFrameTrace
+pub fn HeadlessApp::release_key(Self, UInt32, modifiers? : Byte) -> Bool
 pub fn HeadlessApp::render_framebuffer(Self, bg? : @ui_protocol.Color) -> Framebuffer
-pub fn HeadlessApp::render_png_bytes(Self, bg? : @ui_protocol.Color) -> Bytes
+pub fn HeadlessApp::render_png_bytes(Self, bg? : @ui_protocol.Color, frame_radius? : Float, frame_border_color? : @ui_protocol.Color, frame_border_width? : Float) -> Bytes
 pub fn HeadlessApp::resize(Self, Int32, Int32) -> Unit
+pub fn HeadlessApp::resolved_cursor(Self) -> @ui_protocol.CursorIcon
 pub fn HeadlessApp::resolved_effect_quality_tier(Self) -> Int32
 pub fn HeadlessApp::scale_factor(Self) -> Double
 pub fn HeadlessApp::scroll(Self, Float, Float, Float, Float) -> Bool
@@ -3591,9 +4417,13 @@ pub fn HeadlessApp::set_inspector_enabled(Self, Bool) -> Unit
 pub fn HeadlessApp::set_inspector_reactive_summary(Self, String) -> Unit
 pub fn HeadlessApp::set_inspector_rewind(Self, RewindScrubberState) -> Unit
 pub fn HeadlessApp::set_inspector_signals(Self, Array[InspectorSignalEntry]) -> Unit
+pub fn HeadlessApp::set_overflow_indicators(Self, Bool) -> Unit
 pub fn HeadlessApp::set_scale_factor(Self, Double) -> Unit
 pub fn HeadlessApp::settle(Self, max_frames? : Int32, step_ms? : Double) -> Int32
+pub fn HeadlessApp::smooth_scroll(Self, Float, Float, Float, Float) -> Bool
 pub fn HeadlessApp::stats(Self) -> FrameStats
+pub fn HeadlessApp::step_ambient_animations(Self, Double) -> Int32
+pub fn HeadlessApp::step_caret_blink(Self, Double) -> Bool
 pub fn HeadlessApp::text_cache_stats(Self) -> TextCacheStats
 pub fn HeadlessApp::toggle_inspector(Self) -> Bool
 pub fn HeadlessApp::type_text(Self, String) -> Bool
@@ -3681,13 +4511,14 @@ pub(all) struct InspectorConfig {
   show_dirty_heatmap : Bool
   show_hud : Bool
   show_causal_panel : Bool
+  show_overflow_indicators : Bool
   selected_node : @ui_protocol.NodeId?
   hovered_node : @ui_protocol.NodeId?
   reactive_summary : String
   signal_entries : Array[InspectorSignalEntry]
   rewind : RewindScrubberState
 }
-pub fn InspectorConfig::active(show_box_model? : Bool, show_dirty_heatmap? : Bool, show_hud? : Bool, show_causal_panel? : Bool, selected_node? : @ui_protocol.NodeId?, hovered_node? : @ui_protocol.NodeId?, reactive_summary? : String, signal_entries? : Array[InspectorSignalEntry], rewind? : RewindScrubberState) -> Self
+pub fn InspectorConfig::active(show_box_model? : Bool, show_dirty_heatmap? : Bool, show_hud? : Bool, show_causal_panel? : Bool, show_overflow_indicators? : Bool, selected_node? : @ui_protocol.NodeId?, hovered_node? : @ui_protocol.NodeId?, reactive_summary? : String, signal_entries? : Array[InspectorSignalEntry], rewind? : RewindScrubberState) -> Self
 pub fn InspectorConfig::default() -> Self
 
 #derive(Eq, @debug.Debug)
@@ -3731,6 +4562,7 @@ pub(all) enum LayoutAuditIssueKind {
   ZeroSizeCollapse
   OverlayOcclusion
   LowContrast
+  ContainerOverflow
 }
 pub fn LayoutAuditIssueKind::name(Self) -> String
 
@@ -3755,6 +4587,7 @@ pub struct NodeArena {
   custom_animator_active : Map[Int32, Bool]
   a11y_props : Map[Int32, @ui_protocol.A11yProps]
   animate_layout_slots : Map[Int32, Bool]
+  shimmer_slots : Map[Int32, Bool]
   shared_ids : Map[Int32, String]
   shared_element_registry : Map[String, SharedElementRecord]
   effect_params : Map[Int32, Array[Float]]
@@ -3787,11 +4620,18 @@ pub struct NodeArena {
   instance_path : Array[String]
   test_id : Array[String]
   event_handlers : Array[Map[Byte, UInt32]]
+  focus_listeners : Map[Int32, Array[UInt32]]
   layout_observer_slots : Map[Int32, UInt32]
   last_reported_layout : Map[Int32, Rect]
   scroll_x : Array[Double]
   scroll_y : Array[Double]
+  smooth_scroll_targets : Map[Int32, (Double, Double)]
+  user_scrolled_slots : Map[Int32, Bool]
+  scrollbar_alpha : Map[Int32, Float]
+  pending_scroll_events : Array[(@ui_protocol.HandlerId, @ui_protocol.EventFrame)]
   layout_rect : Array[Rect]
+  overflow_right : Array[Float]
+  overflow_bottom : Array[Float]
   transition_bits : Array[UInt32]
   transition_cfg : Array[@ui_protocol.Transition]
   transition_delay_ms : Array[Float]
@@ -3803,15 +4643,24 @@ pub struct NodeArena {
   free_list : Array[Int32]
   mut root_slot : Int32
   mut focused_slot : Int32
+  mut caret_blink_elapsed_ms : Double
+  mut ambient_anim_elapsed_ms : Double
+  mut keyboard_focus_visible : Bool
   mut hovered_slot : Int32
+  mut hovered_scrollbar_slot : Int32
+  mut dragging_scrollbar_slot : Int32
+  mut scrollbar_drag_start_y : Float
+  mut scrollbar_drag_start_scroll_y : Double
   mut pressed_slot : Int32
   mut captured_slot : Int32
   mut confirmation_highlight_slot : Int32
   mut live_count : Int32
   mut last_layout_count : Int32
   mut layout_epoch : Int32
+  mut hit_region_epoch : Int32
   mut last_viewport_w : Float
   mut last_viewport_h : Float
+  // private fields
 }
 pub fn NodeArena::active_animation_count(Self) -> Int32
 pub fn NodeArena::animation_track_capacity(Self) -> Int32
@@ -3841,6 +4690,9 @@ pub fn NodeArena::flush_dirty_tree(Self, mask? : UInt32) -> FrameStats
 pub fn NodeArena::flush_retired(Self) -> Int32
 pub fn NodeArena::focusable_node_ids(Self) -> Array[@ui_protocol.NodeId]
 pub fn NodeArena::focused_node_id(Self) -> @ui_protocol.NodeId?
+pub fn NodeArena::has_active_ambient_animations(Self) -> Bool
+pub fn NodeArena::has_focused_editable_text(Self) -> Bool
+pub fn NodeArena::hit_region_epoch(Self) -> Int32
 pub fn NodeArena::hit_test(Self, Float, Float, @ui_protocol.EventKind) -> HitResult?
 pub fn NodeArena::hit_test_scroll_slot(Self, Float, Float) -> Int32?
 pub fn NodeArena::hit_test_top_slot(Self, Float, Float) -> Int32?
@@ -3849,22 +4701,28 @@ pub fn NodeArena::insert_child(Self, @ui_protocol.NodeId, @ui_protocol.NodeId, I
 pub fn NodeArena::inspect_node(Self, @ui_protocol.NodeId) -> InspectedNodeInfo?
 pub fn NodeArena::inspect_pick(Self, Float, Float) -> InspectedNodeInfo?
 pub fn NodeArena::inter_state_of(Self, @ui_protocol.NodeId) -> Byte
+pub fn NodeArena::is_keyboard_focus_visible(Self) -> Bool
 pub fn NodeArena::is_tight_boundary(Self, @ui_protocol.NodeId) -> Bool
+pub fn NodeArena::layout_epoch(Self) -> Int32
 pub fn NodeArena::layout_rect_of(Self, @ui_protocol.NodeId) -> Rect?
 pub fn NodeArena::layout_style_of(Self, @ui_protocol.NodeId) -> @ui_protocol.LayoutStyle?
 pub fn NodeArena::live_node_count(Self) -> Int32
 pub fn NodeArena::mark_dirty(Self, Int32, UInt32) -> Unit
 pub fn NodeArena::mark_streaming_surface_dirty(Self, UInt32) -> Int32
+pub fn NodeArena::max_scroll_bounds_slot(Self, Int32) -> (Double, Double)
 pub fn NodeArena::new() -> Self
 pub fn NodeArena::node_dirty_self(Self, @ui_protocol.NodeId) -> UInt32
 pub fn NodeArena::node_dirty_subtree(Self, @ui_protocol.NodeId) -> UInt32
 pub fn NodeArena::node_id_by_test_id(Self, String) -> @ui_protocol.NodeId?
 pub fn NodeArena::node_text(Self, @ui_protocol.NodeId) -> String?
+pub fn NodeArena::overflow_of(Self, @ui_protocol.NodeId) -> (Float, Float)
 pub fn NodeArena::remove_node(Self, @ui_protocol.NodeId) -> Unit
 pub fn NodeArena::replace_subtree(Self, @ui_protocol.NodeId, @ui_protocol.NodeId, @ui_protocol.NodeId) -> Unit
+pub fn NodeArena::resolve_cursor_at(Self, Float, Float) -> @ui_protocol.CursorIcon
 pub fn NodeArena::restore_from(Self, Self) -> Unit
 pub fn NodeArena::restore_transient_snapshot(Self, TransientSnapshot) -> Unit
 pub fn NodeArena::retire_node(Self, @ui_protocol.NodeId) -> Unit
+pub fn NodeArena::scroll_content_size_slot(Self, Int32) -> (Double, Double)
 pub fn NodeArena::scroll_offset(Self, @ui_protocol.NodeId) -> (Float, Float)
 pub fn NodeArena::scroll_offset_f64(Self, @ui_protocol.NodeId) -> (Double, Double)
 pub fn NodeArena::semantics_of(Self, @ui_protocol.NodeId) -> @ui_protocol.A11yProps?
@@ -3877,6 +4735,7 @@ pub fn NodeArena::slot_by_test_id(Self, String) -> Int32?
 pub fn NodeArena::slot_capacity(Self) -> Int32
 pub fn NodeArena::slot_generation(Self, Int32) -> UInt32
 pub fn NodeArena::slot_of(Self, @ui_protocol.NodeId) -> Int32?
+pub fn NodeArena::step_ambient_animations(Self, Double) -> Int32
 pub fn NodeArena::step_animations(Self, Double) -> Int32
 pub fn NodeArena::text_cache_stats(Self) -> TextCacheStats
 pub fn NodeArena::text_selection_of(Self, @ui_protocol.NodeId) -> (Int32, Int32, Int32)?
@@ -3963,6 +4822,7 @@ pub(all) struct ShapedCluster {
   is_cjk : Bool
   is_emoji : Bool
   is_rtl : Bool
+  bidi_level : Int32
   mandatory_break : Bool
   allow_break_after : Bool
 }
@@ -4014,17 +4874,17 @@ pub(all) struct TextCacheStats {
 }
 
 pub struct TextLayoutCache {
-  shaping : Map[String, ShapedParagraph]
-  linebreaks : Map[String, LaidOutText]
   max_entries : Int32
   mut shaping_hits : Int32
   mut shaping_misses : Int32
   mut linebreak_hits : Int32
   mut linebreak_misses : Int32
+  // private fields
 }
 pub fn TextLayoutCache::clear(Self) -> Unit
 pub fn TextLayoutCache::get_or_layout(Self, String, @ui_protocol.TextStyle, Float?) -> LaidOutText
 pub fn TextLayoutCache::get_or_shape(Self, String, @ui_protocol.TextStyle) -> ShapedParagraph
+pub fn TextLayoutCache::get_or_truncate_ellipsis(Self, String, @ui_protocol.TextStyle, Float) -> String
 pub fn TextLayoutCache::new(max_entries? : Int32) -> Self
 pub fn TextLayoutCache::stats(Self) -> TextCacheStats
 
@@ -4432,6 +5292,8 @@ pub fn active_file_dialog() -> ActiveFileDialogState?
 
 pub fn bytes_to_hex_lower(Bytes) -> String
 
+pub fn clear_file_io_backend() -> Unit
+
 pub fn clear_shell_backend() -> Unit
 
 pub fn compare_semver(String, String) -> Int32?
@@ -4440,6 +5302,10 @@ pub fn connect_automation_bridge() -> Unit
 
 pub fn disconnect_automation_bridge() -> Unit
 
+pub fn file_size(String) -> Int64?
+
+pub fn open_external_url(String) -> Bool
+
 pub fn open_file_dialog(options? : FileDialogOptions) -> FileDialogResult
 
 pub fn open_files_dialog(options? : FileDialogOptions) -> FileDialogResult
@@ -4447,6 +5313,10 @@ pub fn open_files_dialog(options? : FileDialogOptions) -> FileDialogResult
 pub fn pick_folder_dialog(options? : FileDialogOptions) -> FileDialogResult
 
 pub fn poll_shell_event() -> ShellEvent?
+
+pub fn read_file_bytes(String) -> Bytes?
+
+pub fn read_file_text(String) -> String?
 
 pub fn register_global_hotkey(HotkeySpec) -> Bool
 
@@ -4461,6 +5331,8 @@ pub fn set_active_file_dialog(ActiveFileDialogState?) -> Unit
 pub fn set_app_menu(Array[MenuItem]) -> Bool
 
 pub fn set_controlled_file_dialog_hook(((FileDialogMode, FileDialogOptions) -> FileDialogResult?)?) -> Unit
+
+pub fn set_file_io_backend(FileIoBackend) -> Unit
 
 pub fn set_shell_backend(ShellBackend) -> Unit
 
@@ -4477,6 +5349,10 @@ pub fn show_context_menu(Array[MenuItem], x? : Float, y? : Float) -> String?
 pub fn unregister_global_hotkey(String) -> Bool
 
 pub fn upsert_tray(TrayConfig) -> Bool
+
+pub fn write_file_bytes(String, Bytes) -> Bool
+
+pub fn write_file_text(String, String) -> Bool
 
 // Errors
 
@@ -4519,6 +5395,12 @@ pub(all) struct FileFilter {
 }
 pub fn FileFilter::new(String, Array[String]) -> Self
 
+pub(all) struct FileIoBackend {
+  read_bytes : (String) -> Bytes?
+  write_bytes : (String, Bytes) -> Bool
+  file_size : (String) -> Int64?
+}
+
 #derive(Eq, @debug.Debug)
 pub(all) struct HotkeySpec {
   id : String
@@ -4557,11 +5439,16 @@ pub struct MockShellBackend {
   queued_dialog_results : Array[FileDialogResult]
   mut next_context_choice : String?
   events : Array[ShellEvent]
+  opened_urls : Array[String]
+  files : Map[String, Bytes]
+  written_files : Map[String, Bytes]
 }
+pub fn MockShellBackend::add_file(Self, String, Bytes) -> Unit
 pub fn MockShellBackend::install(Self) -> Unit
 pub fn MockShellBackend::new() -> Self
 pub fn MockShellBackend::push_event(Self, ShellEvent) -> Unit
 pub fn MockShellBackend::queue_dialog_result(Self, FileDialogResult) -> Unit
+pub fn MockShellBackend::saved_files(Self) -> Map[String, Bytes]
 pub fn MockShellBackend::set_next_context_choice(Self, String?) -> Unit
 
 #derive(Eq, @debug.Debug)
@@ -4592,6 +5479,7 @@ pub(all) struct ShellBackend {
   register_hotkey : (HotkeySpec) -> Bool
   unregister_hotkey : (String) -> Bool
   poll_event : () -> ShellEvent?
+  open_external_url : (String) -> Bool
 }
 
 #derive(Eq, @debug.Debug)
@@ -4602,6 +5490,7 @@ pub(all) struct ShellCapabilities {
   file_dialogs : Bool
   notifications : Bool
   global_hotkeys : Bool
+  open_url : Bool
 }
 pub fn ShellCapabilities::none() -> Self
 
@@ -4679,11 +5568,19 @@ import {
 // Values
 pub fn canvas(width~ : Float, height~ : Float, (VectorCanvas, Double) -> Bool, animate? : Bool, radius? : Float, label? : String, test_id? : String) -> @ui_dsl.Node
 
+pub fn clear_embedded_svgs() -> Unit
+
+pub fn clear_icon_markup_cache() -> Unit
+
 pub fn clear_static_svg_cache() -> Unit
+
+pub fn clear_svg_asset_backend() -> Unit
 
 pub fn dash_vector_path(VectorPath, Array[Double], Double) -> VectorPath
 
 pub fn eval_cubic_bezier(Double, Double, Double, Double, Double) -> Double
+
+pub fn icon(IconSource, size? : Float, width? : Float, height? : Float, color? : @ui_protocol.Color, color_fn? : (@ui_dsl.ThemeTokens) -> @ui_protocol.Color, follow_theme? : Bool, placeholder? : () -> @ui_dsl.Node, fallback? : (String) -> @ui_dsl.Node, label? : String, test_id? : String) -> @ui_dsl.Node
 
 pub fn icon_iconify_layers() -> String
 
@@ -4713,21 +5610,35 @@ pub fn icon_win_minimize() -> String
 
 pub fn icon_win_restore() -> String
 
+pub fn iconify_icon(String, size? : Float, width? : Float, height? : Float, color? : @ui_protocol.Color, color_fn? : (@ui_dsl.ThemeTokens) -> @ui_protocol.Color, follow_theme? : Bool, placeholder? : () -> @ui_dsl.Node, fallback? : (String) -> @ui_dsl.Node, label? : String, test_id? : String) -> @ui_dsl.Node
+
 pub fn parse_svg_paint(String) -> SvgPaint?
 
 pub fn parse_svg_path_d(String) -> VectorPath
 
 pub fn parse_svg_transform(String) -> Affine2D
 
+pub fn preload_iconify_icon(String) -> Unit
+
+pub fn register_embedded_svg(String, String) -> Unit
+
+pub fn set_iconify_api_base(String) -> Unit
+
+pub fn set_svg_asset_backend(SvgAssetBackend) -> Unit
+
 pub fn static_svg_cache_size() -> Int32
 
 pub fn subpath_length(Subpath) -> Double
 
-pub fn svg_animated(String, size? : Float, width? : Float, height? : Float, color? : @ui_protocol.Color, follow_theme? : Bool, playing? : @ui_reactive.Signal[Bool], replay_trigger? : @ui_reactive.Signal[Int32], speed? : Double, loop_override? : Bool, label? : String, test_id? : String) -> @ui_dsl.Node
+pub fn svg_animated(String, size? : Float, width? : Float, height? : Float, color? : @ui_protocol.Color, color_fn? : (@ui_dsl.ThemeTokens) -> @ui_protocol.Color, follow_theme? : Bool, playing? : @ui_reactive.Signal[Bool], replay_trigger? : @ui_reactive.Signal[Int32], speed? : Double, loop_override? : Bool, label? : String, test_id? : String) -> @ui_dsl.Node
 
-pub fn svg_icon(String, size? : Float, width? : Float, height? : Float, color? : @ui_protocol.Color, follow_theme? : Bool, label? : String, test_id? : String) -> @ui_dsl.Node
+pub fn svg_file_icon(String, size? : Float, width? : Float, height? : Float, color? : @ui_protocol.Color, color_fn? : (@ui_dsl.ThemeTokens) -> @ui_protocol.Color, follow_theme? : Bool, placeholder? : () -> @ui_dsl.Node, fallback? : (String) -> @ui_dsl.Node, label? : String, test_id? : String) -> @ui_dsl.Node
+
+pub fn svg_icon(String, size? : Float, width? : Float, height? : Float, color? : @ui_protocol.Color, color_fn? : (@ui_dsl.ThemeTokens) -> @ui_protocol.Color, follow_theme? : Bool, label? : String, test_id? : String) -> @ui_dsl.Node
 
 pub fn trim_vector_path(VectorPath, Double, Double, offset_frac? : Double) -> VectorPath
+
+pub fn use_icon(IconSource) -> @ui_reactive.ReadonlySignal[IconStatus]
 
 pub fn win11_window_controls(color? : @ui_protocol.Color, width? : Float, height? : Float, test_id_prefix? : String) -> @ui_dsl.Node
 
@@ -4764,6 +5675,20 @@ pub(all) enum FillRule {
 pub(all) struct GradientStop {
   offset : Double
   color : @ui_protocol.Color
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum IconSource {
+  Iconify(String)
+  File(String)
+  Inline(String)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum IconStatus {
+  Loading
+  Ready(String)
+  Failed(String)
 }
 
 #derive(Eq, @debug.Debug)
@@ -4840,6 +5765,12 @@ pub(all) struct Subpath {
   closed : Bool
 }
 
+pub(all) struct SvgAssetBackend {
+  read_file : (String) -> String?
+  cache_read : (String) -> String?
+  cache_write : (String, String) -> Bool
+}
+
 #derive(Eq, @debug.Debug)
 pub struct SvgDocument {
   view_x : Double
@@ -4850,11 +5781,14 @@ pub struct SvgDocument {
   animated : Bool
   indefinite : Bool
   duration_ms : Double
+  // private fields
 }
 pub fn SvgDocument::duration_ms(Self) -> Double
 pub fn SvgDocument::is_animated(Self) -> Bool
+pub fn SvgDocument::is_empty(Self) -> Bool
 pub fn SvgDocument::is_indefinite(Self) -> Bool
 pub fn SvgDocument::parse(String) -> Self
+pub fn SvgDocument::parse_checked(String) -> Self?
 pub fn SvgDocument::render_rgba(Self, Int32, Int32, time_ms? : Double, current_color? : @ui_protocol.Color) -> Bytes
 pub fn SvgDocument::render_to_canvas(Self, VectorCanvas, time_ms? : Double, current_color? : @ui_protocol.Color) -> Unit
 pub fn SvgDocument::view_box(Self) -> (Double, Double, Double, Double)
@@ -4862,6 +5796,7 @@ pub fn SvgDocument::view_box(Self) -> (Double, Double, Double, Double)
 #derive(Eq, @debug.Debug)
 pub(all) struct SvgNode {
   shape : SvgShape
+  color : SvgPaint?
   fill : SvgPaint?
   stroke : SvgPaint?
   stroke_width : Double?
@@ -4883,6 +5818,7 @@ pub(all) enum SvgPaint {
   None
   CurrentColor
   Color(@ui_protocol.Color)
+  Url(String)
 }
 
 #derive(Eq, @debug.Debug)
@@ -4900,6 +5836,7 @@ pub struct VectorCanvas {
   width : Int32
   height : Int32
   pixels : FixedArray[Byte]
+  // private fields
 }
 pub fn VectorCanvas::clear(Self, color? : @ui_protocol.Color) -> Unit
 pub fn VectorCanvas::fill_circle(Self, Double, Double, Double, VectorPaint, opacity? : Double) -> Unit

@@ -40,6 +40,7 @@ priv struct BridgeState {
   mut frame_step_hook : ((Double) -> Unit)?
   mut text_hit_test_hook : ((NodeId, Float, Float) -> Int32?)?
   mut scroll_to_hook : ((NodeId, Float, Float, Bool) -> Unit)?
+  mut wall_clock_hook : (() -> (Int32, Int32, Int32, Int32, Int32, Int32))?
   mut active_frame_timers : Int32
 }
 
@@ -72,6 +73,7 @@ let bridge_state : BridgeState = transport_shared_bridge_state({
   frame_step_hook: None,
   text_hit_test_hook: None,
   scroll_to_hook: None,
+  wall_clock_hook: None,
   active_frame_timers: 0,
 })
 
@@ -243,6 +245,24 @@ pub fn set_text_hit_test_hook(
   hook : ((NodeId, Float, Float) -> Int32?)?,
 ) -> Unit {
   bridge_state.text_hit_test_hook = hook
+}
+
+///|
+/// Register a wall-clock provider returning `(year, month, day, hour, minute, second)` in local time.
+/// Native hosts (`platform_window`) install the OS local clock; Headless tests may inject deterministic time.
+pub fn set_wall_clock_hook(
+  hook : (() -> (Int32, Int32, Int32, Int32, Int32, Int32))?,
+) -> Unit {
+  bridge_state.wall_clock_hook = hook
+}
+
+///|
+/// Return the current local wall-clock `(year, month, day, hour, minute, second)`.
+pub fn current_local_datetime() -> (Int32, Int32, Int32, Int32, Int32, Int32) {
+  match bridge_state.wall_clock_hook {
+    Some(f) => f()
+    None => transport_local_datetime()
+  }
 }
 
 ///|

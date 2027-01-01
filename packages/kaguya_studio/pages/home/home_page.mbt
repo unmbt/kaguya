@@ -188,6 +188,9 @@ fn home_action_button(
       Primary => Some(t.accent_primary)
       Secondary => Some(t.bg_surface_secondary)
       Ghost => None
+      Info => Some(t.info)
+      Success => Some(t.success)
+      Warning => Some(t.warning)
       Danger => Some(t.danger)
     }
   }
@@ -198,12 +201,15 @@ fn home_action_button(
       Primary => (1.0, t.accent_primary)
       Secondary => (1.0, t.border)
       Ghost => (0.0, t.border_subtle)
+      Info => (1.0, t.info)
+      Success => (1.0, t.success)
+      Warning => (1.0, t.warning)
       Danger => (1.0, t.danger)
     }
   }
   let resolve_fg = fn(t : @ui_dsl.ThemeTokens) -> @ui_protocol.Color {
     match variant {
-      Primary | Danger => t.text_on_accent
+      Primary | Info | Success | Warning | Danger => t.text_on_accent
       Secondary => t.text_primary
       Ghost => if accent_ghost { t.accent_primary } else { t.text_primary }
     }
@@ -236,7 +242,7 @@ fn home_action_button(
   )
   let trigger_ripple = @ui_widgets.attach_click_ripple(btn, color_fn=fn(t) {
     match variant {
-      Primary | Danger => t.text_on_accent
+      Primary | Info | Success | Warning | Danger => t.text_on_accent
       Secondary | Ghost => t.accent_primary
     }
   })

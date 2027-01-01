@@ -584,6 +584,7 @@ pub fn headless_menu(
   open : @ui_reactive.Signal[Bool],
   items : Array[HeadlessMenuItem],
   label~ : String = "Menu",
+  non_closing_ids~ : Array[String] = [],
   on_select~ : (String) -> Unit = fn(_) {  },
   exit_transition? : @ui_protocol.Transition,
   exit_opacity~ : Float = 0.0,
@@ -598,10 +599,13 @@ pub fn headless_menu(
 ) -> @ui_dsl.Node {
   let active_idx = @ui_reactive.use_signal(0)
   let n = items.length()
+  let is_dis = fn(i : Int32) -> Bool { i < 0 || i >= n || items[i].disabled }
   let activate = fn(idx : Int32) {
     if idx >= 0 && idx < n && !items[idx].disabled {
       let id = items[idx].id
-      open.set(false)
+      if !non_closing_ids.contains(id) {
+        open.set(false)
+      }
       on_select(id)
     }
   }
@@ -649,7 +653,18 @@ pub fn headless_menu(
                     orientation=NavOrientation::Vertical,
                     wrap=true,
                   ) {
-                  RovingKeyAction::MoveTo(next) => active_idx.set(next)
+                  RovingKeyAction::MoveTo(next) => {
+                    let delta = if key_code == @ui_protocol.KEY_UP {
+                      -1
+                    } else {
+                      1
+                    }
+                    if is_dis(next) {
+                      active_idx.set(roving_next_enabled(idx, n, delta, is_dis))
+                    } else {
+                      active_idx.set(next)
+                    }
+                  }
                   RovingKeyAction::Activate(cur) => activate(cur)
                   RovingKeyAction::Dismiss => open.set(false)
                   RovingKeyAction::Ignored => ()
@@ -688,6 +703,7 @@ pub fn headless_menu(
 
 ///|
 /// Flat tree node descriptor for `headless_tree` (caller supplies pre-ordered visible or nested items).
+#derive(Eq, Debug)
 pub(all) struct HeadlessTreeItem {
   id : String
   label : String
@@ -703,6 +719,7 @@ pub fn headless_tree(
   items : Array[HeadlessTreeItem],
   selected? : @ui_reactive.Signal[String],
   expanded? : @ui_reactive.Signal[Array[String]],
+  disabled_ids~ : Array[String] = [],
   label~ : String = "Tree",
   on_select~ : (String) -> Unit = fn(_) {  },
   on_toggle_expand~ : (String, Bool) -> Unit = fn(_, _) {  },
@@ -774,6 +791,7 @@ pub fn headless_tree(
   let mount_item = fn(idx : Int32) -> @ui_dsl.Node {
     let item = items[idx]
     let tid = item.id
+    let is_disabled = disabled_ids.contains(tid)
     let node = render_item(item, fn() { sel_sig.get() == tid }, fn() {
       is_expanded_id(exp_sig.get(), tid)
     })
@@ -781,6 +799,9 @@ pub fn headless_tree(
       let is_sel = sel_sig.get() == tid
       let is_exp = is_expanded_id(exp_sig.get(), tid)
       let mut bits = @ui_protocol.A11Y_STATE_FOCUSABLE
+      if is_disabled {
+        bits = bits | @ui_protocol.A11Y_STATE_DISABLED
+      }
       if is_sel {
         bits = bits | @ui_protocol.A11Y_STATE_SELECTED
       }
@@ -795,74 +816,80 @@ pub fn headless_tree(
         state_bits: Some(bits),
       })
     })
-    let handler = @ui_protocol.register_handler(fn(evt) {
-      match evt {
-        @ui_protocol.EventFrame::Pointer(kind=@ui_protocol.EventKind::Click, ..) => {
-          sel_sig.set(tid)
-          on_select(tid)
-          if item.has_children {
-            set_expanded(tid, !is_expanded_id(exp_sig.peek(), tid))
+    if !is_disabled {
+      let handler = @ui_protocol.register_handler(fn(evt) {
+        match evt {
+          @ui_protocol.EventFrame::Pointer(
+            kind=@ui_protocol.EventKind::Click,
+            ..
+          ) => {
+            sel_sig.set(tid)
+            on_select(tid)
+            if item.has_children {
+              set_expanded(tid, !is_expanded_id(exp_sig.peek(), tid))
+            }
           }
+          @ui_protocol.EventFrame::Key(
+            kind=@ui_protocol.EventKind::KeyDown,
+            key_code~,
+            ..
+          ) =>
+            if key_code == @ui_protocol.KEY_RIGHT && item.has_children {
+              set_expanded(tid, true)
+            } else if key_code == @ui_protocol.KEY_LEFT && item.has_children {
+              set_expanded(tid, false)
+            } else {
+              let cur_exp = exp_sig.peek()
+              let visible_indices : Array[Int32] = []
+              let mut vis_pos = 0
+              for j in 0..<n {
+                if !disabled_ids.contains(items[j].id) &&
+                  all_ancestors_expanded(ancestors[j], cur_exp) {
+                  if j == idx {
+                    vis_pos = visible_indices.length()
+                  }
+                  visible_indices.push(j)
+                }
+              }
+              match
+                handle_roving_key(
+                  key_code,
+                  vis_pos,
+                  visible_indices.length(),
+                  orientation=NavOrientation::Vertical,
+                  wrap=false,
+                ) {
+                RovingKeyAction::MoveTo(next_vis) =>
+                  if next_vis >= 0 && next_vis < visible_indices.length() {
+                    let next_id = items[visible_indices[next_vis]].id
+                    sel_sig.set(next_id)
+                    on_select(next_id)
+                  }
+                RovingKeyAction::Activate(_) => {
+                  sel_sig.set(tid)
+                  on_select(tid)
+                  if item.has_children {
+                    set_expanded(tid, !is_expanded_id(exp_sig.peek(), tid))
+                  }
+                }
+                _ => ()
+              }
+            }
+          _ => ()
         }
-        @ui_protocol.EventFrame::Key(
-          kind=@ui_protocol.EventKind::KeyDown,
-          key_code~,
-          ..
-        ) =>
-          if key_code == @ui_protocol.KEY_RIGHT && item.has_children {
-            set_expanded(tid, true)
-          } else if key_code == @ui_protocol.KEY_LEFT && item.has_children {
-            set_expanded(tid, false)
-          } else {
-            let cur_exp = exp_sig.peek()
-            let visible_indices : Array[Int32] = []
-            let mut vis_pos = 0
-            for j in 0..<n {
-              if all_ancestors_expanded(ancestors[j], cur_exp) {
-                if j == idx {
-                  vis_pos = visible_indices.length()
-                }
-                visible_indices.push(j)
-              }
-            }
-            match
-              handle_roving_key(
-                key_code,
-                vis_pos,
-                visible_indices.length(),
-                orientation=NavOrientation::Vertical,
-                wrap=false,
-              ) {
-              RovingKeyAction::MoveTo(next_vis) =>
-                if next_vis >= 0 && next_vis < visible_indices.length() {
-                  let next_id = items[visible_indices[next_vis]].id
-                  sel_sig.set(next_id)
-                  on_select(next_id)
-                }
-              RovingKeyAction::Activate(_) => {
-                sel_sig.set(tid)
-                on_select(tid)
-                if item.has_children {
-                  set_expanded(tid, !is_expanded_id(exp_sig.peek(), tid))
-                }
-              }
-              _ => ()
-            }
-          }
-        _ => ()
-      }
-    })
-    @ui_protocol.emit_bind_event(
-      node.id(),
-      @ui_protocol.EventKind::Click,
-      handler,
-    )
-    @ui_protocol.emit_bind_event(
-      node.id(),
-      @ui_protocol.EventKind::KeyDown,
-      handler,
-    )
-    @ui_reactive.on_cleanup(fn() { @ui_protocol.unregister_handler(handler) })
+      })
+      @ui_protocol.emit_bind_event(
+        node.id(),
+        @ui_protocol.EventKind::Click,
+        handler,
+      )
+      @ui_protocol.emit_bind_event(
+        node.id(),
+        @ui_protocol.EventKind::KeyDown,
+        handler,
+      )
+      @ui_reactive.on_cleanup(fn() { @ui_protocol.unregister_handler(handler) })
+    }
     node
   }
   let nodes : Array[@ui_dsl.Node] = Array(capacity=n)

@@ -403,3 +403,288 @@ test "Dev Inspector HUD renders causal signal panel and 60-frame Rewind scrubber
   assert_true(scrub_hit.unwrap() <= 5)
   assert_eq(app.inspector_config().rewind.active_index, scrub_hit.unwrap())
 }
+
+///|
+test "DOM two-phase hit-test: overlay mask blocks PointerDown/Click/Scroll click-through and supports pointer_events_none opt-in" {
+  let arena = @engine_core.NodeArena::new()
+  let root = @ui_protocol.NodeId::new(1U)
+  let scroll = @ui_protocol.NodeId::new(2U)
+  let under_btn = @ui_protocol.NodeId::new(3U)
+  let backdrop = @ui_protocol.NodeId::new(4U)
+  let passthrough_wrap = @ui_protocol.NodeId::new(5U)
+  let floating_card = @ui_protocol.NodeId::new(6U)
+
+  arena.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=root,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=scroll,
+      kind=@ui_protocol.NodeKind::Scroll,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=under_btn,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=backdrop,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=passthrough_wrap,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=floating_card,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+
+  arena.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=root, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Px(400.0)),
+      height: Some(@ui_protocol.Size::Px(300.0)),
+    }),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=scroll, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Px(400.0)),
+      height: Some(@ui_protocol.Size::Px(300.0)),
+    }),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=under_btn, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Px(200.0)),
+      height: Some(@ui_protocol.Size::Px(80.0)),
+    }),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::BindEvent(
+      id=under_btn,
+      kind=@ui_protocol.EventKind::PointerDown,
+      handler_id=@ui_protocol.HandlerId::new(11U),
+    ),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::BindEvent(
+      id=under_btn,
+      kind=@ui_protocol.EventKind::Click,
+      handler_id=@ui_protocol.HandlerId::new(12U),
+    ),
+  )
+
+  // Backdrop covers full viewport at z=500 and ONLY binds Click (NOT PointerDown).
+  arena.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=backdrop, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      position: Some(@ui_protocol.PositionMode::Fixed),
+      top: Some(0.0),
+      right: Some(0.0),
+      bottom: Some(0.0),
+      left: Some(0.0),
+      z_index: Some(500),
+    }),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::BindEvent(
+      id=backdrop,
+      kind=@ui_protocol.EventKind::Click,
+      handler_id=@ui_protocol.HandlerId::new(50U),
+    ),
+  )
+
+  // Pass-through floating wrapper at z=900 with interactive child card at (220..360, 10..60).
+  arena.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=passthrough_wrap, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      position: Some(@ui_protocol.PositionMode::Fixed),
+      top: Some(0.0),
+      right: Some(0.0),
+      left: Some(0.0),
+      height: Some(@ui_protocol.Size::Px(80.0)),
+      z_index: Some(900),
+    }),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::SetVisualStyle(id=passthrough_wrap, style={
+      ..@ui_protocol.VisualStyle::empty(),
+      pointer_events_none: Some(true),
+    }),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=floating_card, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      position: Some(@ui_protocol.PositionMode::Absolute),
+      left: Some(220.0),
+      top: Some(10.0),
+      width: Some(@ui_protocol.Size::Px(140.0)),
+      height: Some(@ui_protocol.Size::Px(50.0)),
+    }),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::SetVisualStyle(id=floating_card, style={
+      ..@ui_protocol.VisualStyle::empty(),
+      pointer_events_none: Some(false),
+    }),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::BindEvent(
+      id=floating_card,
+      kind=@ui_protocol.EventKind::Click,
+      handler_id=@ui_protocol.HandlerId::new(90U),
+    ),
+  )
+
+  arena.apply_command(
+    @ui_protocol.Command::InsertChild(parent=scroll, child=under_btn, index=-1),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=scroll, index=-1),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=backdrop, index=-1),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::InsertChild(
+      parent=passthrough_wrap,
+      child=floating_card,
+      index=-1,
+    ),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::InsertChild(
+      parent=root,
+      child=passthrough_wrap,
+      index=-1,
+    ),
+  )
+  arena.compute_layout(400.0, 300.0)
+
+  // 1) Over under_btn (50, 40): backdrop blocks PointerDown from piercing to under_btn!
+  assert_true(
+    arena.hit_test(50.0, 40.0, @ui_protocol.EventKind::PointerDown) is None,
+  )
+  // Click hits backdrop (handler 50), NOT under_btn (handler 12)
+  assert_eq(
+    arena
+    .hit_test(50.0, 40.0, @ui_protocol.EventKind::Click)
+    .map(fn(h) { h.handler_id }),
+    Some(@ui_protocol.HandlerId::new(50U)),
+  )
+  // Scroll is also blocked by backdrop (does not pierce through to background Scroll)
+  assert_true(arena.hit_test_scroll_slot(50.0, 40.0) is None)
+
+  // 2) Over floating_card (260, 30) inside pointer_events_none wrapper: opt-in child IS hit!
+  assert_eq(
+    arena
+    .hit_test(260.0, 30.0, @ui_protocol.EventKind::Click)
+    .map(fn(h) { h.handler_id }),
+    Some(@ui_protocol.HandlerId::new(90U)),
+  )
+}
+
+///|
+test "HeadlessApp::advance immediately relayouts when frame_step removes an exiting node" {
+  @ui_protocol.reset_bridge()
+  let app = @engine_core.HeadlessApp::new(width=400, height=300)
+  let root = @ui_protocol.NodeId::new(1U)
+  let alert_node = @ui_protocol.NodeId::new(2U)
+  let sibling = @ui_protocol.NodeId::new(3U)
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=root,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=alert_node,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=sibling,
+      kind=@ui_protocol.NodeKind::Box,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=root, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      direction: Some(@ui_protocol.Direction::Column),
+      width: Some(@ui_protocol.Size::Px(400.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=alert_node, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Px(400.0)),
+      height: Some(@ui_protocol.Size::Px(60.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=sibling, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Px(400.0)),
+      height: Some(@ui_protocol.Size::Px(40.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=alert_node, index=-1),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=sibling, index=-1),
+  )
+  app.advance(ms=16.0)
+  assert_eq(app.arena().layout_rect_of(sibling).unwrap().y, (60.0 : Float))
+
+  // Simulate exit transition finishing on frame_step: remove alert_node & stop frame timer.
+  let removed : Ref[Bool] = Ref(false)
+  @ui_protocol.begin_frame_timer()
+  @ui_protocol.set_frame_step_hook(
+    Some(fn(_dt) {
+      if !removed.val {
+        removed.val = true
+        @ui_protocol.end_frame_timer()
+        app.apply_command(@ui_protocol.Command::RemoveNode(id=alert_node))
+      }
+    }),
+  )
+  app.advance(ms=16.0)
+  @ui_protocol.set_frame_step_hook(None)
+  // Sibling must IMMEDIATELY collapse to y=0.0 on the exact same advance() frame!
+  assert_eq(app.arena().layout_rect_of(sibling).unwrap().y, (0.0 : Float))
+  assert_eq(app.stats().idle_skipped, false)
+}
