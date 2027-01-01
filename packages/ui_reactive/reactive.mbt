@@ -56,6 +56,10 @@ priv struct SubscriberNode {
   mut state : NodeState
   mut disposed : Bool
   mut deps : Array[(SourceNode, UInt64)]
+  mut dep_cursor : Int32
+  mut queued : Bool
+  mut pass_epoch : UInt32
+  mut pass_count : Int32
   mut as_source : SourceNode?
   mut run_effect : (SubscriberNode) -> Unit
   mut cleanups : Array[() -> Unit]
@@ -80,8 +84,8 @@ priv struct ReactiveRuntime {
   instance_path_stack : Array[String]
   mut batch_depth : Int32
   mut flushing : Bool
+  mut flush_epoch : UInt32
   pending_effects : Array[SubscriberNode]
-  pending_ids : Map[UInt32, Bool]
   mut diagnostics_enabled : Bool
   diagnostics : Array[ReactiveDiagnostic]
   mut diagnostic_handler : ((ReactiveDiagnostic) -> Unit)?
@@ -106,8 +110,8 @@ let runtime : ReactiveRuntime = {
   instance_path_stack: [],
   batch_depth: 0,
   flushing: false,
+  flush_epoch: 0U,
   pending_effects: [],
-  pending_ids: {},
   diagnostics_enabled: target_default_diagnostics_enabled(),
   diagnostics: [],
   diagnostic_handler: None,
@@ -414,6 +418,9 @@ fn register_scope_owned_effect(
 
 ///|
 fn register_scope_owned_source(src : SourceNode) -> Unit {
+  if !runtime.diagnostics_enabled {
+    return
+  }
   if current_scope_opt() is Some(scope) {
     let path = current_instance_path()
     match runtime.scope_owned_sources.get(scope.id) {
@@ -489,21 +496,27 @@ pub fn ReactiveScope::dispose(self : ReactiveScope) -> Unit {
   self.disposed = true
   self.paused = false
   runtime.scope_owned_effects.remove(self.id)
-  let audits : Array[PendingDisposeAudit] = []
-  if runtime.scope_owned_sources.get(self.id) is Some(owned) {
-    runtime.scope_owned_sources.remove(self.id)
-    if runtime.diagnostics_enabled {
+  let mut audits : Array[PendingDisposeAudit]? = None
+  if runtime.diagnostics_enabled {
+    if runtime.scope_owned_sources.get(self.id) is Some(owned) {
+      runtime.scope_owned_sources.remove(self.id)
+      let collected : Array[PendingDisposeAudit] = []
       for entry in owned {
         let (src, path) = entry
         if src.subscribers.length() > 0 {
-          audits.push({
+          collected.push({
             source_id: src.id,
             subscribers: src.subscribers.copy(),
             instance_path: path,
           })
         }
       }
+      if collected.length() > 0 {
+        audits = Some(collected)
+      }
     }
+  } else if runtime.scope_owned_sources.length() > 0 {
+    runtime.scope_owned_sources.remove(self.id)
   }
   let children = self.children
   self.children = []
@@ -517,13 +530,19 @@ pub fn ReactiveScope::dispose(self : ReactiveScope) -> Unit {
   }
   self.context_binders = []
   self.parent = None
-  if audits.length() > 0 {
+  if audits is Some(collected) {
     if runtime.exiting_scopes.contains(self.id) {
-      runtime.deferred_exit_audits[self.id] = audits
+      runtime.deferred_exit_audits[self.id] = collected
     } else {
-      run_dispose_audits(audits)
+      run_dispose_audits(collected)
     }
   }
+}
+
+///|
+/// Return whether there is currently an active enclosing `ReactiveScope` on the scope stack.
+pub fn has_active_scope() -> Bool {
+  runtime.scope_stack.length() > 0
 }
 
 ///|
@@ -719,7 +738,7 @@ fn remove_subscriber_from_source(src : SourceNode, sub_id : UInt32) -> Unit {
   if !found {
     return
   }
-  let next : Array[SubscriberNode] = Array(capacity=len - 1)
+  let next : Array[SubscriberNode] = Array(capacity=len)
   for i in 0..<len {
     if subs[i].id != sub_id {
       next.push(subs[i])
@@ -731,6 +750,7 @@ fn remove_subscriber_from_source(src : SourceNode, sub_id : UInt32) -> Unit {
 ///|
 fn detach_deps(sub : SubscriberNode) -> Unit {
   let deps = sub.deps
+  sub.dep_cursor = 0
   if deps.length() == 0 {
     return
   }
@@ -739,6 +759,32 @@ fn detach_deps(sub : SubscriberNode) -> Unit {
   for entry in deps {
     let (src, _) = entry
     remove_subscriber_from_source(src, sub.id)
+  }
+}
+
+///|
+/// Detach any trailing dependencies from a previous execution that were not read in the
+/// current execution (`sub.dep_cursor ..< sub.deps.length()`).
+fn trim_unused_deps(sub : SubscriberNode) -> Unit {
+  if sub.disposed {
+    return
+  }
+  let used = sub.dep_cursor
+  let total = sub.deps.length()
+  if used >= total {
+    return
+  }
+  for i in used..<total {
+    remove_subscriber_from_source(sub.deps[i].0, sub.id)
+  }
+  if used == 0 {
+    sub.deps = []
+  } else {
+    let kept : Array[(SourceNode, UInt64)] = Array(capacity=used)
+    for i in 0..<used {
+      kept.push(sub.deps[i])
+    }
+    sub.deps = kept
   }
 }
 
@@ -764,13 +810,43 @@ fn track_source(src : SourceNode) -> Unit {
       if sub.disposed {
         return
       }
-      for entry in sub.deps {
-        let (existing, _) = entry
-        if existing.id == src.id {
+      let cur = sub.dep_cursor
+      let len = sub.deps.length()
+      // O(1) zero-allocation optimistic fast path: same dependency in same order.
+      if cur < len && sub.deps[cur].0.id == src.id {
+        sub.deps[cur] = (src, src.version)
+        sub.dep_cursor = cur + 1
+        return
+      }
+      // Check if already tracked earlier in this execution.
+      for i in 0..<cur {
+        if sub.deps[i].0.id == src.id {
           return
         }
       }
-      sub.deps.push((src, src.version))
+      // Check if present in the not-yet-visited tail from the previous execution.
+      for i in cur..<len {
+        if sub.deps[i].0.id == src.id {
+          if i != cur {
+            let displaced = sub.deps[cur]
+            sub.deps[cur] = (src, src.version)
+            sub.deps[i] = displaced
+          } else {
+            sub.deps[cur] = (src, src.version)
+          }
+          sub.dep_cursor = cur + 1
+          return
+        }
+      }
+      // Brand new dependency for this run.
+      if cur == len {
+        sub.deps.push((src, src.version))
+      } else {
+        let displaced = sub.deps[cur]
+        sub.deps[cur] = (src, src.version)
+        sub.deps.push(displaced)
+      }
+      sub.dep_cursor = cur + 1
       src.subscribers.push(sub)
     }
     None => ()
@@ -785,10 +861,10 @@ fn enqueue_effect(sub : SubscriberNode) -> Unit {
   if scope_is_effectively_paused(sub.owner_scope) {
     return
   }
-  if runtime.pending_ids.contains(sub.id) {
+  if sub.queued {
     return
   }
-  runtime.pending_ids[sub.id] = true
+  sub.queued = true
   runtime.pending_effects.push(sub)
 }
 
@@ -861,18 +937,28 @@ fn flush_pending() -> Unit {
   if runtime.batch_depth > 0 || runtime.flushing {
     return
   }
+  if runtime.pending_effects.length() == 0 {
+    return
+  }
   runtime.flushing = true
-  let pass_counts : Map[UInt32, Int32] = Map([])
-  while runtime.pending_effects.length() > 0 {
-    let eff = runtime.pending_effects.remove(0)
-    runtime.pending_ids.remove(eff.id)
+  runtime.flush_epoch = runtime.flush_epoch + 1U
+  if runtime.flush_epoch == 0U {
+    runtime.flush_epoch = 1U
+  }
+  let epoch = runtime.flush_epoch
+  let mut head = 0
+  while head < runtime.pending_effects.length() {
+    let eff = runtime.pending_effects[head]
+    head = head + 1
+    eff.queued = false
     if eff.disposed || scope_is_effectively_paused(eff.owner_scope) {
       continue
     }
     if verify_needs_run(eff) {
-      let next_pass = match pass_counts.get(eff.id) {
-        Some(c) => c + 1
-        None => 1
+      let next_pass = if eff.pass_epoch == epoch {
+        eff.pass_count + 1
+      } else {
+        1
       }
       if next_pass > MAX_FLUSH_PASSES {
         emit_diagnostic(
@@ -881,14 +967,17 @@ fn flush_pending() -> Unit {
             passes=MAX_FLUSH_PASSES,
           ),
         )
-        runtime.pending_effects.clear()
-        runtime.pending_ids.clear()
+        for rem in head..<runtime.pending_effects.length() {
+          runtime.pending_effects[rem].queued = false
+        }
         break
       }
-      pass_counts[eff.id] = next_pass
+      eff.pass_epoch = epoch
+      eff.pass_count = next_pass
       (eff.run_effect)(eff)
     }
   }
+  runtime.pending_effects.clear()
   runtime.flushing = false
 }
 
@@ -1353,7 +1442,7 @@ pub fn use_effect(run : () -> Unit) -> Effect {
     }
     runtime.effect_runs_total = runtime.effect_runs_total + 1
     run_sub_cleanups_lifo(sub)
-    detach_deps(sub)
+    sub.dep_cursor = 0
     sub.state = Clean
     runtime.tracking_stack.push(Some(sub))
     runtime.effect_cleanup_stack.push(Some(sub.cleanups))
@@ -1370,6 +1459,7 @@ pub fn use_effect(run : () -> Unit) -> Effect {
     }
     let _ = runtime.effect_cleanup_stack.pop()
     let _ = runtime.tracking_stack.pop()
+    trim_unused_deps(sub)
   }
   let sub : SubscriberNode = {
     id,
@@ -1378,6 +1468,10 @@ pub fn use_effect(run : () -> Unit) -> Effect {
     state: Dirty,
     disposed: false,
     deps: [],
+    dep_cursor: 0,
+    queued: false,
+    pass_epoch: 0U,
+    pass_count: 0,
     as_source: None,
     run_effect: execute,
     cleanups: [],
@@ -1483,6 +1577,10 @@ pub fn[T : Eq] use_memo(compute : () -> T) -> Memo[T] {
     state: Dirty,
     disposed: false,
     deps: [],
+    dep_cursor: 0,
+    queued: false,
+    pass_epoch: 0U,
+    pass_count: 0,
     as_source: None,
     run_effect: fn(_) {  },
     cleanups: [],
@@ -1494,7 +1592,7 @@ pub fn[T : Eq] use_memo(compute : () -> T) -> Memo[T] {
     if value_ref.val is Some(_) && !verify_needs_run(sub) {
       return false
     }
-    detach_deps(sub)
+    sub.dep_cursor = 0
     sub.state = Clean
     runtime.tracking_stack.push(Some(sub))
     runtime.effect_cleanup_stack.push(None)
@@ -1511,6 +1609,7 @@ pub fn[T : Eq] use_memo(compute : () -> T) -> Memo[T] {
     }
     let _ = runtime.effect_cleanup_stack.pop()
     let _ = runtime.tracking_stack.pop()
+    trim_unused_deps(sub)
     match value_ref.val {
       Some(prev_val) =>
         if prev_val == next_val {

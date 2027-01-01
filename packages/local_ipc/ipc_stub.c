@@ -322,6 +322,17 @@ typedef struct KgyIpcReq {
   struct KgyIpcReq *next;
 } KgyIpcReq;
 
+#define KGY_IPC_RBUF_SIZE 8192
+
+typedef struct {
+  char data[KGY_IPC_RBUF_SIZE];
+  int32_t pos;
+  int32_t len;
+#if defined(_WIN32)
+  HANDLE read_ev;
+#endif
+} KgyIpcReadBuf;
+
 typedef struct KgyIpcClientNode {
   struct KgyIpcServer *srv;
 #if defined(_WIN32)
@@ -331,6 +342,7 @@ typedef struct KgyIpcClientNode {
   int fd;
   pthread_mutex_t write_mu;
 #endif
+  KgyIpcReadBuf rbuf;
   int32_t closed;
   struct KgyIpcClientNode *next;
 } KgyIpcClientNode;
@@ -431,63 +443,83 @@ static int kgy_win_pipe_write_all(HANDLE pipe, const char *data, int32_t len, HA
   return 1;
 }
 
-static int kgy_win_pipe_read_byte(HANDLE pipe, char *out_ch, HANDLE stop_ev, DWORD timeout_ms) {
-  HANDLE ev = CreateEventW(NULL, TRUE, FALSE, NULL);
-  if (!ev) return -1;
+static int kgy_win_pipe_fill(HANDLE pipe, KgyIpcReadBuf *rb, HANDLE stop_ev, DWORD timeout_ms) {
+  if (!rb->read_ev) {
+    rb->read_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!rb->read_ev) return -1;
+  } else {
+    ResetEvent(rb->read_ev);
+  }
   OVERLAPPED ov;
   memset(&ov, 0, sizeof(ov));
-  ov.hEvent = ev;
+  ov.hEvent = rb->read_ev;
   DWORD got = 0;
-  BOOL ok = ReadFile(pipe, out_ch, 1, &got, &ov);
+  BOOL ok = ReadFile(pipe, rb->data, KGY_IPC_RBUF_SIZE, &got, &ov);
   if (!ok) {
     DWORD err = GetLastError();
     if (err != ERROR_IO_PENDING) {
-      CloseHandle(ev);
       return -1;
     }
-    HANDLE handles[2] = { ev, stop_ev };
+    HANDLE handles[2] = { rb->read_ev, stop_ev };
     DWORD count = stop_ev ? 2 : 1;
     DWORD wr = WaitForMultipleObjects(count, handles, FALSE, timeout_ms);
     if (wr != WAIT_OBJECT_0) {
       CancelIoEx(pipe, &ov);
-      CloseHandle(ev);
       return -1;
     }
     if (!GetOverlappedResult(pipe, &ov, &got, FALSE)) {
-      CloseHandle(ev);
       return -1;
     }
   }
-  CloseHandle(ev);
-  return got == 1 ? 1 : -1;
+  if (got == 0) return -1;
+  rb->pos = 0;
+  rb->len = (int32_t)got;
+  return (int)got;
 }
 
-static char *kgy_win_read_line(HANDLE pipe, HANDLE stop_ev, DWORD timeout_ms, int32_t *out_len) {
+static char *kgy_win_read_line(HANDLE pipe, KgyIpcReadBuf *rb, HANDLE stop_ev, DWORD timeout_ms, int32_t *out_len) {
   size_t cap = 256;
   size_t used = 0;
   char *buf = (char *)malloc(cap);
   if (!buf) return NULL;
   for (;;) {
-    char ch = 0;
-    int rc = kgy_win_pipe_read_byte(pipe, &ch, stop_ev, timeout_ms);
-    if (rc <= 0) {
-      free(buf);
-      return NULL;
-    }
-    if (ch == '\n') break;
-    if (ch == '\r') continue;
-    if (used + 2 > cap) {
-      if (cap >= KGY_IPC_MAX_LINE) {
+    if (rb->pos >= rb->len) {
+      int rc = kgy_win_pipe_fill(pipe, rb, stop_ev, timeout_ms);
+      if (rc <= 0) {
         free(buf);
         return NULL;
       }
-      cap *= 2;
-      if (cap > KGY_IPC_MAX_LINE) cap = KGY_IPC_MAX_LINE;
-      char *nb = (char *)realloc(buf, cap);
-      if (!nb) { free(buf); return NULL; }
-      buf = nb;
     }
-    buf[used++] = ch;
+    const char *src = rb->data + rb->pos;
+    int32_t avail = rb->len - rb->pos;
+    const char *nl = (const char *)memchr(src, '\n', (size_t)avail);
+    int32_t chunk = nl ? (int32_t)(nl - src) : avail;
+    rb->pos += chunk + (nl ? 1 : 0);
+    int32_t copy_len = chunk;
+    if (nl && copy_len > 0 && src[copy_len - 1] == '\r') {
+      copy_len--;
+    }
+    if (copy_len > 0) {
+      if (used + (size_t)copy_len + 2 > cap) {
+        if (used + (size_t)copy_len >= KGY_IPC_MAX_LINE) {
+          free(buf);
+          return NULL;
+        }
+        while (cap < used + (size_t)copy_len + 2) {
+          cap *= 2;
+        }
+        if (cap > KGY_IPC_MAX_LINE + 2) cap = KGY_IPC_MAX_LINE + 2;
+        char *nb = (char *)realloc(buf, cap);
+        if (!nb) { free(buf); return NULL; }
+        buf = nb;
+      }
+      memcpy(buf + used, src, (size_t)copy_len);
+      used += (size_t)copy_len;
+    }
+    if (nl) break;
+  }
+  if (used > 0 && buf[used - 1] == '\r') {
+    used--;
   }
   buf[used] = '\0';
   *out_len = (int32_t)used;
@@ -514,7 +546,7 @@ static DWORD WINAPI kgy_win_client_worker(LPVOID arg) {
 
   while (!srv->stopping) {
     int32_t line_len = 0;
-    char *line = kgy_win_read_line(node->pipe, srv->stop_event, INFINITE, &line_len);
+    char *line = kgy_win_read_line(node->pipe, &node->rbuf, srv->stop_event, INFINITE, &line_len);
     if (!line) break;
     if (line_len == 0) {
       free(line);
@@ -602,6 +634,10 @@ static DWORD WINAPI kgy_win_client_worker(LPVOID arg) {
   FlushFileBuffers(node->pipe);
   DisconnectNamedPipe(node->pipe);
   CloseHandle(node->pipe);
+  if (node->rbuf.read_ev) {
+    CloseHandle(node->rbuf.read_ev);
+    node->rbuf.read_ev = NULL;
+  }
   DeleteCriticalSection(&node->write_cs);
   free(node);
 
@@ -730,54 +766,73 @@ static int kgy_posix_write_all(int fd, const char *data, int32_t len) {
   return 1;
 }
 
-static char *kgy_posix_read_line(int fd, int stop_fd, int timeout_ms, int32_t *out_len) {
+static char *kgy_posix_read_line(int fd, KgyIpcReadBuf *rb, int stop_fd, int timeout_ms, int32_t *out_len) {
   size_t cap = 256;
   size_t used = 0;
   char *buf = (char *)malloc(cap);
   if (!buf) return NULL;
   for (;;) {
-    struct pollfd pfds[2];
-    pfds[0].fd = fd;
-    pfds[0].events = POLLIN;
-    pfds[0].revents = 0;
-    nfds_t nfds = 1;
-    if (stop_fd >= 0) {
-      pfds[1].fd = stop_fd;
-      pfds[1].events = POLLIN;
-      pfds[1].revents = 0;
-      nfds = 2;
-    }
-    int pr = poll(pfds, nfds, timeout_ms);
-    if (pr <= 0) {
-      if (pr < 0 && errno == EINTR) continue;
-      free(buf);
-      return NULL;
-    }
-    if (nfds == 2 && (pfds[1].revents & POLLIN)) {
-      free(buf);
-      return NULL;
-    }
-    char ch = 0;
-    ssize_t r = read(fd, &ch, 1);
-    if (r <= 0) {
-      if (r < 0 && errno == EINTR) continue;
-      free(buf);
-      return NULL;
-    }
-    if (ch == '\n') break;
-    if (ch == '\r') continue;
-    if (used + 2 > cap) {
-      if (cap >= KGY_IPC_MAX_LINE) {
+    if (rb->pos >= rb->len) {
+      struct pollfd pfds[2];
+      pfds[0].fd = fd;
+      pfds[0].events = POLLIN;
+      pfds[0].revents = 0;
+      nfds_t nfds = 1;
+      if (stop_fd >= 0) {
+        pfds[1].fd = stop_fd;
+        pfds[1].events = POLLIN;
+        pfds[1].revents = 0;
+        nfds = 2;
+      }
+      int pr = poll(pfds, nfds, timeout_ms);
+      if (pr <= 0) {
+        if (pr < 0 && errno == EINTR) continue;
         free(buf);
         return NULL;
       }
-      cap *= 2;
-      if (cap > KGY_IPC_MAX_LINE) cap = KGY_IPC_MAX_LINE;
-      char *nb = (char *)realloc(buf, cap);
-      if (!nb) { free(buf); return NULL; }
-      buf = nb;
+      if (nfds == 2 && (pfds[1].revents & POLLIN)) {
+        free(buf);
+        return NULL;
+      }
+      ssize_t r = read(fd, rb->data, KGY_IPC_RBUF_SIZE);
+      if (r <= 0) {
+        if (r < 0 && errno == EINTR) continue;
+        free(buf);
+        return NULL;
+      }
+      rb->pos = 0;
+      rb->len = (int32_t)r;
     }
-    buf[used++] = ch;
+    const char *src = rb->data + rb->pos;
+    int32_t avail = rb->len - rb->pos;
+    const char *nl = (const char *)memchr(src, '\n', (size_t)avail);
+    int32_t chunk = nl ? (int32_t)(nl - src) : avail;
+    rb->pos += chunk + (nl ? 1 : 0);
+    int32_t copy_len = chunk;
+    if (nl && copy_len > 0 && src[copy_len - 1] == '\r') {
+      copy_len--;
+    }
+    if (copy_len > 0) {
+      if (used + (size_t)copy_len + 2 > cap) {
+        if (used + (size_t)copy_len >= KGY_IPC_MAX_LINE) {
+          free(buf);
+          return NULL;
+        }
+        while (cap < used + (size_t)copy_len + 2) {
+          cap *= 2;
+        }
+        if (cap > KGY_IPC_MAX_LINE + 2) cap = KGY_IPC_MAX_LINE + 2;
+        char *nb = (char *)realloc(buf, cap);
+        if (!nb) { free(buf); return NULL; }
+        buf = nb;
+      }
+      memcpy(buf + used, src, (size_t)copy_len);
+      used += (size_t)copy_len;
+    }
+    if (nl) break;
+  }
+  if (used > 0 && buf[used - 1] == '\r') {
+    used--;
   }
   buf[used] = '\0';
   *out_len = (int32_t)used;
@@ -804,7 +859,7 @@ static void *kgy_posix_client_worker(void *arg) {
 
   while (!srv->stopping) {
     int32_t line_len = 0;
-    char *line = kgy_posix_read_line(node->fd, srv->stop_pipe[0], -1, &line_len);
+    char *line = kgy_posix_read_line(node->fd, &node->rbuf, srv->stop_pipe[0], -1, &line_len);
     if (!line) break;
     if (line_len == 0) { free(line); continue; }
 
@@ -1413,6 +1468,7 @@ typedef struct {
 #else
   int fd;
 #endif
+  KgyIpcReadBuf rbuf;
   int32_t open;
 } KgyIpcClient;
 
@@ -1420,6 +1476,10 @@ static void kgy_client_finalize(void *obj) {
   KgyIpcClient *c = (KgyIpcClient *)obj;
   if (!c || !c->open) return;
 #if defined(_WIN32)
+  if (c->rbuf.read_ev) {
+    CloseHandle(c->rbuf.read_ev);
+    c->rbuf.read_ev = NULL;
+  }
   if (c->pipe != INVALID_HANDLE_VALUE) {
     CloseHandle(c->pipe);
     c->pipe = INVALID_HANDLE_VALUE;
@@ -1533,9 +1593,9 @@ moonbit_bytes_t kaguya_ipc_client_recv_line(KgyIpcClient *c, int32_t timeout_ms)
   int32_t t = timeout_ms <= 0 ? 5000 : timeout_ms;
   int32_t len = 0;
 #if defined(_WIN32)
-  char *line = kgy_win_read_line(c->pipe, NULL, (DWORD)t, &len);
+  char *line = kgy_win_read_line(c->pipe, &c->rbuf, NULL, (DWORD)t, &len);
 #else
-  char *line = kgy_posix_read_line(c->fd, -1, t, &len);
+  char *line = kgy_posix_read_line(c->fd, &c->rbuf, -1, t, &len);
 #endif
   if (!line) return moonbit_make_bytes(0, 0);
   moonbit_bytes_t out = kgy_make_bytes_from_buf(line, (size_t)len);

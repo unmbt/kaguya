@@ -2,6 +2,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#include <emmintrin.h>
+#endif
 #include "moonbit.h"
 #include "kaguya_window_internal.h"
 
@@ -88,7 +91,21 @@ static void kgy_rgba_to_bgra_impl(
   uint8_t *dst,
   int32_t pixel_count
 ) {
-  for (int32_t i = 0; i < pixel_count; i++) {
+  int32_t i = 0;
+#if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+  const __m128i mask_ga = _mm_set1_epi32((int)0xFF00FF00U);
+  const __m128i mask_r  = _mm_set1_epi32(0x000000FF);
+  const __m128i mask_b  = _mm_set1_epi32(0x00FF0000);
+  for (; i + 4 <= pixel_count; i += 4) {
+    __m128i v = _mm_loadu_si128((const __m128i *)(src + i * 4));
+    __m128i ga = _mm_and_si128(v, mask_ga);
+    __m128i r_to_b = _mm_slli_epi32(_mm_and_si128(v, mask_r), 16);
+    __m128i b_to_r = _mm_srli_epi32(_mm_and_si128(v, mask_b), 16);
+    __m128i out = _mm_or_si128(ga, _mm_or_si128(r_to_b, b_to_r));
+    _mm_storeu_si128((__m128i *)(dst + i * 4), out);
+  }
+#endif
+  for (; i < pixel_count; i++) {
     int32_t base = i * 4;
     dst[base + 0] = src[base + 2];
     dst[base + 1] = src[base + 1];
@@ -117,15 +134,46 @@ static uint32_t kgy_rgb_to_colorref(uint32_t rgb) {
   return (b << 16) | (g << 8) | r;
 }
 
+static KgyDwmSetWindowAttributeFn g_kgy_dwm_set_attr = NULL;
+static KgyDwmExtendFrameIntoClientAreaFn g_kgy_dwm_extend = NULL;
+static int g_kgy_dwm_loaded = 0;
+
+static void kgy_win32_load_dwm(void) {
+  if (g_kgy_dwm_loaded) return;
+  g_kgy_dwm_loaded = 1;
+  HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
+  if (!dwm) return;
+  g_kgy_dwm_set_attr =
+    (KgyDwmSetWindowAttributeFn)(void *)GetProcAddress(dwm, "DwmSetWindowAttribute");
+  g_kgy_dwm_extend =
+    (KgyDwmExtendFrameIntoClientAreaFn)(void *)GetProcAddress(dwm, "DwmExtendFrameIntoClientArea");
+}
+
+static KgyRegOpenKeyExWFn g_kgy_reg_open = NULL;
+static KgyRegQueryValueExWFn g_kgy_reg_query = NULL;
+static KgyRegCloseKeyFn g_kgy_reg_close = NULL;
+static int g_kgy_advapi_loaded = 0;
+
+static void kgy_win32_load_advapi(void) {
+  if (g_kgy_advapi_loaded) return;
+  g_kgy_advapi_loaded = 1;
+  HMODULE adv = LoadLibraryW(L"advapi32.dll");
+  if (!adv) return;
+  g_kgy_reg_open =
+    (KgyRegOpenKeyExWFn)(void *)GetProcAddress(adv, "RegOpenKeyExW");
+  g_kgy_reg_query =
+    (KgyRegQueryValueExWFn)(void *)GetProcAddress(adv, "RegQueryValueExW");
+  g_kgy_reg_close =
+    (KgyRegCloseKeyFn)(void *)GetProcAddress(adv, "RegCloseKey");
+}
+
 static uint32_t kgy_system_accent_color(void);
 static int32_t kgy_system_color_prevalence(void);
 
 static void kgy_win32_apply_dwm_frame_style(KgyNativeWindow *win) {
   if (!win || !win->hwnd) return;
-  HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
-  if (!dwm) return;
-  KgyDwmSetWindowAttributeFn p_set_attr =
-    (KgyDwmSetWindowAttributeFn)(void *)GetProcAddress(dwm, "DwmSetWindowAttribute");
+  kgy_win32_load_dwm();
+  KgyDwmSetWindowAttributeFn p_set_attr = g_kgy_dwm_set_attr;
   if (p_set_attr) {
     /* DWMWA_WINDOW_CORNER_PREFERENCE = 33 (1=DONOTROUND, 2=ROUND) */
     /* DWMWA_BORDER_COLOR = 34 (0xFFFFFFFF=DEFAULT, 0xFFFFFFFE=NONE, or COLORREF 0x00BBGGRR) */
@@ -152,17 +200,13 @@ static void kgy_win32_apply_dwm_frame_style(KgyNativeWindow *win) {
       (void)p_set_attr(win->hwnd, 34, &border, sizeof(border));
     }
   }
-  FreeLibrary(dwm);
 }
 
 static void kgy_win32_apply_frameless_dwm(KgyNativeWindow *win) {
   if (!win || !win->hwnd) return;
-  HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
-  if (!dwm) return;
-  KgyDwmSetWindowAttributeFn p_set_attr =
-    (KgyDwmSetWindowAttributeFn)(void *)GetProcAddress(dwm, "DwmSetWindowAttribute");
-  KgyDwmExtendFrameIntoClientAreaFn p_extend =
-    (KgyDwmExtendFrameIntoClientAreaFn)(void *)GetProcAddress(dwm, "DwmExtendFrameIntoClientArea");
+  kgy_win32_load_dwm();
+  KgyDwmSetWindowAttributeFn p_set_attr = g_kgy_dwm_set_attr;
+  KgyDwmExtendFrameIntoClientAreaFn p_extend = g_kgy_dwm_extend;
   if (win->title_bar_style != 0 && p_extend) {
     /* 1px bottom margin preserves native DWM drop shadow and Win11 rounded corners on frameless windows. */
     KgyDwmMargins m = (win->window_backdrop != 0) ? (KgyDwmMargins){ -1, -1, -1, -1 } : (KgyDwmMargins){ 0, 0, 0, 1 };
@@ -175,7 +219,6 @@ static void kgy_win32_apply_frameless_dwm(KgyNativeWindow *win) {
     else if (win->window_backdrop == 2) sb = 3;
     (void)p_set_attr(win->hwnd, 38, &sb, sizeof(sb));
   }
-  FreeLibrary(dwm);
   kgy_win32_apply_dwm_frame_style(win);
 }
 
@@ -220,14 +263,10 @@ static LRESULT kgy_win32_hit_test_frameless(KgyNativeWindow *win, HWND hwnd, LPA
 }
 
 static int32_t kgy_system_prefers_dark_theme(void) {
-  HMODULE adv = LoadLibraryW(L"advapi32.dll");
-  if (!adv) return 0;
-  KgyRegOpenKeyExWFn p_open =
-    (KgyRegOpenKeyExWFn)(void *)GetProcAddress(adv, "RegOpenKeyExW");
-  KgyRegQueryValueExWFn p_query =
-    (KgyRegQueryValueExWFn)(void *)GetProcAddress(adv, "RegQueryValueExW");
-  KgyRegCloseKeyFn p_close =
-    (KgyRegCloseKeyFn)(void *)GetProcAddress(adv, "RegCloseKey");
+  kgy_win32_load_advapi();
+  KgyRegOpenKeyExWFn p_open = g_kgy_reg_open;
+  KgyRegQueryValueExWFn p_query = g_kgy_reg_query;
+  KgyRegCloseKeyFn p_close = g_kgy_reg_close;
   int32_t is_dark = 0;
   if (p_open && p_query && p_close) {
     HKEY hkey = NULL;
@@ -248,19 +287,14 @@ static int32_t kgy_system_prefers_dark_theme(void) {
       p_close(hkey);
     }
   }
-  FreeLibrary(adv);
   return is_dark;
 }
 
 static uint32_t kgy_system_accent_color(void) {
-  HMODULE adv = LoadLibraryW(L"advapi32.dll");
-  if (!adv) return 0x007C7CF8U;
-  KgyRegOpenKeyExWFn p_open =
-    (KgyRegOpenKeyExWFn)(void *)GetProcAddress(adv, "RegOpenKeyExW");
-  KgyRegQueryValueExWFn p_query =
-    (KgyRegQueryValueExWFn)(void *)GetProcAddress(adv, "RegQueryValueExW");
-  KgyRegCloseKeyFn p_close =
-    (KgyRegCloseKeyFn)(void *)GetProcAddress(adv, "RegCloseKey");
+  kgy_win32_load_advapi();
+  KgyRegOpenKeyExWFn p_open = g_kgy_reg_open;
+  KgyRegQueryValueExWFn p_query = g_kgy_reg_query;
+  KgyRegCloseKeyFn p_close = g_kgy_reg_close;
   uint32_t rgb = 0x007C7CF8U;
   if (p_open && p_query && p_close) {
     HKEY hkey = NULL;
@@ -293,19 +327,14 @@ static uint32_t kgy_system_accent_color(void) {
       p_close(hkey);
     }
   }
-  FreeLibrary(adv);
   return rgb;
 }
 
 static int32_t kgy_system_color_prevalence(void) {
-  HMODULE adv = LoadLibraryW(L"advapi32.dll");
-  if (!adv) return 1;
-  KgyRegOpenKeyExWFn p_open =
-    (KgyRegOpenKeyExWFn)(void *)GetProcAddress(adv, "RegOpenKeyExW");
-  KgyRegQueryValueExWFn p_query =
-    (KgyRegQueryValueExWFn)(void *)GetProcAddress(adv, "RegQueryValueExW");
-  KgyRegCloseKeyFn p_close =
-    (KgyRegCloseKeyFn)(void *)GetProcAddress(adv, "RegCloseKey");
+  kgy_win32_load_advapi();
+  KgyRegOpenKeyExWFn p_open = g_kgy_reg_open;
+  KgyRegQueryValueExWFn p_query = g_kgy_reg_query;
+  KgyRegCloseKeyFn p_close = g_kgy_reg_close;
   int32_t enabled = 0;
   if (p_open && p_query && p_close) {
     HKEY hkey = NULL;
@@ -326,7 +355,6 @@ static int32_t kgy_system_color_prevalence(void) {
       p_close(hkey);
     }
   }
-  FreeLibrary(adv);
   return enabled;
 }
 #elif defined(__linux__)
@@ -403,6 +431,10 @@ static int32_t kgy_system_prefers_dark_theme(void) {
 }
 
 static uint32_t kgy_system_accent_color(void) {
+  static int cached = 0;
+  static uint32_t cached_rgb = 0x007C7CF8U;
+  if (cached) return cached_rgb;
+  cached = 1;
   const char *home = getenv("HOME");
   if (home && *home) {
     char path[512];
@@ -429,10 +461,11 @@ static uint32_t kgy_system_accent_color(void) {
         }
       }
       fclose(fp);
+      cached_rgb = found;
       return found;
     }
   }
-  return 0x007C7CF8U;
+  return cached_rgb;
 }
 #elif defined(__APPLE__)
 static int32_t kgy_system_prefers_dark_theme(void) {

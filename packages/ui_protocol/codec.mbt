@@ -1,9 +1,77 @@
 ///|
+/// Reusable geometric byte buffer for Little-Endian wire encoding with in-place header patching.
+priv struct ByteBuf {
+  mut data : FixedArray[Byte]
+  mut len : Int32
+}
+
+///|
+fn ByteBuf::new(capacity~ : Int32 = 1024) -> ByteBuf {
+  let cap = if capacity < 64 { 64 } else { capacity }
+  { data: FixedArray::make(cap, b'\x00'), len: 0, }
+}
+
+///|
+fn ByteBuf::ensure(self : ByteBuf, extra : Int32) -> Unit {
+  let needed = self.len + extra
+  if needed <= self.data.length() {
+    return
+  }
+  let mut next_cap = self.data.length() * 2
+  while next_cap < needed {
+    next_cap = next_cap * 2
+  }
+  let next = FixedArray::make(next_cap, b'\x00')
+  self.data.blit_to(next, len=self.len)
+  self.data = next
+}
+
+///|
+fn ByteBuf::length(self : ByteBuf) -> Int32 {
+  self.len
+}
+
+///|
+fn ByteBuf::reset(self : ByteBuf) -> Unit {
+  self.len = 0
+}
+
+///|
+fn ByteBuf::write_byte(self : ByteBuf, b : Byte) -> Unit {
+  self.ensure(1)
+  self.data[self.len] = b
+  self.len = self.len + 1
+}
+
+///|
+fn ByteBuf::write_bytesview(self : ByteBuf, view : BytesView) -> Unit {
+  let n = view.length()
+  if n <= 0 {
+    return
+  }
+  self.ensure(n)
+  let off = self.len
+  for i in 0..<n {
+    self.data[off + i] = view[i]
+  }
+  self.len = off + n
+}
+
+///|
+fn ByteBuf::to_bytes(self : ByteBuf) -> Bytes {
+  let out = FixedArray::make(self.len, b'\x00')
+  if self.len > 0 {
+    self.data.blit_to(out, len=self.len)
+  }
+  Bytes::from_array(out)
+}
+
+///|
 /// Stateful Little-Endian binary command batch encoder.
 pub struct CommandWriter {
   mut flags : Byte
   mut cmd_count : UInt32
-  buf : Buffer
+  priv buf : ByteBuf
 }
 
 ///|
@@ -12,16 +80,18 @@ pub fn CommandWriter::new(
   capacity~ : Int32 = 1024,
   flags~ : Byte = b'\x00',
 ) -> CommandWriter {
-  let buf = Buffer(capacity~)
+  let buf = ByteBuf::new(capacity~)
   write_placeholder_header(buf)
   { flags, cmd_count: 0U, buf, }
 }
 
 ///|
-fn write_placeholder_header(buf : Buffer) -> Unit {
-  for _ in 0..<8 {
-    buf.write_byte(b'\x00')
+fn write_placeholder_header(buf : ByteBuf) -> Unit {
+  buf.ensure(8)
+  for i in 0..<8 {
+    buf.data[i] = b'\x00'
   }
+  buf.len = 8
 }
 
 ///|
@@ -55,53 +125,68 @@ pub fn CommandWriter::byte_len(self : CommandWriter) -> Int32 {
 }
 
 ///|
-fn write_u16_le(buf : Buffer, v : UInt16) -> Unit {
+fn write_u16_le(buf : ByteBuf, v : UInt16) -> Unit {
   let raw = v.to_int()
-  buf.write_byte((raw & 0xFF).to_byte())
-  buf.write_byte(((raw >> 8) & 0xFF).to_byte())
+  buf.ensure(2)
+  let off = buf.len
+  buf.data[off] = (raw & 0xFF).to_byte()
+  buf.data[off + 1] = ((raw >> 8) & 0xFF).to_byte()
+  buf.len = off + 2
 }
 
 ///|
-fn write_u32_le(buf : Buffer, v : UInt32) -> Unit {
-  buf.write_byte((v & 0xFFU).reinterpret_as_int().to_byte())
-  buf.write_byte(((v >> 8) & 0xFFU).reinterpret_as_int().to_byte())
-  buf.write_byte(((v >> 16) & 0xFFU).reinterpret_as_int().to_byte())
-  buf.write_byte(((v >> 24) & 0xFFU).reinterpret_as_int().to_byte())
+fn write_u32_le(buf : ByteBuf, v : UInt32) -> Unit {
+  buf.ensure(4)
+  let off = buf.len
+  buf.data[off] = (v & 0xFFU).reinterpret_as_int().to_byte()
+  buf.data[off + 1] = ((v >> 8) & 0xFFU).reinterpret_as_int().to_byte()
+  buf.data[off + 2] = ((v >> 16) & 0xFFU).reinterpret_as_int().to_byte()
+  buf.data[off + 3] = ((v >> 24) & 0xFFU).reinterpret_as_int().to_byte()
+  buf.len = off + 4
 }
 
 ///|
-fn write_u64_le(buf : Buffer, v : UInt64) -> Unit {
+fn write_u64_le(buf : ByteBuf, v : UInt64) -> Unit {
   write_u32_le(buf, (v & 0xFFFFFFFFUL).to_uint())
   write_u32_le(buf, ((v >> 32) & 0xFFFFFFFFUL).to_uint())
 }
 
 ///|
-fn write_i32_le(buf : Buffer, v : Int32) -> Unit {
+fn write_i32_le(buf : ByteBuf, v : Int32) -> Unit {
   write_u32_le(buf, v.reinterpret_as_uint())
 }
 
 ///|
-fn write_f32_le(buf : Buffer, v : Float) -> Unit {
+fn write_f32_le(buf : ByteBuf, v : Float) -> Unit {
   write_u32_le(buf, v.reinterpret_as_uint())
 }
 
 ///|
-fn write_utf8_u32(buf : Buffer, s : String) -> Unit {
+fn write_utf8_u32(buf : ByteBuf, s : String) -> Unit {
   let encoded = @utf8.encode(s)
-  write_u32_le(buf, encoded.length().reinterpret_as_uint())
-  buf.write_bytesview(encoded[:])
+  let n = encoded.length()
+  write_u32_le(buf, n.reinterpret_as_uint())
+  if n > 0 {
+    buf.ensure(n)
+    buf.data.blit_from_bytes(buf.len, encoded, 0, n)
+    buf.len = buf.len + n
+  }
 }
 
 ///|
-fn write_utf8_u16(buf : Buffer, s : String) -> Unit {
+fn write_utf8_u16(buf : ByteBuf, s : String) -> Unit {
   let encoded = @utf8.encode(s)
   let len = if encoded.length() > 65535 { 65535 } else { encoded.length() }
   write_u16_le(buf, len.to_uint16())
-  buf.write_bytesview(encoded[:len])
+  if len > 0 {
+    buf.ensure(len)
+    buf.data.blit_from_bytes(buf.len, encoded, 0, len)
+    buf.len = buf.len + len
+  }
 }
 
 ///|
-fn write_size(buf : Buffer, size : Size) -> Unit {
+fn write_size(buf : ByteBuf, size : Size) -> Unit {
   match size {
     Auto => {
       buf.write_byte(b'\x00')
@@ -119,7 +204,7 @@ fn write_size(buf : Buffer, size : Size) -> Unit {
 }
 
 ///|
-fn write_grid_tracks(buf : Buffer, tracks : Array[GridTrack]) -> Unit {
+fn write_grid_tracks(buf : ByteBuf, tracks : Array[GridTrack]) -> Unit {
   let count = if tracks.length() > 65535 { 65535 } else { tracks.length() }
   write_u16_le(buf, count.to_uint16())
   for i in 0..<count {
@@ -740,21 +825,22 @@ pub fn CommandWriter::write_command(
 ///|
 /// Finalize the batch header and produce an immutable `Bytes` frame.
 pub fn CommandWriter::finish(self : CommandWriter) -> Bytes {
-  let raw = self.buf.to_bytes()
-  let out = FixedArray::make(raw.length(), b'\x00')
-  for i in 8..<raw.length() {
-    out[i] = raw[i]
-  }
   let magic = PROTOCOL_MAGIC.to_int()
-  out[0] = (magic & 0xFF).to_byte()
-  out[1] = ((magic >> 8) & 0xFF).to_byte()
-  out[2] = PROTOCOL_VERSION
-  out[3] = self.flags
-  out[4] = (self.cmd_count & 0xFFU).reinterpret_as_int().to_byte()
-  out[5] = ((self.cmd_count >> 8) & 0xFFU).reinterpret_as_int().to_byte()
-  out[6] = ((self.cmd_count >> 16) & 0xFFU).reinterpret_as_int().to_byte()
-  out[7] = ((self.cmd_count >> 24) & 0xFFU).reinterpret_as_int().to_byte()
-  Bytes::from_array(out)
+  self.buf.data[0] = (magic & 0xFF).to_byte()
+  self.buf.data[1] = ((magic >> 8) & 0xFF).to_byte()
+  self.buf.data[2] = PROTOCOL_VERSION
+  self.buf.data[3] = self.flags
+  self.buf.data[4] = (self.cmd_count & 0xFFU).reinterpret_as_int().to_byte()
+  self.buf.data[5] = ((self.cmd_count >> 8) & 0xFFU)
+    .reinterpret_as_int()
+    .to_byte()
+  self.buf.data[6] = ((self.cmd_count >> 16) & 0xFFU)
+    .reinterpret_as_int()
+    .to_byte()
+  self.buf.data[7] = ((self.cmd_count >> 24) & 0xFFU)
+    .reinterpret_as_int()
+    .to_byte()
+  self.buf.to_bytes()
 }
 
 ///|
@@ -1570,7 +1656,7 @@ pub fn decode_batch(
 ///|
 /// Encode a Host-to-Guest event frame into compact Little-Endian bytes.
 pub fn encode_event(event : EventFrame) -> Bytes {
-  let buf = Buffer(capacity=32)
+  let buf = ByteBuf::new(capacity=64)
   match event {
     Pointer(kind~, x~, y~, local_x~, local_y~, button~, modifiers~) => {
       buf.write_byte(kind.to_byte())

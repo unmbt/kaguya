@@ -46,7 +46,7 @@ priv struct ShapeKeyframe {
 
 ///|
 priv enum AnimShape {
-  Static(BezierShapeData)
+  Static(@ui_svg.VectorPath)
   Keyframed(Array[ShapeKeyframe])
 }
 
@@ -95,6 +95,7 @@ pub struct LottieAnimation {
   ip : Double
   op : Double
   priv layers : Array[LottieLayer]
+  priv by_ind : Map[Int32, LottieLayer]
 }
 
 ///|
@@ -350,7 +351,9 @@ fn parse_anim_shape(j : Json?) -> AnimShape {
       match json_obj_get(obj, "k") {
         Some(k_val) =>
           if !animated {
-            AnimShape::Static(parse_bezier_shape_data(k_val))
+            AnimShape::Static(
+              bezier_shape_to_path(parse_bezier_shape_data(k_val)),
+            )
           } else {
             match k_val {
               Json::Array(kfs) => {
@@ -413,16 +416,16 @@ fn parse_anim_shape(j : Json?) -> AnimShape {
                 if parsed.length() > 0 {
                   AnimShape::Keyframed(parsed)
                 } else {
-                  AnimShape::Static(empty_shape)
+                  AnimShape::Static(@ui_svg.VectorPath::new())
                 }
               }
-              _ => AnimShape::Static(empty_shape)
+              _ => AnimShape::Static(@ui_svg.VectorPath::new())
             }
           }
-        None => AnimShape::Static(empty_shape)
+        None => AnimShape::Static(@ui_svg.VectorPath::new())
       }
     }
-    _ => AnimShape::Static(empty_shape)
+    _ => AnimShape::Static(@ui_svg.VectorPath::new())
   }
 }
 
@@ -620,6 +623,10 @@ pub fn LottieAnimation::parse(
       }
     }
   }
+  let by_ind : Map[Int32, LottieLayer] = Map([])
+  for l in layers {
+    by_ind[l.ind] = l
+  }
   {
     width: if width > 0.0 {
       width
@@ -639,6 +646,7 @@ pub fn LottieAnimation::parse(
     ip,
     op,
     layers,
+    by_ind,
   }
 }
 
@@ -840,7 +848,7 @@ fn lerp_bezier_shape(
 ///|
 fn eval_anim_shape(shape : AnimShape, frame : Double) -> @ui_svg.VectorPath {
   match shape {
-    Static(s) => bezier_shape_to_path(s)
+    Static(path) => path
     Keyframed(kfs) => {
       let n = kfs.length()
       if n == 0 {
@@ -1024,10 +1032,7 @@ pub fn LottieAnimation::render_to_canvas(
   let comp_mat = @ui_svg.Affine2D::translate(pad_x, pad_y).multiply(
     @ui_svg.Affine2D::scale(scale, scale),
   )
-  let by_ind : Map[Int32, LottieLayer] = Map([])
-  for l in self.layers {
-    by_ind[l.ind] = l
-  }
+  let by_ind = self.by_ind
   // Lottie layers are ordered top-most first -> draw back-to-front.
   let mut idx = self.layers.length() - 1
   while idx >= 0 {

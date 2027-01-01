@@ -279,6 +279,7 @@ pub struct VectorCanvas {
   width : Int32
   height : Int32
   pixels : FixedArray[Byte]
+  // private fields
 }
 pub fn VectorCanvas::clear(Self, color? : @ui_protocol.Color) -> Unit
 pub fn VectorCanvas::fill_circle(Self, Double, Double, Double, VectorPaint, opacity? : Double) -> Unit

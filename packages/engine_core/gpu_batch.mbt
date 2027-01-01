@@ -224,6 +224,7 @@ pub struct GpuSceneCompiler {
   priv mut last_raster_epoch : Int32
   priv entries : Map[String, AtlasGlyphSlot]
   priv rgba_entries : Map[String, AtlasImageSlot]
+  priv image_entries : Map[UInt64, AtlasImageSlot]
   priv streaming_revisions : Map[UInt32, UInt32]
   priv uploaded_effect_ids : Map[UInt32, Bool]
   priv uploaded_effect_tex_ids : Map[UInt32, Bool]
@@ -272,6 +273,7 @@ pub fn GpuSceneCompiler::new(
     last_raster_epoch: native_glyph_rasterizer_epoch(),
     entries: Map([]),
     rgba_entries: Map([]),
+    image_entries: Map([]),
     streaming_revisions: Map([]),
     uploaded_effect_ids: Map([]),
     uploaded_effect_tex_ids: Map([]),
@@ -299,6 +301,7 @@ pub fn GpuSceneCompiler::reset_atlas(self : GpuSceneCompiler) -> Unit {
   self.next_shelf_y = 1
   self.atlas_dirty_reset = true
   self.rgba_entries.clear()
+  self.image_entries.clear()
   self.rgba_shelves.clear()
   self.next_rgba_shelf_y = 1
   self.rgba_atlas_dirty_reset = true
@@ -380,8 +383,8 @@ fn GpuSceneCompiler::ensure_quad_capacity(
   }
   let next = FixedArray::make(new_cap, b'\x00')
   let old_len = self.quad_buf.length()
-  for i in 0..<old_len {
-    next[i] = self.quad_buf[i]
+  if old_len > 0 {
+    self.quad_buf.blit_to(next, len=old_len)
   }
   self.quad_buf = next
 }
@@ -797,6 +800,7 @@ fn GpuSceneCompiler::alloc_rgba_slot(
       for old_k in victim.keys {
         self.rgba_entries.remove(old_k)
       }
+      self.image_entries.clear()
       victim.keys.clear()
       victim.cursor_x = 1
       victim.last_used_frame = self.frame_seq
@@ -804,6 +808,7 @@ fn GpuSceneCompiler::alloc_rgba_slot(
       chosen_idx = victim_idx
     } else {
       self.rgba_entries.clear()
+      self.image_entries.clear()
       self.rgba_shelves.clear()
       uploads.clear()
       self.next_rgba_shelf_y = 1
@@ -1108,8 +1113,8 @@ fn GpuSceneCompiler::compute_swapchain_damage(
     }
     self.prev_quad_buf = FixedArray::make(new_cap, b'\x00')
   }
-  for i in 0..<byte_len {
-    self.prev_quad_buf[i] = self.quad_buf[i]
+  if byte_len > 0 {
+    self.quad_buf.blit_to(self.prev_quad_buf, len=byte_len)
   }
   self.prev_quad_count = quad_count
   self.prev_phys_w = phys_w
@@ -1694,8 +1699,10 @@ pub fn GpuSceneCompiler::compile(
         rgba~,
         opacity~,
       ) => {
-        let key = "I:\{image_id}:\{img_width}x\{img_height}"
-        let slot = match self.rgba_entries.get(key) {
+        let img_key : UInt64 = (image_id.to_uint64() << 32) |
+          ((img_width.reinterpret_as_uint().to_uint64() & 0xFFFFUL) << 16) |
+          (img_height.reinterpret_as_uint().to_uint64() & 0xFFFFUL)
+        let slot = match self.image_entries.get(img_key) {
           Some(existing) => {
             if existing.shelf_idx >= 0 &&
               existing.shelf_idx < self.rgba_shelves.length() {
@@ -1703,7 +1710,7 @@ pub fn GpuSceneCompiler::compile(
             }
             if existing.revision != revision {
               let updated : AtlasImageSlot = { ..existing, revision, }
-              self.rgba_entries[key] = updated
+              self.image_entries[img_key] = updated
               let premul = premultiply_rgba_bytes(img_width, img_height, rgba)
               rgba_uploads.push({
                 x: existing.x,
@@ -1717,10 +1724,42 @@ pub fn GpuSceneCompiler::compile(
               existing
             }
           }
-          None =>
-            self.alloc_rgba_slot(
-              key, revision, img_width, img_height, rgba, rgba_uploads, rgba_reset_flag,
-            )
+          None => {
+            let key = "I:\{image_id}:\{img_width}x\{img_height}"
+            let allocated = match self.rgba_entries.get(key) {
+              Some(existing) => {
+                if existing.shelf_idx >= 0 &&
+                  existing.shelf_idx < self.rgba_shelves.length() {
+                  self.rgba_shelves[existing.shelf_idx].last_used_frame = self.frame_seq
+                }
+                if existing.revision != revision {
+                  let updated : AtlasImageSlot = { ..existing, revision, }
+                  self.rgba_entries[key] = updated
+                  let premul = premultiply_rgba_bytes(
+                    img_width, img_height, rgba,
+                  )
+                  rgba_uploads.push({
+                    x: existing.x,
+                    y: existing.y,
+                    width: img_width,
+                    height: img_height,
+                    rgba: premul,
+                  })
+                  updated
+                } else {
+                  existing
+                }
+              }
+              None =>
+                self.alloc_rgba_slot(
+                  key, revision, img_width, img_height, rgba, rgba_uploads, rgba_reset_flag,
+                )
+            }
+            if allocated.width > 0 && allocated.height > 0 {
+              self.image_entries[img_key] = allocated
+            }
+            allocated
+          }
         }
         if slot.width > 0 && slot.height > 0 {
           let sr = scale_rect(rect, s)
@@ -2076,7 +2115,7 @@ pub fn GpuSceneCompiler::compile(
                 }
               }
               if slot_opt is None {
-                let base_key = make_shaping_key(
+                let base_key = make_shaping_key_string(
                   cluster.text,
                   phys_size,
                   style.weight,

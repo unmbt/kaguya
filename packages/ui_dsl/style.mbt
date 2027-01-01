@@ -72,24 +72,100 @@ pub enum StyleProp {
 }
 
 ///|
+const STYLE_FLAG_DYN_VISUAL : UInt32 = 1U
+
+///|
+const STYLE_FLAG_DYN_LAYOUT : UInt32 = 2U
+
+///|
+const STYLE_FLAG_DYN_TRANSFORM : UInt32 = 4U
+
+///|
+const STYLE_FLAG_CONDITIONAL : UInt32 = 8U
+
+///|
+const STYLE_FLAG_STATIC_LAYOUT : UInt32 = 16U
+
+///|
+const STYLE_FLAG_STATIC_VISUAL : UInt32 = 32U
+
+///|
+const STYLE_FLAG_TRANSITION : UInt32 = 64U
+
+///|
+const STYLE_FLAG_ANY_DYNAMIC : UInt32 = 15U
+
+///|
+fn compute_style_flags(props : Array[StyleProp]) -> UInt32 {
+  let mut f = 0U
+  for p in props {
+    match p {
+      BgDyn(_)
+      | BgOptDyn(_)
+      | RadiusDyn(_)
+      | OpacityDyn(_)
+      | BorderColorDyn(_)
+      | BorderDyn(_)
+      | VisualDyn(_) => f = f | STYLE_FLAG_DYN_VISUAL
+      LayoutDyn(_) => f = f | STYLE_FLAG_DYN_LAYOUT
+      TransformDyn(_) => f = f | STYLE_FLAG_DYN_TRANSFORM
+      Conditional(_, _, _) =>
+        f = f | STYLE_FLAG_CONDITIONAL | STYLE_FLAG_DYN_VISUAL
+      Animate(_) => f = f | STYLE_FLAG_TRANSITION
+      Gap(_)
+      | CrossGap(_)
+      | Padding(_)
+      | Margin(_)
+      | Width(_)
+      | Height(_)
+      | MinWidth(_)
+      | MaxWidth(_)
+      | MinHeight(_)
+      | MaxHeight(_)
+      | Align(_)
+      | Justify(_)
+      | AlignSelf(_)
+      | FlexGrow(_)
+      | FlexShrink(_)
+      | Shrinkable
+      | FlexWrap(_)
+      | GridAutoFitMin(_)
+      | ScrollbarMode(_)
+      | GridColumnSpan(_)
+      | GridRowSpan(_)
+      | Position(_)
+      | Top(_)
+      | Right(_)
+      | Bottom(_)
+      | Left(_)
+      | ZIndex(_) => f = f | STYLE_FLAG_STATIC_LAYOUT
+      _ => f = f | STYLE_FLAG_STATIC_VISUAL
+    }
+  }
+  f
+}
+
+///|
 /// Immutable, composable style bundle supporting last-write-wins merging (including explicit
 /// zero-value overrides such as `pad(0.0)` and `radius(0.0)`), Run-once static folding,
 /// and fine-grained dynamic reactive bindings.
 struct Style {
   props : Array[StyleProp]
+  flags : UInt32
 }
 
 ///|
 /// Empty style bundle (zero props, zero allocations on mount).
 pub fn Style::empty() -> Style {
-  { props: [], }
+  { props: [], flags: 0U, }
 }
 
 ///|
 /// Construct a composable style bundle from an ordered array of `StyleProp` entries.
 /// Later entries override earlier ones (including explicit zero values).
 pub fn Style::of(props : Array[StyleProp]) -> Style {
-  { props: props.copy(), }
+  let copied = props.copy()
+  { props: copied, flags: compute_style_flags(copied), }
 }
 
 ///|
@@ -99,13 +175,17 @@ pub fn Style::merge(self : Style, extra : Array[StyleProp]) -> Style {
   for p in extra {
     combined.push(p)
   }
-  { props: combined, }
+  { props: combined, flags: self.flags | compute_style_flags(extra), }
 }
 
 ///|
 /// Return a new `Style` concatenating `other` on top of `self` (later properties win).
 pub fn Style::concat(self : Style, other : Style) -> Style {
-  self.merge(other.props)
+  let combined = self.props.copy()
+  for p in other.props {
+    combined.push(p)
+  }
+  { props: combined, flags: self.flags | other.flags, }
 }
 
 ///|
@@ -117,56 +197,237 @@ pub fn Style::length(self : Style) -> Int32 {
 ///|
 /// Return whether this style bundle contains any dynamic (`*_dyn` / `when`) reactive entries.
 pub fn Style::has_dynamic(self : Style) -> Bool {
-  for p in self.props {
-    match p {
-      BgDyn(_)
-      | BgOptDyn(_)
-      | RadiusDyn(_)
-      | OpacityDyn(_)
-      | BorderColorDyn(_)
-      | BorderDyn(_)
-      | VisualDyn(_)
-      | LayoutDyn(_)
-      | TransformDyn(_)
-      | Conditional(_, _, _) => return true
-      _ => ()
-    }
-  }
-  false
+  (self.flags & STYLE_FLAG_ANY_DYNAMIC) != 0U
 }
 
 ///|
 /// Return whether this style bundle contains any dynamic visual bindings.
 fn Style::has_dynamic_visual(self : Style) -> Bool {
-  for p in self.props {
-    match p {
-      BgDyn(_)
-      | BgOptDyn(_)
-      | RadiusDyn(_)
-      | OpacityDyn(_)
-      | BorderColorDyn(_)
-      | BorderDyn(_)
-      | VisualDyn(_)
-      | Conditional(_, _, _) => return true
-      _ => ()
-    }
-  }
-  false
+  (self.flags & STYLE_FLAG_DYN_VISUAL) != 0U
 }
 
 ///|
 fn Style::has_conditional_layout(self : Style) -> Bool {
+  if (self.flags & STYLE_FLAG_CONDITIONAL) == 0U {
+    return false
+  }
   for p in self.props {
     match p {
       Conditional(_, a, b) =>
-        if a.static_layout() != @ui_protocol.LayoutStyle::empty() ||
-          b.static_layout() != @ui_protocol.LayoutStyle::empty() {
+        if (a.flags & STYLE_FLAG_STATIC_LAYOUT) != 0U ||
+          (b.flags & STYLE_FLAG_STATIC_LAYOUT) != 0U {
           return true
         }
       _ => ()
     }
   }
   false
+}
+
+///|
+/// Single-pass static fold returning `(LayoutStyle, VisualStyle, Transition?)` without
+/// re-scanning `self.props` multiple times on container mount.
+fn Style::fold_static(
+  self : Style,
+) -> (
+  @ui_protocol.LayoutStyle,
+  @ui_protocol.VisualStyle,
+  @ui_protocol.Transition?,
+) {
+  let want_layout = (self.flags & STYLE_FLAG_STATIC_LAYOUT) != 0U
+  let want_visual = (self.flags & STYLE_FLAG_STATIC_VISUAL) != 0U
+  let want_tr = (self.flags & STYLE_FLAG_TRANSITION) != 0U
+  if !want_layout && !want_visual && !want_tr {
+    return (
+      @ui_protocol.LayoutStyle::empty(),
+      @ui_protocol.VisualStyle::empty(),
+      None,
+    )
+  }
+  let mut display : @ui_protocol.DisplayMode? = None
+  let mut gap : Float? = None
+  let mut cross_gap : Float? = None
+  let mut padding : @ui_protocol.Edge? = None
+  let mut margin : @ui_protocol.Edge? = None
+  let mut width : @ui_protocol.Size? = None
+  let mut height : @ui_protocol.Size? = None
+  let mut min_width : @ui_protocol.Size? = None
+  let mut max_width : @ui_protocol.Size? = None
+  let mut min_height : @ui_protocol.Size? = None
+  let mut max_height : @ui_protocol.Size? = None
+  let mut align : @ui_protocol.Align? = None
+  let mut justify : @ui_protocol.Justify? = None
+  let mut align_self : @ui_protocol.Align? = None
+  let mut flex_grow : Float? = None
+  let mut flex_shrink : Float? = None
+  let mut flex_wrap : @ui_protocol.FlexWrap? = None
+  let mut grid_auto_fit_min : Float? = None
+  let mut scrollbar_mode : @ui_protocol.ScrollbarMode? = None
+  let mut grid_column_span : UInt16? = None
+  let mut grid_row_span : UInt16? = None
+  let mut position : @ui_protocol.PositionMode? = None
+  let mut top : Float? = None
+  let mut right : Float? = None
+  let mut bottom : Float? = None
+  let mut left : Float? = None
+  let mut z_index : Int32? = None
+
+  let mut bg_color : @ui_protocol.Color? = None
+  let mut radius : Float? = None
+  let mut opacity : Float? = None
+  let mut border_width : Float? = None
+  let mut border_color : @ui_protocol.Color? = None
+  let mut shadow : @ui_protocol.BoxShadow? = None
+  let mut bg_gradient : @ui_protocol.Gradient? = None
+  let mut border_gradient : @ui_protocol.Gradient? = None
+  let mut inset_shadow : @ui_protocol.BoxShadow? = None
+  let mut blend_mode : @ui_protocol.BlendMode? = None
+  let mut clip_overflow : Bool? = None
+  let mut effect : @ui_protocol.VisualEffect? = None
+  let mut window_region : @ui_protocol.WindowRegion? = None
+  let mut window_control : @ui_protocol.WindowControl? = None
+  let mut animate_layout : Bool? = None
+  let mut shared_id : String? = None
+  let mut transition_delay_ms : Float? = None
+  let mut cursor : @ui_protocol.CursorIcon? = None
+  let mut text_overflow : @ui_protocol.TextOverflow? = None
+  let mut pointer_events_none : Bool? = None
+  let mut shimmer : Bool? = None
+
+  let mut tr : @ui_protocol.Transition? = None
+
+  for p in self.props {
+    match p {
+      Gap(v) => gap = Some(v)
+      CrossGap(v) => cross_gap = Some(v)
+      Padding(e) => padding = Some(e)
+      Margin(e) => margin = Some(e)
+      Width(s) => width = Some(s)
+      Height(s) => height = Some(s)
+      MinWidth(s) => min_width = Some(s)
+      MaxWidth(s) => max_width = Some(s)
+      MinHeight(s) => min_height = Some(s)
+      MaxHeight(s) => max_height = Some(s)
+      Align(a) => align = Some(a)
+      Justify(j) => justify = Some(j)
+      AlignSelf(a) => align_self = Some(a)
+      FlexGrow(v) => flex_grow = Some(v)
+      FlexShrink(v) => flex_shrink = Some(v)
+      Shrinkable => {
+        flex_shrink = Some((1.0 : Float))
+        min_width = Some(@ui_protocol.Size::Px((0.0 : Float)))
+      }
+      FlexWrap(w) => flex_wrap = Some(w)
+      GridAutoFitMin(min_w) => {
+        display = Some(@ui_protocol.DisplayMode::Grid)
+        grid_auto_fit_min = Some(min_w)
+      }
+      ScrollbarMode(sm) => scrollbar_mode = Some(sm)
+      GridColumnSpan(c) => grid_column_span = Some(c)
+      GridRowSpan(r) => grid_row_span = Some(r)
+      Position(pos) => position = Some(pos)
+      Top(v) => top = Some(v)
+      Right(v) => right = Some(v)
+      Bottom(v) => bottom = Some(v)
+      Left(v) => left = Some(v)
+      ZIndex(z) => z_index = Some(z)
+      Bg(c) => bg_color = Some(c)
+      ClearBg => bg_color = None
+      Radius(r) => radius = Some(r)
+      Opacity(o) => opacity = Some(o)
+      BorderWidth(w) => border_width = Some(w)
+      BorderColor(c) => border_color = Some(c)
+      Border(w, c) => {
+        border_width = Some(w)
+        border_color = Some(c)
+      }
+      Shadow(s) => shadow = Some(s)
+      ClearShadow => shadow = None
+      BgGradient(g) => bg_gradient = Some(g)
+      ClearBgGradient => bg_gradient = None
+      BorderGradient(g) => border_gradient = Some(g)
+      ClearBorderGradient => border_gradient = None
+      InsetShadow(s) => inset_shadow = Some(s)
+      ClearInsetShadow => inset_shadow = None
+      BlendMode(m) => blend_mode = Some(m)
+      ClipOverflow(c) => clip_overflow = Some(c)
+      Effect(e) => effect = Some(e)
+      ClearEffect => effect = Some(@ui_protocol.VisualEffect::None)
+      WindowRegion(r) => window_region = Some(r)
+      WindowControl(c) => window_control = Some(c)
+      AnimateLayout(al) => animate_layout = Some(al)
+      SharedId(sid) => shared_id = Some(sid)
+      TransitionDelay(d) => transition_delay_ms = Some(d)
+      Cursor(icon) => cursor = Some(icon)
+      TextOverflow(mode) => text_overflow = Some(mode)
+      PointerEventsNone(pe) => pointer_events_none = Some(pe)
+      Shimmer(sh) => shimmer = Some(sh)
+      Animate(t) => tr = Some(t)
+      _ => ()
+    }
+  }
+  let layout : @ui_protocol.LayoutStyle = if want_layout {
+    {
+      ..@ui_protocol.LayoutStyle::empty(),
+      display,
+      gap,
+      cross_gap,
+      padding,
+      margin,
+      width,
+      height,
+      min_width,
+      max_width,
+      min_height,
+      max_height,
+      align,
+      justify,
+      align_self,
+      flex_grow,
+      flex_shrink,
+      flex_wrap,
+      grid_auto_fit_min,
+      scrollbar_mode,
+      grid_column_span,
+      grid_row_span,
+      position,
+      top,
+      right,
+      bottom,
+      left,
+      z_index,
+    }
+  } else {
+    @ui_protocol.LayoutStyle::empty()
+  }
+  let visual : @ui_protocol.VisualStyle = if want_visual {
+    {
+      bg_color,
+      radius,
+      opacity,
+      border_width,
+      border_color,
+      shadow,
+      bg_gradient,
+      border_gradient,
+      inset_shadow,
+      blend_mode,
+      clip_overflow,
+      effect,
+      window_region,
+      window_control,
+      animate_layout,
+      shared_id,
+      transition_delay_ms,
+      cursor,
+      text_overflow,
+      pointer_events_none,
+      shimmer,
+    }
+  } else {
+    @ui_protocol.VisualStyle::empty()
+  }
+  (layout, visual, tr)
 }
 
 ///|

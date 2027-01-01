@@ -2,7 +2,6 @@
 package "unmbt/kaguya/packages/ui_protocol"
 
 import {
-  "moonbitlang/core/buffer",
   "moonbitlang/core/debug",
 }
 
@@ -506,7 +505,7 @@ pub(all) enum Command {
 pub struct CommandWriter {
   mut flags : Byte
   mut cmd_count : UInt32
-  buf : @buffer.Buffer
+  // private fields
 }
 pub fn CommandWriter::byte_len(Self) -> Int32
 pub fn CommandWriter::command_count(Self) -> UInt32

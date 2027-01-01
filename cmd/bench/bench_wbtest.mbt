@@ -3,10 +3,31 @@ test "compute_bench_result calculates avg, median, 1% low, 0.1% low accurately" 
   let samples : Array[FrameSample] = []
   // 98 fast frames @ 5.0 ms (200 FPS), 1 medium spike @ 20.0 ms, 1 heavy spike @ 50.0 ms
   for _ in 0..<98 {
-    samples.push({ frame_ms: 5.0, advance_ms: 1.0, render_ms: 4.0, })
+    samples.push({
+      frame_ms: 5.0,
+      reactive_ms: 0.1,
+      advance_ms: 1.0,
+      render_ms: 4.0,
+      nodes_laid_out: 10,
+      skipped_subtrees: 5,
+    })
   }
-  samples.push({ frame_ms: 20.0, advance_ms: 4.0, render_ms: 16.0, })
-  samples.push({ frame_ms: 50.0, advance_ms: 10.0, render_ms: 40.0, })
+  samples.push({
+    frame_ms: 20.0,
+    reactive_ms: 0.5,
+    advance_ms: 4.0,
+    render_ms: 16.0,
+    nodes_laid_out: 20,
+    skipped_subtrees: 4,
+  })
+  samples.push({
+    frame_ms: 50.0,
+    reactive_ms: 1.0,
+    advance_ms: 10.0,
+    render_ms: 40.0,
+    nodes_laid_out: 40,
+    skipped_subtrees: 2,
+  })
 
   let res = compute_bench_result(
     scene="simple",

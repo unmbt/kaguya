@@ -176,6 +176,12 @@ pub struct NodeArena {
   mut hit_region_epoch : Int32
   mut last_viewport_w : Float
   mut last_viewport_h : Float
+  priv meas_epoch : Array[Int32]
+  priv meas_aw : Array[Float]
+  priv meas_ah : Array[Float]
+  priv meas_w : Array[Float]
+  priv meas_h : Array[Float]
+  priv mut pointer_move_handlers : Int32
 }
 
 ///|
@@ -261,6 +267,12 @@ pub fn NodeArena::new() -> NodeArena {
     hit_region_epoch: 0,
     last_viewport_w: 800.0,
     last_viewport_h: 600.0,
+    meas_epoch: [],
+    meas_aw: [],
+    meas_ah: [],
+    meas_w: [],
+    meas_h: [],
+    pointer_move_handlers: 0,
   }
 }
 
@@ -379,6 +391,12 @@ pub fn NodeArena::clone_snapshot(self : NodeArena) -> NodeArena {
     hit_region_epoch: self.hit_region_epoch,
     last_viewport_w: self.last_viewport_w,
     last_viewport_h: self.last_viewport_h,
+    meas_epoch: [],
+    meas_aw: [],
+    meas_ah: [],
+    meas_w: [],
+    meas_h: [],
+    pointer_move_handlers: self.pointer_move_handlers,
   }
 }
 
@@ -594,6 +612,12 @@ pub fn NodeArena::restore_from(self : NodeArena, snap : NodeArena) -> Unit {
   self.confirmation_highlight_slot = snap.confirmation_highlight_slot
   self.live_count = snap.live_count
   self.last_layout_count = snap.last_layout_count
+  self.meas_epoch.clear()
+  self.meas_aw.clear()
+  self.meas_ah.clear()
+  self.meas_w.clear()
+  self.meas_h.clear()
+  self.pointer_move_handlers = snap.pointer_move_handlers
 }
 
 ///|
@@ -1696,6 +1720,11 @@ pub fn NodeArena::create_node(
       self.component_id[reused] = ""
       self.instance_path[reused] = ""
       self.test_id[reused] = ""
+      if self.event_handlers[reused].contains(
+          @ui_protocol.EventKind::PointerMove.to_byte(),
+        ) {
+        self.pointer_move_handlers = self.pointer_move_handlers - 1
+      }
       self.event_handlers[reused].clear()
       self.focus_listeners.remove(reused)
       self.image_data.remove(reused)
@@ -2039,6 +2068,11 @@ fn NodeArena::recycle_subtree(self : NodeArena, slot : Int32) -> Unit {
   self.selection_start[slot] = 0
   self.selection_end[slot] = 0
   self.test_id[slot] = ""
+  if self.event_handlers[slot].contains(
+      @ui_protocol.EventKind::PointerMove.to_byte(),
+    ) {
+    self.pointer_move_handlers = self.pointer_move_handlers - 1
+  }
   self.event_handlers[slot].clear()
   self.focus_listeners.remove(slot)
   self.layout_observer_slots.remove(slot)
@@ -2210,6 +2244,11 @@ pub fn NodeArena::flush_retired(self : NodeArena) -> Int32 {
     self.selection_start[slot] = 0
     self.selection_end[slot] = 0
     self.test_id[slot] = ""
+    if self.event_handlers[slot].contains(
+        @ui_protocol.EventKind::PointerMove.to_byte(),
+      ) {
+      self.pointer_move_handlers = self.pointer_move_handlers - 1
+    }
     self.event_handlers[slot].clear()
     self.focus_listeners.remove(slot)
     self.image_data.remove(slot)
@@ -3763,7 +3802,12 @@ pub fn NodeArena::apply_command(
     BindEvent(id~, kind~, handler_id~) =>
       if self.slot_of(id) is Some(slot) {
         if handler_id.value == 0U {
-          self.event_handlers[slot].remove(kind.to_byte())
+          let kb = kind.to_byte()
+          if kind == @ui_protocol.EventKind::PointerMove &&
+            self.event_handlers[slot].contains(kb) {
+            self.pointer_move_handlers = self.pointer_move_handlers - 1
+          }
+          self.event_handlers[slot].remove(kb)
           if kind == @ui_protocol.EventKind::FocusChange {
             self.focus_listeners.remove(slot)
           }
@@ -3772,7 +3816,12 @@ pub fn NodeArena::apply_command(
             self.last_reported_layout.remove(slot)
           }
         } else {
-          self.event_handlers[slot][kind.to_byte()] = handler_id.value
+          let kb = kind.to_byte()
+          if kind == @ui_protocol.EventKind::PointerMove &&
+            !self.event_handlers[slot].contains(kb) {
+            self.pointer_move_handlers = self.pointer_move_handlers + 1
+          }
+          self.event_handlers[slot][kb] = handler_id.value
           if kind == @ui_protocol.EventKind::FocusChange {
             match self.focus_listeners.get(slot) {
               Some(list) => {

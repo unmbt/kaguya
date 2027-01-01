@@ -20,9 +20,11 @@
 12. [Phase 13–15 响应式完备化、应用生态拼图与工程闭环演进方案](spec/phase13-reactive-and-ecosystem-roadmap.md)：基于 `efb57e9` 核验后的响应式/生命周期地基（`use_watch`、`detached`/`pause` Scope、`Signal::lens`、`on_mounted`、退场过渡、`<keep_alive>`）与 7 大应用生态拼图（`ui_store`/`ui_net`/`ui_storage`/`ui_query`/`ui_router`/`ui_image`/`ui_form`/`ui_i18n`、浮层定位与 `kaguya bundle` 分发闭环，Phase 13–15 `Implemented`）。
 13. [Phase 16–18 视觉表现力跃升、着色器特效与图形管线演进方案](spec/phase16-gpu-effects-and-graphics-roadmap.md)：对照 Kaguya 五端渲染现状与 Skathi 6 大模板实证核验后的无边框沉浸窗口、96B 紧凑 Uber-Quad 升级（渐变/内阴影/真旋转/圆角裁剪）、按需多 Pass Dual Kawase Blur 与 `Backdrop`/`Content`/`History` 离屏帧图、可选 `packages/ui_shader` 受限 `EffectIR`、FLIP/手势速度弹簧与 `StreamingSurface`/`ExternalGpuTexture`/`packages/ui_gpu` 路线图（Phase 16–18 `Implemented`）。
 14. [Phase 19 `ui_store` 插件生态、`ui_router` 完备化、高频桌面组件与 `kaguya add` CLI 工程化](spec/phase19-store-plugins-widgets-cli-plan.md)：Pinia 风格 `StorePlugin` 与可选零膨胀 `packages/ui_store_persist`（Preferences/JSON File/Keychain/SQLite）、`ui_router` 延迟退场/守卫/URL 解析/`router_link`/桌面多标签增强、18 个带 Naive UI 120Hz 动效的高频桌面组件，以及 50 个零薄包装 Copy-Owned 模板的 `kaguya add` 注册表工程化（Phase 19 `Implemented`）。
-15. [桌面旗舰模板说明与已知限制（`templates/README.md`）](../templates/README.md)：6 个模板（`player` / `weather` / `sequencer` / `draw` / `rv32` / `fluidsim`）的运行方式与原型状态说明（当前仅实现基本功能，仍有较多 bug 且未与原版完成 1:1 全功能对齐）。
-15. [架构决策记录（ADR）](decisions/README.md)：关键架构选型与不可变约束（ADR-001 ~ ADR-014 均已落地）。
-16. [渲染与动画性能基准（`cmd/bench`）](benchmarks.md)：GPU 与多线程 Tile CPU 软光栅在 Windows（1080p / 4K）及 Linux（2K）下的压测参数、环境变量与实测基线。
+15. [Phase 20–22 需求规格说明书（无损性能优化、Naive UI 深度对标与 Studio 重塑）](spec/phase20-22-requirements.md)：基于 `9e5994a` 全栈只读审计整理的下一阶段正式需求矩阵（`REQ-KGY-PERF-*` / `REQ-KGY-UI-*` / `REQ-KGY-STUDIO-*`）、核心接口契约与验收门禁（`Proposed`）。
+16. [Phase 20–22 分阶段任务拆解与实施计划（WBS）](spec/phase20-22-task-plan.md)：面向开发与 Agent 执行的 Wave 拓扑、37 项带精确文件/行号定位的可执行任务（`T20-01` ~ `T22-07`）、风险缓解与阶段收口清单（`Proposed`）。
+17. [桌面旗舰模板说明与已知限制（`templates/README.md`）](../templates/README.md)：6 个模板（`player` / `weather` / `sequencer` / `draw` / `rv32` / `fluidsim`）的运行方式与原型状态说明（当前仅实现基本功能，仍有较多 bug 且未与原版完成 1:1 全功能对齐）。
+18. [架构决策记录（ADR）](decisions/README.md)：关键架构选型与不可变约束（ADR-001 ~ ADR-014 均已落地）。
+19. [渲染与动画性能基准（`cmd/bench`）](benchmarks.md)：GPU 与多线程 Tile CPU 软光栅在 Windows（1080p / 4K）及 Linux（2K）下的压测参数、环境变量与实测基线。
 
 ## 文档目录结构
 
@@ -45,7 +47,9 @@ docs/
 │   ├── phase10-evolution-and-ai-native-roadmap.md         # [Phase 10-12 Implemented] Phase 10 ~ Phase 12 演进方案
 │   ├── phase13-reactive-and-ecosystem-roadmap.md          # [Implemented] Phase 13 ~ Phase 15 响应式完备化与桌面应用生态路线图
 │   ├── phase16-gpu-effects-and-graphics-roadmap.md        # [Implemented] Phase 16 ~ Phase 18 视觉特效、多 Pass 离屏与图形管线路线图
-│   └── phase19-store-plugins-widgets-cli-plan.md          # [Implemented] Phase 19 ui_store 插件持久化、ui_router 完备化、18 高频组件与 CLI 注册表
+│   ├── phase19-store-plugins-widgets-cli-plan.md          # [Implemented] Phase 19 ui_store 插件持久化、ui_router 完备化、18 高频组件与 CLI 注册表
+│   ├── phase20-22-requirements.md                         # [Proposed] Phase 20 ~ Phase 22 无损性能优化、Naive UI 对标与 Studio 重塑需求规格
+│   └── phase20-22-task-plan.md                            # [Proposed] Phase 20 ~ Phase 22 分阶段任务拆解与实施计划（WBS）
 ├── llms.txt                                               # 自动生成的 LLM 紧凑包索引
 ├── llms-full.txt                                          # 自动生成的全量 .mbti 精确 API 签名参考
 └── decisions/

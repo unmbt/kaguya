@@ -762,44 +762,20 @@ static HRESULT STDMETHODCALLTYPE kgy_f_navigate(void *p, int dir, void **ret) {
           target_id = cur->parent_id;
         }
       } else if (dir == KGY_UIA_NAV_FIRST_CHILD) {
-        for (int32_t i = 0; i < win->a11y.node_count; i++) {
-          if (win->a11y.nodes[i].parent_id == cur_id && win->a11y.nodes[i].id != cur_id) {
-            target_id = win->a11y.nodes[i].id;
-            break;
-          }
+        if (cur->first_child >= 0 && cur->first_child < win->a11y.node_count) {
+          target_id = win->a11y.nodes[cur->first_child].id;
         }
       } else if (dir == KGY_UIA_NAV_LAST_CHILD) {
-        for (int32_t i = win->a11y.node_count - 1; i >= 0; i--) {
-          if (win->a11y.nodes[i].parent_id == cur_id && win->a11y.nodes[i].id != cur_id) {
-            target_id = win->a11y.nodes[i].id;
-            break;
-          }
+        if (cur->last_child >= 0 && cur->last_child < win->a11y.node_count) {
+          target_id = win->a11y.nodes[cur->last_child].id;
         }
-      } else if (dir == KGY_UIA_NAV_NEXT_SIBLING || dir == KGY_UIA_NAV_PREV_SIBLING) {
-        if (!is_root && cur->parent_id != 0U && cur->parent_id != cur_id) {
-          int32_t my_idx = -1;
-          for (int32_t i = 0; i < win->a11y.node_count; i++) {
-            if (win->a11y.nodes[i].id == cur_id) { my_idx = i; break; }
-          }
-          if (my_idx >= 0) {
-            if (dir == KGY_UIA_NAV_NEXT_SIBLING) {
-              for (int32_t i = my_idx + 1; i < win->a11y.node_count; i++) {
-                if (win->a11y.nodes[i].parent_id == cur->parent_id &&
-                    win->a11y.nodes[i].id != cur_id) {
-                  target_id = win->a11y.nodes[i].id;
-                  break;
-                }
-              }
-            } else {
-              for (int32_t i = my_idx - 1; i >= 0; i--) {
-                if (win->a11y.nodes[i].parent_id == cur->parent_id &&
-                    win->a11y.nodes[i].id != cur_id) {
-                  target_id = win->a11y.nodes[i].id;
-                  break;
-                }
-              }
-            }
-          }
+      } else if (dir == KGY_UIA_NAV_NEXT_SIBLING) {
+        if (!is_root && cur->next_sibling >= 0 && cur->next_sibling < win->a11y.node_count) {
+          target_id = win->a11y.nodes[cur->next_sibling].id;
+        }
+      } else if (dir == KGY_UIA_NAV_PREV_SIBLING) {
+        if (!is_root && cur->prev_sibling >= 0 && cur->prev_sibling < win->a11y.node_count) {
+          target_id = win->a11y.nodes[cur->prev_sibling].id;
         }
       }
     }
@@ -1332,17 +1308,35 @@ static moonbit_bytes_t kgy_cstr_to_mbt_bytes(const char *s) {
   return out;
 }
 
+static int32_t kgy_a11y_find_index(
+  const KgyNativeWindow *win,
+  uint32_t id
+) {
+  if (!win || id == 0U || !win->a11y.nodes || win->a11y.node_count <= 0) return -1;
+  if (win->a11y.id_hash_keys && win->a11y.id_hash_vals && win->a11y.id_hash_cap > 0) {
+    uint32_t mask = (uint32_t)(win->a11y.id_hash_cap - 1);
+    uint32_t slot = (id * 2654435761U) & mask;
+    for (int32_t probe = 0; probe < win->a11y.id_hash_cap; probe++) {
+      uint32_t k = win->a11y.id_hash_keys[slot];
+      if (k == 0U) return -1;
+      if (k == id) return win->a11y.id_hash_vals[slot];
+      slot = (slot + 1U) & mask;
+    }
+    return -1;
+  }
+  for (int32_t i = 0; i < win->a11y.node_count; i++) {
+    if (win->a11y.nodes[i].id == id) return i;
+  }
+  return -1;
+}
+
 static const KgyA11yNodeRecord *kgy_a11y_find_node(
   const KgyNativeWindow *win,
   uint32_t id
 ) {
-  if (!win || id == 0U || !win->a11y.nodes) return NULL;
-  for (int32_t i = 0; i < win->a11y.node_count; i++) {
-    if (win->a11y.nodes[i].id == id) {
-      return &win->a11y.nodes[i];
-    }
-  }
-  return NULL;
+  int32_t idx = kgy_a11y_find_index(win, id);
+  if (idx < 0 || idx >= win->a11y.node_count) return NULL;
+  return &win->a11y.nodes[idx];
 }
 
 static uint32_t kgy_read_u32_le(const uint8_t *p) {
@@ -1457,6 +1451,15 @@ void kgy_a11y_shutdown(KgyNativeWindow *win) {
     win->a11y.node_count = 0;
     win->a11y.node_cap = 0;
   }
+  if (win->a11y.id_hash_keys) {
+    free(win->a11y.id_hash_keys);
+    win->a11y.id_hash_keys = NULL;
+  }
+  if (win->a11y.id_hash_vals) {
+    free(win->a11y.id_hash_vals);
+    win->a11y.id_hash_vals = NULL;
+  }
+  win->a11y.id_hash_cap = 0;
   win->a11y.root_node_id = 0U;
   win->a11y.focus_node_id = 0U;
   kgy_a11y_nodes_unlock(&win->a11y);
@@ -1522,12 +1525,69 @@ int32_t kaguya_win_a11y_sync_nodes(
     off += (int32_t)label_len;
     kgy_copy_bytes_str(rec->value, sizeof(rec->value), buf + off, value_len);
     off += (int32_t)value_len;
+    rec->first_child = -1;
+    rec->last_child = -1;
+    rec->next_sibling = -1;
+    rec->prev_sibling = -1;
     parsed++;
   }
   win->a11y.node_count = parsed;
   win->a11y.root_node_id = root_node_id;
   win->a11y.focus_node_id = focus_node_id;
   win->a11y.synced_nodes = parsed;
+
+  /* Build O(1) open-addressed id -> index hash table and parent/child/sibling links. */
+  int32_t need_hash = 32;
+  while (need_hash < parsed * 2) {
+    if (need_hash > (1 << 28)) break;
+    need_hash <<= 1;
+  }
+  if (need_hash > win->a11y.id_hash_cap) {
+    uint32_t *nk = (uint32_t *)realloc(win->a11y.id_hash_keys, (size_t)need_hash * sizeof(uint32_t));
+    int32_t *nv = (int32_t *)realloc(win->a11y.id_hash_vals, (size_t)need_hash * sizeof(int32_t));
+    if (nk && nv) {
+      win->a11y.id_hash_keys = nk;
+      win->a11y.id_hash_vals = nv;
+      win->a11y.id_hash_cap = need_hash;
+    } else {
+      if (nk) win->a11y.id_hash_keys = nk;
+      if (nv) win->a11y.id_hash_vals = nv;
+    }
+  }
+  if (win->a11y.id_hash_keys && win->a11y.id_hash_vals && win->a11y.id_hash_cap >= parsed * 2) {
+    memset(win->a11y.id_hash_keys, 0, (size_t)win->a11y.id_hash_cap * sizeof(uint32_t));
+    uint32_t mask = (uint32_t)(win->a11y.id_hash_cap - 1);
+    for (int32_t i = 0; i < parsed; i++) {
+      uint32_t id = win->a11y.nodes[i].id;
+      if (id == 0U) continue;
+      uint32_t slot = (id * 2654435761U) & mask;
+      while (win->a11y.id_hash_keys[slot] != 0U && win->a11y.id_hash_keys[slot] != id) {
+        slot = (slot + 1U) & mask;
+      }
+      if (win->a11y.id_hash_keys[slot] == 0U) {
+        win->a11y.id_hash_keys[slot] = id;
+        win->a11y.id_hash_vals[slot] = i;
+      }
+    }
+  }
+  for (int32_t i = 0; i < parsed; i++) {
+    KgyA11yNodeRecord *rec = &win->a11y.nodes[i];
+    if (rec->parent_id != 0U && rec->parent_id != rec->id) {
+      int32_t pidx = kgy_a11y_find_index(win, rec->parent_id);
+      if (pidx >= 0 && pidx < parsed) {
+        KgyA11yNodeRecord *parent = &win->a11y.nodes[pidx];
+        if (parent->first_child < 0) {
+          parent->first_child = i;
+          parent->last_child = i;
+        } else {
+          int32_t prev = parent->last_child;
+          win->a11y.nodes[prev].next_sibling = i;
+          rec->prev_sibling = prev;
+          parent->last_child = i;
+        }
+      }
+    }
+  }
   kgy_a11y_nodes_unlock(&win->a11y);
   return parsed;
 }

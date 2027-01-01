@@ -2,8 +2,11 @@
 /// Per-frame timing sample collected during the measurement window (all values in milliseconds).
 pub(all) struct FrameSample {
   frame_ms : Double
+  reactive_ms : Double
   advance_ms : Double
   render_ms : Double
+  nodes_laid_out : Int32
+  skipped_subtrees : Int32
 }
 
 ///|
@@ -42,8 +45,13 @@ pub(all) struct BenchResult {
   min_frame_ms : Double
   max_frame_ms : Double
   stddev_ms : Double
+  avg_reactive_ms : Double
   avg_advance_ms : Double
   avg_render_ms : Double
+  avg_nodes_laid_out : Double
+  avg_skipped_subtrees : Double
+  shaping_misses_delta : Int32
+  linebreak_misses_delta : Int32
   pct_within_60fps : Double
   pct_within_120fps : Double
 }
@@ -110,6 +118,8 @@ pub fn compute_bench_result(
   last_quad_count~ : Int32,
   atlas_glyph_count~ : Int32,
   rss_bytes~ : UInt64,
+  shaping_misses_delta~ : Int32 = 0,
+  linebreak_misses_delta~ : Int32 = 0,
   samples~ : Array[FrameSample],
 ) -> BenchResult {
   let n = samples.length()
@@ -151,23 +161,34 @@ pub fn compute_bench_result(
       min_frame_ms: 0.0,
       max_frame_ms: 0.0,
       stddev_ms: 0.0,
+      avg_reactive_ms: 0.0,
       avg_advance_ms: 0.0,
       avg_render_ms: 0.0,
+      avg_nodes_laid_out: 0.0,
+      avg_skipped_subtrees: 0.0,
+      shaping_misses_delta,
+      linebreak_misses_delta,
       pct_within_60fps: 0.0,
       pct_within_120fps: 0.0,
     }
   }
   let frame_times : Array[Double] = Array(capacity=n)
   let mut sum_frame = 0.0
+  let mut sum_react = 0.0
   let mut sum_adv = 0.0
   let mut sum_ren = 0.0
+  let mut sum_laid_out = 0.0
+  let mut sum_skipped = 0.0
   let mut within_60 = 0
   let mut within_120 = 0
   for s in samples {
     frame_times.push(s.frame_ms)
     sum_frame = sum_frame + s.frame_ms
+    sum_react = sum_react + s.reactive_ms
     sum_adv = sum_adv + s.advance_ms
     sum_ren = sum_ren + s.render_ms
+    sum_laid_out = sum_laid_out + s.nodes_laid_out.to_double()
+    sum_skipped = sum_skipped + s.skipped_subtrees.to_double()
     if s.frame_ms <= 16.6667 {
       within_60 = within_60 + 1
     }
@@ -177,8 +198,11 @@ pub fn compute_bench_result(
   }
   let n_d = n.to_double()
   let avg_frame_ms = sum_frame / n_d
+  let avg_reactive_ms = sum_react / n_d
   let avg_advance_ms = sum_adv / n_d
   let avg_render_ms = sum_ren / n_d
+  let avg_nodes_laid_out = sum_laid_out / n_d
+  let avg_skipped_subtrees = sum_skipped / n_d
   let mut sum_sq = 0.0
   for t in frame_times {
     let diff = t - avg_frame_ms
@@ -229,8 +253,13 @@ pub fn compute_bench_result(
     min_frame_ms,
     max_frame_ms,
     stddev_ms,
+    avg_reactive_ms,
     avg_advance_ms,
     avg_render_ms,
+    avg_nodes_laid_out,
+    avg_skipped_subtrees,
+    shaping_misses_delta,
+    linebreak_misses_delta,
     pct_within_60fps: within_60.to_double() * 100.0 / n_d,
     pct_within_120fps: within_120.to_double() * 100.0 / n_d,
   }
@@ -328,7 +357,10 @@ pub fn format_single_report(r : BenchResult) -> String {
     "Frame ms: Avg=\{fmt_fixed(r.avg_frame_ms, 2)} | P50=\{fmt_fixed(r.p50_ms, 2)} | P95=\{fmt_fixed(r.p95_ms, 2)} | P99=\{fmt_fixed(r.p99_ms, 2)} | 1%Slow=\{fmt_fixed(r.slow_1pct_ms, 2)} | 0.1%Slow=\{fmt_fixed(r.slow_01pct_ms, 2)} | Max=\{fmt_fixed(r.max_frame_ms, 2)} | StdDev=\{fmt_fixed(r.stddev_ms, 2)}\n",
   )
   sb.write_string(
-    "Stages  : advance=\{fmt_fixed(r.avg_advance_ms, 2)} ms | render+present=\{fmt_fixed(r.avg_render_ms, 2)} ms | <=16.67ms(60fps): \{fmt_fixed(r.pct_within_60fps, 1)}% | <=8.33ms(120fps): \{fmt_fixed(r.pct_within_120fps, 1)}%\n",
+    "Stages  : reactive=\{fmt_fixed(r.avg_reactive_ms, 3)} ms | advance=\{fmt_fixed(r.avg_advance_ms, 2)} ms | render+present=\{fmt_fixed(r.avg_render_ms, 2)} ms | <=16.67ms(60fps): \{fmt_fixed(r.pct_within_60fps, 1)}% | <=8.33ms(120fps): \{fmt_fixed(r.pct_within_120fps, 1)}%\n",
+  )
+  sb.write_string(
+    "Engine  : laid_out=\{fmt_fixed(r.avg_nodes_laid_out, 1)}/f | skipped_subtrees=\{fmt_fixed(r.avg_skipped_subtrees, 1)}/f | shape_misses=\{r.shaping_misses_delta} | wrap_misses=\{r.linebreak_misses_delta}\n",
   )
   sb.to_string()
 }
@@ -458,10 +490,25 @@ pub fn results_to_json(results : Array[BenchResult]) -> String {
     sb.write_string("    \"max_frame_ms\": \{fmt_fixed(r.max_frame_ms, 3)},\n")
     sb.write_string("    \"stddev_ms\": \{fmt_fixed(r.stddev_ms, 3)},\n")
     sb.write_string(
+      "    \"avg_reactive_ms\": \{fmt_fixed(r.avg_reactive_ms, 3)},\n",
+    )
+    sb.write_string(
       "    \"avg_advance_ms\": \{fmt_fixed(r.avg_advance_ms, 3)},\n",
     )
     sb.write_string(
       "    \"avg_render_ms\": \{fmt_fixed(r.avg_render_ms, 3)},\n",
+    )
+    sb.write_string(
+      "    \"avg_nodes_laid_out\": \{fmt_fixed(r.avg_nodes_laid_out, 2)},\n",
+    )
+    sb.write_string(
+      "    \"avg_skipped_subtrees\": \{fmt_fixed(r.avg_skipped_subtrees, 2)},\n",
+    )
+    sb.write_string(
+      "    \"shaping_misses_delta\": \{r.shaping_misses_delta},\n",
+    )
+    sb.write_string(
+      "    \"linebreak_misses_delta\": \{r.linebreak_misses_delta},\n",
     )
     sb.write_string(
       "    \"pct_within_60fps\": \{fmt_fixed(r.pct_within_60fps, 2)},\n",

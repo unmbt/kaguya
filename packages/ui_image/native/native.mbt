@@ -38,7 +38,7 @@ fn decode_native_bytes(
   if w <= 0 || h <= 0 || raw.length() < expected {
     return Err("native image decoder returned invalid image dimensions")
   }
-  let rgba = Bytes::from_array(raw[8:expected].to_array())
+  let rgba = raw[8:expected].to_owned()
   let img : @ui_image.DecodedImage = { rgba, width: w, height: h, }
   Ok(img)
 }
@@ -76,9 +76,13 @@ pub fn decode_file_rgba(
   match @ui_image.decode_image_bytes(raw, max_width~, max_height~) {
     Ok(img) => Some(img)
     Err(_) =>
-      match decode_native_bytes(raw, max_width, max_height) {
-        Ok(img) => Some(img)
-        Err(_) => None
+      if @ui_image.has_image_backend() {
+        None
+      } else {
+        match decode_native_bytes(raw, max_width, max_height) {
+          Ok(img) => Some(img)
+          Err(_) => None
+        }
       }
   }
 }

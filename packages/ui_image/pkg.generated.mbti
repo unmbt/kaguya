@@ -21,6 +21,8 @@ pub fn encode_krga(Bytes, width~ : Int32, height~ : Int32) -> Bytes
 
 pub fn get_embedded_asset(String) -> Bytes?
 
+pub fn has_image_backend() -> Bool
+
 pub fn image(ImageSource, width? : @ui_protocol.Size, height? : @ui_protocol.Size, max_decode_width? : Int32, max_decode_height? : Int32, fit? : ImageFit, radius? : Float, opacity? : Float, placeholder? : () -> @ui_dsl.Node, fallback? : (String) -> @ui_dsl.Node, cache? : ImageCache, test_id? : String) -> @ui_dsl.Node
 
 pub fn prescale_rgba(Bytes, Int32, Int32, Int32, Int32) -> DecodedImage
@@ -58,6 +60,7 @@ pub struct ImageCache {
 pub fn ImageCache::clear(Self) -> Unit
 pub fn ImageCache::get(Self, String) -> DecodedImage?
 pub fn ImageCache::hits(Self) -> Int32
+pub fn ImageCache::image_id_of(Self, String) -> UInt32?
 pub fn ImageCache::len(Self) -> Int32
 pub fn ImageCache::misses(Self) -> Int32
 pub fn ImageCache::new(max_bytes? : Int32) -> Self

@@ -143,7 +143,7 @@ fn parse_cli(args : Array[String]) -> BenchCli {
     } else if a == "--help" || a == "-h" {
       println(
         "Usage: kaguya bench [options]\n" +
-        "  --scene <all|simple|complex>           Scene(s) to benchmark (default: all)\n" +
+        "  --scene <all|simple|complex|micro>     Scene(s) to benchmark (default: all)\n" +
         "  --renderer <both|gpu|cpu|d3d11|opengl> Renderer backend(s) (default: both)\n" +
         "  --vsync <off|on|both>                  VSync mode (default: off)\n" +
         "  --duration <sec>                       Measured duration per run (default: 8.0)\n" +
@@ -238,6 +238,7 @@ fn run_single_benchmark(
   let start_ms = @platform_window.monotonic_ms()
   let mut measure_start_ms = start_ms
   let mut measuring = warmup_ms <= 0.0
+  let mut tcs_measure_start = engine.text_cache_stats()
   let mut prev_ms = start_ms
   let mut last_flip_ms = start_ms
   let mut flip_count = 0
@@ -273,6 +274,7 @@ fn run_single_benchmark(
 
     // Periodically toggle animation phase (every ~650ms) so engine_core spring/tween tracks
     // continuously retarget on the render thread without per-frame Signal mutations.
+    let react_t0 = @platform_window.monotonic_ms()
     if frame_start - last_flip_ms >= cfg.flip_ms {
       last_flip_ms = frame_start
       flip_count = flip_count + 1
@@ -286,11 +288,13 @@ fn run_single_benchmark(
         theme.set(next_theme)
       }
     }
+    let react_t1 = @platform_window.monotonic_ms()
 
-    let adv_t0 = @platform_window.monotonic_ms()
+    let adv_t0 = react_t1
     let _ = @ui_reactive.drain_ui_tasks()
     engine.advance(ms=anim_dt)
     let adv_t1 = @platform_window.monotonic_ms()
+    let fstats = engine.stats()
 
     let ren_t0 = adv_t1
     let cur_bg = theme.peek().bg_canvas
@@ -298,6 +302,7 @@ fn run_single_benchmark(
     let frame_end = @platform_window.monotonic_ms()
 
     let frame_ms = frame_end - prev_ms
+    let reactive_ms = react_t1 - react_t0
     let advance_ms = adv_t1 - adv_t0
     let render_ms = frame_end - ren_t0
     prev_ms = frame_end
@@ -306,15 +311,24 @@ fn run_single_benchmark(
       if frame_end - start_ms >= warmup_ms {
         measuring = true
         measure_start_ms = frame_end
+        tcs_measure_start = engine.text_cache_stats()
       }
     } else {
-      samples.push({ frame_ms, advance_ms, render_ms, })
+      samples.push({
+        frame_ms,
+        reactive_ms,
+        advance_ms,
+        render_ms,
+        nodes_laid_out: fstats.nodes_laid_out,
+        skipped_subtrees: fstats.skipped_subtrees,
+      })
       if frame_end - measure_start_ms >= duration_ms {
         break
       }
     }
   }
 
+  let tcs_measure_end = engine.text_cache_stats()
   let actual_elapsed_s = (@platform_window.monotonic_ms() - measure_start_ms) /
     1000.0
   let info = win.renderer_info()
@@ -361,6 +375,10 @@ fn run_single_benchmark(
     last_quad_count=info.last_quad_count,
     atlas_glyph_count=info.atlas_glyph_count,
     rss_bytes=rss,
+    shaping_misses_delta=tcs_measure_end.shaping_misses -
+      tcs_measure_start.shaping_misses,
+    linebreak_misses_delta=tcs_measure_end.linebreak_misses -
+      tcs_measure_start.linebreak_misses,
     samples~,
   )
   println(format_single_report(result))
@@ -370,6 +388,10 @@ fn run_single_benchmark(
 ///|
 fn main {
   let cfg = parse_cli(@env.args())
+  if cfg.scene == "micro" {
+    run_micro_benchmarks()
+    return
+  }
   let scenes : Array[String] = match cfg.scene {
     "simple" => ["simple"]
     "complex" => ["complex"]

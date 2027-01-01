@@ -206,15 +206,25 @@ pub fn bind_visual_style(
   node : Node,
   compute : () -> @ui_protocol.VisualStyle,
 ) -> Unit {
-  let captured_ctx = @ui_reactive.capture_context_snapshot()
   let last : Ref[@ui_protocol.VisualStyle?] = Ref(None)
-  let _ = @ui_reactive.use_effect(fn() {
-    let style = @ui_reactive.with_context_snapshot(captured_ctx, compute)
-    if last.val != Some(style) {
-      last.val = Some(style)
-      @ui_protocol.emit_set_visual(node.id, style)
-    }
-  })
+  if @ui_reactive.has_active_scope() {
+    let _ = @ui_reactive.use_effect(fn() {
+      let style = compute()
+      if last.val != Some(style) {
+        last.val = Some(style)
+        @ui_protocol.emit_set_visual(node.id, style)
+      }
+    })
+  } else {
+    let captured_ctx = @ui_reactive.capture_context_snapshot()
+    let _ = @ui_reactive.use_effect(fn() {
+      let style = @ui_reactive.with_context_snapshot(captured_ctx, compute)
+      if last.val != Some(style) {
+        last.val = Some(style)
+        @ui_protocol.emit_set_visual(node.id, style)
+      }
+    })
+  }
 }
 
 ///|
@@ -224,15 +234,25 @@ pub fn bind_text_style(
   node : Node,
   compute : () -> @ui_protocol.TextStyle,
 ) -> Unit {
-  let captured_ctx = @ui_reactive.capture_context_snapshot()
   let last : Ref[@ui_protocol.TextStyle?] = Ref(None)
-  let _ = @ui_reactive.use_effect(fn() {
-    let style = @ui_reactive.with_context_snapshot(captured_ctx, compute)
-    if last.val != Some(style) {
-      last.val = Some(style)
-      @ui_protocol.emit_set_text_style(node.id, style)
-    }
-  })
+  if @ui_reactive.has_active_scope() {
+    let _ = @ui_reactive.use_effect(fn() {
+      let style = compute()
+      if last.val != Some(style) {
+        last.val = Some(style)
+        @ui_protocol.emit_set_text_style(node.id, style)
+      }
+    })
+  } else {
+    let captured_ctx = @ui_reactive.capture_context_snapshot()
+    let _ = @ui_reactive.use_effect(fn() {
+      let style = @ui_reactive.with_context_snapshot(captured_ctx, compute)
+      if last.val != Some(style) {
+        last.val = Some(style)
+        @ui_protocol.emit_set_text_style(node.id, style)
+      }
+    })
+  }
 }
 
 ///|
@@ -241,15 +261,25 @@ pub fn bind_layout_style(
   node : Node,
   compute : () -> @ui_protocol.LayoutStyle,
 ) -> Unit {
-  let captured_ctx = @ui_reactive.capture_context_snapshot()
   let last : Ref[@ui_protocol.LayoutStyle?] = Ref(None)
-  let _ = @ui_reactive.use_effect(fn() {
-    let style = @ui_reactive.with_context_snapshot(captured_ctx, compute)
-    if last.val != Some(style) {
-      last.val = Some(style)
-      @ui_protocol.emit_set_layout(node.id, style)
-    }
-  })
+  if @ui_reactive.has_active_scope() {
+    let _ = @ui_reactive.use_effect(fn() {
+      let style = compute()
+      if last.val != Some(style) {
+        last.val = Some(style)
+        @ui_protocol.emit_set_layout(node.id, style)
+      }
+    })
+  } else {
+    let captured_ctx = @ui_reactive.capture_context_snapshot()
+    let _ = @ui_reactive.use_effect(fn() {
+      let style = @ui_reactive.with_context_snapshot(captured_ctx, compute)
+      if last.val != Some(style) {
+        last.val = Some(style)
+        @ui_protocol.emit_set_layout(node.id, style)
+      }
+    })
+  }
 }
 
 ///|
@@ -351,13 +381,23 @@ pub fn bind_transform(
   node : Node,
   compute : () -> @ui_protocol.Transform2D,
 ) -> Unit {
-  let captured_ctx = @ui_reactive.capture_context_snapshot()
   let last : Ref[@ui_protocol.Transform2D?] = Ref(None)
-  let _ = @ui_reactive.use_effect(fn() {
-    let tr = @ui_reactive.with_context_snapshot(captured_ctx, compute)
-    if last.val != Some(tr) {
-      last.val = Some(tr)
-      @ui_protocol.emit_set_transform(node.id, tr)
-    }
-  })
+  if @ui_reactive.has_active_scope() {
+    let _ = @ui_reactive.use_effect(fn() {
+      let tr = compute()
+      if last.val != Some(tr) {
+        last.val = Some(tr)
+        @ui_protocol.emit_set_transform(node.id, tr)
+      }
+    })
+  } else {
+    let captured_ctx = @ui_reactive.capture_context_snapshot()
+    let _ = @ui_reactive.use_effect(fn() {
+      let tr = @ui_reactive.with_context_snapshot(captured_ctx, compute)
+      if last.val != Some(tr) {
+        last.val = Some(tr)
+        @ui_protocol.emit_set_transform(node.id, tr)
+      }
+    })
+  }
 }

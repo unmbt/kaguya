@@ -325,13 +325,16 @@ moonbit_bytes_t kaguya_img_decode_native(
     return moonbit_make_bytes(0, 0);
   }
 
-  HRESULT hr_co = g_kgy_co_init(NULL, COINIT_APARTMENTTHREADED);
-  int co_inited = (hr_co == S_OK || hr_co == S_FALSE) ? 1 : 0;
-  if (FAILED(hr_co) && hr_co != RPC_E_CHANGED_MODE) {
-    return moonbit_make_bytes(0, 0);
+  static IWICImagingFactory *g_kgy_wic_factory = NULL;
+  static int g_kgy_wic_com_ready = 0;
+  if (!g_kgy_wic_com_ready) {
+    HRESULT hr_co = g_kgy_co_init(NULL, COINIT_APARTMENTTHREADED);
+    if (FAILED(hr_co) && hr_co != RPC_E_CHANGED_MODE) {
+      return moonbit_make_bytes(0, 0);
+    }
+    g_kgy_wic_com_ready = 1;
   }
 
-  IWICImagingFactory *factory = NULL;
   IWICStream *stream = NULL;
   IWICBitmapDecoder *decoder = NULL;
   IWICBitmapFrameDecode *frame = NULL;
@@ -350,14 +353,20 @@ moonbit_bytes_t kaguya_img_decode_native(
   int32_t out_len = 0;
   HRESULT hr = S_OK;
 
-  hr = g_kgy_co_create(
-    &KGY_CLSID_WICImagingFactory,
-    NULL,
-    CLSCTX_INPROC_SERVER,
-    &KGY_IID_IWICImagingFactory,
-    (LPVOID *)&factory
-  );
-  if (FAILED(hr) || !factory) goto cleanup;
+  if (!g_kgy_wic_factory) {
+    hr = g_kgy_co_create(
+      &KGY_CLSID_WICImagingFactory,
+      NULL,
+      CLSCTX_INPROC_SERVER,
+      &KGY_IID_IWICImagingFactory,
+      (LPVOID *)&g_kgy_wic_factory
+    );
+    if (FAILED(hr) || !g_kgy_wic_factory) {
+      g_kgy_wic_factory = NULL;
+      goto cleanup;
+    }
+  }
+  IWICImagingFactory *factory = g_kgy_wic_factory;
 
   hr = IWICImagingFactory_CreateStream(factory, &stream);
   if (FAILED(hr) || !stream) goto cleanup;
@@ -469,10 +478,6 @@ cleanup:
   if (frame) IWICBitmapFrameDecode_Release(frame);
   if (decoder) IWICBitmapDecoder_Release(decoder);
   if (stream) IWICStream_Release(stream);
-  if (factory) IWICImagingFactory_Release(factory);
-  if (co_inited && g_kgy_co_uninit) {
-    g_kgy_co_uninit();
-  }
   return result ? result : moonbit_make_bytes(0, 0);
 #elif defined(__linux__)
   int32_t encoded_len = Moonbit_array_length(encoded_b);

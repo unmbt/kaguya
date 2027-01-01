@@ -61,6 +61,8 @@ pub fn finish_scope_exit(ReactiveScope) -> Unit
 
 pub fn format_diagnostic(ReactiveDiagnostic) -> String
 
+pub fn has_active_scope() -> Bool
+
 pub fn has_pending_ui_tasks() -> Bool
 
 pub fn is_diagnostics_enabled() -> Bool
@@ -289,6 +291,7 @@ pub(all) struct StateStoreHook {
 
 pub struct UiChannel[T] {
   mut buffer : Array[T]
+  mut head : Int32
   mut closed : Bool
   mut drain_scheduled : Bool
   on_message : ((T) -> Unit)?

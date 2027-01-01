@@ -909,6 +909,7 @@ pub struct VectorCanvas {
   width : Int32
   height : Int32
   pixels : FixedArray[Byte]
+  priv mut cov_scratch : FixedArray[Double]
 }
 
 ///|
@@ -916,7 +917,12 @@ pub struct VectorCanvas {
 pub fn VectorCanvas::new(width : Int32, height : Int32) -> VectorCanvas {
   let w = if width < 1 { 1 } else { width }
   let h = if height < 1 { 1 } else { height }
-  { width: w, height: h, pixels: FixedArray::make(w * h * 4, b'\x00'), }
+  {
+    width: w,
+    height: h,
+    pixels: FixedArray::make(w * h * 4, b'\x00'),
+    cov_scratch: FixedArray::make(0, 0.0),
+  }
 }
 
 ///|
@@ -1567,7 +1573,23 @@ pub fn VectorCanvas::stroke_path(
   }
   let bw = bx1 - bx0
   let bh = by1 - by0
-  let cov_mask = FixedArray::make(bw * bh, 0.0)
+  let needed = bw * bh
+  if self.cov_scratch.length() < needed {
+    let mut cap = if self.cov_scratch.length() > 0 {
+      self.cov_scratch.length()
+    } else {
+      256
+    }
+    while cap < needed {
+      cap = cap * 2
+    }
+    self.cov_scratch = FixedArray::make(cap, 0.0)
+  } else {
+    for i in 0..<needed {
+      self.cov_scratch[i] = 0.0
+    }
+  }
+  let cov_mask = self.cov_scratch
   for seg in segs {
     let (ax, ay, bx, by, cap_start, cap_end) = seg
     let sx0 = {

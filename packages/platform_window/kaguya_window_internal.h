@@ -140,6 +140,10 @@ typedef struct {
   float width;
   float height;
   uint32_t state_bits;
+  int32_t first_child;
+  int32_t last_child;
+  int32_t next_sibling;
+  int32_t prev_sibling;
   char role[32];
   char label[256];
   char value[256];
@@ -179,6 +183,9 @@ typedef struct {
   KgyA11yNodeRecord *nodes;
   int32_t node_count;
   int32_t node_cap;
+  uint32_t *id_hash_keys;
+  int32_t *id_hash_vals;
+  int32_t id_hash_cap;
   char *last_update_json;
   int32_t last_update_json_len;
   char last_announcement[512];

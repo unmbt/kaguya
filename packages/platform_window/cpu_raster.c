@@ -277,6 +277,7 @@ typedef struct {
   const KgyCpuQuad *quads;
   const int32_t *band_offsets;
   const int32_t *band_quads;
+  const uint64_t *band_xmasks;
   const uint8_t *r8_atlas;
   int32_t r8_w;
   int32_t r8_h;
@@ -316,7 +317,12 @@ struct KgyCpuRasterState {
   int32_t bands_cap;
 
   int32_t *band_quads;
+  uint64_t *band_xmasks;
   int32_t band_quads_cap;
+
+  float *backdrop_tmp;
+  float *backdrop_blr;
+  int32_t backdrop_buf_cap;
 
   uint8_t *tile_dirty;
   int32_t *dirty_tiles;
@@ -912,15 +918,69 @@ static void kgy_draw_glyph_tile(
   if (q->fast_1to1) {
     int32_t aw = job->r8_w;
     int32_t ah = job->r8_h;
+    int32_t ax_off = q->atlas_x - q->rx_i;
+    int32_t ay_off = q->atlas_y - q->ry_i;
+    int32_t vx0 = x0;
+    int32_t vx1 = x1;
+    if (vx0 + ax_off < 0) vx0 = -ax_off;
+    if (vx1 + ax_off > aw) vx1 = aw - ax_off;
+    if (vx0 >= vx1) return;
+#if KGY_CPU_HAS_SSE2
+    const __m128i zero = _mm_setzero_si128();
+    const __m128i c128 = _mm_set1_epi16(128);
+    const __m128i c255 = _mm_set1_epi16(255);
+    const __m128i src_col = _mm_set_epi16(
+      255, (short)sr, (short)sg, (short)sb,
+      255, (short)sr, (short)sg, (short)sb
+    );
+    const __m128i alpha_ff = _mm_set1_epi32((int)0xFF000000U);
+#endif
     for (int32_t py = y0; py < y1; py++) {
-      int32_t sy = q->atlas_y + (py - q->ry_i);
+      int32_t sy = py + ay_off;
       if (sy < 0 || sy >= ah) continue;
-      const uint8_t *arow = job->r8_atlas + sy * aw;
+      const uint8_t *arow = job->r8_atlas + sy * aw + ax_off;
       uint32_t *row = fb + py * stride;
-      for (int32_t px = x0; px < x1; px++) {
-        int32_t sx = q->atlas_x + (px - q->rx_i);
-        if (sx < 0 || sx >= aw) continue;
-        uint32_t cov_u8 = arow[sx];
+      int32_t px = vx0;
+#if KGY_CPU_HAS_SSE2
+      if (base_a == 255U) {
+        for (; px + 4 <= vx1; px += 4) {
+          uint32_t cov4 = 0U;
+          memcpy(&cov4, arow + px, 4);
+          if (cov4 == 0U) continue;
+          uint32_t c0 = cov4 & 0xFFU;
+          uint32_t c1 = (cov4 >> 8) & 0xFFU;
+          uint32_t c2 = (cov4 >> 16) & 0xFFU;
+          uint32_t c3 = (cov4 >> 24) & 0xFFU;
+          __m128i dpx = _mm_loadu_si128((const __m128i *)(row + px));
+          __m128i d_lo = _mm_unpacklo_epi8(dpx, zero);
+          __m128i d_hi = _mm_unpackhi_epi8(dpx, zero);
+          __m128i a_lo = _mm_set_epi16(
+            (short)c1, (short)c1, (short)c1, (short)c1,
+            (short)c0, (short)c0, (short)c0, (short)c0
+          );
+          __m128i a_hi = _mm_set_epi16(
+            (short)c3, (short)c3, (short)c3, (short)c3,
+            (short)c2, (short)c2, (short)c2, (short)c2
+          );
+          __m128i inv_lo = _mm_sub_epi16(c255, a_lo);
+          __m128i inv_hi = _mm_sub_epi16(c255, a_hi);
+          __m128i t_lo = _mm_add_epi16(
+            _mm_add_epi16(_mm_mullo_epi16(src_col, a_lo), _mm_mullo_epi16(d_lo, inv_lo)),
+            c128
+          );
+          __m128i o_lo = _mm_srli_epi16(_mm_add_epi16(t_lo, _mm_srli_epi16(t_lo, 8)), 8);
+          __m128i t_hi = _mm_add_epi16(
+            _mm_add_epi16(_mm_mullo_epi16(src_col, a_hi), _mm_mullo_epi16(d_hi, inv_hi)),
+            c128
+          );
+          __m128i o_hi = _mm_srli_epi16(_mm_add_epi16(t_hi, _mm_srli_epi16(t_hi, 8)), 8);
+          __m128i packed = _mm_or_si128(_mm_packus_epi16(o_lo, o_hi), alpha_ff);
+          _mm_storeu_si128((__m128i *)(row + px), packed);
+        }
+      }
+#endif
+      for (; px < vx1; px++) {
+        uint32_t cov_u8 = arow[px];
         if (cov_u8 == 0U) continue;
         uint32_t a = (base_a == 255U) ? cov_u8 : kgy_div255_round(base_a * cov_u8);
         if (a > 0U) {
@@ -992,15 +1052,61 @@ static void kgy_draw_image_rgba_tile(
   if (q->fast_1to1) {
     int32_t aw = job->rgba_w;
     int32_t ah = job->rgba_h;
+    int32_t ax_off = q->atlas_x - q->rx_i;
+    int32_t ay_off = q->atlas_y - q->ry_i;
+    int32_t vx0 = x0;
+    int32_t vx1 = x1;
+    if (vx0 + ax_off < 0) vx0 = -ax_off;
+    if (vx1 + ax_off > aw) vx1 = aw - ax_off;
+    if (vx0 >= vx1) return;
+#if KGY_CPU_HAS_SSE2
+    const __m128i zero = _mm_setzero_si128();
+    const __m128i c128 = _mm_set1_epi16(128);
+    const __m128i c255 = _mm_set1_epi16(255);
+    const __m128i mask_ga = _mm_set1_epi32((int)0xFF00FF00U);
+    const __m128i mask_r  = _mm_set1_epi32(0x000000FF);
+    const __m128i mask_b  = _mm_set1_epi32(0x00FF0000);
+    const __m128i alpha_ff = _mm_set1_epi32((int)0xFF000000U);
+#endif
     for (int32_t py = y0; py < y1; py++) {
-      int32_t sy = q->atlas_y + (py - q->ry_i);
+      int32_t sy = py + ay_off;
       if (sy < 0 || sy >= ah) continue;
-      const uint8_t *srow = job->rgba_atlas + sy * aw * 4;
+      const uint8_t *srow = job->rgba_atlas + (sy * aw + ax_off) * 4;
       uint8_t *drow = (uint8_t *)(fb + py * stride);
-      for (int32_t px = x0; px < x1; px++) {
-        int32_t sx = q->atlas_x + (px - q->rx_i);
-        if (sx < 0 || sx >= aw) continue;
-        const uint8_t *sp = srow + sx * 4;
+      int32_t px = vx0;
+#if KGY_CPU_HAS_SSE2
+      if (base_a == 255U) {
+        for (; px + 4 <= vx1; px += 4) {
+          __m128i srgba = _mm_loadu_si128((const __m128i *)(srow + px * 4));
+          /* RGBA -> BGRA */
+          __m128i sbgra = _mm_or_si128(
+            _mm_and_si128(srgba, mask_ga),
+            _mm_or_si128(
+              _mm_slli_epi32(_mm_and_si128(srgba, mask_r), 16),
+              _mm_srli_epi32(_mm_and_si128(srgba, mask_b), 16)
+            )
+          );
+          __m128i dpx = _mm_loadu_si128((const __m128i *)(drow + px * 4));
+          __m128i s_lo = _mm_unpacklo_epi8(sbgra, zero);
+          __m128i s_hi = _mm_unpackhi_epi8(sbgra, zero);
+          __m128i a_lo = _mm_shufflehi_epi16(_mm_shufflelo_epi16(s_lo, _MM_SHUFFLE(3, 3, 3, 3)), _MM_SHUFFLE(3, 3, 3, 3));
+          __m128i a_hi = _mm_shufflehi_epi16(_mm_shufflelo_epi16(s_hi, _MM_SHUFFLE(3, 3, 3, 3)), _MM_SHUFFLE(3, 3, 3, 3));
+          __m128i inv_lo = _mm_sub_epi16(c255, a_lo);
+          __m128i inv_hi = _mm_sub_epi16(c255, a_hi);
+          __m128i d_lo = _mm_unpacklo_epi8(dpx, zero);
+          __m128i d_hi = _mm_unpackhi_epi8(dpx, zero);
+          __m128i td_lo = _mm_add_epi16(_mm_mullo_epi16(d_lo, inv_lo), c128);
+          __m128i sd_lo = _mm_srli_epi16(_mm_add_epi16(td_lo, _mm_srli_epi16(td_lo, 8)), 8);
+          __m128i td_hi = _mm_add_epi16(_mm_mullo_epi16(d_hi, inv_hi), c128);
+          __m128i sd_hi = _mm_srli_epi16(_mm_add_epi16(td_hi, _mm_srli_epi16(td_hi, 8)), 8);
+          __m128i sd_packed = _mm_packus_epi16(sd_lo, sd_hi);
+          __m128i out = _mm_or_si128(_mm_adds_epu8(sbgra, sd_packed), alpha_ff);
+          _mm_storeu_si128((__m128i *)(drow + px * 4), out);
+        }
+      }
+#endif
+      for (; px < vx1; px++) {
+        const uint8_t *sp = srow + px * 4;
         uint32_t pa = sp[3];
         if (pa == 0U) continue;
         uint8_t *dp = drow + px * 4;
@@ -1447,7 +1553,12 @@ static void kgy_rasterize_tile(const KgyCpuRenderJob *job, int32_t tile_id) {
     }
   }
 
+  const uint64_t *xmasks = job->band_xmasks;
+  const uint64_t tile_bit = (tx < 64) ? (1ULL << tx) : ~0ULL;
   for (int32_t bi = start_idx; bi < b_end; bi++) {
+    if (xmasks && (xmasks[bi] & tile_bit) == 0ULL) {
+      continue;
+    }
     const KgyCpuQuad *q = &job->quads[job->band_quads[bi]];
     if (q->x1 <= tx0 || q->x0 >= tx1 || q->y1 <= ty0 || q->y0 >= ty1) {
       continue;
@@ -1513,6 +1624,9 @@ void kgy_cpu_raster_destroy(KgyNativeWindow *win) {
   if (c->band_counts) free(c->band_counts);
   if (c->band_offsets) free(c->band_offsets);
   if (c->band_quads) free(c->band_quads);
+  if (c->band_xmasks) free(c->band_xmasks);
+  if (c->backdrop_tmp) free(c->backdrop_tmp);
+  if (c->backdrop_blr) free(c->backdrop_blr);
   if (c->tile_dirty) free(c->tile_dirty);
   if (c->dirty_tiles) free(c->dirty_tiles);
   free(c);
@@ -1898,8 +2012,14 @@ static int32_t kgy_cpu_dispatch_normal_run(
     int32_t next_cap = c->band_quads_cap > 0 ? c->band_quads_cap * 2 : 1024;
     while (next_cap < total_band_refs) next_cap *= 2;
     int32_t *nbq = (int32_t *)realloc(c->band_quads, (size_t)next_cap * sizeof(int32_t));
-    if (!nbq) return 0;
+    uint64_t *nbm = (uint64_t *)realloc(c->band_xmasks, (size_t)next_cap * sizeof(uint64_t));
+    if (!nbq || !nbm) {
+      if (nbq) c->band_quads = nbq;
+      if (nbm) c->band_xmasks = nbm;
+      return 0;
+    }
     c->band_quads = nbq;
+    c->band_xmasks = nbm;
     c->band_quads_cap = next_cap;
   }
 
@@ -1911,11 +2031,25 @@ static int32_t kgy_cpu_dispatch_normal_run(
   }
   c->band_offsets[tiles_y] = acc;
 
+  int use_xmasks = (tiles_x <= 64);
   for (int32_t qi = 0; qi < vis_count; qi++) {
     int32_t by_lo = c->quads[qi].y0 / KGY_TILE_SIZE;
     int32_t by_hi = (c->quads[qi].y1 - 1) / KGY_TILE_SIZE;
+    uint64_t xm = ~0ULL;
+    if (use_xmasks) {
+      int32_t tx_lo = c->quads[qi].x0 / KGY_TILE_SIZE;
+      int32_t tx_hi = (c->quads[qi].x1 - 1) / KGY_TILE_SIZE;
+      if (tx_lo < 0) tx_lo = 0;
+      if (tx_hi > 63) tx_hi = 63;
+      uint64_t hi_mask = (tx_hi == 63) ? ~0ULL : ((1ULL << (tx_hi + 1)) - 1ULL);
+      xm = hi_mask & ~((1ULL << tx_lo) - 1ULL);
+    }
     for (int32_t by = by_lo; by <= by_hi; by++) {
-      c->band_quads[c->band_counts[by]++] = qi;
+      int32_t slot = c->band_counts[by]++;
+      c->band_quads[slot] = qi;
+      if (use_xmasks) {
+        c->band_xmasks[slot] = xm;
+      }
     }
   }
 
@@ -1928,6 +2062,7 @@ static int32_t kgy_cpu_dispatch_normal_run(
   job.quads = c->quads;
   job.band_offsets = c->band_offsets;
   job.band_quads = c->band_quads;
+  job.band_xmasks = use_xmasks ? c->band_xmasks : NULL;
   job.r8_atlas = c->r8_atlas;
   job.r8_w = c->r8_w;
   job.r8_h = c->r8_h;
@@ -2130,9 +2265,34 @@ static void kgy_cpu_draw_backdrop_effect(
   int32_t sy1 = kgy_clamp_i32(y1 + rad, 0, phys_h);
   int32_t sw = sx1 - sx0, sh = sy1 - sy0;
   if (sw <= 0 || sh <= 0) return;
-  float *tmp = (float *)malloc((size_t)sw * (size_t)sh * 3 * sizeof(float));
-  float *blr = (float *)malloc((size_t)sw * (size_t)sh * 3 * sizeof(float));
-  if (!tmp || !blr) { free(tmp); free(blr); return; }
+  int32_t needed_floats = sw * sh * 3;
+  float *tmp = NULL;
+  float *blr = NULL;
+  int own_tmp = 0;
+  KgyCpuRasterState *c_state = win ? win->cpu_rast : NULL;
+  if (c_state) {
+    if (needed_floats > c_state->backdrop_buf_cap) {
+      int32_t next_cap = c_state->backdrop_buf_cap > 0 ? c_state->backdrop_buf_cap * 2 : 65536;
+      while (next_cap < needed_floats) next_cap *= 2;
+      float *nt = (float *)realloc(c_state->backdrop_tmp, (size_t)next_cap * sizeof(float));
+      float *nb = (float *)realloc(c_state->backdrop_blr, (size_t)next_cap * sizeof(float));
+      if (!nt || !nb) {
+        if (nt) c_state->backdrop_tmp = nt;
+        if (nb) c_state->backdrop_blr = nb;
+        return;
+      }
+      c_state->backdrop_tmp = nt;
+      c_state->backdrop_blr = nb;
+      c_state->backdrop_buf_cap = next_cap;
+    }
+    tmp = c_state->backdrop_tmp;
+    blr = c_state->backdrop_blr;
+  } else {
+    tmp = (float *)malloc((size_t)needed_floats * sizeof(float));
+    blr = (float *)malloc((size_t)needed_floats * sizeof(float));
+    own_tmp = 1;
+    if (!tmp || !blr) { free(tmp); free(blr); return; }
+  }
   for (int32_t ly = 0; ly < sh; ly++) {
     int32_t gy = sy0 + ly;
     float sr = 0.0f, sg = 0.0f, sb = 0.0f;
@@ -2219,8 +2379,10 @@ static void kgy_cpu_draw_backdrop_effect(
       kgy_blend_pixel_bgra_u8(dst_buf + ((size_t)py * (size_t)phys_w + (size_t)px) * 4, out_r, out_g, out_b, a8);
     }
   }
-  free(tmp);
-  free(blr);
+  if (own_tmp) {
+    free(tmp);
+    free(blr);
+  }
 }
 
 static void kgy_cpu_composite_crt_content(

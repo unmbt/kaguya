@@ -99,31 +99,6 @@ fn unrotate_point(
 }
 
 ///|
-fn eval_gradient_t(
-  ux : Float,
-  uy : Float,
-  kind : @ui_protocol.GradientKind,
-) -> Float {
-  match kind {
-    Linear(angle_deg~) => {
-      let rad = angle_deg.to_double() * 0.017453292519943295
-      let dx = Float::from_double(@math.cos(rad))
-      let dy = Float::from_double(@math.sin(rad))
-      clamp_f32(
-        (ux - (0.5 : Float)) * dx + (uy - (0.5 : Float)) * dy + (0.5 : Float),
-        0.0,
-        1.0,
-      )
-    }
-    Radial => {
-      let rx = (ux - (0.5 : Float)) * (2.0 : Float)
-      let ry = (uy - (0.5 : Float)) * (2.0 : Float)
-      clamp_f32((rx * rx + ry * ry).sqrt(), 0.0, 1.0)
-    }
-  }
-}
-
-///|
 fn lerp_color(
   a : @ui_protocol.Color,
   b : @ui_protocol.Color,
@@ -205,23 +180,66 @@ fn Framebuffer::fill_gradient_rect_ex(
   let cx = rect.x + hw
   let cy = rect.y + hh
   let r = clamp_f32(radius, 0.0, min_f32(hw, hh))
+  let has_rclip = clip_radius > (0.01 : Float)
+  let rot_a = rot_angle.to_double()
+  let is_rotated = rot_a > 1.0e-5 || rot_a < -1.0e-5
+  let rot_c = if is_rotated { @math.cos(-rot_a) } else { 1.0 }
+  let rot_s = if is_rotated { @math.sin(-rot_a) } else { 0.0 }
+  let (is_linear, grad_dx, grad_dy) = match gradient.kind {
+    Linear(angle_deg~) => {
+      let rad = angle_deg.to_double() * 0.017453292519943295
+      (
+        true,
+        Float::from_double(@math.cos(rad)),
+        Float::from_double(@math.sin(rad)),
+      )
+    }
+    Radial => (false, (0.0 : Float), (0.0 : Float))
+  }
+  let inv_w = (1.0 : Float) / rect.width
+  let inv_h = (1.0 : Float) / rect.height
   for y in y0..<y1 {
     let py = Float::from_int(y) + (0.5 : Float)
     for x in x0..<x1 {
       let px = Float::from_int(x) + (0.5 : Float)
-      let cm = clip_mask_at(px, py, rclip, clip_radius)
+      let cm = if has_rclip {
+        clip_mask_at(px, py, rclip, clip_radius)
+      } else {
+        (1.0 : Float)
+      }
       if cm <= (0.001 : Float) {
         continue
       }
-      let (lx, ly) = unrotate_point(px, py, rot_cx, rot_cy, rot_angle)
+      let (lx, ly) = if is_rotated {
+        let dx = (px - rot_cx).to_double()
+        let dy = (py - rot_cy).to_double()
+        (
+          rot_cx + Float::from_double(dx * rot_c - dy * rot_s),
+          rot_cy + Float::from_double(dx * rot_s + dy * rot_c),
+        )
+      } else {
+        (px, py)
+      }
       let d = rounded_box_sdf(lx, ly, cx, cy, hw, hh, r)
       let cov = clamp_f32((0.5 : Float) - d, 0.0, 1.0) * cm
       if cov <= (0.001 : Float) {
         continue
       }
-      let ux = (lx - rect.x) / rect.width
-      let uy = (ly - rect.y) / rect.height
-      let t = eval_gradient_t(ux, uy, gradient.kind)
+      let ux = (lx - rect.x) * inv_w
+      let uy = (ly - rect.y) * inv_h
+      let t = if is_linear {
+        clamp_f32(
+          (ux - (0.5 : Float)) * grad_dx +
+          (uy - (0.5 : Float)) * grad_dy +
+          (0.5 : Float),
+          0.0,
+          1.0,
+        )
+      } else {
+        let rx = (ux - (0.5 : Float)) * (2.0 : Float)
+        let ry = (uy - (0.5 : Float)) * (2.0 : Float)
+        clamp_f32((rx * rx + ry * ry).sqrt(), 0.0, 1.0)
+      }
       let (cr, cg, cb, ca) = lerp_color(
         gradient.start_color,
         gradient.end_color,
@@ -277,15 +295,46 @@ fn Framebuffer::stroke_gradient_rect_ex(
   let cx = rect.x + hw
   let cy = rect.y + hh
   let r = clamp_f32(radius, 0.0, min_f32(hw, hh))
+  let has_rclip = clip_radius > (0.01 : Float)
+  let rot_a = rot_angle.to_double()
+  let is_rotated = rot_a > 1.0e-5 || rot_a < -1.0e-5
+  let rot_c = if is_rotated { @math.cos(-rot_a) } else { 1.0 }
+  let rot_s = if is_rotated { @math.sin(-rot_a) } else { 0.0 }
+  let (is_linear, grad_dx, grad_dy) = match gradient.kind {
+    Linear(angle_deg~) => {
+      let rad = angle_deg.to_double() * 0.017453292519943295
+      (
+        true,
+        Float::from_double(@math.cos(rad)),
+        Float::from_double(@math.sin(rad)),
+      )
+    }
+    Radial => (false, (0.0 : Float), (0.0 : Float))
+  }
+  let inv_w = (1.0 : Float) / rect.width
+  let inv_h = (1.0 : Float) / rect.height
   for y in y0..<y1 {
     let py = Float::from_int(y) + (0.5 : Float)
     for x in x0..<x1 {
       let px = Float::from_int(x) + (0.5 : Float)
-      let cm = clip_mask_at(px, py, rclip, clip_radius)
+      let cm = if has_rclip {
+        clip_mask_at(px, py, rclip, clip_radius)
+      } else {
+        (1.0 : Float)
+      }
       if cm <= (0.001 : Float) {
         continue
       }
-      let (lx, ly) = unrotate_point(px, py, rot_cx, rot_cy, rot_angle)
+      let (lx, ly) = if is_rotated {
+        let dx = (px - rot_cx).to_double()
+        let dy = (py - rot_cy).to_double()
+        (
+          rot_cx + Float::from_double(dx * rot_c - dy * rot_s),
+          rot_cy + Float::from_double(dx * rot_s + dy * rot_c),
+        )
+      } else {
+        (px, py)
+      }
       let d = rounded_box_sdf(lx, ly, cx, cy, hw, hh, r)
       let outer = clamp_f32((0.5 : Float) - d, 0.0, 1.0)
       let inner = clamp_f32(d + stroke_width + (0.5 : Float), 0.0, 1.0)
@@ -293,9 +342,21 @@ fn Framebuffer::stroke_gradient_rect_ex(
       if cov <= (0.001 : Float) {
         continue
       }
-      let ux = (lx - rect.x) / rect.width
-      let uy = (ly - rect.y) / rect.height
-      let t = eval_gradient_t(ux, uy, gradient.kind)
+      let ux = (lx - rect.x) * inv_w
+      let uy = (ly - rect.y) * inv_h
+      let t = if is_linear {
+        clamp_f32(
+          (ux - (0.5 : Float)) * grad_dx +
+          (uy - (0.5 : Float)) * grad_dy +
+          (0.5 : Float),
+          0.0,
+          1.0,
+        )
+      } else {
+        let rx = (ux - (0.5 : Float)) * (2.0 : Float)
+        let ry = (uy - (0.5 : Float)) * (2.0 : Float)
+        clamp_f32((rx * rx + ry * ry).sqrt(), 0.0, 1.0)
+      }
       let (cr, cg, cb, ca) = lerp_color(
         gradient.start_color,
         gradient.end_color,

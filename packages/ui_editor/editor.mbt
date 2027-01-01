@@ -442,7 +442,8 @@ pub(all) struct EditorCursor {
 
 ///|
 priv struct EditorUndoEntry {
-  text : String
+  pieces : Array[Piece]
+  total_len : Int32
   cursors : Array[EditorCursor]
 }
 
@@ -450,14 +451,17 @@ priv struct EditorUndoEntry {
 /// High-level multi-cursor code editor state backed by `PieceTable`, undo/redo history,
 /// IME composition preedit, and incremental per-line syntax highlighting cache.
 struct CodeEditorState {
-  mut buffer : PieceTable
+  buffer : PieceTable
   mut cursors : Array[EditorCursor]
   language : SyntaxLanguage
   undo_stack : Array[EditorUndoEntry]
   redo_stack : Array[EditorUndoEntry]
   version : @ui_reactive.Signal[Int32]
+  doc_version : @ui_reactive.Signal[Int32]
   preedit : @ui_reactive.Signal[String]
   highlight_cache : Map[String, Array[SyntaxSpan]]
+  mut cached_ranges_ver : Int32
+  mut cached_ranges : Array[(Int32, Int32)]
 }
 
 ///|
@@ -475,9 +479,32 @@ pub fn CodeEditorState::new(
     undo_stack: [],
     redo_stack: [],
     version: @ui_reactive.use_signal(0),
+    doc_version: @ui_reactive.use_signal(0),
     preedit: @ui_reactive.use_signal(""),
     highlight_cache: Map([]),
+    cached_ranges_ver: -1,
+    cached_ranges: [],
   }
+}
+
+///|
+fn CodeEditorState::line_char_ranges_cached(
+  self : CodeEditorState,
+) -> Array[(Int32, Int32)] {
+  let dv = self.doc_version.peek()
+  if self.cached_ranges_ver != dv {
+    self.cached_ranges = self.buffer.line_char_ranges()
+    self.cached_ranges_ver = dv
+  }
+  self.cached_ranges
+}
+
+///|
+fn CodeEditorState::bump_doc(self : CodeEditorState) -> Unit {
+  @ui_reactive.batch(fn() {
+    self.doc_version.update(fn(v) { v + 1 })
+    self.version.update(fn(v) { v + 1 })
+  })
 }
 
 ///|
@@ -646,7 +673,8 @@ pub fn CodeEditorState::add_cursor(
 ///|
 fn CodeEditorState::push_undo(self : CodeEditorState) -> Unit {
   self.undo_stack.push({
-    text: self.buffer.text(),
+    pieces: self.buffer.pieces.copy(),
+    total_len: self.buffer.total_len,
     cursors: self.cursors.copy(),
   })
   if self.undo_stack.length() > 128 {
@@ -686,7 +714,7 @@ pub fn CodeEditorState::insert_at_cursors(
     next_cursors.push({ caret: next_pos, anchor: next_pos, })
   }
   self.cursors = next_cursors
-  self.version.update(fn(v) { v + 1 })
+  self.bump_doc()
 }
 
 ///|
@@ -716,7 +744,7 @@ pub fn CodeEditorState::backspace_at_cursors(self : CodeEditorState) -> Unit {
     }
   }
   self.cursors = next_cursors
-  self.version.update(fn(v) { v + 1 })
+  self.bump_doc()
 }
 
 ///|
@@ -759,7 +787,7 @@ pub fn CodeEditorState::delete_forward_at_cursors(
     }
   }
   self.cursors = next_cursors
-  self.version.update(fn(v) { v + 1 })
+  self.bump_doc()
 }
 
 ///|
@@ -900,13 +928,15 @@ pub fn CodeEditorState::undo(self : CodeEditorState) -> Bool {
     return false
   }
   self.redo_stack.push({
-    text: self.buffer.text(),
+    pieces: self.buffer.pieces.copy(),
+    total_len: self.buffer.total_len,
     cursors: self.cursors.copy(),
   })
   if self.undo_stack.pop() is Some(prev) {
-    self.buffer = PieceTable::new(initial=prev.text)
+    self.buffer.pieces = prev.pieces.copy()
+    self.buffer.total_len = prev.total_len
     self.cursors = prev.cursors
-    self.version.update(fn(v) { v + 1 })
+    self.bump_doc()
     true
   } else {
     false
@@ -920,13 +950,15 @@ pub fn CodeEditorState::redo(self : CodeEditorState) -> Bool {
     return false
   }
   self.undo_stack.push({
-    text: self.buffer.text(),
+    pieces: self.buffer.pieces.copy(),
+    total_len: self.buffer.total_len,
     cursors: self.cursors.copy(),
   })
   if self.redo_stack.pop() is Some(next) {
-    self.buffer = PieceTable::new(initial=next.text)
+    self.buffer.pieces = next.pieces.copy()
+    self.buffer.total_len = next.total_len
     self.cursors = next.cursors
-    self.version.update(fn(v) { v + 1 })
+    self.bump_doc()
     true
   } else {
     false
@@ -984,13 +1016,6 @@ pub fn CodeEditorState::highlighted_lines(
 }
 
 ///|
-#derive(Eq)
-priv struct LineSelection {
-  col_lo : Int32
-  col_hi : Int32
-}
-
-///|
 fn offset_to_line_col(
   ranges : Array[(Int32, Int32)],
   offset : Int32,
@@ -999,56 +1024,59 @@ fn offset_to_line_col(
   if n == 0 {
     return (0, 0)
   }
-  for i in 0..<n {
-    let (l_start, l_end) = ranges[i]
-    if offset <= l_end || i + 1 == n {
-      let col = editor_clamp_i32(offset - l_start, 0, l_end - l_start)
-      return (i, col)
+  let mut lo = 0
+  let mut hi = n - 1
+  while lo < hi {
+    let mid = lo + (hi - lo) / 2
+    if offset <= ranges[mid].1 {
+      hi = mid
+    } else {
+      lo = mid + 1
     }
   }
-  let (last_s, last_e) = ranges[n - 1]
-  (n - 1, last_e - last_s)
+  let (l_start, l_end) = ranges[lo]
+  let col = editor_clamp_i32(offset - l_start, 0, l_end - l_start)
+  (lo, col)
 }
 
 ///|
-fn CodeEditorState::line_selections(
+fn CodeEditorState::selection_for_line(
   self : CodeEditorState,
-) -> Array[LineSelection] {
-  let ranges = self.buffer.line_char_ranges()
-  let out : Array[LineSelection] = Array(capacity=ranges.length())
-  for r in ranges {
-    let (l_start, l_end) = r
-    let line_len = l_end - l_start
-    let mut best_lo = line_len
-    let mut best_hi = 0
-    let mut has_part = false
-    for cur in self.cursors {
-      if cur.anchor == cur.caret {
-        continue
-      }
-      let lo = if cur.anchor < cur.caret { cur.anchor } else { cur.caret }
-      let hi = if cur.anchor < cur.caret { cur.caret } else { cur.anchor }
-      if l_start < l_end && lo < l_end && hi > l_start {
-        let c0 = if lo > l_start { lo - l_start } else { 0 }
-        let c1 = if hi < l_end { hi - l_start } else { line_len }
-        if c0 < c1 {
-          has_part = true
-          if c0 < best_lo {
-            best_lo = c0
-          }
-          if c1 > best_hi {
-            best_hi = c1
-          }
+  l_start : Int32,
+  l_end : Int32,
+) -> (Int32, Int32) {
+  let line_len = l_end - l_start
+  if line_len <= 0 {
+    return (0, 0)
+  }
+  let mut best_lo = line_len
+  let mut best_hi = 0
+  let mut has_part = false
+  for cur in self.cursors {
+    if cur.anchor == cur.caret {
+      continue
+    }
+    let lo = if cur.anchor < cur.caret { cur.anchor } else { cur.caret }
+    let hi = if cur.anchor < cur.caret { cur.caret } else { cur.anchor }
+    if lo < l_end && hi > l_start {
+      let c0 = if lo > l_start { lo - l_start } else { 0 }
+      let c1 = if hi < l_end { hi - l_start } else { line_len }
+      if c0 < c1 {
+        has_part = true
+        if c0 < best_lo {
+          best_lo = c0
+        }
+        if c1 > best_hi {
+          best_hi = c1
         }
       }
     }
-    if has_part {
-      out.push({ col_lo: best_lo, col_hi: best_hi, })
-    } else {
-      out.push({ col_lo: 0, col_hi: 0, })
-    }
   }
-  out
+  if has_part {
+    (best_lo, best_hi)
+  } else {
+    (0, 0)
+  }
 }
 
 ///|
@@ -1058,6 +1086,9 @@ priv struct MountedSpan {
   char_start : Int32
   char_len : Int32
   text : String
+  mut last_caret : Int32
+  mut last_lo : Int32
+  mut last_hi : Int32
 }
 
 ///|
@@ -1244,6 +1275,7 @@ pub fn code_editor(
   let drag_anchor : Ref[Int32] = Ref(0)
   let scroll_x_ref : Ref[Float] = Ref(0.0)
   let scroll_y_ref : Ref[Float] = Ref(0.0)
+  let scroll_y_sig = @ui_reactive.use_signal((0.0 : Float))
   let lines_rect_ref : Ref[@ui_reactive.ReadonlySignal[@ui_dsl.NodeRect]?] = Ref(
     None,
   )
@@ -1254,12 +1286,18 @@ pub fn code_editor(
   let code_x_offset : Float = EDITOR_ROW_PAD_X +
     (if show_line_numbers { EDITOR_GUTTER_W } else { (0.0 : Float) })
   let hit_test_editor = fn(rel_x : Float, rel_y : Float) -> Int32 {
-    let ranges = state.buffer.line_char_ranges()
+    let ranges = state.line_char_ranges_cached()
     let line_count = ranges.length()
     if line_count == 0 {
       return 0
     }
     let font_size = @ui_dsl.use_theme_peek().font_sm
+    let stride = editor_row_stride(font_size)
+    let approx = if rel_y <= (0.0 : Float) {
+      0
+    } else {
+      editor_clamp_i32((rel_y / stride).to_int(), 0, line_count - 1)
+    }
     let lines_rect_opt : @ui_dsl.NodeRect? = match lines_rect_ref.val {
       Some(sig) => {
         let r = sig.peek()
@@ -1275,7 +1313,13 @@ pub fn code_editor(
     if lines_rect_opt is Some(lr) {
       let mut best_idx = -1
       let mut best_dist : Float = 1.0e30
-      for i in 0..<line_count {
+      let scan_lo = if approx > 8 { approx - 8 } else { 0 }
+      let scan_hi = if approx + 9 < line_count {
+        approx + 9
+      } else {
+        line_count
+      }
+      for i in scan_lo..<scan_hi {
         if mounted_lines.get(i) is Some(ml) {
           let rr = ml.row_rect.peek()
           if rr.height > (0.0 : Float) {
@@ -1298,13 +1342,7 @@ pub fn code_editor(
       }
     }
     if line_idx < 0 {
-      let stride = editor_row_stride(font_size)
-      let raw_line = if rel_y <= (0.0 : Float) {
-        0
-      } else {
-        (rel_y / stride).to_int()
-      }
-      line_idx = editor_clamp_i32(raw_line, 0, line_count - 1)
+      line_idx = approx
     }
     let (line_start, line_end) = ranges[line_idx]
     let line_len = line_end - line_start
@@ -1483,6 +1521,7 @@ pub fn code_editor(
     if evt is @ui_protocol.EventFrame::Scroll(scroll_x~, scroll_y~, ..) {
       scroll_x_ref.val = scroll_x
       scroll_y_ref.val = scroll_y
+      scroll_y_sig.set(scroll_y)
     }
   })
   let handler = @ui_protocol.register_handler(fn(evt) {
@@ -1564,12 +1603,56 @@ pub fn code_editor(
       _ => ()
     }
   })
-  let lines_memo = @ui_reactive.use_memo(fn() {
-    let _ = state.version.get()
-    let raw_lines = state.buffer.lines()
-    let n = raw_lines.length()
-    let out : Array[HighlightedLine] = Array(capacity=n)
-    for i in 0..<n {
+  let raw_lines_memo = @ui_reactive.use_memo(fn() {
+    let _ = state.doc_version.get()
+    state.buffer.lines()
+  })
+  let visible_window_memo = @ui_reactive.use_memo(fn() {
+    let raw_lines = raw_lines_memo.get()
+    let total = raw_lines.length()
+    if total <= 80 {
+      return (0, total, (0.0 : Float), (0.0 : Float))
+    }
+    let font_size = @ui_dsl.use_theme_peek().font_sm
+    let stride = editor_row_stride(font_size)
+    let sy = scroll_y_sig.get()
+    let vp_h : Float = match container_rect_ref.val {
+      Some(rsig) => {
+        let h = rsig.peek().height
+        if h > (40.0 : Float) {
+          h
+        } else {
+          (600.0 : Float)
+        }
+      }
+      None => (600.0 : Float)
+    }
+    let overscan = 10
+    let raw_start = (sy / stride).to_int() - overscan
+    let start = if raw_start < 0 {
+      0
+    } else if raw_start > total {
+      total
+    } else {
+      raw_start
+    }
+    let raw_end = ((sy + vp_h) / stride).to_int() + overscan + 1
+    let end = if raw_end < start {
+      start
+    } else if raw_end > total {
+      total
+    } else {
+      raw_end
+    }
+    let top_h = Float::from_int(start) * stride
+    let bot_h = Float::from_int(total - end) * stride
+    (start, end, top_h, bot_h)
+  })
+  let visible_lines_memo = @ui_reactive.use_memo(fn() {
+    let raw_lines = raw_lines_memo.get()
+    let (start, end, _, _) = visible_window_memo.get()
+    let out : Array[HighlightedLine] = Array(capacity=end - start)
+    for i in start..<end {
       let raw = raw_lines[i]
       out.push({
         line_idx: i,
@@ -1579,21 +1662,83 @@ pub fn code_editor(
     }
     out
   })
-  let line_selections_memo = @ui_reactive.use_memo(fn() {
-    let _ = state.version.get()
-    state.line_selections()
-  })
-  let caret_line_col_memo = @ui_reactive.use_memo(fn() {
-    let _ = state.version.get()
-    if read_only {
-      (-1, -1)
-    } else {
-      let ranges = state.buffer.line_char_ranges()
-      offset_to_line_col(ranges, state.primary_cursor().caret)
+  let apply_line_selection = fn(
+    line_idx : Int32,
+    caret_line : Int32,
+    caret_col : Int32,
+    ranges : Array[(Int32, Int32)],
+  ) {
+    match mounted_lines.get(line_idx) {
+      None => ()
+      Some(ml) => {
+        let (sel_lo, sel_hi) = if line_idx >= 0 && line_idx < ranges.length() {
+          let (ls, le) = ranges[line_idx]
+          state.selection_for_line(ls, le)
+        } else {
+          (0, 0)
+        }
+        let span_count = ml.spans.length()
+        for si in 0..<span_count {
+          let sp = ml.spans[si]
+          let is_last_span = si + 1 == span_count
+          let sp_start = sp.char_start
+          let sp_len = sp.char_len
+          let sp_end = sp_start + sp_len
+          let next_caret = if !read_only && line_idx == caret_line {
+            if (caret_col >= sp_start && caret_col < sp_end) ||
+              (is_last_span && caret_col == sp_end) {
+              caret_col - sp_start
+            } else {
+              -1
+            }
+          } else {
+            -1
+          }
+          let (sp_lo, sp_hi) = if sel_lo < sel_hi && sp_len > 0 {
+            let lo = if sel_lo > sp_start { sel_lo - sp_start } else { 0 }
+            let hi = if sel_hi < sp_end { sel_hi - sp_start } else { sp_len }
+            if lo < hi {
+              (lo, hi)
+            } else {
+              (0, 0)
+            }
+          } else {
+            (0, 0)
+          }
+          if sp.last_caret != next_caret ||
+            sp.last_lo != sp_lo ||
+            sp.last_hi != sp_hi {
+            let was_owner = sp.last_caret >= 0
+            let is_owner = next_caret >= 0
+            if was_owner != is_owner {
+              let bits = if is_owner {
+                @ui_protocol.A11Y_STATE_NONE
+              } else {
+                @ui_protocol.A11Y_STATE_READ_ONLY
+              }
+              @ui_protocol.emit_set_semantics(sp.node_id, {
+                ..@ui_protocol.A11yProps::empty(),
+                role: Some(@ui_protocol.A11yRole::Text),
+                state_bits: Some(bits),
+              })
+            }
+            sp.last_caret = next_caret
+            sp.last_lo = sp_lo
+            sp.last_hi = sp_hi
+            @ui_protocol.emit_set_text_selection(
+              sp.node_id,
+              next_caret,
+              sp_lo,
+              sp_hi,
+            )
+          }
+        }
+      }
     }
-  })
+  }
+  let active_sel_lines : Map[Int32, Bool] = Map([])
   let lines_view = @ui_dsl.for_each(
-    fn() { lines_memo.get() },
+    fn() { visible_lines_memo.get() },
     key=fn(entry) { entry.key },
     fn(entry) {
       let line_idx = entry.line_idx
@@ -1643,7 +1788,6 @@ pub fn code_editor(
       let mut char_cursor = 0
       for si in 0..<span_count {
         let sp = effective_spans[si]
-        let is_last_span = si + 1 == span_count
         let kind = sp.kind
         let sp_start = char_cursor
         let sp_len = sp.text.to_array().length()
@@ -1657,9 +1801,6 @@ pub fn code_editor(
           animate=@ui_dsl.theme_transition(),
         )
         let span_rect = @ui_dsl.use_node_rect(span_node)
-        // Default each span to read-only; the single span currently owning the caret
-        // in editable mode clears A11Y_STATE_READ_ONLY so engine_core draws one caret beam
-        // while still rendering glyph-accurate selection highlights across all spans.
         @ui_protocol.emit_set_semantics(span_node.id(), {
           ..@ui_protocol.A11yProps::empty(),
           role: Some(@ui_protocol.A11yRole::Text),
@@ -1677,80 +1818,15 @@ pub fn code_editor(
             }
           })
         }
-        let last_span_sel : Ref[(Int32, Int32, Int32)] = Ref((-1, 0, 0))
-        let _ = @ui_reactive.use_effect(fn() {
-          let sels = line_selections_memo.get()
-          let (caret_line, caret_col) = caret_line_col_memo.get()
-          let next_caret = if !read_only && line_idx == caret_line {
-            let sp_end = sp_start + sp_len
-            if (caret_col >= sp_start && caret_col < sp_end) ||
-              (is_last_span && caret_col == sp_end) {
-              caret_col - sp_start
-            } else {
-              -1
-            }
-          } else {
-            -1
-          }
-          let (sp_lo, sp_hi) = if line_idx >= 0 &&
-            line_idx < sels.length() &&
-            sp_len > 0 {
-            let ls = sels[line_idx]
-            if ls.col_lo < ls.col_hi {
-              let sp_end = sp_start + sp_len
-              let lo = if ls.col_lo > sp_start {
-                ls.col_lo - sp_start
-              } else {
-                0
-              }
-              let hi = if ls.col_hi < sp_end {
-                ls.col_hi - sp_start
-              } else {
-                sp_len
-              }
-              if lo < hi {
-                (lo, hi)
-              } else {
-                (0, 0)
-              }
-            } else {
-              (0, 0)
-            }
-          } else {
-            (0, 0)
-          }
-          let (prev_caret, _, _) = last_span_sel.val
-          let next_state = (next_caret, sp_lo, sp_hi)
-          if last_span_sel.val != next_state {
-            let was_owner = prev_caret >= 0
-            let is_owner = next_caret >= 0
-            if was_owner != is_owner {
-              let bits = if is_owner {
-                @ui_protocol.A11Y_STATE_NONE
-              } else {
-                @ui_protocol.A11Y_STATE_READ_ONLY
-              }
-              @ui_protocol.emit_set_semantics(span_node.id(), {
-                ..@ui_protocol.A11yProps::empty(),
-                role: Some(@ui_protocol.A11yRole::Text),
-                state_bits: Some(bits),
-              })
-            }
-            last_span_sel.val = next_state
-            @ui_protocol.emit_set_text_selection(
-              span_node.id(),
-              next_caret,
-              sp_lo,
-              sp_hi,
-            )
-          }
-        })
         row_mounted_spans.push({
           node_id: span_node.id(),
           rect: span_rect,
           char_start: sp_start,
           char_len: sp_len,
           text: sp.text,
+          last_caret: -1,
+          last_lo: 0,
+          last_hi: 0,
         })
         row_children.push(span_node)
       }
@@ -1774,15 +1850,68 @@ pub fn code_editor(
         @ui_protocol.EventKind::KeyDown,
         handler,
       )
+      // Sync initial caret/selection for this newly mounted line immediately.
+      let init_ranges = state.line_char_ranges_cached()
+      let (init_cl, init_cc) = if read_only {
+        (-1, -1)
+      } else {
+        offset_to_line_col(init_ranges, state.primary_cursor().caret)
+      }
+      apply_line_selection(line_idx, init_cl, init_cc, init_ranges)
+      if init_cl == line_idx || state.has_selection() {
+        active_sel_lines[line_idx] = true
+      }
       @ui_reactive.on_cleanup(fn() {
         if mounted_lines.get(line_idx) is Some(ml) && ml.row_id == line_row.id() {
           mounted_lines.remove(line_idx)
         }
+        active_sel_lines.remove(line_idx)
       })
       line_row
     },
     gap=EDITOR_LINE_GAP,
   )
+  // Single editor-level incremental selection/caret effect (replaces O(total spans) per-span effects).
+  let _ = @ui_reactive.use_effect(fn() {
+    let _ = state.version.get()
+    let ranges = state.line_char_ranges_cached()
+    let (caret_line, caret_col) = if read_only {
+      (-1, -1)
+    } else {
+      offset_to_line_col(ranges, state.primary_cursor().caret)
+    }
+    let next_active : Map[Int32, Bool] = Map([])
+    if !read_only && caret_line >= 0 {
+      next_active[caret_line] = true
+    }
+    for cur in state.cursors {
+      if cur.anchor != cur.caret {
+        let lo = if cur.anchor < cur.caret { cur.anchor } else { cur.caret }
+        let hi = if cur.anchor < cur.caret { cur.caret } else { cur.anchor }
+        let (l0, _) = offset_to_line_col(ranges, lo)
+        let (l1, _) = offset_to_line_col(ranges, hi)
+        for li in l0..<=l1 {
+          if mounted_lines.contains(li) {
+            next_active[li] = true
+          }
+        }
+      }
+    }
+    let prev_keys : Array[Int32] = []
+    for k, _ in active_sel_lines {
+      prev_keys.push(k)
+    }
+    for k in prev_keys {
+      if !next_active.contains(k) {
+        apply_line_selection(k, caret_line, caret_col, ranges)
+      }
+    }
+    active_sel_lines.clear()
+    for k, _ in next_active {
+      active_sel_lines[k] = true
+      apply_line_selection(k, caret_line, caret_col, ranges)
+    }
+  })
   lines_rect_ref.val = Some(@ui_dsl.use_node_rect(lines_view))
   @ui_protocol.emit_set_layout(lines_view.id(), {
     ..@ui_protocol.LayoutStyle::empty(),
@@ -1829,6 +1958,30 @@ pub fn code_editor(
     }
     pre_node
   })
+  let top_spacer = @ui_dsl.column(
+    style=@ui_dsl.Style::of([
+      @ui_dsl.w_fill(),
+      @ui_dsl.layout_dyn(fn() {
+        let (_, _, top_h, _) = visible_window_memo.get()
+        {
+          ..@ui_protocol.LayoutStyle::empty(),
+          height: Some(@ui_protocol.Size::Px(top_h)),
+        }
+      }),
+    ]),
+  )
+  let bottom_spacer = @ui_dsl.column(
+    style=@ui_dsl.Style::of([
+      @ui_dsl.w_fill(),
+      @ui_dsl.layout_dyn(fn() {
+        let (_, _, _, bot_h) = visible_window_memo.get()
+        {
+          ..@ui_protocol.LayoutStyle::empty(),
+          height: Some(@ui_protocol.Size::Px(bot_h)),
+        }
+      }),
+    ]),
+  )
   let container = @ui_dsl.scroll_container(
     style=@ui_dsl.Style::of([
       @ui_dsl.width(width),
@@ -1849,7 +2002,7 @@ pub fn code_editor(
       @ui_dsl.animate(@ui_dsl.theme_transition()),
     ]),
     test_id?,
-    children=[lines_view, preedit_bar],
+    children=[top_spacer, lines_view, bottom_spacer, preedit_bar],
   )
   container_id.val = Some(container.id())
   container_rect_ref.val = Some(@ui_dsl.use_node_rect(container))

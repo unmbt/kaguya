@@ -48,6 +48,7 @@ pub struct TableState {
   selected_rows : @ui_reactive.Signal[Array[Int32]]
   expanded_rows : @ui_reactive.Signal[Array[Int32]]
   list_state : @ui_widgets.VirtualListState
+  // private fields
 }
 pub fn TableState::clear_selection(Self) -> Unit
 pub fn TableState::column_width(Self, String) -> Float

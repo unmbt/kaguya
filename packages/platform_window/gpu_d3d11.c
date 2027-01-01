@@ -86,6 +86,9 @@ struct KgyD3D11Backend {
   ID3D11PixelShader *ps;
   ID3D11InputLayout *layout;
   ID3D11Buffer *cb_viewport;
+  int32_t last_cb_vp_w;
+  int32_t last_cb_vp_h;
+  int32_t last_cb_vp_q;
   ID3D11Buffer *instance_vb;
   int32_t instance_vb_cap;
   ID3D11BlendState *blend_state;
@@ -125,6 +128,10 @@ struct KgyD3D11Backend {
   ID3D11Texture2D *content_tex;
   ID3D11ShaderResourceView *content_srv;
   ID3D11RenderTargetView *content_rtv;
+  ID3D11Texture2D *staging_tex;
+  int32_t staging_w;
+  int32_t staging_h;
+  DXGI_FORMAT staging_fmt;
   int32_t off_w;
   int32_t off_h;
   int32_t swap_w;
@@ -564,6 +571,9 @@ static void kgy_d3d11_release_offscreen(KgyD3D11Backend *d) {
   if (d->kawase_a_tex) { ID3D11Texture2D_Release(d->kawase_a_tex); d->kawase_a_tex = NULL; }
   if (d->raw_srv) { ID3D11ShaderResourceView_Release(d->raw_srv); d->raw_srv = NULL; }
   if (d->raw_tex) { ID3D11Texture2D_Release(d->raw_tex); d->raw_tex = NULL; }
+  if (d->staging_tex) { ID3D11Texture2D_Release(d->staging_tex); d->staging_tex = NULL; }
+  d->staging_w = 0;
+  d->staging_h = 0;
   d->off_w = 0;
   d->off_h = 0;
 }
@@ -691,7 +701,7 @@ static int kgy_d3d11_create_rtv(KgyD3D11Backend *d) {
 }
 
 int32_t kgy_d3d11_atlas_reset(KgyD3D11Backend *d, int32_t w, int32_t h) {
-  if (!d || !d->device || w <= 0 || h <= 0) return 0;
+  if (!d || !d->device || !d->ctx || w <= 0 || h <= 0) return 0;
   if (d->atlas_srv) {
     ID3D11ShaderResourceView_Release(d->atlas_srv);
     d->atlas_srv = NULL;
@@ -700,8 +710,6 @@ int32_t kgy_d3d11_atlas_reset(KgyD3D11Backend *d, int32_t w, int32_t h) {
     ID3D11Texture2D_Release(d->atlas_tex);
     d->atlas_tex = NULL;
   }
-  uint8_t *zeros = (uint8_t *)calloc((size_t)w * (size_t)h, 1);
-  if (!zeros) return 0;
   D3D11_TEXTURE2D_DESC td;
   memset(&td, 0, sizeof(td));
   td.Width = (UINT)w;
@@ -711,14 +719,16 @@ int32_t kgy_d3d11_atlas_reset(KgyD3D11Backend *d, int32_t w, int32_t h) {
   td.Format = DXGI_FORMAT_R8_UNORM;
   td.SampleDesc.Count = 1;
   td.Usage = D3D11_USAGE_DEFAULT;
-  td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-  D3D11_SUBRESOURCE_DATA init_data;
-  memset(&init_data, 0, sizeof(init_data));
-  init_data.pSysMem = zeros;
-  init_data.SysMemPitch = (UINT)w;
-  HRESULT hr = ID3D11Device_CreateTexture2D(d->device, &td, &init_data, &d->atlas_tex);
-  free(zeros);
+  td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+  HRESULT hr = ID3D11Device_CreateTexture2D(d->device, &td, NULL, &d->atlas_tex);
   if (FAILED(hr) || !d->atlas_tex) return 0;
+
+  ID3D11RenderTargetView *clear_rtv = NULL;
+  if (SUCCEEDED(ID3D11Device_CreateRenderTargetView(d->device, (ID3D11Resource *)d->atlas_tex, NULL, &clear_rtv)) && clear_rtv) {
+    float zero_col[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    ID3D11DeviceContext_ClearRenderTargetView(d->ctx, clear_rtv, zero_col);
+    ID3D11RenderTargetView_Release(clear_rtv);
+  }
 
   D3D11_SHADER_RESOURCE_VIEW_DESC srvd;
   memset(&srvd, 0, sizeof(srvd));
@@ -754,7 +764,7 @@ int32_t kgy_d3d11_atlas_upload(
 }
 
 int32_t kgy_d3d11_rgba_atlas_reset(KgyD3D11Backend *d, int32_t w, int32_t h) {
-  if (!d || !d->device || w <= 0 || h <= 0) return 0;
+  if (!d || !d->device || !d->ctx || w <= 0 || h <= 0) return 0;
   if (d->rgba_srv) {
     ID3D11ShaderResourceView_Release(d->rgba_srv);
     d->rgba_srv = NULL;
@@ -763,8 +773,6 @@ int32_t kgy_d3d11_rgba_atlas_reset(KgyD3D11Backend *d, int32_t w, int32_t h) {
     ID3D11Texture2D_Release(d->rgba_tex);
     d->rgba_tex = NULL;
   }
-  uint8_t *zeros = (uint8_t *)calloc((size_t)w * (size_t)h * 4, 1);
-  if (!zeros) return 0;
   D3D11_TEXTURE2D_DESC td;
   memset(&td, 0, sizeof(td));
   td.Width = (UINT)w;
@@ -774,14 +782,16 @@ int32_t kgy_d3d11_rgba_atlas_reset(KgyD3D11Backend *d, int32_t w, int32_t h) {
   td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
   td.SampleDesc.Count = 1;
   td.Usage = D3D11_USAGE_DEFAULT;
-  td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-  D3D11_SUBRESOURCE_DATA init_data;
-  memset(&init_data, 0, sizeof(init_data));
-  init_data.pSysMem = zeros;
-  init_data.SysMemPitch = (UINT)(w * 4);
-  HRESULT hr = ID3D11Device_CreateTexture2D(d->device, &td, &init_data, &d->rgba_tex);
-  free(zeros);
+  td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+  HRESULT hr = ID3D11Device_CreateTexture2D(d->device, &td, NULL, &d->rgba_tex);
   if (FAILED(hr) || !d->rgba_tex) return 0;
+
+  ID3D11RenderTargetView *clear_rtv = NULL;
+  if (SUCCEEDED(ID3D11Device_CreateRenderTargetView(d->device, (ID3D11Resource *)d->rgba_tex, NULL, &clear_rtv)) && clear_rtv) {
+    float zero_col[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    ID3D11DeviceContext_ClearRenderTargetView(d->ctx, clear_rtv, zero_col);
+    ID3D11RenderTargetView_Release(clear_rtv);
+  }
 
   D3D11_SHADER_RESOURCE_VIEW_DESC srvd;
   memset(&srvd, 0, sizeof(srvd));
@@ -1295,13 +1305,19 @@ static void kgy_d3d11_kawase_pass(
   int32_t dst_h,
   float inv_src_w,
   float inv_src_h,
-  float offset
+  float offset,
+  const D3D11_RECT *scissor_opt
 ) {
   ID3D11ShaderResourceView *null_srvs[5] = { NULL, NULL, NULL, NULL, NULL };
   ID3D11DeviceContext_PSSetShaderResources(d->ctx, 0, 5, null_srvs);
   ID3D11DeviceContext_OMSetRenderTargets(d->ctx, 1, &dst_rtv, NULL);
   D3D11_VIEWPORT kvp = { 0.0f, 0.0f, (float)dst_w, (float)dst_h, 0.0f, 1.0f };
-  D3D11_RECT ksc = { 0, 0, dst_w, dst_h };
+  D3D11_RECT ksc = scissor_opt ? *scissor_opt : (D3D11_RECT){ 0, 0, dst_w, dst_h };
+  if (ksc.left < 0) ksc.left = 0;
+  if (ksc.top < 0) ksc.top = 0;
+  if (ksc.right > dst_w) ksc.right = dst_w;
+  if (ksc.bottom > dst_h) ksc.bottom = dst_h;
+  if (ksc.right <= ksc.left || ksc.bottom <= ksc.top) return;
   ID3D11DeviceContext_RSSetViewports(d->ctx, 1, &kvp);
   ID3D11DeviceContext_RSSetScissorRects(d->ctx, 1, &ksc);
   D3D11_MAPPED_SUBRESOURCE mapped;
@@ -1321,6 +1337,83 @@ static void kgy_d3d11_kawase_pass(
   ID3D11DeviceContext_PSSetShaderResources(d->ctx, 0, 5, null_srvs);
 }
 
+static void kgy_d3d11_capture_and_blur_rect(
+  KgyD3D11Backend *d,
+  int32_t phys_w,
+  int32_t phys_h,
+  float blur_px,
+  int32_t quality,
+  const D3D11_RECT *roi_opt
+) {
+  if (quality >= 2 || !d->kawase_vs || !d->kawase_down_ps || !d->kawase_up_ps || !d->cb_kawase) return;
+  if (!kgy_d3d11_ensure_offscreen(d, phys_w, phys_h)) return;
+  ID3D11ShaderResourceView *null_srvs[5] = { NULL, NULL, NULL, NULL, NULL };
+  ID3D11DeviceContext_PSSetShaderResources(d->ctx, 0, 5, null_srvs);
+
+  float off1 = blur_px * 0.22f;
+  if (off1 < 1.0f) off1 = 1.0f;
+  if (off1 > 6.0f) off1 = 6.0f;
+  int two_level = (quality == 0 && blur_px > 5.0f);
+  float off2 = blur_px * 0.28f;
+  if (off2 < 1.5f) off2 = 1.5f;
+  if (off2 > 8.0f) off2 = 8.0f;
+
+  int32_t bx0 = 0, by0 = 0, bx1 = phys_w, by1 = phys_h;
+  if (roi_opt) {
+    /* Pad ROI by full causal sample cone radius (refraction + dual-level Kawase), 4px aligned. */
+    int32_t pad = (int32_t)(24.0f + off1 * 2.0f + (two_level ? (off2 * 10.0f) : 0.0f) + 8.0f);
+    bx0 = ((roi_opt->left - pad) & ~3);
+    by0 = ((roi_opt->top - pad) & ~3);
+    bx1 = ((roi_opt->right + pad + 3) & ~3);
+    by1 = ((roi_opt->bottom + pad + 3) & ~3);
+    if (bx0 < 0) bx0 = 0;
+    if (by0 < 0) by0 = 0;
+    if (bx1 > phys_w) bx1 = phys_w;
+    if (by1 > phys_h) by1 = phys_h;
+    if (bx1 <= bx0 || by1 <= by0) return;
+  }
+
+  ID3D11Texture2D *backbuf = NULL;
+  if (SUCCEEDED(IDXGISwapChain_GetBuffer(d->swapchain, 0, &KGY_IID_ID3D11Texture2D, (void **)&backbuf)) && backbuf) {
+    if (bx0 == 0 && by0 == 0 && bx1 == phys_w && by1 == phys_h) {
+      ID3D11DeviceContext_CopyResource(d->ctx, (ID3D11Resource *)d->raw_tex, (ID3D11Resource *)backbuf);
+    } else {
+      D3D11_BOX sbox;
+      sbox.left = (UINT)bx0;
+      sbox.top = (UINT)by0;
+      sbox.front = 0;
+      sbox.right = (UINT)bx1;
+      sbox.bottom = (UINT)by1;
+      sbox.back = 1;
+      ID3D11DeviceContext_CopySubresourceRegion(
+        d->ctx,
+        (ID3D11Resource *)d->raw_tex,
+        0,
+        (UINT)bx0,
+        (UINT)by0,
+        0,
+        (ID3D11Resource *)backbuf,
+        0,
+        &sbox
+      );
+    }
+    ID3D11Texture2D_Release(backbuf);
+  }
+  int32_t hw = phys_w > 1 ? (phys_w / 2) : 1;
+  int32_t hh = phys_h > 1 ? (phys_h / 2) : 1;
+  int32_t qw = hw > 1 ? (hw / 2) : 1;
+  int32_t qh = hh > 1 ? (hh / 2) : 1;
+  D3D11_RECT half_sc = { bx0 / 2, by0 / 2, (bx1 + 1) / 2, (by1 + 1) / 2 };
+  D3D11_RECT qtr_sc = { bx0 / 4, by0 / 4, (bx1 + 3) / 4, (by1 + 3) / 4 };
+  /* Downsample 1: full -> half */
+  kgy_d3d11_kawase_pass(d, d->raw_srv, d->kawase_a_rtv, d->kawase_down_ps, hw, hh, 1.0f / (float)phys_w, 1.0f / (float)phys_h, off1, &half_sc);
+  if (two_level) {
+    /* Downsample 2: half -> quarter, then Upsample: quarter -> half */
+    kgy_d3d11_kawase_pass(d, d->kawase_a_srv, d->kawase_b_rtv, d->kawase_down_ps, qw, qh, 1.0f / (float)hw, 1.0f / (float)hh, off2, &qtr_sc);
+    kgy_d3d11_kawase_pass(d, d->kawase_b_srv, d->kawase_a_rtv, d->kawase_up_ps, hw, hh, 1.0f / (float)qw, 1.0f / (float)qh, off2, &half_sc);
+  }
+}
+
 static void kgy_d3d11_capture_and_blur(
   KgyD3D11Backend *d,
   int32_t phys_w,
@@ -1328,32 +1421,7 @@ static void kgy_d3d11_capture_and_blur(
   float blur_px,
   int32_t quality
 ) {
-  if (quality >= 2 || !d->kawase_vs || !d->kawase_down_ps || !d->kawase_up_ps || !d->cb_kawase) return;
-  if (!kgy_d3d11_ensure_offscreen(d, phys_w, phys_h)) return;
-  ID3D11ShaderResourceView *null_srvs[5] = { NULL, NULL, NULL, NULL, NULL };
-  ID3D11DeviceContext_PSSetShaderResources(d->ctx, 0, 5, null_srvs);
-  ID3D11Texture2D *backbuf = NULL;
-  if (SUCCEEDED(IDXGISwapChain_GetBuffer(d->swapchain, 0, &KGY_IID_ID3D11Texture2D, (void **)&backbuf)) && backbuf) {
-    ID3D11DeviceContext_CopyResource(d->ctx, (ID3D11Resource *)d->raw_tex, (ID3D11Resource *)backbuf);
-    ID3D11Texture2D_Release(backbuf);
-  }
-  int32_t hw = phys_w > 1 ? (phys_w / 2) : 1;
-  int32_t hh = phys_h > 1 ? (phys_h / 2) : 1;
-  int32_t qw = hw > 1 ? (hw / 2) : 1;
-  int32_t qh = hh > 1 ? (hh / 2) : 1;
-  float off1 = blur_px * 0.22f;
-  if (off1 < 1.0f) off1 = 1.0f;
-  if (off1 > 6.0f) off1 = 6.0f;
-  /* Downsample 1: full -> half */
-  kgy_d3d11_kawase_pass(d, d->raw_srv, d->kawase_a_rtv, d->kawase_down_ps, hw, hh, 1.0f / (float)phys_w, 1.0f / (float)phys_h, off1);
-  if (quality == 0 && blur_px > 5.0f) {
-    float off2 = blur_px * 0.28f;
-    if (off2 < 1.5f) off2 = 1.5f;
-    if (off2 > 8.0f) off2 = 8.0f;
-    /* Downsample 2: half -> quarter, then Upsample: quarter -> half */
-    kgy_d3d11_kawase_pass(d, d->kawase_a_srv, d->kawase_b_rtv, d->kawase_down_ps, qw, qh, 1.0f / (float)hw, 1.0f / (float)hh, off2);
-    kgy_d3d11_kawase_pass(d, d->kawase_b_srv, d->kawase_a_rtv, d->kawase_up_ps, hw, hh, 1.0f / (float)qw, 1.0f / (float)qh, off2);
-  }
+  kgy_d3d11_capture_and_blur_rect(d, phys_w, phys_h, blur_px, quality, NULL);
 }
 
 static void kgy_d3d11_bind_main_pipeline(
@@ -1520,12 +1588,17 @@ static int32_t kgy_d3d11_draw_pass_damaged(
     }
 
     D3D11_MAPPED_SUBRESOURCE mapped;
-    if (FAILED(ID3D11DeviceContext_Map(d->ctx, (ID3D11Resource *)d->cb_viewport, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
-      return 0;
+    if (d->last_cb_vp_w != phys_w || d->last_cb_vp_h != phys_h || d->last_cb_vp_q != effect_quality) {
+      if (FAILED(ID3D11DeviceContext_Map(d->ctx, (ID3D11Resource *)d->cb_viewport, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+        return 0;
+      }
+      float vp_data[4] = { (float)phys_w, (float)phys_h, (float)effect_quality, 0.0f };
+      memcpy(mapped.pData, vp_data, sizeof(vp_data));
+      ID3D11DeviceContext_Unmap(d->ctx, (ID3D11Resource *)d->cb_viewport, 0);
+      d->last_cb_vp_w = phys_w;
+      d->last_cb_vp_h = phys_h;
+      d->last_cb_vp_q = effect_quality;
     }
-    float vp_data[4] = { (float)phys_w, (float)phys_h, (float)effect_quality, 0.0f };
-    memcpy(mapped.pData, vp_data, sizeof(vp_data));
-    ID3D11DeviceContext_Unmap(d->ctx, (ID3D11Resource *)d->cb_viewport, 0);
 
     if (FAILED(ID3D11DeviceContext_Map(d->ctx, (ID3D11Resource *)d->instance_vb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
       return 0;
@@ -1573,8 +1646,19 @@ static int32_t kgy_d3d11_draw_pass_damaged(
         memcpy(&k, qp + 72, 4);
         memcpy(&fl, qp + 76, 4);
         if (k >= 6.5f && k < 7.5f) {
-          /* BackdropEffect: capture main RT -> Dual Kawase blur -> draw effect quad */
-          kgy_d3d11_capture_and_blur(d, phys_w, phys_h, blur_px, effect_quality);
+          /* BackdropEffect: localized capture of main RT -> Dual Kawase blur -> draw effect quad */
+          float qx = 0.0f, qy = 0.0f, qw = 0.0f, qh = 0.0f;
+          float cx = 0.0f, cy = 0.0f, cw = 0.0f, ch = 0.0f;
+          memcpy(&qx, qp + 0, 4); memcpy(&qy, qp + 4, 4);
+          memcpy(&qw, qp + 8, 4); memcpy(&qh, qp + 12, 4);
+          memcpy(&cx, qp + 16, 4); memcpy(&cy, qp + 20, 4);
+          memcpy(&cw, qp + 24, 4); memcpy(&ch, qp + 28, 4);
+          float rx0 = qx > cx ? qx : cx;
+          float ry0 = qy > cy ? qy : cy;
+          float rx1 = (qx + qw) < (cx + cw) ? (qx + qw) : (cx + cw);
+          float ry1 = (qy + qh) < (cy + ch) ? (qy + qh) : (cy + ch);
+          D3D11_RECT roi = { (LONG)rx0, (LONG)ry0, (LONG)(rx1 + 0.999f), (LONG)(ry1 + 0.999f) };
+          kgy_d3d11_capture_and_blur_rect(d, phys_w, phys_h, blur_px, effect_quality, &roi);
           kgy_d3d11_bind_main_pipeline(d, cur_rtv, phys_w, phys_h, 0, 1);
           ID3D11DeviceContext_DrawInstanced(d->ctx, 6, 1, 0, (UINT)i);
           ID3D11DeviceContext_PSSetShaderResources(d->ctx, 0, 5, null_srvs);
@@ -1928,32 +2012,40 @@ int32_t kgy_d3d11_readback_rgba(
   }
   D3D11_TEXTURE2D_DESC desc;
   ID3D11Texture2D_GetDesc(backbuf, &desc);
-  desc.Usage = D3D11_USAGE_STAGING;
-  desc.BindFlags = 0;
-  desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-  desc.MiscFlags = 0;
-  ID3D11Texture2D *staging = NULL;
-  HRESULT hr = ID3D11Device_CreateTexture2D(d->device, &desc, NULL, &staging);
-  if (FAILED(hr) || !staging) {
-    ID3D11Texture2D_Release(backbuf);
-    return 0;
+  int32_t w = (int32_t)desc.Width;
+  int32_t h = (int32_t)desc.Height;
+  if (!d->staging_tex || d->staging_w != w || d->staging_h != h || d->staging_fmt != desc.Format) {
+    if (d->staging_tex) {
+      ID3D11Texture2D_Release(d->staging_tex);
+      d->staging_tex = NULL;
+    }
+    D3D11_TEXTURE2D_DESC sdesc = desc;
+    sdesc.Usage = D3D11_USAGE_STAGING;
+    sdesc.BindFlags = 0;
+    sdesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    sdesc.MiscFlags = 0;
+    HRESULT chr = ID3D11Device_CreateTexture2D(d->device, &sdesc, NULL, &d->staging_tex);
+    if (FAILED(chr) || !d->staging_tex) {
+      ID3D11Texture2D_Release(backbuf);
+      return 0;
+    }
+    d->staging_w = w;
+    d->staging_h = h;
+    d->staging_fmt = desc.Format;
   }
+  ID3D11Texture2D *staging = d->staging_tex;
   ID3D11DeviceContext_CopyResource(d->ctx, (ID3D11Resource *)staging, (ID3D11Resource *)backbuf);
   ID3D11Texture2D_Release(backbuf);
 
   D3D11_MAPPED_SUBRESOURCE mapped;
-  hr = ID3D11DeviceContext_Map(d->ctx, (ID3D11Resource *)staging, 0, D3D11_MAP_READ, 0, &mapped);
+  HRESULT hr = ID3D11DeviceContext_Map(d->ctx, (ID3D11Resource *)staging, 0, D3D11_MAP_READ, 0, &mapped);
   if (FAILED(hr)) {
-    ID3D11Texture2D_Release(staging);
     return 0;
   }
-  int32_t w = (int32_t)desc.Width;
-  int32_t h = (int32_t)desc.Height;
   size_t row_bytes = (size_t)w * 4;
   uint8_t *rgba = (uint8_t *)malloc(row_bytes * (size_t)h);
   if (!rgba) {
     ID3D11DeviceContext_Unmap(d->ctx, (ID3D11Resource *)staging, 0);
-    ID3D11Texture2D_Release(staging);
     return 0;
   }
   for (int32_t y = 0; y < h; y++) {
@@ -1965,7 +2057,6 @@ int32_t kgy_d3d11_readback_rgba(
     }
   }
   ID3D11DeviceContext_Unmap(d->ctx, (ID3D11Resource *)staging, 0);
-  ID3D11Texture2D_Release(staging);
   *out_rgba = rgba;
   return 1;
 }

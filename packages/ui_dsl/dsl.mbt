@@ -456,17 +456,14 @@ fn build_container(
   children : Array[Node],
 ) -> Node {
   let id = @ui_protocol.alloc_node_id()
-  let s_layout = match style {
-    Some(s) => s.static_layout()
-    None => @ui_protocol.LayoutStyle::empty()
-  }
-  let s_visual = match style {
-    Some(s) => s.static_visual()
-    None => @ui_protocol.VisualStyle::empty()
-  }
-  let s_tr = match style {
-    Some(s) => s.static_transition()
-    None => None
+  let (s_layout, s_visual, s_tr) = match style {
+    Some(s) => s.fold_static()
+    None =>
+      (
+        @ui_protocol.LayoutStyle::empty(),
+        @ui_protocol.VisualStyle::empty(),
+        None,
+      )
   }
   let eff_gap = opt_override(gap, s_layout.gap).unwrap_or(0.0)
   let eff_padding = opt_override(padding, s_layout.padding).unwrap_or(
@@ -885,17 +882,14 @@ pub fn grid(
   children~ : Array[Node] = [],
 ) -> Node {
   let id = @ui_protocol.alloc_node_id()
-  let s_layout = match style {
-    Some(s) => s.static_layout()
-    None => @ui_protocol.LayoutStyle::empty()
-  }
-  let s_visual = match style {
-    Some(s) => s.static_visual()
-    None => @ui_protocol.VisualStyle::empty()
-  }
-  let s_tr = match style {
-    Some(s) => s.static_transition()
-    None => None
+  let (s_layout, s_visual, s_tr) = match style {
+    Some(s) => s.fold_static()
+    None =>
+      (
+        @ui_protocol.LayoutStyle::empty(),
+        @ui_protocol.VisualStyle::empty(),
+        None,
+      )
   }
   let eff_visual : @ui_protocol.VisualStyle = {
     ..s_visual,
@@ -984,17 +978,14 @@ pub fn scroll_container(
   children~ : Array[Node] = [],
 ) -> Node {
   let id = @ui_protocol.alloc_node_id()
-  let s_layout = match style {
-    Some(s) => s.static_layout()
-    None => @ui_protocol.LayoutStyle::empty()
-  }
-  let s_visual = match style {
-    Some(s) => s.static_visual()
-    None => @ui_protocol.VisualStyle::empty()
-  }
-  let s_tr = match style {
-    Some(s) => s.static_transition()
-    None => None
+  let (s_layout, s_visual, s_tr) = match style {
+    Some(s) => s.fold_static()
+    None =>
+      (
+        @ui_protocol.LayoutStyle::empty(),
+        @ui_protocol.VisualStyle::empty(),
+        None,
+      )
   }
   let eff_visual : @ui_protocol.VisualStyle = {
     ..s_visual,
@@ -1451,8 +1442,51 @@ pub fn[T, K : Eq + Hash] for_each(
         surviving_order.push(old_k)
       }
     }
-    // 2. Compute LIS over surviving positions so stationary nodes emit 0 move commands.
+    // 2. Fast path when no surviving items exist (initial mount or full replacement):
+    // mount forward 0..<n with O(1) tail append (`index=-1`).
     let n = next_keys.length()
+    if surviving_order.length() == 0 {
+      for idx in 0..<n {
+        let k = next_keys[idx]
+        let item = next_items[idx]
+        let item_path = resolve_stable_item_path(
+          base_path, k, key_id, assigned_paths, used_path_counts,
+        )
+        let (new_node, new_scope) = @ui_reactive.with_instance_path(item_path, fn() {
+          @ui_reactive.with_scope(fn() {
+            @ui_reactive.with_context_snapshot(captured_ctx, fn() {
+              render(item)
+            })
+          })
+        })
+        mounted[k] = (new_node, new_scope)
+        if stagger_ms > (0.0 : Float) || enter_transition is Some(_) {
+          let tr = match enter_transition {
+            Some(t) => t
+            None =>
+              @ui_protocol.Transition::spring_duration(
+                duration_s=0.26,
+                bounce=0.12,
+              )
+          }
+          animate_enter(
+            new_node,
+            from_opacity=0.0,
+            from_tx=enter_tx,
+            from_ty=enter_ty,
+            delay_ms=Float::from_int(idx) * stagger_ms,
+            transition=tr,
+          )
+        }
+        attach_child_to_parent(host_id, new_node.id, index=-1)
+      }
+      prev_order.clear()
+      for k in next_keys {
+        prev_order.push(k)
+      }
+      return
+    }
+    // 3. Compute LIS over surviving positions so stationary nodes emit 0 move commands.
     let old_positions : Array[Int32] = Array::make(n, -1)
     for idx in 0..<n {
       if surviving_pos.get(next_keys[idx]) is Some(pos) {
@@ -1460,15 +1494,22 @@ pub fn[T, K : Eq + Hash] for_each(
       }
     }
     let in_lis = compute_lis_mask(old_positions)
-    let current_dom : Array[K] = surviving_order.copy()
-    // 3. Reconcile right-to-left: skip LIS nodes; place moved/new nodes immediately before next_keys[idx + 1].
-    for idx = n - 1; idx >= 0; idx = idx - 1 {
+    let mut last_lis_idx = -1
+    let mut prefix_moves = 0
+    for idx in 0..<n {
       if in_lis[idx] {
-        continue
+        last_lis_idx = idx
       }
+    }
+    for idx in 0..<last_lis_idx {
+      if !in_lis[idx] {
+        prefix_moves = prefix_moves + 1
+      }
+    }
+    let mount_or_get = fn(idx : Int32) -> (Node, Bool) {
       let k = next_keys[idx]
       let item = next_items[idx]
-      let (node, was_existing) = match mounted.get(k) {
+      match mounted.get(k) {
         Some((existing_node, _)) => (existing_node, true)
         None => {
           let item_path = resolve_stable_item_path(
@@ -1506,16 +1547,47 @@ pub fn[T, K : Eq + Hash] for_each(
           (new_node, false)
         }
       }
-      if was_existing {
-        let old_dom_idx = find_key_index(current_dom, k)
-        if old_dom_idx >= 0 {
-          let _ = current_dom.remove(old_dom_idx)
+    }
+    // Bulk reorder fast path for large lists where >50% of prefix items moved (e.g., full reverse):
+    // O(N) forward tail-append preserves all mounted nodes/scopes with zero O(N^2) scans.
+    if n > 64 && prefix_moves * 2 >= n {
+      for idx in 0..<n {
+        let (node, _) = mount_or_get(idx)
+        attach_child_to_parent(host_id, node.id, index=-1)
+      }
+      prev_order.clear()
+      for k in next_keys {
+        prev_order.push(k)
+      }
+      return
+    }
+    // Tail suffix fast path: all items after `last_lis_idx` are appended in forward order (O(1) each).
+    let tail_keys : Map[K, Bool] = Map([])
+    for idx in (last_lis_idx + 1)..<n {
+      let (node, _) = mount_or_get(idx)
+      tail_keys[next_keys[idx]] = true
+      attach_child_to_parent(host_id, node.id, index=-1)
+    }
+    // Prefix/middle LIS reconciliation (only when non-LIS items exist before `last_lis_idx`).
+    if prefix_moves > 0 {
+      let current_dom : Array[K] = Array(capacity=surviving_order.length())
+      for k in surviving_order {
+        if !tail_keys.contains(k) {
+          current_dom.push(k)
         }
       }
-      if idx == n - 1 {
-        current_dom.push(k)
-        attach_child_to_parent(host_id, node.id, index=-1)
-      } else {
+      for idx = last_lis_idx - 1; idx >= 0; idx = idx - 1 {
+        if in_lis[idx] {
+          continue
+        }
+        let k = next_keys[idx]
+        let (node, was_existing) = mount_or_get(idx)
+        if was_existing {
+          let old_dom_idx = find_key_index(current_dom, k)
+          if old_dom_idx >= 0 {
+            let _ = current_dom.remove(old_dom_idx)
+          }
+        }
         let anchor_key = next_keys[idx + 1]
         let anchor_pos = find_key_index(current_dom, anchor_key)
         if anchor_pos >= 0 {
@@ -1615,21 +1687,10 @@ pub fn[T : Eq, K : Eq + Hash] for_each_reactive(
         }
       }
     })
-    let old_positions : Array[Int32] = Array::make(n, -1)
-    for idx in 0..<n {
-      if surviving_pos.get(next_keys[idx]) is Some(pos) {
-        old_positions[idx] = pos
-      }
-    }
-    let in_lis = compute_lis_mask(old_positions)
-    let current_dom : Array[K] = surviving_order.copy()
-    for idx = n - 1; idx >= 0; idx = idx - 1 {
-      if in_lis[idx] {
-        continue
-      }
+    let mount_or_get = fn(idx : Int32) -> (Node, Bool) {
       let k = next_keys[idx]
       let item = next_items[idx]
-      let (node, was_existing) = match mounted.get(k) {
+      match mounted.get(k) {
         Some((existing_node, _, _)) => (existing_node, true)
         None => {
           let item_path = resolve_stable_item_path(
@@ -1656,16 +1717,73 @@ pub fn[T : Eq, K : Eq + Hash] for_each_reactive(
           (new_node, false)
         }
       }
-      if was_existing {
-        let old_dom_idx = find_key_index(current_dom, k)
-        if old_dom_idx >= 0 {
-          let _ = current_dom.remove(old_dom_idx)
+    }
+    if surviving_order.length() == 0 {
+      for idx in 0..<n {
+        let (node, _) = mount_or_get(idx)
+        attach_child_to_parent(host_id, node.id, index=-1)
+      }
+      prev_order.clear()
+      for k in next_keys {
+        prev_order.push(k)
+      }
+      return
+    }
+    let old_positions : Array[Int32] = Array::make(n, -1)
+    for idx in 0..<n {
+      if surviving_pos.get(next_keys[idx]) is Some(pos) {
+        old_positions[idx] = pos
+      }
+    }
+    let in_lis = compute_lis_mask(old_positions)
+    let mut last_lis_idx = -1
+    let mut prefix_moves = 0
+    for idx in 0..<n {
+      if in_lis[idx] {
+        last_lis_idx = idx
+      }
+    }
+    for idx in 0..<last_lis_idx {
+      if !in_lis[idx] {
+        prefix_moves = prefix_moves + 1
+      }
+    }
+    if n > 64 && prefix_moves * 2 >= n {
+      for idx in 0..<n {
+        let (node, _) = mount_or_get(idx)
+        attach_child_to_parent(host_id, node.id, index=-1)
+      }
+      prev_order.clear()
+      for k in next_keys {
+        prev_order.push(k)
+      }
+      return
+    }
+    let tail_keys : Map[K, Bool] = Map([])
+    for idx in (last_lis_idx + 1)..<n {
+      let (node, _) = mount_or_get(idx)
+      tail_keys[next_keys[idx]] = true
+      attach_child_to_parent(host_id, node.id, index=-1)
+    }
+    if prefix_moves > 0 {
+      let current_dom : Array[K] = Array(capacity=surviving_order.length())
+      for k in surviving_order {
+        if !tail_keys.contains(k) {
+          current_dom.push(k)
         }
       }
-      if idx == n - 1 {
-        current_dom.push(k)
-        attach_child_to_parent(host_id, node.id, index=-1)
-      } else {
+      for idx = last_lis_idx - 1; idx >= 0; idx = idx - 1 {
+        if in_lis[idx] {
+          continue
+        }
+        let k = next_keys[idx]
+        let (node, was_existing) = mount_or_get(idx)
+        if was_existing {
+          let old_dom_idx = find_key_index(current_dom, k)
+          if old_dom_idx >= 0 {
+            let _ = current_dom.remove(old_dom_idx)
+          }
+        }
         let anchor_key = next_keys[idx + 1]
         let anchor_pos = find_key_index(current_dom, anchor_key)
         if anchor_pos >= 0 {

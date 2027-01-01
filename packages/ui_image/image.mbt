@@ -58,6 +58,7 @@ priv struct ImageRuntime {
   embedded_assets : Map[String, Bytes]
   mut default_cache : ImageCache
   mut next_image_id : UInt32
+  inflight_urls : Map[String, Array[(Result[DecodedImage, String]) -> Unit]]
 }
 
 ///|
@@ -66,6 +67,12 @@ let image_runtime : ImageRuntime = {
   embedded_assets: Map([]),
   default_cache: ImageCache::new(),
   next_image_id: 10000U,
+  inflight_urls: Map([]),
+}
+
+///|
+pub fn has_image_backend() -> Bool {
+  image_runtime.backend is Some(_)
 }
 
 ///|
@@ -113,6 +120,7 @@ fn alloc_image_id() -> UInt32 {
 ///|
 priv struct CacheEntry {
   image : DecodedImage
+  image_id : UInt32
   mut last_used : UInt64
 }
 
@@ -183,19 +191,29 @@ pub fn ImageCache::get(self : ImageCache, key : String) -> DecodedImage? {
 }
 
 ///|
+pub fn ImageCache::image_id_of(self : ImageCache, key : String) -> UInt32? {
+  match self.entries.get(key) {
+    Some(entry) => Some(entry.image_id)
+    None => None
+  }
+}
+
+///|
 pub fn ImageCache::put(
   self : ImageCache,
   key : String,
   image : DecodedImage,
 ) -> Unit {
   let size = image.byte_size()
-  match self.entries.get(key) {
-    Some(existing) =>
+  let img_id = match self.entries.get(key) {
+    Some(existing) => {
       self.total_bytes = self.total_bytes - existing.image.byte_size()
-    None => ()
+      existing.image_id
+    }
+    None => alloc_image_id()
   }
   self.clock = self.clock + 1UL
-  self.entries.set(key, { image, last_used: self.clock, })
+  self.entries.set(key, { image, image_id: img_id, last_used: self.clock, })
   self.total_bytes = self.total_bytes + size
   while self.total_bytes > self.max_bytes && self.entries.length() > 1 {
     let mut oldest_key : String? = None
@@ -314,7 +332,7 @@ pub fn decode_image_bytes(
     let h = read_u32_le(data, 8)
     let expected = 12 + w * h * 4
     if w > 0 && h > 0 && data.length() >= expected {
-      let rgba = Bytes::from_array(data[12:expected].to_array())
+      let rgba = data[12:expected].to_owned()
       return Ok(prescale_rgba(rgba, w, h, max_width, max_height))
     }
     return Err("invalid KRGA payload")
@@ -485,55 +503,83 @@ pub fn use_image(
       }
     }
     Url(url) => {
-      let cancel = @ui_net.CancelToken::new()
-      let _ = cancel.bind_to_scope()
-      let _ = @ui_net.fetch(@ui_net.HttpRequest::get(url), cancel~, on_complete=fn(
-        res,
-      ) {
+      let inflight_key = match key_opt {
+        Some(k) => k
+        None => url
+      }
+      let on_settled = fn(outcome : Result[DecodedImage, String]) {
         if disposed.val {
           return
         }
-        match res {
-          Ok(resp) =>
-            if resp.is_ok() {
-              match
-                decode_image_bytes(
-                  resp.body,
-                  max_width=max_decode_width,
-                  max_height=max_decode_height,
-                ) {
-                Ok(decoded) => {
-                  match key_opt {
-                    Some(k) => {
-                      active_cache.put(k, decoded)
-                      match image_runtime.backend {
-                        Some(backend) => {
-                          let _ = (backend.disk_write)(
-                            k,
-                            encode_krga(
-                              decoded.rgba,
-                              width=decoded.width,
-                              height=decoded.height,
-                            ),
-                          )
+        match outcome {
+          Ok(decoded) => status.set(ImageStatus::Ready(decoded))
+          Err(msg) => status.set(ImageStatus::Failed(msg))
+        }
+      }
+      match image_runtime.inflight_urls.get(inflight_key) {
+        Some(waiters) => waiters.push(on_settled)
+        None => {
+          let waiters : Array[(Result[DecodedImage, String]) -> Unit] = [
+            on_settled,
+          ]
+          image_runtime.inflight_urls[inflight_key] = waiters
+          let cancel = @ui_net.CancelToken::new()
+          let _ = cancel.bind_to_scope()
+          let _ = @ui_net.fetch(@ui_net.HttpRequest::get(url), cancel~, on_complete=fn(
+            res,
+          ) {
+            let settled_waiters = match
+              image_runtime.inflight_urls.get(inflight_key) {
+              Some(ws) => {
+                image_runtime.inflight_urls.remove(inflight_key)
+                ws
+              }
+              None => []
+            }
+            let outcome : Result[DecodedImage, String] = match res {
+              Ok(resp) =>
+                if resp.is_ok() {
+                  match
+                    decode_image_bytes(
+                      resp.body,
+                      max_width=max_decode_width,
+                      max_height=max_decode_height,
+                    ) {
+                    Ok(decoded) => {
+                      match key_opt {
+                        Some(k) => {
+                          active_cache.put(k, decoded)
+                          match image_runtime.backend {
+                            Some(backend) => {
+                              let _ = (backend.disk_write)(
+                                k,
+                                encode_krga(
+                                  decoded.rgba,
+                                  width=decoded.width,
+                                  height=decoded.height,
+                                ),
+                              )
+                            }
+                            None => ()
+                          }
                         }
                         None => ()
                       }
+                      Ok(decoded)
                     }
-                    None => ()
+                    Err(msg) => Err(msg)
                   }
-                  status.set(ImageStatus::Ready(decoded))
+                } else {
+                  Err("HTTP \{resp.status} loading \{url}")
                 }
-                Err(msg) => status.set(ImageStatus::Failed(msg))
-              }
-            } else {
-              status.set(
-                ImageStatus::Failed("HTTP \{resp.status} loading \{url}"),
-              )
+              Err(err) => Err(@debug.to_string(err))
             }
-          Err(err) => status.set(ImageStatus::Failed(@debug.to_string(err)))
+            for w in settled_waiters {
+              w(outcome)
+            }
+          })
         }
-      })
+      }
     }
   }
   status.as_readonly()
@@ -557,14 +603,37 @@ pub fn image(
   test_id? : String,
 ) -> @ui_dsl.Node {
   let _ = fit
+  let active_cache = match cache {
+    Some(c) => c
+    None => image_runtime.default_cache
+  }
+  let key_opt = cache_key_for(source, max_decode_width, max_decode_height)
   let status = use_image(source, max_decode_width~, max_decode_height~, cache?)
-  let img_id = alloc_image_id()
+  let fallback_img_id : Ref[UInt32] = Ref(0U)
   @ui_dsl.column(width?, height?, test_id?, children=[
     @ui_dsl.show(
       fn() { status.get() is ImageStatus::Ready(_) },
       fn() {
         match status.peek() {
-          ImageStatus::Ready(decoded) =>
+          ImageStatus::Ready(decoded) => {
+            let img_id = match key_opt {
+              Some(k) =>
+                match active_cache.image_id_of(k) {
+                  Some(shared_id) => shared_id
+                  None => {
+                    if fallback_img_id.val == 0U {
+                      fallback_img_id.val = alloc_image_id()
+                    }
+                    fallback_img_id.val
+                  }
+                }
+              None => {
+                if fallback_img_id.val == 0U {
+                  fallback_img_id.val = alloc_image_id()
+                }
+                fallback_img_id.val
+              }
+            }
             @ui_dsl.image_rgba(
               decoded.rgba,
               img_width=decoded.width,
@@ -575,6 +644,7 @@ pub fn image(
               radius~,
               opacity~,
             )
+          }
           _ => @ui_dsl.column()
         }
       },

@@ -167,6 +167,11 @@ const CURVE_TWEEN_EASE_OUT : Byte = b'\x04'
 const CURVE_TWEEN_EASE_IN_OUT : Byte = b'\x05'
 
 ///|
+fn anim_track_key(slot : Int32, prop : Byte) -> UInt64 {
+  (slot.reinterpret_as_uint().to_uint64() << 8) | prop.to_int().to_uint64()
+}
+
+///|
 /// Structure-of-Arrays (SoA) retained animation track arena running completely inside `engine_core`.
 /// Reuses settled/reaped track slots via `free_list` for steady-state zero allocation.
 pub struct AnimationTrackArena {
@@ -183,6 +188,7 @@ pub struct AnimationTrackArena {
   delay_remaining : Array[Float]
   active_indices : Array[Int32]
   free_list : Array[Int32]
+  priv active_lookup : Map[UInt64, Int32]
 }
 
 ///|
@@ -202,6 +208,7 @@ pub fn AnimationTrackArena::new() -> AnimationTrackArena {
     delay_remaining: [],
     active_indices: [],
     free_list: [],
+    active_lookup: Map([]),
   }
 }
 
@@ -210,6 +217,8 @@ pub fn AnimationTrackArena::new() -> AnimationTrackArena {
 pub fn AnimationTrackArena::clone_snapshot(
   self : AnimationTrackArena,
 ) -> AnimationTrackArena {
+  let lookup_copy : Map[UInt64, Int32] = Map([])
+  self.active_lookup.each(fn(k, v) { lookup_copy[k] = v })
   {
     node_slot: self.node_slot.copy(),
     node_gen: self.node_gen.copy(),
@@ -224,6 +233,7 @@ pub fn AnimationTrackArena::clone_snapshot(
     delay_remaining: self.delay_remaining.copy(),
     active_indices: self.active_indices.copy(),
     free_list: self.free_list.copy(),
+    active_lookup: lookup_copy,
   }
 }
 
@@ -285,6 +295,8 @@ pub fn AnimationTrackArena::restore_from(
   for v in snap.free_list {
     self.free_list.push(v)
   }
+  self.active_lookup.clear()
+  snap.active_lookup.each(fn(k, v) { self.active_lookup[k] = v })
 }
 
 ///|
@@ -418,8 +430,19 @@ fn AnimationTrackArena::deactivate_active_pos(
 ) -> Unit {
   let last_pos = self.active_indices.length() - 1
   let freed_track = self.active_indices[active_pos]
+  let freed_key = anim_track_key(
+    self.node_slot[freed_track],
+    self.prop_tag[freed_track],
+  )
+  self.active_lookup.remove(freed_key)
   if active_pos != last_pos {
-    self.active_indices[active_pos] = self.active_indices[last_pos]
+    let moved_track = self.active_indices[last_pos]
+    self.active_indices[active_pos] = moved_track
+    let moved_key = anim_track_key(
+      self.node_slot[moved_track],
+      self.prop_tag[moved_track],
+    )
+    self.active_lookup[moved_key] = active_pos
   }
   let _ = self.active_indices.pop()
   self.node_slot[freed_track] = -1
@@ -474,16 +497,12 @@ pub fn AnimationTrackArena::cancel_prop(
   gen : UInt32,
   prop : Byte,
 ) -> Unit {
-  let mut i = 0
-  while i < self.active_indices.length() {
-    let tid = self.active_indices[i]
-    if self.node_slot[tid] == slot &&
-      self.node_gen[tid] == gen &&
-      self.prop_tag[tid] == prop {
-      self.deactivate_active_pos(i)
-      return
+  let key = anim_track_key(slot, prop)
+  if self.active_lookup.get(key) is Some(pos) {
+    let tid = self.active_indices[pos]
+    if self.node_gen[tid] == gen {
+      self.deactivate_active_pos(pos)
     }
-    i = i + 1
   }
 }
 
@@ -509,11 +528,11 @@ pub fn AnimationTrackArena::upsert_with_velocity(
   } else {
     (0.0 : Float)
   }
-  // Check whether an active track already exists for (slot, prop) to retarget in place.
-  for tid in self.active_indices {
-    if self.node_slot[tid] == slot &&
-      self.node_gen[tid] == gen &&
-      self.prop_tag[tid] == prop {
+  let key = anim_track_key(slot, prop)
+  // O(1) lookup whether an active track already exists for (slot, prop) to retarget in place.
+  if self.active_lookup.get(key) is Some(pos) {
+    let tid = self.active_indices[pos]
+    if self.node_gen[tid] == gen {
       match cfg {
         Spring(stiffness~, damping~, mass~) => {
           // Preserve current position AND instantaneous velocity (unless an explicit gesture velocity is injected).
@@ -543,6 +562,8 @@ pub fn AnimationTrackArena::upsert_with_velocity(
         Instant => ()
       }
       return true
+    } else {
+      self.deactivate_active_pos(pos)
     }
   }
   if abs_f32(current_val - target_val) < (0.0001 : Float) &&
@@ -597,7 +618,9 @@ pub fn AnimationTrackArena::upsert_with_velocity(
       next
     }
   }
+  let active_pos = self.active_indices.length()
   self.active_indices.push(tid)
+  self.active_lookup[key] = active_pos
   true
 }
 
@@ -608,9 +631,26 @@ pub fn AnimationTrackArena::track_velocity(
   slot : Int32,
   prop : Byte,
 ) -> Float? {
-  for tid in self.active_indices {
-    if self.node_slot[tid] == slot && self.prop_tag[tid] == prop {
-      return Some(self.velocity[tid])
+  let key = anim_track_key(slot, prop)
+  if self.active_lookup.get(key) is Some(pos) {
+    let tid = self.active_indices[pos]
+    return Some(self.velocity[tid])
+  }
+  None
+}
+
+///|
+fn AnimationTrackArena::active_target_for(
+  self : AnimationTrackArena,
+  slot : Int32,
+  gen : UInt32,
+  prop : Byte,
+) -> Float? {
+  let key = anim_track_key(slot, prop)
+  if self.active_lookup.get(key) is Some(pos) {
+    let tid = self.active_indices[pos]
+    if self.node_gen[tid] == gen {
+      return Some(self.target[tid])
     }
   }
   None

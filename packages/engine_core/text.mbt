@@ -233,10 +233,10 @@ let native_glyph_rasterizer : Ref[
 /// Two-generation LRU glyph coverage cache keyed by `(font_size_bits, weight, cluster_text)`.
 /// When `hot` reaches `MAX_GLYPH_CACHE_ENTRIES / 2`, `cold` is dropped and `hot` demotes to `cold`
 /// in O(1), preventing full-cache clear frame spikes during large CJK scrolling.
-let glyph_cache_hot : Ref[Map[String, RasterizedGlyph]] = Ref(Map([]))
+let glyph_cache_hot : Ref[Map[ShapingKey, RasterizedGlyph]] = Ref(Map([]))
 
 ///|
-let glyph_cache_cold : Ref[Map[String, RasterizedGlyph]] = Ref(Map([]))
+let glyph_cache_cold : Ref[Map[ShapingKey, RasterizedGlyph]] = Ref(Map([]))
 
 ///|
 let glyph_cache_rotation_count : Ref[Int32] = Ref(0)
@@ -1042,11 +1042,51 @@ pub fn LaidOutText::hit_test_index(
 }
 
 ///|
+#derive(Eq, Hash)
+priv struct ShapingKey {
+  content : String
+  fs_bits : UInt32
+  weight_mono : UInt16
+}
+
+///|
+#derive(Eq, Hash)
+priv struct LineBreakKey {
+  content : String
+  fs_bits : UInt32
+  weight_mono_align : UInt32
+  width_q : Int32
+}
+
+///|
+#derive(Eq, Hash)
+priv struct EllipsisKey {
+  content : String
+  fs_bits : UInt32
+  weight_mono : UInt16
+  width_q : Int32
+}
+
+///|
+fn make_shaping_key_string(
+  content : String,
+  font_size : Float,
+  weight : @ui_protocol.FontWeight,
+  monospace : Bool,
+) -> String {
+  let fs_bits = font_size.reinterpret_as_uint()
+  let w_u16 = weight.to_u16().to_int()
+  let m_i = if monospace { 1 } else { 0 }
+  "\{fs_bits}:\{w_u16}:\{m_i}:\{content}"
+}
+
+///|
 /// Two-tier text layout cache separating width-independent Shaping (Tier 1)
-/// from width-dependent Line Breaking (Tier 2).
+/// from width-dependent Line Breaking (Tier 2) and single-line Ellipsis truncation.
 pub struct TextLayoutCache {
-  shaping : Map[String, ShapedParagraph]
-  linebreaks : Map[String, LaidOutText]
+  priv shaping : Map[ShapingKey, ShapedParagraph]
+  priv linebreaks : Map[LineBreakKey, LaidOutText]
+  priv ellipsis : Map[EllipsisKey, String]
   max_entries : Int32
   mut shaping_hits : Int32
   mut shaping_misses : Int32
@@ -1060,6 +1100,7 @@ pub fn TextLayoutCache::new(max_entries~ : Int32 = 4096) -> TextLayoutCache {
   {
     shaping: Map([]),
     linebreaks: Map([]),
+    ellipsis: Map([]),
     max_entries,
     shaping_hits: 0,
     shaping_misses: 0,
@@ -1074,25 +1115,32 @@ fn make_shaping_key(
   font_size : Float,
   weight : @ui_protocol.FontWeight,
   monospace : Bool,
-) -> String {
+) -> ShapingKey {
   let fs_bits = font_size.reinterpret_as_uint()
   let w_u16 = weight.to_u16().to_int()
-  let m_i = if monospace { 1 } else { 0 }
-  "\{fs_bits}:\{w_u16}:\{m_i}:\{content}"
+  let m_bit = if monospace { 0x8000 } else { 0 }
+  { content, fs_bits, weight_mono: (w_u16 | m_bit).to_uint16(), }
 }
 
 ///|
 fn make_linebreak_key(
-  shaping_key : String,
+  content : String,
+  font_size : Float,
+  weight : @ui_protocol.FontWeight,
+  monospace : Bool,
   max_width : Float?,
   align : @ui_protocol.TextAlign,
-) -> String {
-  let w_q = match max_width {
+) -> LineBreakKey {
+  let fs_bits = font_size.reinterpret_as_uint()
+  let w_u16 = weight.to_u16().to_int()
+  let m_bit = if monospace { 0x8000 } else { 0 }
+  let a_b = align.to_byte().to_int()
+  let weight_mono_align = ((a_b << 16) | w_u16 | m_bit).reinterpret_as_uint()
+  let width_q = match max_width {
     Some(w) => (w * (4.0 : Float)).to_int()
     None => -1
   }
-  let a_b = align.to_byte().to_int()
-  "\{w_q}:\{a_b}:\{shaping_key}"
+  { content, fs_bits, weight_mono_align, width_q, }
 }
 
 ///|
@@ -1138,13 +1186,14 @@ pub fn TextLayoutCache::get_or_layout(
   style : @ui_protocol.TextStyle,
   max_width : Float?,
 ) -> LaidOutText {
-  let skey = make_shaping_key(
+  let lkey = make_linebreak_key(
     content,
     style.font_size,
     style.weight,
     style.monospace,
+    max_width,
+    style.align,
   )
-  let lkey = make_linebreak_key(skey, max_width, style.align)
   match self.linebreaks.get(lkey) {
     Some(cached) => {
       self.linebreak_hits = self.linebreak_hits + 1
@@ -1162,18 +1211,29 @@ pub fn TextLayoutCache::get_or_layout(
         _ => false
       }
       if fits_unwrapped {
-        let unwrapped_key = make_linebreak_key(skey, None, style.align)
-        if self.linebreaks.get(unwrapped_key) is Some(cached) {
-          self.linebreak_hits = self.linebreak_hits + 1
-          return cached
+        let unwrapped_key : LineBreakKey = { ..lkey, width_q: -1, }
+        match self.linebreaks.get(unwrapped_key) {
+          Some(cached) => {
+            self.linebreak_hits = self.linebreak_hits + 1
+            // Also alias `lkey` so subsequent frames hit in 1 lookup without re-checking Tier 1.
+            if self.linebreaks.length() < self.max_entries {
+              self.linebreaks[lkey] = cached
+            }
+            return cached
+          }
+          None => {
+            if self.linebreaks.length() >= self.max_entries {
+              self.linebreaks.clear()
+            }
+            self.linebreak_misses = self.linebreak_misses + 1
+            let laid = break_shaped_lines(shaped, None, style.align)
+            self.linebreaks[unwrapped_key] = laid
+            if self.linebreaks.length() < self.max_entries {
+              self.linebreaks[lkey] = laid
+            }
+            return laid
+          }
         }
-        if self.linebreaks.length() >= self.max_entries {
-          self.linebreaks.clear()
-        }
-        self.linebreak_misses = self.linebreak_misses + 1
-        let laid = break_shaped_lines(shaped, None, style.align)
-        self.linebreaks[unwrapped_key] = laid
-        return laid
       }
       if self.linebreaks.length() >= self.max_entries {
         self.linebreaks.clear()
@@ -1184,6 +1244,73 @@ pub fn TextLayoutCache::get_or_layout(
       laid
     }
   }
+}
+
+///|
+/// Cached single-line ellipsis truncation reusing Tier-1 shaping across steady-state frames.
+pub fn TextLayoutCache::get_or_truncate_ellipsis(
+  self : TextLayoutCache,
+  content : String,
+  style : @ui_protocol.TextStyle,
+  max_width : Float,
+) -> String {
+  if content.length() == 0 {
+    return content
+  }
+  let fs_bits = style.font_size.reinterpret_as_uint()
+  let w_u16 = style.weight.to_u16().to_int()
+  let m_bit = if style.monospace { 0x8000 } else { 0 }
+  let width_q = (max_width * (4.0 : Float)).to_int()
+  let ekey : EllipsisKey = {
+    content,
+    fs_bits,
+    weight_mono: (w_u16 | m_bit).to_uint16(),
+    width_q,
+  }
+  if self.ellipsis.get(ekey) is Some(cached) {
+    return cached
+  }
+  let shaped = self.get_or_shape(content, style)
+  let mut has_newline = false
+  for c in shaped.clusters {
+    if c.mandatory_break {
+      has_newline = true
+      break
+    }
+  }
+  let result = if !has_newline &&
+    shaped.natural_width <= max_width + (0.5 : Float) {
+    content
+  } else if max_width <= (0.0 : Float) {
+    "…"
+  } else {
+    let ellipsis = "…"
+    let ellipsis_w = self.get_or_shape(ellipsis, style).natural_width
+    let budget = max_width - ellipsis_w
+    if budget <= (0.0 : Float) {
+      ellipsis
+    } else {
+      let sb = StringBuilder(capacity=content.length())
+      let mut acc_w : Float = 0.0
+      for c in shaped.clusters {
+        if c.mandatory_break {
+          break
+        }
+        if acc_w + c.advance > budget + (0.01 : Float) {
+          break
+        }
+        sb.write_string(c.text)
+        acc_w = acc_w + c.advance
+      }
+      sb.write_string(ellipsis)
+      sb.to_string()
+    }
+  }
+  if self.ellipsis.length() >= self.max_entries {
+    self.ellipsis.clear()
+  }
+  self.ellipsis[ekey] = result
+  result
 }
 
 ///|
@@ -1204,6 +1331,7 @@ pub fn TextLayoutCache::stats(self : TextLayoutCache) -> TextCacheStats {
 pub fn TextLayoutCache::clear(self : TextLayoutCache) -> Unit {
   self.shaping.clear()
   self.linebreaks.clear()
+  self.ellipsis.clear()
   self.shaping_hits = 0
   self.shaping_misses = 0
   self.linebreak_hits = 0

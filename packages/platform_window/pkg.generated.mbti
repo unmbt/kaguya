@@ -102,6 +102,7 @@ pub struct NativeWindow {
   mut last_cursor : @ui_protocol.CursorIcon
   mut last_hit_region_epoch : Int32
   mut vsync_enabled : Bool
+  // private fields
 }
 pub fn NativeWindow::a11y_announce(Self, String, assertive? : Bool) -> Unit
 pub fn NativeWindow::a11y_focused_provider_summary(Self) -> String

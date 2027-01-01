@@ -247,12 +247,42 @@ fn overlay_from_v8_error(
 }
 
 ///|
+/// Cached V8 handles for `globalThis` and `globalThis.__kaguya_dispatch` within a single Context lifecycle.
+priv struct DispatchCache {
+  mut global : @v8.V8Value?
+  mut dispatch_fn : @v8.V8Value?
+}
+
+///|
+fn DispatchCache::new() -> DispatchCache {
+  { global: None, dispatch_fn: None, }
+}
+
+///|
+fn DispatchCache::clear_fn(self : DispatchCache) -> Unit {
+  if self.dispatch_fn is Some(f) {
+    f.dispose()
+    self.dispatch_fn = None
+  }
+}
+
+///|
+fn DispatchCache::clear(self : DispatchCache) -> Unit {
+  self.clear_fn()
+  if self.global is Some(g) {
+    g.dispose()
+    self.global = None
+  }
+}
+
+///|
 /// Persistent native V8 host managing shared `V8Buffer` transport, `HostStateStore`,
 /// reverse event dispatch, subtree HMR, error overlays, and silent Context recycling.
 pub struct DevHostRuntime {
   config : DevHostConfig
   isolate : @v8.Isolate
   context_ref : Ref[@v8.Context]
+  priv dispatch_cache : DispatchCache
   cmd_buf : @v8.V8Buffer
   evt_buf : @v8.V8Buffer
   app : @engine_core.HeadlessApp
@@ -655,6 +685,7 @@ fn configure_context(
 ///|
 fn dispatch_event_via_v8(
   context : @v8.Context,
+  dispatch_cache : DispatchCache,
   evt_buf : @v8.V8Buffer,
   staging : TransportStaging,
   timeout_ms : Int32,
@@ -672,58 +703,70 @@ fn dispatch_event_via_v8(
   } else {
     evt_buf.write_bytes(encoded, offset=0)
   }
-  let global = context.global_object()
-  let dispatch_fn = global.get_property(
-    context,
-    "__kaguya_dispatch",
-    timeout_ms~,
-  )
-  let result : Result[Int32, @v8.V8Error] = try {
-    if dispatch_fn.kind() == @v8.V8ValueKind::Function {
-      let arg_hid = context.new_number(handler_id.value.to_double())
-      let rc = if use_pull {
-        let arg_neg = context.new_int32(-1)
-        let arg_pid = context.new_int32(payload_id)
-        let arg_total = context.new_int32(encoded.length())
-        let ret = dispatch_fn.call(
-          context,
-          global,
-          [arg_hid, arg_neg, arg_pid, arg_total],
-          timeout_ms~,
-        )
-        let code = ret.to_int32(context, timeout_ms~)
-        ret.dispose()
-        arg_neg.dispose()
-        arg_pid.dispose()
-        arg_total.dispose()
-        code
-      } else {
-        let arg_len = context.new_int32(encoded.length())
-        let ret = dispatch_fn.call(
-          context,
-          global,
-          [arg_hid, arg_len],
-          timeout_ms~,
-        )
-        let code = ret.to_int32(context, timeout_ms~)
-        ret.dispose()
-        arg_len.dispose()
-        code
-      }
-      arg_hid.dispose()
-      context.perform_microtask_checkpoint(timeout_ms~)
-      Ok(rc)
-    } else {
-      Ok(-1)
+  let global = match dispatch_cache.global {
+    Some(g) => g
+    None => {
+      let g = context.global_object()
+      dispatch_cache.global = Some(g)
+      g
     }
+  }
+  let dispatch_fn = match dispatch_cache.dispatch_fn {
+    Some(f) => f
+    None => {
+      let f = global.get_property(context, "__kaguya_dispatch", timeout_ms~)
+      if f.kind() == @v8.V8ValueKind::Function {
+        dispatch_cache.dispatch_fn = Some(f)
+        f
+      } else {
+        f.dispose()
+        if use_pull {
+          staging.pending_event_payloads.remove(payload_id)
+        }
+        return -1
+      }
+    }
+  }
+  let result : Result[Int32, @v8.V8Error] = try {
+    let arg_hid = context.new_number(handler_id.value.to_double())
+    let rc = if use_pull {
+      let arg_neg = context.new_int32(-1)
+      let arg_pid = context.new_int32(payload_id)
+      let arg_total = context.new_int32(encoded.length())
+      let ret = dispatch_fn.call(
+        context,
+        global,
+        [arg_hid, arg_neg, arg_pid, arg_total],
+        timeout_ms~,
+      )
+      let code = ret.to_int32(context, timeout_ms~)
+      ret.dispose()
+      arg_neg.dispose()
+      arg_pid.dispose()
+      arg_total.dispose()
+      code
+    } else {
+      let arg_len = context.new_int32(encoded.length())
+      let ret = dispatch_fn.call(
+        context,
+        global,
+        [arg_hid, arg_len],
+        timeout_ms~,
+      )
+      let code = ret.to_int32(context, timeout_ms~)
+      ret.dispose()
+      arg_len.dispose()
+      code
+    }
+    arg_hid.dispose()
+    context.perform_microtask_checkpoint(timeout_ms~)
+    Ok(rc)
   } catch {
     err => Err(err)
   }
   if use_pull {
     staging.pending_event_payloads.remove(payload_id)
   }
-  dispatch_fn.dispose()
-  global.dispose()
   match result {
     Ok(v) => v
     Err(e) => raise e
@@ -791,11 +834,13 @@ pub fn DevHostRuntime::new(
     last_protocol_error,
   )
   let context_ref : Ref[@v8.Context] = Ref(context)
+  let dispatch_cache = DispatchCache::new()
 
   // Route engine_core hit-test events across the V8 boundary via __UI_EVT_BUF__ + __kaguya_dispatch.
   app.set_event_dispatcher(fn(hid, evt) {
     let _ = dispatch_event_via_v8(
       context_ref.val,
+      dispatch_cache,
       evt_buf,
       staging,
       config.timeout_ms,
@@ -814,6 +859,7 @@ pub fn DevHostRuntime::new(
     config,
     isolate,
     context_ref,
+    dispatch_cache,
     cmd_buf,
     evt_buf,
     app,
@@ -906,6 +952,7 @@ pub fn DevHostRuntime::eval_guest_js(
   ctx.perform_microtask_checkpoint(timeout_ms=self.config.timeout_ms) catch {
     e => raise DevHostError::V8Failure(message="\{e}")
   }
+  self.dispatch_cache.clear_fn()
   output
 }
 
@@ -940,6 +987,7 @@ pub fn DevHostRuntime::dispatch_event(
   }
   dispatch_event_via_v8(
     self.context_ref.val,
+    self.dispatch_cache,
     self.evt_buf,
     self.staging,
     self.config.timeout_ms,
@@ -1149,6 +1197,7 @@ pub fn DevHostRuntime::apply_hmr_esm(
       }
       self.last_good_esm_specifier = specifier
       self.last_good_esm_source = source_bytes
+      self.dispatch_cache.clear_fn()
       self.app.set_error_overlay(None)
       self.app.advance()
       if !is_initial {
@@ -1229,6 +1278,7 @@ pub fn DevHostRuntime::recycle_context_now(
     self.last_protocol_error,
   )
   let old_ctx = self.context_ref.val
+  self.dispatch_cache.clear()
   self.context_ref.val = new_ctx
   arena.clear()
 
@@ -1408,6 +1458,7 @@ pub fn DevHostRuntime::apply_compiled_mbt_hmr(
       (0, HmrOutcome::RolledBack(overlay~))
     }
     Ok(swapped) => {
+      self.dispatch_cache.clear_fn()
       self.app.set_error_overlay(None)
       self.app.advance()
       self.reload_count = self.reload_count + 1
@@ -1568,6 +1619,7 @@ pub fn DevHostRuntime::dispose(self : DevHostRuntime) -> Unit {
   self.disposed = true
   // Break the RC self-cycle between `app`'s event dispatcher closure and `app`/`context_ref`.
   self.app.set_event_dispatcher(fn(_, _) {  })
+  self.dispatch_cache.clear()
   self.evt_buf.dispose()
   self.cmd_buf.dispose()
   self.context_ref.val.dispose()

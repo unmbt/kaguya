@@ -952,6 +952,8 @@ pub struct NativeWindow {
   mut last_cursor : @ui_protocol.CursorIcon
   mut last_hit_region_epoch : Int32
   mut vsync_enabled : Bool
+  priv is_linux_backend : Bool
+  priv mut last_damage_was_full : Bool
 }
 
 ///|
@@ -986,6 +988,8 @@ pub fn NativeWindow::create(
     last_cursor: @ui_protocol.CursorIcon::Default,
     last_hit_region_epoch: -1,
     vsync_enabled: true,
+    is_linux_backend: platform_backend_name().has_prefix("linux-"),
+    last_damage_was_full: false,
   }
   win.set_window_frame(config.window_frame)
   win
@@ -1194,13 +1198,20 @@ pub fn NativeWindow::force_cpu_fallback(
 }
 
 ///|
+let empty_damage_bytes : Bytes = Bytes::make(0, b'\x00')
+
+///|
 fn NativeWindow::sync_damage_rects(
   self : NativeWindow,
   batch : @engine_core.GpuFrameBatch,
 ) -> Unit {
   if batch.is_full_damage {
-    c_win_gpu_set_damage_rects(self.raw, Bytes::make(0, b'\x00'), 0, 1)
+    if !self.last_damage_was_full {
+      c_win_gpu_set_damage_rects(self.raw, empty_damage_bytes, 0, 1)
+      self.last_damage_was_full = true
+    }
   } else {
+    self.last_damage_was_full = false
     let dcount = if batch.damage_rects.length() > 8 {
       8
     } else {
@@ -1255,7 +1266,7 @@ pub fn NativeWindow::render_and_present(
     self.title_bar_style != TitleBarStyle::Native &&
     c_win_is_maximized(self.raw) == 0 &&
     self.window_frame != WindowFrameStyle::None &&
-    platform_backend_name().has_prefix("linux-") {
+    self.is_linux_backend {
     let (frame_radius, frame_color) : (Float, @ui_protocol.Color) = match
       self.window_frame {
       WindowFrameStyle::System =>
@@ -1694,7 +1705,10 @@ pub fn NativeWindow::sync_a11y(
 ) -> @engine_core.A11yTreeUpdate {
   let update = app.a11y_flush_update()
   if !update.is_empty() {
-    let tree = app.a11y_tree()
+    let tree = match app.last_a11y_snapshot() {
+      Some(snap) => snap
+      None => app.a11y_tree()
+    }
     let focus_id = match update.focus_id {
       Some(fid) => fid.value
       None => 0U
@@ -2213,7 +2227,14 @@ pub fn NativeWindow::run_loop(
   }
   app.set_scale_factor(self.scale_factor())
   app.advance(ms=0.0)
-  let _ = self.render_and_present(app, bg=resolve_bg())
+  let init_bg = resolve_bg()
+  let _ = self.render_and_present(app, bg=init_bg)
+  let mut last_presented_bg = init_bg
+  let mut last_presented_focused = self.is_focused()
+  let mut last_presented_has_overlay = app.error_overlay() is Some(_)
+  let mut last_presented_inspector = app.inspector_config().enabled
+  let mut last_presented_insp_hover = app.inspector_config().hovered_node
+  let mut last_presented_insp_sel = app.inspector_config().selected_node
   @ui_reactive.set_ui_wake_hook(Some(fn() { self.wake() }))
   let mut pressed_window_control : @ui_protocol.WindowControl = @ui_protocol.WindowControl::None
   let mut last_tick_ms = c_monotonic_ms()
@@ -2532,7 +2553,25 @@ pub fn NativeWindow::run_loop(
         let _ = self.sync_a11y(app)
       }
       if !hidden_after {
-        let _ = self.render_and_present(app, bg=resolve_bg())
+        let cur_bg = resolve_bg()
+        let cur_focused = self.is_focused()
+        let cur_has_overlay = app.error_overlay() is Some(_)
+        let icfg = app.inspector_config()
+        let visual_env_changed = cur_bg != last_presented_bg ||
+          cur_focused != last_presented_focused ||
+          cur_has_overlay != last_presented_has_overlay ||
+          icfg.enabled != last_presented_inspector ||
+          icfg.hovered_node != last_presented_insp_hover ||
+          icfg.selected_node != last_presented_insp_sel
+        if !app.stats().idle_skipped || visual_env_changed {
+          let _ = self.render_and_present(app, bg=cur_bg)
+          last_presented_bg = cur_bg
+          last_presented_focused = cur_focused
+          last_presented_has_overlay = cur_has_overlay
+          last_presented_inspector = icfg.enabled
+          last_presented_insp_hover = icfg.hovered_node
+          last_presented_insp_sel = icfg.selected_node
+        }
       }
     } else if hidden_after && has_timers_after {
       let raw_dt = now_ms - last_tick_ms
@@ -2728,6 +2767,9 @@ pub fn run_window(
     "window:created renderer=\{win.renderer_info().backend_name} \{width}x\{height}",
   )
   win.set_window_frame(window_frame)
+  // OPT-01: Sync OS HiDPI scale factor BEFORE initial mount & advance so first frame
+  // shapes/rasterizes once at true HiDPI instead of 1.0x followed by full cache flush.
+  engine.set_scale_factor(win.scale_factor())
   let metrics_sig = @ui_reactive.use_signal(win.window_metrics())
   let viewport_sig = @ui_reactive.use_signal(
     (Float::from_int(width), Float::from_int(height)),

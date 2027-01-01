@@ -533,7 +533,39 @@ fn NodeArena::is_tight_eligible(self : NodeArena, slot : Int32) -> Bool {
 }
 
 ///|
-/// Measure intrinsic `(width, height)` for a node subtree given optional available bounds.
+fn grid_tracks_have_auto(
+  defs : Array[@ui_protocol.GridTrack],
+  count : Int32,
+) -> Bool {
+  if count > defs.length() {
+    return true
+  }
+  for i in 0..<count {
+    if defs[i] == @ui_protocol.GridTrack::Auto {
+      return true
+    }
+  }
+  false
+}
+
+///|
+fn NodeArena::ensure_meas_cache(self : NodeArena, slot : Int32) -> Unit {
+  if slot < self.meas_epoch.length() {
+    return
+  }
+  let target = self.alive.length()
+  while self.meas_epoch.length() < target {
+    self.meas_epoch.push(-1)
+    self.meas_aw.push(0.0)
+    self.meas_ah.push(0.0)
+    self.meas_w.push(0.0)
+    self.meas_h.push(0.0)
+  }
+}
+
+///|
+/// Measure intrinsic `(width, height)` for a node subtree given optional available bounds,
+/// with per-frame `layout_epoch` SoA memoization.
 fn NodeArena::measure_slot(
   self : NodeArena,
   slot : Int32,
@@ -543,6 +575,28 @@ fn NodeArena::measure_slot(
   if slot < 0 || !self.alive[slot] {
     return ((0.0 : Float), (0.0 : Float))
   }
+  self.ensure_meas_cache(slot)
+  if self.meas_epoch[slot] == self.layout_epoch &&
+    self.meas_aw[slot] == avail_w &&
+    self.meas_ah[slot] == avail_h {
+    return (self.meas_w[slot], self.meas_h[slot])
+  }
+  let (rw, rh) = self.measure_slot_uncached(slot, avail_w, avail_h)
+  self.meas_epoch[slot] = self.layout_epoch
+  self.meas_aw[slot] = avail_w
+  self.meas_ah[slot] = avail_h
+  self.meas_w[slot] = rw
+  self.meas_h[slot] = rh
+  (rw, rh)
+}
+
+///|
+fn NodeArena::measure_slot_uncached(
+  self : NodeArena,
+  slot : Int32,
+  avail_w : Float,
+  avail_h : Float,
+) -> (Float, Float) {
   let style = self.layout_style[slot]
   if is_display_none(style) {
     return ((0.0 : Float), (0.0 : Float))
@@ -718,12 +772,16 @@ fn NodeArena::measure_slot(
     }
     let auto_col_w = Array::make(col_count, (0.0 : Float))
     let auto_row_h = Array::make(row_count, (0.0 : Float))
-    for p in placements {
-      let cm = resolve_margin(self.layout_style[p.slot])
-      let (cw, _) = self.measure_slot(p.slot, grid_avail_w, inner_avail_h)
-      let outer_w = cw + cm.left + cm.right
-      if p.col_span == 1 && outer_w > auto_col_w[p.col] {
-        auto_col_w[p.col] = outer_w
+    let need_auto_col_pass = grid_avail_w <= (0.0 : Float) ||
+      grid_tracks_have_auto(col_defs, col_count)
+    if need_auto_col_pass {
+      for p in placements {
+        let cm = resolve_margin(self.layout_style[p.slot])
+        let (cw, _) = self.measure_slot(p.slot, grid_avail_w, inner_avail_h)
+        let outer_w = cw + cm.left + cm.right
+        if p.col_span == 1 && outer_w > auto_col_w[p.col] {
+          auto_col_w[p.col] = outer_w
+        }
       }
     }
     let col_sizes = resolve_grid_tracks(
@@ -1013,22 +1071,27 @@ fn NodeArena::layout_grid_children(
 
   let auto_col_w = Array::make(col_count, (0.0 : Float))
   let auto_row_h = Array::make(row_count, (0.0 : Float))
-  let measured_w : Array[Float] = []
-  let measured_h : Array[Float] = []
+  let measured_w = Array::make(placements.length(), (0.0 : Float))
+  let measured_h = Array::make(placements.length(), (0.0 : Float))
+  let need_auto_col_pass = content_w <= (0.0 : Float) ||
+    grid_tracks_have_auto(col_defs, col_count)
 
-  // First pass: measure intrinsic sizes for Auto tracks.
-  for p in placements {
-    let cm = resolve_margin(self.layout_style[p.slot])
-    let (cw, ch) = self.measure_slot(p.slot, content_w, content_h)
-    measured_w.push(cw)
-    measured_h.push(ch)
-    let outer_w = cw + cm.left + cm.right
-    let outer_h = ch + cm.top + cm.bottom
-    if p.col_span == 1 && outer_w > auto_col_w[p.col] {
-      auto_col_w[p.col] = outer_w
-    }
-    if p.row_span == 1 && outer_h > auto_row_h[p.row] {
-      auto_row_h[p.row] = outer_h
+  // First pass: only needed when at least one column track is Auto (or content_w == 0).
+  if need_auto_col_pass {
+    for idx in 0..<placements.length() {
+      let p = placements[idx]
+      let cm = resolve_margin(self.layout_style[p.slot])
+      let (cw, ch) = self.measure_slot(p.slot, content_w, content_h)
+      measured_w[idx] = cw
+      measured_h[idx] = ch
+      let outer_w = cw + cm.left + cm.right
+      let outer_h = ch + cm.top + cm.bottom
+      if p.col_span == 1 && outer_w > auto_col_w[p.col] {
+        auto_col_w[p.col] = outer_w
+      }
+      if p.row_span == 1 && outer_h > auto_row_h[p.row] {
+        auto_row_h[p.row] = outer_h
+      }
     }
   }
 
@@ -1148,12 +1211,22 @@ fn NodeArena::layout_grid_children(
       _ => (0.0 : Float)
     }
 
-    self.layout_slot(
+    let child_ext_fixed = !need_auto_col_pass &&
+      final_w > (0.0 : Float) &&
+      final_h > (0.0 : Float) &&
+      cstyle.height is Some(@ui_protocol.Size::Px(_)) &&
+      (
+        cstyle.width is Some(@ui_protocol.Size::Px(_)) ||
+        cstyle.width is Some(@ui_protocol.Size::Fill) ||
+        eff_align == @ui_protocol.Align::Stretch
+      )
+    self.layout_slot_ex(
       p.slot,
       content_x + col_offsets[p.col] + cm.left + x_extra,
       content_y + row_offsets[p.row] + cm.top + y_extra,
       final_w,
       final_h,
+      child_ext_fixed,
     )
   }
 }
@@ -1402,23 +1475,54 @@ fn NodeArena::layout_flex_line(
             height: final_main[k],
           }
         } else {
-          self.layout_slot(
+          let ext_fixed = final_cross[k] > (0.0 : Float) &&
+            final_main[k] > (0.0 : Float) &&
+            cstyle.height is Some(@ui_protocol.Size::Px(_)) &&
+            (
+              cstyle.width is Some(@ui_protocol.Size::Px(_)) ||
+              (
+                line_cross_size > (0.0 : Float) &&
+                (
+                  cstyle.width is Some(@ui_protocol.Size::Fill) ||
+                  (
+                    (
+                      cstyle.width is None ||
+                      cstyle.width is Some(@ui_protocol.Size::Auto)
+                    ) &&
+                    eff_align == @ui_protocol.Align::Stretch
+                  )
+                )
+              )
+            )
+          self.layout_slot_ex(
             cslot,
             origin_x + cm.left + cross_offset,
             origin_y + cursor + cm.top,
             final_cross[k],
             final_main[k],
+            ext_fixed,
           )
         }
         cursor = cursor + cm.top + final_main[k] + cm.bottom + gap + extra_step
       }
       @ui_protocol.Direction::Row => {
-        self.layout_slot(
+        let ext_fixed = final_main[k] > (0.0 : Float) &&
+          final_cross[k] > (0.0 : Float) &&
+          (
+            cstyle.width is Some(@ui_protocol.Size::Px(_)) ||
+            (
+              container_main > (0.0 : Float) &&
+              cstyle.width is Some(@ui_protocol.Size::Fill)
+            )
+          ) &&
+          cstyle.height is Some(@ui_protocol.Size::Px(_))
+        self.layout_slot_ex(
           cslot,
           origin_x + cursor + cm.left,
           origin_y + cm.top + cross_offset,
           final_main[k],
           final_cross[k],
+          ext_fixed,
         )
         cursor = cursor + cm.left + final_main[k] + cm.right + gap + extra_step
       }
@@ -1505,6 +1609,19 @@ fn NodeArena::layout_slot(
   width : Float,
   height : Float,
 ) -> Unit {
+  self.layout_slot_ex(slot, x, y, width, height, false)
+}
+
+///|
+fn NodeArena::layout_slot_ex(
+  self : NodeArena,
+  slot : Int32,
+  x : Float,
+  y : Float,
+  width : Float,
+  height : Float,
+  size_externally_fixed : Bool,
+) -> Unit {
   if slot < 0 || !self.alive[slot] {
     return
   }
@@ -1512,7 +1629,13 @@ fn NodeArena::layout_slot(
   self.overflow_bottom[slot] = (0.0 : Float)
   self.last_layout_count = self.last_layout_count + 1
   self.layout_rect[slot] = { x, y, width, height, }
-  if self.is_tight_eligible(slot) {
+  if (
+      size_externally_fixed &&
+      self.node_kind[slot] != @ui_protocol.NodeKind::Group &&
+      width > (0.0 : Float) &&
+      height > (0.0 : Float)
+    ) ||
+    self.is_tight_eligible(slot) {
     self.node_flags[slot] = self.node_flags[slot] | NODE_FLAG_TIGHT
   } else {
     self.node_flags[slot] = self.node_flags[slot] & NODE_FLAG_TIGHT.lnot()
@@ -1906,7 +2029,8 @@ pub fn NodeArena::compute_tight_layouts(self : NodeArena) -> Int32 {
         NODE_FLAG_IN_TIGHT_QUEUE.lnot()
       if self.alive[slot] {
         let r = self.layout_rect[slot]
-        self.layout_slot(slot, r.x, r.y, r.width, r.height)
+        let keep_tight = (self.node_flags[slot] & NODE_FLAG_TIGHT) != 0U
+        self.layout_slot_ex(slot, r.x, r.y, r.width, r.height, keep_tight)
       }
     }
   }

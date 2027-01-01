@@ -2597,7 +2597,7 @@ fn NodeArena::emit_display_slot(
     let is_ellipsis = text_ov == Some(@ui_protocol.TextOverflow::Ellipsis)
     let is_clip = text_ov == Some(@ui_protocol.TextOverflow::Clip)
     let display_content = if is_ellipsis && rect.width > (0.0 : Float) {
-      truncate_text_ellipsis(
+      self.text_cache.get_or_truncate_ellipsis(
         self.text_content[slot],
         self.text_style[slot],
         rect.width,
@@ -2974,7 +2974,8 @@ pub fn NodeArena::build_display_list(
   inspector~ : InspectorConfig? = None,
   stats~ : FrameStats = FrameStats::empty(),
 ) -> Array[DisplayOp] {
-  let ops : Array[DisplayOp] = []
+  let init_cap = if self.live_count > 16 { self.live_count * 2 } else { 32 }
+  let ops : Array[DisplayOp] = Array(capacity=init_cap)
   let overlays : Array[DeferredOverlay] = []
   if self.root_slot != -1 {
     self.emit_display_slot(

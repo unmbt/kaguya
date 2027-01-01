@@ -52,6 +52,9 @@ pub struct TableState {
   selected_rows : @ui_reactive.Signal[Array[Int32]]
   expanded_rows : @ui_reactive.Signal[Array[Int32]]
   list_state : @ui_widgets.VirtualListState
+  priv col_width_sigs : Map[String, @ui_reactive.Signal[Float]]
+  priv selected_set : Map[Int32, Bool]
+  priv expanded_set : Map[Int32, Bool]
 }
 
 ///|
@@ -61,12 +64,11 @@ pub fn TableState::new(
   row_height~ : Double = 36.0,
 ) -> TableState {
   let widths : Map[String, Float] = Map([])
+  let col_width_sigs : Map[String, @ui_reactive.Signal[Float]] = Map([])
   for col in columns {
-    widths[col.id] = if col.width < col.min_width {
-      col.min_width
-    } else {
-      col.width
-    }
+    let w = if col.width < col.min_width { col.min_width } else { col.width }
+    widths[col.id] = w
+    col_width_sigs[col.id] = @ui_reactive.use_signal(w)
   }
   {
     columns: columns.copy(),
@@ -77,15 +79,22 @@ pub fn TableState::new(
     selected_rows: @ui_reactive.use_signal([]),
     expanded_rows: @ui_reactive.use_signal([]),
     list_state: @ui_widgets.VirtualListState::new(default_height=row_height),
+    col_width_sigs,
+    selected_set: Map([]),
+    expanded_set: Map([]),
   }
 }
 
 ///|
-/// Read the current pixel width of column `col_id` (subscribes reactively inside effects).
+/// Read the current pixel width of column `col_id` (subscribes reactively ONLY to `col_id`).
 pub fn TableState::column_width(self : TableState, col_id : String) -> Float {
-  match self.col_widths.get().get(col_id) {
-    Some(w) => w
-    None => 120.0
+  match self.col_width_sigs.get(col_id) {
+    Some(sig) => sig.get()
+    None =>
+      match self.col_widths.get().get(col_id) {
+        Some(w) => w
+        None => 120.0
+      }
   }
 }
 
@@ -95,9 +104,13 @@ pub fn TableState::column_width_peek(
   self : TableState,
   col_id : String,
 ) -> Float {
-  match self.col_widths.peek().get(col_id) {
-    Some(w) => w
-    None => 120.0
+  match self.col_width_sigs.get(col_id) {
+    Some(sig) => sig.peek()
+    None =>
+      match self.col_widths.peek().get(col_id) {
+        Some(w) => w
+        None => 120.0
+      }
   }
 }
 
@@ -116,9 +129,15 @@ pub fn TableState::resize_column(
     }
   }
   let clamped = if new_width < min_w { min_w } else { new_width }
-  let next = self.col_widths.peek().copy()
-  next[col_id] = clamped
-  self.col_widths.set(next)
+  @ui_reactive.batch(fn() {
+    match self.col_width_sigs.get(col_id) {
+      Some(sig) => sig.set(clamped)
+      None => self.col_width_sigs[col_id] = @ui_reactive.use_signal(clamped)
+    }
+    let next = self.col_widths.peek().copy()
+    next[col_id] = clamped
+    self.col_widths.set(next)
+  })
   clamped
 }
 
@@ -133,13 +152,25 @@ pub fn TableState::set_column_width(
 }
 
 ///|
-fn table_array_contains(arr : Array[Int32], target : Int32) -> Bool {
-  for v in arr {
-    if v == target {
-      return true
-    }
+fn TableState::sync_selected_set(self : TableState, arr : Array[Int32]) -> Unit {
+  if arr.length() == self.selected_set.length() {
+    return
   }
-  false
+  self.selected_set.clear()
+  for r in arr {
+    self.selected_set[r] = true
+  }
+}
+
+///|
+fn TableState::sync_expanded_set(self : TableState, arr : Array[Int32]) -> Unit {
+  if arr.length() == self.expanded_set.length() {
+    return
+  }
+  self.expanded_set.clear()
+  for r in arr {
+    self.expanded_set[r] = true
+  }
 }
 
 ///|
@@ -152,30 +183,39 @@ pub fn TableState::toggle_row_selection(
     return
   }
   let cur = self.selected_rows.peek()
-  let next : Array[Int32] = []
-  let mut found = false
-  for r in cur {
-    if r == row_idx {
-      found = true
-    } else {
+  self.sync_selected_set(cur)
+  if self.selected_set.contains(row_idx) {
+    self.selected_set.remove(row_idx)
+    let next : Array[Int32] = Array(capacity=cur.length())
+    for r in cur {
+      if r != row_idx {
+        next.push(r)
+      }
+    }
+    self.selected_rows.set(next)
+  } else {
+    self.selected_set[row_idx] = true
+    let next : Array[Int32] = Array(capacity=cur.length() + 1)
+    for r in cur {
       next.push(r)
     }
-  }
-  if !found {
     next.push(row_idx)
+    self.selected_rows.set(next)
   }
-  self.selected_rows.set(next)
 }
 
 ///|
-/// Check reactively whether `row_idx` is in `selected_rows`.
+/// Check reactively whether `row_idx` is in `selected_rows` in O(1).
 pub fn TableState::is_row_selected(self : TableState, row_idx : Int32) -> Bool {
-  table_array_contains(self.selected_rows.get(), row_idx)
+  let sel = self.selected_rows.get()
+  self.sync_selected_set(sel)
+  self.selected_set.contains(row_idx)
 }
 
 ///|
 /// Select all row indices in `0..<total`.
 pub fn TableState::select_all_rows(self : TableState, total : Int32) -> Unit {
+  self.selected_set.clear()
   if total <= 0 {
     self.selected_rows.set([])
     return
@@ -183,6 +223,7 @@ pub fn TableState::select_all_rows(self : TableState, total : Int32) -> Unit {
   let next : Array[Int32] = Array(capacity=total)
   for r in 0..<total {
     next.push(r)
+    self.selected_set[r] = true
   }
   self.selected_rows.set(next)
 }
@@ -190,6 +231,7 @@ pub fn TableState::select_all_rows(self : TableState, total : Int32) -> Unit {
 ///|
 /// Clear all selected rows.
 pub fn TableState::clear_selection(self : TableState) -> Unit {
+  self.selected_set.clear()
   self.selected_rows.set([])
 }
 
@@ -206,11 +248,14 @@ pub fn TableState::selection_state(
     return (false, false)
   }
   let sel = self.selected_rows.get()
-  let seen : Map[Int32, Bool] = Map([])
+  if sel.length() == 0 {
+    self.selected_set.clear()
+    return (false, false)
+  }
+  self.sync_selected_set(sel)
   let mut count = 0
-  for r in sel {
-    if r >= 0 && r < total && !seen.contains(r) {
-      seen[r] = true
+  for r, _ in self.selected_set {
+    if r >= 0 && r < total {
       count += 1
     }
   }
@@ -229,25 +274,33 @@ pub fn TableState::toggle_row_expand(
     return
   }
   let cur = self.expanded_rows.peek()
-  let next : Array[Int32] = []
-  let mut found = false
-  for r in cur {
-    if r == row_idx {
-      found = true
-    } else {
+  self.sync_expanded_set(cur)
+  if self.expanded_set.contains(row_idx) {
+    self.expanded_set.remove(row_idx)
+    let next : Array[Int32] = Array(capacity=cur.length())
+    for r in cur {
+      if r != row_idx {
+        next.push(r)
+      }
+    }
+    self.expanded_rows.set(next)
+  } else {
+    self.expanded_set[row_idx] = true
+    let next : Array[Int32] = Array(capacity=cur.length() + 1)
+    for r in cur {
       next.push(r)
     }
-  }
-  if !found {
     next.push(row_idx)
+    self.expanded_rows.set(next)
   }
-  self.expanded_rows.set(next)
 }
 
 ///|
-/// Check reactively whether `row_idx` is currently expanded.
+/// Check reactively whether `row_idx` is currently expanded in O(1).
 pub fn TableState::is_row_expanded(self : TableState, row_idx : Int32) -> Bool {
-  table_array_contains(self.expanded_rows.get(), row_idx)
+  let exp = self.expanded_rows.get()
+  self.sync_expanded_set(exp)
+  self.expanded_set.contains(row_idx)
 }
 
 ///|
@@ -304,21 +357,74 @@ pub fn TableState::ordered_columns(self : TableState) -> Array[TableColumn] {
 }
 
 ///|
+fn is_pure_ascii_str(s : String) -> Bool {
+  for i in 0..<s.length() {
+    if s[i].to_int() >= 128 {
+      return false
+    }
+  }
+  true
+}
+
+///|
+fn ascii_contains_ci(haystack : String, needle_lower : String) -> Bool {
+  let nlen = needle_lower.length()
+  let hlen = haystack.length()
+  if nlen == 0 {
+    return true
+  }
+  if nlen > hlen {
+    return false
+  }
+  let limit = hlen - nlen
+  let first = needle_lower[0].to_int()
+  for i in 0..<=limit {
+    let c0 = haystack[i].to_int()
+    let l0 = if c0 >= 65 && c0 <= 90 { c0 + 32 } else { c0 }
+    if l0 == first {
+      let mut ok = true
+      for j in 1..<nlen {
+        let cj = haystack[i + j].to_int()
+        let lj = if cj >= 65 && cj <= 90 { cj + 32 } else { cj }
+        if lj != needle_lower[j].to_int() {
+          ok = false
+          break
+        }
+      }
+      if ok {
+        return true
+      }
+    }
+  }
+  false
+}
+
+///|
 /// Compute filtered and sorted row indices over `row_count` given a cell text extractor `cell_text(row, col_id)`.
 pub fn TableState::projected_indices(
   self : TableState,
   row_count : Int32,
   cell_text : (Int32, String) -> String,
 ) -> Array[Int32] {
-  let q = self.filter_query.get().trim().to_lower()
-  let out : Array[Int32] = []
-  for r in 0..<row_count {
-    if q.length() == 0 {
+  let q = self.filter_query.get().trim().to_lower().to_owned()
+  let q_len = q.length()
+  let q_ascii = q_len > 0 && is_pure_ascii_str(q)
+  let out : Array[Int32] = Array(capacity=row_count)
+  if q_len == 0 {
+    for r in 0..<row_count {
       out.push(r)
-    } else {
+    }
+  } else {
+    for r in 0..<row_count {
       let mut matched = false
       for col in self.columns {
-        if cell_text(r, col.id).to_lower().contains(q) {
+        let txt = cell_text(r, col.id)
+        let hit = if q_ascii {
+          ascii_contains_ci(txt, q)
+        } else {
+          txt.to_lower().contains(q)
+        }
+        if hit {
           matched = true
           break
         }
@@ -331,14 +437,24 @@ pub fn TableState::projected_indices(
   if self.sort.get() is Some(s) && s.direction != SortDirection::None {
     let cid = s.column_id
     let asc = s.direction == SortDirection::Asc
-    out.sort_by(fn(a, b) {
-      let cmp = cell_text(a, cid).lexical_compare(cell_text(b, cid))
+    let n = out.length()
+    // Schwartzian transform: extract sort keys once per row (N calls instead of 2N log N).
+    let keyed : Array[(Int32, String)] = Array(capacity=n)
+    for i in 0..<n {
+      let r = out[i]
+      keyed.push((r, cell_text(r, cid)))
+    }
+    keyed.sort_by(fn(a, b) {
+      let cmp = a.1.lexical_compare(b.1)
       if asc {
         cmp
       } else {
         -cmp
       }
     })
+    for i in 0..<n {
+      out[i] = keyed[i].0
+    }
   }
   out
 }

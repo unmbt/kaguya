@@ -145,6 +145,7 @@ pub struct DevHostRuntime {
   pending_signal_traces : Array[@engine_core.CausalMutation]
   staging : TransportStaging
   mut disposed : Bool
+  // private fields
 }
 pub fn DevHostRuntime::advance_frame(Self, ms? : Double, frame_ms? : Double) -> Unit
 pub fn DevHostRuntime::app(Self) -> @engine_core.HeadlessApp

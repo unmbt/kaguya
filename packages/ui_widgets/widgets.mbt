@@ -2540,6 +2540,9 @@ pub struct VirtualListState {
   mut anchor_top_delta : Double
   height_overrides : Map[Int32, Double]
   override_version : @ui_reactive.Signal[Int32]
+  priv mut overrides_dirty : Bool
+  priv override_keys : Array[Int32]
+  priv override_prefix : Array[Double]
 }
 
 ///|
@@ -2555,6 +2558,34 @@ pub fn VirtualListState::new(
     anchor_top_delta: 0.0,
     height_overrides: Map([]),
     override_version: @ui_reactive.use_signal(0),
+    overrides_dirty: false,
+    override_keys: [],
+    override_prefix: [],
+  }
+}
+
+///|
+fn VirtualListState::ensure_override_prefix(self : VirtualListState) -> Unit {
+  if !self.overrides_dirty {
+    return
+  }
+  self.overrides_dirty = false
+  self.override_keys.clear()
+  self.override_prefix.clear()
+  if self.height_overrides.length() == 0 {
+    return
+  }
+  self.height_overrides.each(fn(k, _h) {
+    if k >= 0 {
+      self.override_keys.push(k)
+    }
+  })
+  self.override_keys.sort()
+  let mut acc = 0.0
+  for k in self.override_keys {
+    let h = self.height_overrides.get(k).unwrap_or(self.default_height)
+    acc = acc + (h - self.default_height)
+    self.override_prefix.push(acc)
   }
 }
 
@@ -2580,11 +2611,23 @@ pub fn VirtualListState::item_offset(
     return 0.0
   }
   let mut off = index.to_double() * self.default_height
-  self.height_overrides.each(fn(k, h) {
-    if k >= 0 && k < index {
-      off = off + (h - self.default_height)
+  if self.height_overrides.length() > 0 {
+    self.ensure_override_prefix()
+    // Binary search for largest key < index.
+    let mut lo = 0
+    let mut hi = self.override_keys.length()
+    while lo < hi {
+      let mid = lo + (hi - lo) / 2
+      if self.override_keys[mid] < index {
+        lo = mid + 1
+      } else {
+        hi = mid
+      }
     }
-  })
+    if lo > 0 {
+      off = off + self.override_prefix[lo - 1]
+    }
+  }
   if off < 0.0 {
     0.0
   } else {
@@ -2698,6 +2741,7 @@ pub fn VirtualListState::set_item_height(
   } else {
     self.height_overrides[index] = nh
   }
+  self.overrides_dirty = true
   let delta = nh - old_h
   if index < self.anchor_index {
     let next_sy = self.scroll_y.peek() + delta

@@ -701,9 +701,28 @@ fn scan_arc_flag(chars : Array[Char], start : Int32) -> (Bool, Int32, Bool) {
 }
 
 ///|
+let svg_path_d_cache : Map[String, VectorPath] = Map([])
+
+///|
+let svg_doc_cache : Map[String, SvgDocument] = Map([])
+
+///|
 /// Parse an SVG `<path d="...">` command stream (supporting all 20 absolute/relative commands,
 /// implicit repeats, omitted separators, and compact Iconify arc flags like `a2 2 0 012 2`).
 pub fn parse_svg_path_d(d : String) -> VectorPath {
+  if svg_path_d_cache.get(d) is Some(cached) {
+    return cached
+  }
+  let parsed = parse_svg_path_d_uncached(d)
+  if svg_path_d_cache.length() >= 1024 {
+    svg_path_d_cache.clear()
+  }
+  svg_path_d_cache[d] = parsed
+  parsed
+}
+
+///|
+fn parse_svg_path_d_uncached(d : String) -> VectorPath {
   let chars : Array[Char] = []
   for ch in d {
     chars.push(ch)
@@ -1738,6 +1757,9 @@ fn build_svg_document_from_element(el : XmlElement) -> SvgDocument {
 ///|
 /// Parse an SVG markup string (Iconify / `line-md` compatible) into a reusable `SvgDocument`.
 pub fn SvgDocument::parse(markup : String) -> SvgDocument {
+  if svg_doc_cache.get(markup) is Some(cached) {
+    return cached
+  }
   let roots = parse_xml_elements(markup)
   let mut svg_el : XmlElement? = None
   for r in roots {
@@ -1755,7 +1777,12 @@ pub fn SvgDocument::parse(markup : String) -> SvgDocument {
         { tag: "svg", attrs: Map([]), children: [], }
       }
   }
-  build_svg_document_from_element(el)
+  let doc = build_svg_document_from_element(el)
+  if svg_doc_cache.length() >= 512 {
+    svg_doc_cache.clear()
+  }
+  svg_doc_cache[markup] = doc
+  doc
 }
 
 ///|
@@ -1763,6 +1790,12 @@ pub fn SvgDocument::parse(markup : String) -> SvgDocument {
 /// and contains at least one drawable geometry node (rejecting plain text responses
 /// such as Iconify 404 `"Not found"` or empty documents).
 pub fn SvgDocument::parse_checked(markup : String) -> SvgDocument? {
+  if svg_doc_cache.get(markup) is Some(cached) {
+    if cached.is_empty() {
+      return None
+    }
+    return Some(cached)
+  }
   let roots = parse_xml_elements(markup)
   let mut svg_el : XmlElement? = None
   for r in roots {
@@ -1778,6 +1811,10 @@ pub fn SvgDocument::parse_checked(markup : String) -> SvgDocument? {
       if doc.is_empty() {
         None
       } else {
+        if svg_doc_cache.length() >= 512 {
+          svg_doc_cache.clear()
+        }
+        svg_doc_cache[markup] = doc
         Some(doc)
       }
     }

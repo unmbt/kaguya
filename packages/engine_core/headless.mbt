@@ -854,6 +854,12 @@ pub fn HeadlessApp::a11y_tree(self : HeadlessApp) -> A11yTreeSnapshot {
 }
 
 ///|
+/// Return the most recently built `A11yTreeSnapshot` from `a11y_flush_update` without rebuilding.
+pub fn HeadlessApp::last_a11y_snapshot(self : HeadlessApp) -> A11yTreeSnapshot? {
+  self.last_a11y_tree
+}
+
+///|
 /// Compute and cache an incremental accessibility tree diff since the previous flush
 /// (suitable for pushing minimal deltas to Windows UIA, Linux AT-SPI, or AccessKit adapters).
 pub fn HeadlessApp::a11y_flush_update(self : HeadlessApp) -> A11yTreeUpdate {
@@ -1830,31 +1836,36 @@ fn NodeArena::scrollbar_geometry(
 }
 
 ///|
+fn NodeArena::hit_test_scrollbar_from_top(
+  self : NodeArena,
+  top : Int32,
+  x : Float,
+  y : Float,
+) -> (Int32, ScrollbarGeom)? {
+  let mut cur = top
+  let mut depth = 0
+  while cur >= 0 && cur < self.alive.length() && self.alive[cur] && depth < 256 {
+    if self.node_kind[cur] == @ui_protocol.NodeKind::Scroll {
+      if self.scrollbar_geometry(cur) is Some(geom) {
+        if geom.track_rect.contains(x, y) {
+          return Some((cur, geom))
+        }
+      }
+    }
+    cur = self.parent[cur]
+    depth = depth + 1
+  }
+  None
+}
+
+///|
 fn NodeArena::hit_test_scrollbar_slot(
   self : NodeArena,
   x : Float,
   y : Float,
 ) -> (Int32, ScrollbarGeom)? {
   match self.hit_test_top_slot(x, y) {
-    Some(top) => {
-      let mut cur = top
-      let mut depth = 0
-      while cur >= 0 &&
-            cur < self.alive.length() &&
-            self.alive[cur] &&
-            depth < 256 {
-        if self.node_kind[cur] == @ui_protocol.NodeKind::Scroll {
-          if self.scrollbar_geometry(cur) is Some(geom) {
-            if geom.track_rect.contains(x, y) {
-              return Some((cur, geom))
-            }
-          }
-        }
-        cur = self.parent[cur]
-        depth = depth + 1
-      }
-      None
-    }
+    Some(top) => self.hit_test_scrollbar_from_top(top, x, y)
     None => None
   }
 }
@@ -1960,10 +1971,19 @@ pub fn HeadlessApp::pointer_move(
       return true
     }
   }
-  let mut sb_changed = false
-  let next_sb = match self.arena.hit_test_scrollbar_slot(x, y) {
-    Some((s, _)) => s
+  let prev = self.arena.hovered_slot
+  let next = match self.arena.hit_test_top_slot(x, y) {
+    Some(s) => s
     None => -1
+  }
+  let mut sb_changed = false
+  let next_sb = if next >= 0 {
+    match self.arena.hit_test_scrollbar_from_top(next, x, y) {
+      Some((s, _)) => s
+      None => -1
+    }
+  } else {
+    -1
   }
   let prev_sb = self.arena.hovered_scrollbar_slot
   if prev_sb != next_sb {
@@ -1981,11 +2001,6 @@ pub fn HeadlessApp::pointer_move(
     sb_changed = true
   } else if next_sb >= 0 {
     self.arena.scrollbar_alpha[next_sb] = (1.0 : Float)
-  }
-  let prev = self.arena.hovered_slot
-  let next = match self.arena.hit_test_top_slot(x, y) {
-    Some(s) => s
-    None => -1
   }
   let mut hover_dispatched = false
   if prev != next {
@@ -2090,7 +2105,7 @@ pub fn HeadlessApp::pointer_move(
       handled = true
     }
   }
-  if !handled {
+  if !handled && self.arena.pointer_move_handlers > 0 {
     match self.arena.hit_test(x, y, @ui_protocol.EventKind::PointerMove) {
       Some(hit) => {
         let evt = @ui_protocol.EventFrame::Pointer(
@@ -2110,6 +2125,14 @@ pub fn HeadlessApp::pointer_move(
   }
   self.current_cursor = if next_sb >= 0 {
     @ui_protocol.CursorIcon::Pointer
+  } else if !hover_dispatched && !handled {
+    if cap >= 0 && cap < self.arena.alive.length() && self.arena.alive[cap] {
+      self.arena.cursor_for_slot_chain(cap, true)
+    } else if next >= 0 {
+      self.arena.cursor_for_slot_chain(next, false)
+    } else {
+      @ui_protocol.CursorIcon::Default
+    }
   } else {
     self.arena.resolve_cursor_at(x, y)
   }

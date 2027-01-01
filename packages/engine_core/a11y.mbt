@@ -435,18 +435,23 @@ fn NodeArena::find_editable_text_descendant(
 fn NodeArena::collect_a11y_children(
   self : NodeArena,
   slot : Int32,
+  has_scroll_ancestor : Bool,
   out_child_ids : Array[@ui_protocol.NodeId],
   out_nodes : Array[A11yNode],
 ) -> Unit {
+  let child_has_scroll = has_scroll_ancestor ||
+    self.node_kind[slot] == @ui_protocol.NodeKind::Scroll
   let mut child = self.first_child[slot]
   while child != -1 {
     if self.alive[child] && !self.slot_a11y_hidden(child) {
       if self.node_kind[child] == @ui_protocol.NodeKind::Group {
         // Transparent Group flattens children directly into the semantic parent.
-        self.collect_a11y_children(child, out_child_ids, out_nodes)
+        self.collect_a11y_children(
+          child, child_has_scroll, out_child_ids, out_nodes,
+        )
       } else {
         out_child_ids.push(@ui_protocol.NodeId::new(self.slot_to_id[child]))
-        self.emit_a11y_slot(child, false, out_nodes)
+        self.emit_a11y_slot(child, false, child_has_scroll, out_nodes)
       }
     }
     child = self.next_sibling[child]
@@ -458,6 +463,7 @@ fn NodeArena::emit_a11y_slot(
   self : NodeArena,
   slot : Int32,
   is_root : Bool,
+  has_scroll_ancestor : Bool,
   out_nodes : Array[A11yNode],
 ) -> Unit {
   if slot < 0 || !self.alive[slot] || self.slot_a11y_hidden(slot) {
@@ -561,20 +567,10 @@ fn NodeArena::emit_a11y_slot(
   if !disabled && expanded {
     actions.push("collapse")
   }
-  let mut has_scroll_ancestor = false
-  let mut anc = self.parent[slot]
-  while anc != -1 && self.alive[anc] {
-    if self.node_kind[anc] == @ui_protocol.NodeKind::Scroll {
-      has_scroll_ancestor = true
-      break
-    }
-    anc = self.parent[anc]
-  }
   if has_scroll_ancestor {
     actions.push("scroll_into_view")
   }
   let child_ids : Array[@ui_protocol.NodeId] = []
-  let my_idx = out_nodes.length()
   // Reserve slot in pre-order before recursing so parent always precedes children.
   out_nodes.push({
     id: @ui_protocol.NodeId::new(self.slot_to_id[slot]),
@@ -600,8 +596,7 @@ fn NodeArena::emit_a11y_slot(
     selection_end: sel_e,
     actions,
   })
-  self.collect_a11y_children(slot, child_ids, out_nodes)
-  out_nodes[my_idx] = { ..out_nodes[my_idx], children: child_ids, }
+  self.collect_a11y_children(slot, has_scroll_ancestor, child_ids, out_nodes)
 }
 
 ///|
@@ -614,8 +609,10 @@ pub fn NodeArena::build_a11y_tree(self : NodeArena) -> A11yTreeSnapshot {
       nodes: [],
     }
   }
-  let nodes : Array[A11yNode] = []
-  self.emit_a11y_slot(self.root_slot, true, nodes)
+  let nodes : Array[A11yNode] = Array(
+    capacity=if self.live_count > 16 { self.live_count } else { 16 },
+  )
+  self.emit_a11y_slot(self.root_slot, true, false, nodes)
   let root_id = @ui_protocol.NodeId::new(self.slot_to_id[self.root_slot])
   let focus_id = self.focused_node_id()
   { root_id, focus_id, nodes, }
@@ -627,12 +624,8 @@ fn NodeArena::slot_local_active_opacity(
   slot : Int32,
 ) -> Float {
   let gen = self.generations[slot]
-  for tid in self.animations.active_indices {
-    if self.animations.node_slot[tid] == slot &&
-      self.animations.node_gen[tid] == gen &&
-      self.animations.prop_tag[tid] == ANIM_PROP_OPACITY {
-      return clamp_f32(self.animations.target[tid], 0.0, 1.0)
-    }
+  if self.animations.active_target_for(slot, gen, ANIM_PROP_OPACITY) is Some(t) {
+    return clamp_f32(t, 0.0, 1.0)
   }
   match self.visual_style[slot].opacity {
     Some(o) => clamp_f32(o, 0.0, 1.0)

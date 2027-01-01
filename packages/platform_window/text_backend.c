@@ -1081,9 +1081,6 @@ moonbit_bytes_t kaguya_text_rasterize_glyph_native(
         if (kgy_ensure_text_surface(region_w, region_h)) {
           if (region_w > g_kgy_text_dib_w) region_w = g_kgy_text_dib_w;
           if (region_h > g_kgy_text_dib_h) region_h = g_kgy_text_dib_h;
-          for (int32_t y = 0; y < region_h; y++) {
-            memset(g_kgy_text_bits + (size_t)y * (size_t)g_kgy_text_dib_w, 0, (size_t)region_w * sizeof(uint32_t));
-          }
           RECT rc = { 0, 0, region_w, region_h };
           KgyComObj *rt = (KgyComObj *)g_kgy_dw.dc_rt;
           typedef HRESULT (STDMETHODCALLTYPE *BindDCFn)(void *, HDC, const RECT *);
@@ -1106,17 +1103,45 @@ moonbit_bytes_t kaguya_text_rasterize_glyph_native(
               if (wbuf != stack_buf) free(wbuf);
               int32_t min_x = region_w, min_y = region_h, max_x = -1, max_y = -1;
               int has_color_pixel = 0;
-              for (int32_t y = 0; y < region_h; y++) {
-                const uint32_t *row = g_kgy_text_bits + (size_t)y * (size_t)g_kgy_text_dib_w;
-                for (int32_t x = 0; x < region_w; x++) {
-                  uint32_t px = row[x];
-                  uint32_t a = (px >> 24) & 0xFFU;
-                  if (a > 0U || (px & 0x00FFFFFFU) != 0U) {
-                    if (x < min_x) min_x = x;
-                    if (x > max_x) max_x = x;
-                    if (y < min_y) min_y = y;
-                    if (y > max_y) max_y = y;
-                    if (is_emoji) {
+              if (!is_emoji) {
+                for (int32_t y = 0; y < region_h; y++) {
+                  const uint32_t *row = g_kgy_text_bits + (size_t)y * (size_t)g_kgy_text_dib_w;
+                  int32_t x = 0;
+                  int32_t row_first = -1;
+                  while (x + 2 <= region_w) {
+                    uint64_t pair = 0ULL;
+                    memcpy(&pair, row + x, 8);
+                    if (pair != 0ULL) {
+                      row_first = (row[x] != 0U) ? x : (x + 1);
+                      break;
+                    }
+                    x += 2;
+                  }
+                  if (row_first < 0) {
+                    for (; x < region_w; x++) {
+                      if (row[x] != 0U) { row_first = x; break; }
+                    }
+                  }
+                  if (row_first < 0) continue;
+                  int32_t row_last = row_first;
+                  for (int32_t rx = region_w - 1; rx > row_first; rx--) {
+                    if (row[rx] != 0U) { row_last = rx; break; }
+                  }
+                  if (row_first < min_x) min_x = row_first;
+                  if (row_last > max_x) max_x = row_last;
+                  if (y < min_y) min_y = y;
+                  max_y = y;
+                }
+              } else {
+                for (int32_t y = 0; y < region_h; y++) {
+                  const uint32_t *row = g_kgy_text_bits + (size_t)y * (size_t)g_kgy_text_dib_w;
+                  for (int32_t x = 0; x < region_w; x++) {
+                    uint32_t px = row[x];
+                    if (px != 0U) {
+                      if (x < min_x) min_x = x;
+                      if (x > max_x) max_x = x;
+                      if (y < min_y) min_y = y;
+                      if (y > max_y) max_y = y;
                       uint32_t r = (px >> 16) & 0xFFU;
                       uint32_t g = (px >> 8) & 0xFFU;
                       uint32_t b = px & 0xFFU;

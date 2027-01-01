@@ -11,13 +11,15 @@ pub fn build_complex_scene(@ui_reactive.Signal[Bool], @ui_reactive.Signal[@ui_ds
 
 pub fn build_simple_scene(@ui_reactive.Signal[Bool], @ui_reactive.Signal[@ui_dsl.ThemeTokens]) -> @ui_dsl.Node
 
-pub fn compute_bench_result(scene~ : String, requested_renderer~ : String, active_backend~ : String, gpu_adapter~ : String, is_gpu~ : Bool, vsync~ : Bool, logical_width~ : Int32, logical_height~ : Int32, scale_factor~ : Double, duration_s~ : Double, live_nodes~ : Int32, active_animations~ : Int32, last_quad_count~ : Int32, atlas_glyph_count~ : Int32, rss_bytes~ : UInt64, samples~ : Array[FrameSample]) -> BenchResult
+pub fn compute_bench_result(scene~ : String, requested_renderer~ : String, active_backend~ : String, gpu_adapter~ : String, is_gpu~ : Bool, vsync~ : Bool, logical_width~ : Int32, logical_height~ : Int32, scale_factor~ : Double, duration_s~ : Double, live_nodes~ : Int32, active_animations~ : Int32, last_quad_count~ : Int32, atlas_glyph_count~ : Int32, rss_bytes~ : UInt64, shaping_misses_delta? : Int32, linebreak_misses_delta? : Int32, samples~ : Array[FrameSample]) -> BenchResult
 
 pub fn format_single_report(BenchResult) -> String
 
 pub fn format_summary_table(Array[BenchResult]) -> String
 
 pub fn results_to_json(Array[BenchResult]) -> String
+
+pub fn run_micro_benchmarks() -> Unit
 
 // Errors
 
@@ -56,16 +58,24 @@ pub(all) struct BenchResult {
   min_frame_ms : Double
   max_frame_ms : Double
   stddev_ms : Double
+  avg_reactive_ms : Double
   avg_advance_ms : Double
   avg_render_ms : Double
+  avg_nodes_laid_out : Double
+  avg_skipped_subtrees : Double
+  shaping_misses_delta : Int32
+  linebreak_misses_delta : Int32
   pct_within_60fps : Double
   pct_within_120fps : Double
 }
 
 pub(all) struct FrameSample {
   frame_ms : Double
+  reactive_ms : Double
   advance_ms : Double
   render_ms : Double
+  nodes_laid_out : Int32
+  skipped_subtrees : Int32
 }
 
 // Type aliases
