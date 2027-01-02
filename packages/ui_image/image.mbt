@@ -788,7 +788,7 @@ pub fn image(
               }
             (None, None) => (width, height)
           }
-          @ui_dsl.image_rgba(
+          let img_node = @ui_dsl.image_rgba(
             decoded.rgba,
             img_width=decoded.width,
             img_height=decoded.height,
@@ -798,6 +798,21 @@ pub fn image(
             radius=if fit == ImageFit::Cover { (0.0 : Float) } else { radius },
             opacity~,
           )
+          if fit == ImageFit::Cover {
+            @ui_dsl.row(
+              style=@ui_dsl.Style::of([
+                @ui_dsl.w_fill(),
+                @ui_dsl.h_fill(),
+                @ui_dsl.align(@ui_protocol.Align::Center),
+                @ui_dsl.justify(@ui_protocol.Justify::Center),
+                @ui_dsl.clip_overflow(),
+                @ui_dsl.pointer_events_none(),
+              ]),
+              children=[img_node],
+            )
+          } else {
+            img_node
+          }
         }
         _ => @ui_dsl.column()
       }

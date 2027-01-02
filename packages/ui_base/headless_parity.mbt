@@ -29,6 +29,11 @@ pub fn headless_floating_popover(
   padding~ : Float = 8.0,
   flip~ : Bool = true,
   shift~ : Bool = true,
+  overlap~ : Bool = false,
+  overlap_signal? : @ui_reactive.Signal[Bool],
+  keep_alive_on_hover~ : Bool = true,
+  match_trigger_width~ : Bool = false,
+  anchor_point? : @ui_reactive.Signal[(Float, Float)],
   delay_ms~ : Float = 0.0,
   leave_delay_ms~ : Float = 100.0,
   close_on_outside_click~ : Bool = true,
@@ -41,6 +46,7 @@ pub fn headless_floating_popover(
   exit_sx~ : Float = 0.94,
   exit_sy~ : Float = 0.94,
   on_open_change? : (Bool) -> Unit,
+  on_position_computed? : (FloatingPosition, @ui_dsl.NodeRect, Float, Float) -> Unit,
   test_id? : String,
   render_trigger~ : (@ui_reactive.Signal[Bool]) -> @ui_dsl.Node,
   render_content~ : (() -> Unit, @ui_reactive.Signal[FloatingPlacement]) -> @ui_dsl.Node,
@@ -62,7 +68,6 @@ pub fn headless_floating_popover(
 
   let trigger_node = render_trigger(open_sig)
   let wrapper = @ui_dsl.row(test_id?, children=[trigger_node])
-  let anchor_rect = @ui_dsl.use_node_rect(wrapper)
 
   // Emit trigger A11y state for Click/Focus popovers
   if trigger_mode == FloatingTriggerMode::Click ||
@@ -257,13 +262,26 @@ pub fn headless_floating_popover(
         @ui_protocol.EventKind::KeyDown,
         hid,
       )
+      if trigger_node.id() != wrapper.id() {
+        @ui_protocol.emit_bind_event(
+          trigger_node.id(),
+          @ui_protocol.EventKind::FocusChange,
+          hid,
+        )
+        @ui_protocol.emit_bind_event(
+          trigger_node.id(),
+          @ui_protocol.EventKind::KeyDown,
+          hid,
+        )
+      }
       @ui_reactive.on_cleanup(fn() { @ui_protocol.unregister_handler(hid) })
     }
     Manual => ()
   }
 
   let backdrop_layer = if close_on_outside_click &&
-    trigger_mode != FloatingTriggerMode::Hover {
+    trigger_mode != FloatingTriggerMode::Hover &&
+    trigger_mode != FloatingTriggerMode::Manual {
     @ui_dsl.show(fn() { open_sig.get() }, fn() {
       let bd = @ui_dsl.overlay(
         position=@ui_protocol.PositionMode::Fixed,
@@ -313,6 +331,10 @@ pub fn headless_floating_popover(
     exit_sx~,
     exit_sy~,
     fn() {
+      let anchor_rect_opt = match anchor_point {
+        Some(_) => None
+        None => Some(@ui_dsl.use_node_rect(wrapper))
+      }
       let pop_node = render_content(close, resolved_placement)
       let pop_rect = @ui_dsl.use_node_rect(pop_node)
       // Memoize only (width, height) so changing (left, top) never triggers a redundant layout cycle!
@@ -332,8 +354,33 @@ pub fn headless_floating_popover(
         )
       })
       @ui_dsl.bind_layout_style(pop_node, fn() {
-        let ar = anchor_rect.get()
-        let (fw, fh) = pop_size.get()
+        let ar : @ui_dsl.NodeRect = match anchor_point {
+          Some(pt_sig) => {
+            let (px, py) = pt_sig.get()
+            { x: px, y: py, width: (0.0 : Float), height: (0.0 : Float), }
+          }
+          None =>
+            match anchor_rect_opt {
+              Some(ar_sig) => ar_sig.get()
+              None =>
+                {
+                  x: (0.0 : Float),
+                  y: (0.0 : Float),
+                  width: (0.0 : Float),
+                  height: (0.0 : Float),
+                }
+            }
+        }
+        let eff_overlap = match overlap_signal {
+          Some(os) => os.get()
+          None => overlap
+        }
+        let (raw_fw, fh) = pop_size.get()
+        let fw = if match_trigger_width && ar.width > (1.0 : Float) {
+          ar.width
+        } else {
+          raw_fw
+        }
         let (vp_w_raw, vp_h_raw) = @ui_protocol.viewport_size()
         let vp_w = if vp_w_raw > (0.0 : Float) {
           vp_w_raw
@@ -356,17 +403,26 @@ pub fn headless_floating_popover(
           padding~,
           flip~,
           shift~,
+          overlap=eff_overlap,
         )
         if resolved_placement.peek() != pos.placement {
           resolved_placement.set(pos.placement)
+        }
+        if on_position_computed is Some(cb) {
+          cb(pos, ar, fw, fh)
         }
         {
           ..@ui_protocol.LayoutStyle::empty(),
           left: Some(pos.x),
           top: Some(pos.y),
+          width: if match_trigger_width && ar.width > (1.0 : Float) {
+            Some(@ui_protocol.Size::Px(ar.width))
+          } else {
+            None
+          },
         }
       })
-      if trigger_mode == FloatingTriggerMode::Hover {
+      if trigger_mode == FloatingTriggerMode::Hover && keep_alive_on_hover {
         let phid = @ui_protocol.register_handler(fn(evt) {
           match evt {
             @ui_protocol.EventFrame::Pointer(
@@ -1725,6 +1781,7 @@ pub fn headless_tooltip(
   exit_transition? : @ui_protocol.Transition,
   exit_opacity~ : Float = 0.0,
   exit_ty~ : Float = 4.0,
+  on_position_computed? : (FloatingPosition, @ui_dsl.NodeRect, Float, Float) -> Unit,
   test_id? : String,
   render_trigger~ : (@ui_reactive.Signal[Bool]) -> @ui_dsl.Node,
   render_content~ : (@ui_reactive.Signal[FloatingPlacement]) -> @ui_dsl.Node,
@@ -1873,6 +1930,9 @@ pub fn headless_tooltip(
         )
         if resolved_placement.peek() != pos.placement {
           resolved_placement.set(pos.placement)
+        }
+        if on_position_computed is Some(cb) {
+          cb(pos, r, tip_w, tip_h)
         }
         {
           ..@ui_protocol.LayoutStyle::empty(),

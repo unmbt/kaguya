@@ -1463,9 +1463,9 @@ pub fn align_self(@ui_protocol.Align) -> StyleProp
 
 pub fn animate(@ui_protocol.Transition) -> StyleProp
 
-pub fn animate_enter(Node, from_opacity? : Float, from_tx? : Float, from_ty? : Float, delay_ms? : Float, transition? : @ui_protocol.Transition) -> Unit
+pub fn animate_enter(Node, from_opacity? : Float, from_tx? : Float, from_ty? : Float, from_sx? : Float, from_sy? : Float, delay_ms? : Float, transition? : @ui_protocol.Transition) -> Unit
 
-pub fn animate_exit(Node, to_opacity? : Float, to_tx? : Float, to_ty? : Float, to_sx? : Float, to_sy? : Float, delay_ms? : Float, transition? : @ui_protocol.Transition) -> Unit
+pub fn animate_exit(Node, to_opacity? : Float, to_tx? : Float, to_ty? : Float, to_sx? : Float, to_sy? : Float, collapse_height? : Bool, delay_ms? : Float, transition? : @ui_protocol.Transition) -> Unit
 
 pub fn animate_layout(enabled? : Bool) -> StyleProp
 
@@ -1557,9 +1557,9 @@ pub fn fling_spring(Node, to_tx? : Float, to_ty? : Float, vx? : Float, vy? : Flo
 
 pub fn flush_post_layout() -> Int32
 
-pub fn[T, K : Eq + Hash] for_each(() -> Array[T], key~ : (T) -> K, (T) -> Node, direction? : @ui_protocol.Direction, gap? : Float, stagger_ms? : Float, enter_tx? : Float, enter_ty? : Float, enter_transition? : @ui_protocol.Transition, exit_tx? : Float, exit_ty? : Float, exit_transition? : @ui_protocol.Transition, test_id? : String, key_id? : (K) -> String) -> Node
+pub fn[T, K : Eq + Hash] for_each(() -> Array[T], key~ : (T) -> K, (T) -> Node, direction? : @ui_protocol.Direction, gap? : Float, cross_gap? : Float, flex_wrap? : @ui_protocol.FlexWrap, width? : @ui_protocol.Size, stagger_ms? : Float, enter_tx? : Float, enter_ty? : Float, enter_transition? : @ui_protocol.Transition, exit_tx? : Float, exit_ty? : Float, exit_transition? : @ui_protocol.Transition, test_id? : String, key_id? : (K) -> String) -> Node
 
-pub fn[T : Eq, K : Eq + Hash] for_each_reactive(() -> Array[T], key~ : (T) -> K, (K, @ui_reactive.Memo[T]) -> Node, direction? : @ui_protocol.Direction, gap? : Float, test_id? : String, key_id? : (K) -> String) -> Node
+pub fn[T : Eq, K : Eq + Hash] for_each_reactive(() -> Array[T], key~ : (T) -> K, (K, @ui_reactive.Memo[T]) -> Node, direction? : @ui_protocol.Direction, gap? : Float, exit_transition? : @ui_protocol.Transition, exit_opacity? : Float, exit_tx? : Float, exit_ty? : Float, exit_sx? : Float, exit_sy? : Float, exit_collapse_height? : Bool, test_id? : String, key_id? : (K) -> String) -> Node
 
 pub fn frost_glass(strength? : Float, blur? : Float, rim_intensity? : Float, tint? : @ui_protocol.Color) -> StyleProp
 
@@ -1689,7 +1689,7 @@ pub fn right(Float) -> StyleProp
 
 pub fn row(style? : Style, gap? : Float, padding? : @ui_protocol.Edge, align? : @ui_protocol.Align, justify? : @ui_protocol.Justify, width? : @ui_protocol.Size, height? : @ui_protocol.Size, flex_grow? : Float, flex_shrink? : Float, flex_wrap? : @ui_protocol.FlexWrap, cross_gap? : Float, margin? : @ui_protocol.Edge, align_self? : @ui_protocol.Align, min_width? : @ui_protocol.Size, max_width? : @ui_protocol.Size, min_height? : @ui_protocol.Size, max_height? : @ui_protocol.Size, grid_column_span? : UInt16, grid_row_span? : UInt16, position? : @ui_protocol.PositionMode, top? : Float, right? : Float, bottom? : Float, left? : Float, z_index? : Int32, bg? : @ui_protocol.Color, radius? : Float, opacity? : Float, border_width? : Float, border_color? : @ui_protocol.Color, shadow? : @ui_protocol.BoxShadow, animate? : @ui_protocol.Transition, test_id? : String, children? : Array[Node]) -> Node
 
-pub fn schedule_exit_transition(Node, @ui_reactive.ReactiveScope, @ui_protocol.Transition, to_opacity? : Float, to_tx? : Float, to_ty? : Float, to_sx? : Float, to_sy? : Float) -> Unit
+pub fn schedule_exit_transition(Node, @ui_reactive.ReactiveScope, @ui_protocol.Transition, to_opacity? : Float, to_tx? : Float, to_ty? : Float, to_sx? : Float, to_sy? : Float, collapse_height? : Bool) -> Unit
 
 pub fn scroll_container(style? : Style, width? : @ui_protocol.Size, height? : @ui_protocol.Size, scrollbar_mode? : @ui_protocol.ScrollbarMode, bg? : @ui_protocol.Color, radius? : Float, border_width? : Float, border_color? : @ui_protocol.Color, animate? : @ui_protocol.Transition, test_id? : String, children? : Array[Node]) -> Node
 
@@ -1701,7 +1701,7 @@ pub fn shared_id(String) -> StyleProp
 
 pub fn shimmer(enabled? : Bool) -> StyleProp
 
-pub fn show(() -> Bool, fallback? : () -> Node, exit_transition? : @ui_protocol.Transition, exit_opacity? : Float, exit_tx? : Float, exit_ty? : Float, exit_sx? : Float, exit_sy? : Float, () -> Node) -> Node
+pub fn show(() -> Bool, fallback? : () -> Node, exit_transition? : @ui_protocol.Transition, exit_opacity? : Float, exit_tx? : Float, exit_ty? : Float, exit_sx? : Float, exit_sy? : Float, exit_collapse_height? : Bool, () -> Node) -> Node
 
 pub fn shrinkable() -> StyleProp
 
@@ -2212,6 +2212,7 @@ pub(all) struct HeadlessTabSpec {
   label : String
 }
 
+#derive(Eq, @debug.Debug)
 pub(all) struct HeadlessTreeItem {
   id : String
   label : String
@@ -2259,9 +2260,11 @@ import {
 }
 
 // Values
+pub const SVG_SPINNER_RING_RESIZE : String = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"32\" height=\"32\" viewBox=\"0 0 24 24\"><g stroke=\"currentColor\"><circle cx=\"12\" cy=\"12\" r=\"9.5\" fill=\"none\" stroke-linecap=\"round\" stroke-width=\"3\"><animate attributeName=\"stroke-dasharray\" calcMode=\"spline\" dur=\"1.5s\" keySplines=\"0.42,0,0.58,1;0.42,0,0.58,1;0.42,0,0.58,1\" keyTimes=\"0;0.475;0.95;1\" repeatCount=\"indefinite\" values=\"0 150;42 150;42 150;42 150\"/><animate attributeName=\"stroke-dashoffset\" calcMode=\"spline\" dur=\"1.5s\" keySplines=\"0.42,0,0.58,1;0.42,0,0.58,1;0.42,0,0.58,1\" keyTimes=\"0;0.475;0.95;1\" repeatCount=\"indefinite\" values=\"0;-16;-59;-59\"/></circle><animateTransform attributeName=\"transform\" dur=\"2s\" repeatCount=\"indefinite\" type=\"rotate\" values=\"0 12 12;360 12 12\"/></g></svg>"
+
 pub fn accordion(@ui_reactive.Signal[Bool], title? : String, test_id? : String, children? : () -> Array[@ui_dsl.Node]) -> @ui_dsl.Node
 
-pub fn alert(String, description? : String, variant? : AlertVariant, closable? : Bool, visible? : @ui_reactive.Signal[Bool], on_close? : () -> Unit, test_id? : String) -> @ui_dsl.Node
+pub fn alert(String, description? : String, variant? : AlertVariant, bordered? : Bool, show_icon? : Bool, closable? : Bool, marquee_scroll? : Bool, icon? : () -> @ui_dsl.Node, content? : () -> @ui_dsl.Node, visible? : @ui_reactive.Signal[Bool], on_close? : () -> Unit, test_id? : String) -> @ui_dsl.Node
 
 pub fn alert_dialog(@ui_reactive.Signal[Bool], title~ : String, description~ : String, confirm_label? : String, cancel_label? : String, destructive? : Bool, focus_trap? : @ui_base.FocusTrapState, restore_focus_to? : @ui_protocol.NodeId, test_id? : String, on_confirm~ : () -> Unit, on_cancel? : () -> Unit) -> @ui_dsl.Node
 
@@ -2279,7 +2282,7 @@ pub fn badge(String, variant? : BadgeVariant, test_id? : String) -> @ui_dsl.Node
 
 pub fn badge_overlay(@ui_dsl.Node, count? : () -> Int32, max? : Int32, dot? : Bool, show_zero? : Bool, processing? : Bool, variant? : BadgeVariant, offset_x? : Float, offset_y? : Float, value_text? : () -> String, test_id? : String) -> @ui_dsl.Node
 
-pub fn breadcrumb(Array[(String, () -> Unit)], separator? : String, icons? : Array[String], dropdowns? : Array[Array[MenuActionItem]], test_id? : String) -> @ui_dsl.Node
+pub fn breadcrumb(Array[(String, () -> Unit)], separator? : String, item_separators? : Array[String], render_separator? : (Int32) -> @ui_dsl.Node, icons? : Array[String], dropdowns? : Array[Array[MenuActionItem]], test_id? : String) -> @ui_dsl.Node
 
 pub fn button(String, variant? : ButtonVariant, size? : @ui_dsl.ControlSize, tertiary? : Bool, quaternary? : Bool, dashed? : Bool, text_only? : Bool, round? : Bool, circle? : Bool, block? : Bool, loading? : Bool, icon? : () -> @ui_dsl.Node, icon_after? : () -> @ui_dsl.Node, disabled? : Bool, disabled_when? : () -> Bool, destructive? : Bool, test_id? : String, on_click? : () -> Unit) -> @ui_dsl.Node
 
@@ -2287,7 +2290,7 @@ pub fn button_group(Array[@ui_dsl.Node], vertical? : Bool, test_id? : String) ->
 
 pub fn card(padding? : @ui_protocol.Edge, gap? : Float, width? : @ui_protocol.Size, height? : @ui_protocol.Size, elevated? : Bool, title? : String, header_extra? : () -> @ui_dsl.Node, cover? : () -> @ui_dsl.Node, footer? : () -> @ui_dsl.Node, action? : () -> @ui_dsl.Node, size? : @ui_dsl.ControlSize, hoverable? : Bool, closable? : Bool, on_close? : () -> Unit, bordered? : Bool, segmented? : Bool, embedded? : Bool, test_id? : String, children? : Array[@ui_dsl.Node]) -> @ui_dsl.Node
 
-pub fn cascader(@ui_reactive.Signal[Array[String]], Array[CascaderOption], separator? : String, placeholder? : String, size? : @ui_dsl.ControlSize, status? : InputStatus, clearable? : Bool, expand_on_hover? : Bool, filterable? : Bool, on_load? : (Array[String]) -> Unit, disabled? : Bool, width? : Float, test_id? : String, on_change? : (Array[String]) -> Unit) -> @ui_dsl.Node
+pub fn cascader(@ui_reactive.Signal[Array[String]], Array[CascaderOption], options_signal? : @ui_reactive.Signal[Array[CascaderOption]], loading_values? : @ui_reactive.Signal[Array[String]], separator? : String, placeholder? : String, size? : @ui_dsl.ControlSize, status? : InputStatus, multiple? : Bool, selected_paths? : @ui_reactive.Signal[Array[Array[String]]], cascade? : Bool, cascade_signal? : @ui_reactive.Signal[Bool], check_strategy? : CascaderCheckStrategy, check_strategy_signal? : @ui_reactive.Signal[CascaderCheckStrategy], show_path? : Bool, show_path_signal? : @ui_reactive.Signal[Bool], max_tag_count? : Int32, max_tag_count_signal? : @ui_reactive.Signal[Int32?], clearable? : Bool, expand_on_hover? : Bool, expand_on_hover_signal? : @ui_reactive.Signal[Bool], filterable? : Bool, filterable_signal? : @ui_reactive.Signal[Bool], clear_filter_after_select? : Bool, clear_filter_after_select_signal? : @ui_reactive.Signal[Bool], render_label? : (CascaderOption, Bool) -> @ui_dsl.Node, action? : () -> @ui_dsl.Node, on_load? : (Array[String]) -> Unit, disabled? : Bool, width? : Float, test_id? : String, on_change? : (Array[String]) -> Unit, on_change_multiple? : (Array[Array[String]]) -> Unit) -> @ui_dsl.Node
 
 pub fn checkbox(@ui_reactive.Signal[Bool], label? : String, indeterminate? : Bool, indeterminate_when? : () -> Bool, disabled? : Bool, test_id? : String, on_change? : (Bool) -> Unit) -> @ui_dsl.Node
 
@@ -2321,7 +2324,7 @@ pub fn descriptions(Array[DescriptionItem], title? : String, columns? : Int32, s
 
 pub fn divider(vertical? : Bool, thickness? : Float, title? : String, title_placement? : DividerTitlePlacement, dashed? : Bool, test_id? : String) -> @ui_dsl.Node
 
-pub fn drawer(@ui_reactive.Signal[Bool], title? : String, side? : DrawerSide, size? : Float, min_size? : Float, max_size? : Float, resizable? : Bool, header_extra? : () -> @ui_dsl.Node, footer? : () -> @ui_dsl.Node, show_mask? : Bool, mask_closable? : Bool, close_on_esc? : Bool, focus_trap? : @ui_base.FocusTrapState, restore_focus_to? : @ui_protocol.NodeId, test_id? : String, on_close? : () -> Unit, children? : () -> Array[@ui_dsl.Node]) -> @ui_dsl.Node
+pub fn drawer(@ui_reactive.Signal[Bool], title? : String, title_dyn? : () -> String, side? : DrawerSide, size? : Float, min_size? : Float, max_size? : Float, resizable? : Bool, header_extra? : () -> @ui_dsl.Node, footer? : () -> @ui_dsl.Node, show_mask? : Bool, mask_closable? : Bool, close_on_esc? : Bool, focus_trap? : @ui_base.FocusTrapState, restore_focus_to? : @ui_protocol.NodeId, test_id? : String, on_close? : () -> Unit, children? : () -> Array[@ui_dsl.Node]) -> @ui_dsl.Node
 
 pub fn dropdown_menu(String, Array[MenuActionItem], trigger_node? : @ui_dsl.Node, trigger_mode? : PopoverTrigger, placement? : @ui_base.FloatingPlacement, open? : @ui_reactive.Signal[Bool], test_id? : String) -> @ui_dsl.Node
 
@@ -2337,7 +2340,7 @@ pub fn file_dropzone(@ui_reactive.Signal[Array[String]], accept_extensions? : Ar
 
 pub fn format_hex_rgba(@ui_protocol.Color, include_alpha? : Bool) -> String
 
-pub fn hex_color_picker(@ui_reactive.Signal[String], show_alpha? : Bool, presets? : Array[String], disabled? : Bool, width? : Float, test_id? : String, on_change? : (String) -> Unit) -> @ui_dsl.Node
+pub fn hex_color_picker(@ui_reactive.Signal[String], show_alpha? : Bool, modes? : Array[ColorPickerMode], size? : @ui_dsl.ControlSize, show_preview? : Bool, actions? : Array[ColorPickerAction], presets? : Array[String], render_trigger? : (@ui_protocol.Color, String) -> @ui_dsl.Node, render_label? : (String) -> @ui_dsl.Node, disabled? : Bool, width? : Float, test_id? : String, on_change? : (String) -> Unit) -> @ui_dsl.Node
 
 pub fn hsv_to_rgb(Double, Double, Double) -> (Int32, Int32, Int32)
 
@@ -2353,7 +2356,7 @@ pub fn input_group(Array[@ui_dsl.Node], width? : @ui_protocol.Size, test_id? : S
 
 pub fn input_group_label(String, size? : InputSize, test_id? : String) -> @ui_dsl.Node
 
-pub fn input_otp(@ui_reactive.Signal[String], length? : Int32, mask? : Bool, size? : @ui_dsl.ControlSize, status? : InputStatus, clearable? : Bool, disabled? : Bool, on_change? : (String) -> Unit, on_complete? : (String) -> Unit, test_id? : String) -> @ui_dsl.Node
+pub fn input_otp(@ui_reactive.Signal[String], length? : Int32, mask? : Bool, size? : @ui_dsl.ControlSize, status? : InputStatus, block? : Bool, gap? : Float, placeholder? : String, read_only? : Bool, allow_input? : (Char) -> Bool, separator? : (Int32) -> @ui_dsl.Node?, clearable? : Bool, disabled? : Bool, on_change? : (String) -> Unit, on_complete? : (String) -> Unit, test_id? : String) -> @ui_dsl.Node
 
 pub fn input_pair(@ui_reactive.Signal[String], @ui_reactive.Signal[String], start_placeholder? : String, end_placeholder? : String, separator? : String, size? : InputSize, round? : Bool, clearable? : Bool, status? : InputStatus, disabled? : Bool, width? : @ui_protocol.Size, test_id? : String) -> @ui_dsl.Node
 
@@ -2367,11 +2370,13 @@ pub fn loading_bar_container(LoadingBarController, height? : Float, style? : @ui
 
 pub fn loading_bar_host(LoadingBarController, fixed? : Bool, height? : Float, top_offset? : Float, color_loading? : @ui_protocol.Color, color_error? : @ui_protocol.Color, z_index? : Int32, test_id? : String) -> @ui_dsl.Node
 
+pub fn marquee(String, speed_px_per_sec? : Float, gap? : Float, size? : Float, test_id? : String) -> @ui_dsl.Node
+
 pub fn menubar(Array[MenubarMenu], active_menu? : @ui_reactive.Signal[String], test_id? : String) -> @ui_dsl.Node
 
 pub fn message_host(ToastStore, top_offset? : Float, keep_alive_on_hover? : Bool, test_id? : String) -> @ui_dsl.Node
 
-pub fn modal(@ui_reactive.Signal[Bool], title? : String, width? : Float, animation? : ModalAnimation, draggable? : Bool, close_on_backdrop? : Bool, focus_trap? : @ui_base.FocusTrapState, restore_focus_to? : @ui_protocol.NodeId, test_id? : String, on_close? : () -> Unit, children? : () -> Array[@ui_dsl.Node]) -> @ui_dsl.Node
+pub fn modal(@ui_reactive.Signal[Bool], title? : String, title_dyn? : () -> String, width? : Float, animation? : ModalAnimation, draggable? : Bool, close_on_backdrop? : Bool, focus_trap? : @ui_base.FocusTrapState, restore_focus_to? : @ui_protocol.NodeId, test_id? : String, on_close? : () -> Unit, children? : () -> Array[@ui_dsl.Node]) -> @ui_dsl.Node
 
 pub fn motion_color_transition() -> @ui_protocol.Transition
 
@@ -2389,15 +2394,15 @@ pub fn multi_select(@ui_reactive.Signal[Array[String]], Array[(String, String)],
 
 pub fn nav_menu(Array[NavMenuItem], @ui_reactive.Signal[String], expanded? : @ui_reactive.Signal[Array[String]], accordion? : Bool, collapsed? : Bool, horizontal? : Bool, inverted? : Bool, indent? : Float, width? : Float, test_id? : String, on_select? : (String) -> Unit) -> @ui_dsl.Node
 
-pub fn number_input(@ui_reactive.Signal[Double], min? : Double, max? : Double, step? : Double, size? : NumberInputSize, status? : NumberInputStatus, button_placement? : NumberInputButtonPlacement, show_button? : Bool, placeholder? : String, precision? : Int32, clearable? : Bool, nullable? : Bool, disabled? : Bool, read_only? : Bool, loading? : Bool, width? : @ui_protocol.Size, prefix? : () -> @ui_dsl.Node, suffix? : () -> @ui_dsl.Node, validator? : (Double) -> Bool, parse? : (String) -> Double?, format? : (Double) -> String, on_clear? : () -> Unit, test_id? : String, on_change? : (Double) -> Unit) -> @ui_dsl.Node
+pub fn number_input(@ui_reactive.Signal[Double], min? : Double, max? : Double, step? : Double, size? : NumberInputSize, status? : NumberInputStatus, button_placement? : NumberInputButtonPlacement, show_button? : Bool, placeholder? : String, precision? : Int32, clearable? : Bool, nullable? : Bool, disabled? : Bool, read_only? : Bool, loading? : Bool, loading_signal? : @ui_reactive.Signal[Bool], width? : @ui_protocol.Size, prefix? : () -> @ui_dsl.Node, suffix? : () -> @ui_dsl.Node, validator? : (Double) -> Bool, parse? : (String) -> Double?, format? : (Double) -> String, on_clear? : () -> Unit, test_id? : String, on_change? : (Double) -> Unit) -> @ui_dsl.Node
 
-pub fn pagination(@ui_reactive.Signal[Int32], Int32, page_size? : @ui_reactive.Signal[Int32], page_sizes? : Array[Int32], on_page_size_change? : (Int32) -> Unit, show_quick_jumper? : Bool, item_count? : Int32, page_slot? : Int32, disabled? : Bool, simple? : Bool, test_id? : String, on_change? : (Int32) -> Unit) -> @ui_dsl.Node
+pub fn pagination(@ui_reactive.Signal[Int32], Int32, size? : @ui_dsl.ControlSize, page_size? : @ui_reactive.Signal[Int32], page_sizes? : Array[Int32], show_size_picker? : Bool, on_page_size_change? : (Int32) -> Unit, show_quick_jumper? : Bool, item_count? : Int32, page_slot? : Int32, display_order? : Array[PaginationSection], prefix? : (Int32, Int32, Int32, Int32) -> @ui_dsl.Node, suffix? : (Int32, Int32, Int32, Int32) -> @ui_dsl.Node, prev_node? : () -> @ui_dsl.Node, next_node? : () -> @ui_dsl.Node, disabled? : Bool, simple? : Bool, test_id? : String, on_change? : (Int32) -> Unit) -> @ui_dsl.Node
 
 pub fn parse_hex_color(String) -> @ui_protocol.Color?
 
 pub fn parse_hex_rgba(String) -> @ui_protocol.Color?
 
-pub fn pin_input(@ui_reactive.Signal[String], length? : Int32, mask? : Bool, size? : @ui_dsl.ControlSize, status? : InputStatus, clearable? : Bool, disabled? : Bool, on_change? : (String) -> Unit, on_complete? : (String) -> Unit, test_id? : String) -> @ui_dsl.Node
+pub fn pin_input(@ui_reactive.Signal[String], length? : Int32, mask? : Bool, size? : @ui_dsl.ControlSize, status? : InputStatus, block? : Bool, gap? : Float, placeholder? : String, read_only? : Bool, allow_input? : (Char) -> Bool, separator? : (Int32) -> @ui_dsl.Node?, clearable? : Bool, disabled? : Bool, on_change? : (String) -> Unit, on_complete? : (String) -> Unit, test_id? : String) -> @ui_dsl.Node
 
 pub fn popconfirm(String, String, confirm_label? : String, cancel_label? : String, trigger_node? : @ui_dsl.Node, placement? : @ui_base.FloatingPlacement, confirm_variant? : ButtonVariant, open? : @ui_reactive.Signal[Bool], loading? : @ui_reactive.Signal[Bool], on_cancel? : () -> Unit, test_id? : String, on_confirm~ : () -> Unit) -> @ui_dsl.Node
 
@@ -2419,7 +2424,7 @@ pub fn radio_group(@ui_reactive.Signal[String], Array[(String, String)], directi
 
 pub fn range_slider(@ui_reactive.Signal[(Float, Float)], min? : Float, max? : Float, step? : Float, width? : Float, show_tooltip? : Bool, marks? : Array[(Float, String)], label? : String, disabled? : Bool, test_id? : String, on_change? : ((Float, Float)) -> Unit) -> @ui_dsl.Node
 
-pub fn rate(@ui_reactive.Signal[Double], count? : Int32, allow_half? : Bool, allow_clear? : Bool, read_only? : Bool, size? : Float, color? : @ui_protocol.Color, icon_char? : String, icon_node? : () -> @ui_dsl.Node, tooltips? : Array[String], test_id? : String, on_change? : (Double) -> Unit) -> @ui_dsl.Node
+pub fn rate(@ui_reactive.Signal[Double], count? : Int32, allow_half? : Bool, allow_clear? : Bool, clearable? : Bool, read_only? : Bool, size? : Float, color? : @ui_protocol.Color, icon_char? : String, icon_node? : () -> @ui_dsl.Node, render_icon? : (Int32, Bool) -> @ui_dsl.Node, tooltips? : Array[String], on_hover_change? : (Double?) -> Unit, test_id? : String, on_change? : (Double) -> Unit) -> @ui_dsl.Node
 
 pub fn result_view(ResultStatus, String, subtitle? : String, size? : @ui_dsl.ControlSize, icon_node? : () -> @ui_dsl.Node, actions? : Array[@ui_dsl.Node], test_id? : String) -> @ui_dsl.Node
 
@@ -2455,9 +2460,11 @@ pub fn status_bar(left? : Array[StatusBarItem], right? : Array[StatusBarItem], h
 
 pub fn steps(@ui_reactive.Signal[Int32], Array[StepItem], vertical? : Bool, on_step_click? : (Int32) -> Unit, test_id? : String) -> @ui_dsl.Node
 
+pub fn svg_spinner_ring_resize() -> String
+
 pub fn switch_toggle(@ui_reactive.Signal[Bool], label? : String, size? : @ui_dsl.ControlSize, loading? : Bool, round? : Bool, checked_label? : String, unchecked_label? : String, disabled? : Bool, test_id? : String, on_change? : (Bool) -> Unit) -> @ui_dsl.Node
 
-pub fn tabs(@ui_reactive.Signal[String], Array[TabItem], variant? : TabsVariant, placement? : TabsPlacement, disabled_ids? : Array[String], closable? : Bool, addable? : Bool, on_close? : (String) -> Unit, on_add? : () -> Unit, prefix? : () -> @ui_dsl.Node, suffix? : () -> @ui_dsl.Node, animated? : Bool, test_id? : String, on_change? : (String) -> Unit) -> @ui_dsl.Node
+pub fn tabs(@ui_reactive.Signal[String], Array[TabItem], variant? : TabsVariant, placement? : TabsPlacement, size? : @ui_dsl.ControlSize, trigger? : TabsTrigger, bar_width? : Float, before_leave? : (String, String) -> Bool, justify_content? : @ui_protocol.Justify, show_pane? : Bool, disabled_ids? : Array[String], closable? : Bool, addable? : Bool, on_close? : (String) -> Unit, on_add? : () -> Unit, prefix? : () -> @ui_dsl.Node, suffix? : () -> @ui_dsl.Node, animated? : Bool, test_id? : String, on_change? : (String) -> Unit) -> @ui_dsl.Node
 
 pub fn tag(String, variant? : TagVariant, size? : @ui_dsl.ControlSize, closable? : Bool, checkable? : Bool, checked? : @ui_reactive.Signal[Bool], round? : Bool, bordered? : Bool, disabled? : Bool, icon? : () -> @ui_dsl.Node, on_close? : () -> Unit, on_checked_change? : (Bool) -> Unit, test_id? : String) -> @ui_dsl.Node
 
@@ -2465,7 +2472,7 @@ pub fn tag_input(@ui_reactive.Signal[Array[String]], placeholder? : String, test
 
 pub fn text_area(@ui_reactive.Signal[String], placeholder? : String, disabled? : Bool, read_only? : Bool, width? : @ui_protocol.Size, height? : @ui_protocol.Size, font_size? : Float, test_id? : String, on_submit? : (String) -> Unit) -> @ui_dsl.Node
 
-pub fn text_input(@ui_reactive.Signal[String], placeholder? : String, disabled? : Bool, read_only? : Bool, secret? : Bool, size? : InputSize, status? : InputStatus, round? : Bool, clearable? : Bool, show_password_on? : PasswordToggleMode, prefix? : () -> @ui_dsl.Node, suffix? : () -> @ui_dsl.Node, loading? : Bool, max_length? : Int32, show_count? : Bool, allow_input? : (String) -> Bool, width? : @ui_protocol.Size, test_id? : String, on_input? : (String) -> Unit, on_focus? : () -> Unit, on_blur? : () -> Unit, on_clear? : () -> Unit, on_submit? : (String) -> Unit) -> @ui_dsl.Node
+pub fn text_input(@ui_reactive.Signal[String], placeholder? : String, placeholder_dyn? : () -> String, disabled? : Bool, read_only? : Bool, secret? : Bool, size? : InputSize, status? : InputStatus, round? : Bool, clearable? : Bool, show_password_on? : PasswordToggleMode, prefix? : () -> @ui_dsl.Node, suffix? : () -> @ui_dsl.Node, loading? : Bool, loading_signal? : @ui_reactive.Signal[Bool], max_length? : Int32, show_count? : Bool, allow_input? : (String) -> Bool, width? : @ui_protocol.Size, test_id? : String, on_input? : (String) -> Unit, on_focus? : () -> Unit, on_blur? : () -> Unit, on_clear? : () -> Unit, on_key_down? : (UInt32, Byte) -> Bool, on_submit? : (String) -> Unit) -> @ui_dsl.Node
 
 pub fn textarea(@ui_reactive.Signal[String], placeholder? : String, size? : @ui_dsl.ControlSize, status? : InputStatus, clearable? : Bool, autosize? : Bool, min_rows? : Int32, max_rows? : Int32, max_length? : Int32, show_count? : Bool, disabled? : Bool, read_only? : Bool, width? : @ui_protocol.Size, font_size? : Float, test_id? : String, on_change? : (String) -> Unit, on_submit? : (String) -> Unit) -> @ui_dsl.Node
 
@@ -2473,7 +2480,9 @@ pub fn thing(avatar_slot? : () -> @ui_dsl.Node, header? : () -> @ui_dsl.Node, he
 
 pub fn time_picker(@ui_reactive.Signal[String], placeholder? : String, size? : @ui_dsl.ControlSize, status? : InputStatus, disabled? : Bool, clearable? : Bool, use_12_hours? : Bool, width? : @ui_protocol.Size, now_time? : (Int32, Int32, Int32), test_id? : String, on_change? : (String) -> Unit) -> @ui_dsl.Node
 
-pub fn timeline(Array[TimelineItem], horizontal? : Bool, alternate? : Bool, dashed? : Bool, render_icon? : (Int32, TimelineItem) -> @ui_dsl.Node, stagger_ms? : Float, test_id? : String) -> @ui_dsl.Node
+pub fn timeline(Array[TimelineItem], horizontal? : Bool, alternate? : Bool, item_placement? : TimelineItemPlacement, size? : TimelineSize, icon_size? : Float, dashed? : Bool, render_icon? : (Int32, TimelineItem) -> @ui_dsl.Node, stagger_ms? : Float, test_id? : String) -> @ui_dsl.Node
+
+pub fn timeline_reactive(() -> Array[TimelineItem], horizontal? : Bool, item_placement? : TimelineItemPlacement, size? : TimelineSize, icon_size? : Float, dashed? : Bool, render_icon? : (Int32, TimelineItem) -> @ui_dsl.Node, test_id? : String) -> @ui_dsl.Node
 
 pub fn toast_host(ToastStore, placement? : ToastPlacement, top_offset? : Float, keep_alive_on_hover? : Bool, action_label? : String, on_action? : (ToastItem) -> Unit, render_action? : (ToastItem) -> @ui_dsl.Node?, test_id? : String) -> @ui_dsl.Node
 
@@ -2485,15 +2494,15 @@ pub fn tree_collect_all_ids(Array[@ui_base.HeadlessTreeItem]) -> Array[String]
 
 pub fn tree_node_check_state(Array[@ui_base.HeadlessTreeItem], Array[String], String) -> TreeCheckState
 
-pub fn tree_select(@ui_reactive.Signal[String], Array[@ui_base.HeadlessTreeItem], placeholder? : String, size? : @ui_dsl.ControlSize, status? : InputStatus, clearable? : Bool, filterable? : Bool, disabled? : Bool, width? : Float, test_id? : String, on_change? : (String) -> Unit) -> @ui_dsl.Node
+pub fn tree_select(@ui_reactive.Signal[String], Array[@ui_base.HeadlessTreeItem], items_signal? : @ui_reactive.Signal[Array[@ui_base.HeadlessTreeItem]], loading_ids? : @ui_reactive.Signal[Array[String]], selected_keys? : @ui_reactive.Signal[Array[String]], multiple? : Bool, checkable? : Bool, cascade? : Bool, cascade_signal? : @ui_reactive.Signal[Bool], check_strategy? : TreeCheckStrategy, check_strategy_signal? : @ui_reactive.Signal[TreeCheckStrategy], show_path? : Bool, separator? : String, show_line? : Bool, file_tree? : Bool, filterable? : Bool, clearable? : Bool, default_expand_all? : Bool, expanded? : @ui_reactive.Signal[Array[String]], max_tag_count? : Int32, disabled? : Bool, disabled_ids? : Array[String], checkbox_disabled_ids? : Array[String], size? : @ui_dsl.ControlSize, status? : InputStatus, placeholder? : String, width? : Float, action? : () -> @ui_dsl.Node, render_prefix? : (@ui_base.HeadlessTreeItem, Bool) -> @ui_dsl.Node, render_suffix? : (@ui_base.HeadlessTreeItem, Bool) -> @ui_dsl.Node, override_default_node_click_behavior? : (@ui_base.HeadlessTreeItem) -> TreeClickBehavior, on_load? : (String) -> Unit, test_id? : String, on_change? : (String) -> Unit, on_change_multiple? : (Array[String]) -> Unit) -> @ui_dsl.Node
 
-pub fn tree_view(Array[@ui_base.HeadlessTreeItem], selected? : @ui_reactive.Signal[String], expanded? : @ui_reactive.Signal[Array[String]], label? : String, indent_px? : Float, show_line? : Bool, disabled_ids? : Array[String], prefix_icon? : (String) -> @ui_dsl.Node, suffix_node? : (String) -> @ui_dsl.Node, on_context_menu? : (String) -> Unit, on_load? : (String) -> Unit, checkable? : Bool, checked? : @ui_reactive.Signal[Array[String]], on_check? : (Array[String]) -> Unit, filter_query? : @ui_reactive.Signal[String], on_select? : (String) -> Unit, on_toggle_expand? : (String, Bool) -> Unit, test_id? : String) -> @ui_dsl.Node
+pub fn tree_view(Array[@ui_base.HeadlessTreeItem], items_signal? : @ui_reactive.Signal[Array[@ui_base.HeadlessTreeItem]], loading_ids? : @ui_reactive.Signal[Array[String]], selected? : @ui_reactive.Signal[String], multiple? : Bool, selected_keys? : @ui_reactive.Signal[Array[String]], selectable? : Bool, expanded? : @ui_reactive.Signal[Array[String]], default_expand_all? : Bool, label? : String, indent_px? : Float, show_line? : Bool, block_line? : Bool, block_node? : Bool, expand_on_click? : Bool, ellipsis? : Bool, file_tree? : Bool, disabled_ids? : Array[String], checkbox_disabled_ids? : Array[String], prefix_icon? : (String) -> @ui_dsl.Node, suffix_node? : (String) -> @ui_dsl.Node, render_prefix? : (@ui_base.HeadlessTreeItem, Bool) -> @ui_dsl.Node, render_suffix? : (@ui_base.HeadlessTreeItem, Bool) -> @ui_dsl.Node, render_switcher_icon? : (Bool) -> @ui_dsl.Node, override_default_node_click_behavior? : (@ui_base.HeadlessTreeItem) -> TreeClickBehavior, on_context_menu? : (String) -> Unit, on_load? : (String) -> Unit, checkable? : Bool, cascade? : Bool, cascade_signal? : @ui_reactive.Signal[Bool], check_strategy? : TreeCheckStrategy, check_strategy_signal? : @ui_reactive.Signal[TreeCheckStrategy], checkbox_placement? : TreeCheckboxPlacement, checked? : @ui_reactive.Signal[Array[String]], on_check? : (Array[String]) -> Unit, filter_query? : @ui_reactive.Signal[String], show_irrelevant_nodes? : Bool, draggable? : Bool, on_drop? : (String, String, TreeDropPosition) -> Unit, on_select? : (String) -> Unit, on_select_multiple? : (Array[String]) -> Unit, on_toggle_expand? : (String, Bool) -> Unit, test_id? : String) -> @ui_dsl.Node
 
 pub fn typo_heading(String, level? : Int32, prefix_bar? : Bool, tone? : TypographyTone, test_id? : String) -> @ui_dsl.Node
 
 pub fn typo_text(String, tone? : TypographyTone, depth? : Int32, strong? : Bool, underline? : Bool, delete? : Bool, code? : Bool, size? : Float, test_id? : String) -> @ui_dsl.Node
 
-pub fn upload(@ui_reactive.Signal[Array[UploadFileItem]], trigger_mode? : UploadTriggerMode, list_type? : UploadListType, dragger_title? : String, dragger_subtitle? : String, accept_hint? : String, accept_extensions? : Array[String], max_files? : Int32, disabled? : Bool, show_file_list? : Bool, show_download_button? : Bool, show_remove_button? : Bool, default_upload? : Bool, submit_label? : String, render_thumbnail? : (UploadFileItem) -> @ui_dsl.Node, test_id? : String, on_pick? : () -> Unit, on_submit? : () -> Unit, on_download? : (UploadFileItem) -> Unit, on_remove? : (String) -> Unit, on_drop_paths? : (Array[String]) -> Unit, on_rejected? : (Array[String]) -> Unit) -> @ui_dsl.Node
+pub fn upload(@ui_reactive.Signal[Array[UploadFileItem]], trigger_mode? : UploadTriggerMode, list_type? : UploadListType, dragger_title? : String, dragger_subtitle? : String, accept_hint? : String, accept_extensions? : Array[String], max_files? : Int32, max_file_size_bytes? : Int64, disabled? : Bool, show_file_list? : Bool, show_download_button? : Bool, show_remove_button? : Bool, show_preview_button? : Bool, show_retry_button? : Bool, default_upload? : Bool, submit_label? : String, trigger? : () -> @ui_dsl.Node, render_thumbnail? : (UploadFileItem) -> @ui_dsl.Node, on_before_upload? : (String, Int64) -> Bool, custom_request? : (UploadFileItem, (Float) -> Unit, () -> Unit, (String) -> Unit) -> Unit, on_preview? : (UploadFileItem) -> Unit, on_retry? : (UploadFileItem) -> Unit, test_id? : String, on_pick? : () -> Unit, on_submit? : () -> Unit, on_download? : (UploadFileItem) -> Unit, on_remove? : (String) -> Unit, on_drop_paths? : (Array[String]) -> Unit, on_rejected? : (Array[String]) -> Unit) -> @ui_dsl.Node
 
 pub fn upload_dropzone(@ui_reactive.Signal[Array[UploadFileItem]], title? : String, subtitle? : String, accept_hint? : String, max_files? : Int32, disabled? : Bool, test_id? : String, on_pick? : () -> Unit, on_remove? : (String) -> Unit, on_drop_paths? : (Array[String]) -> Unit) -> @ui_dsl.Node
 
@@ -2510,6 +2519,7 @@ pub fn watermark(String, Array[@ui_dsl.Node], lines? : Array[String], font_size?
 // Types and methods
 #derive(Eq, @debug.Debug)
 pub(all) enum AlertVariant {
+  Default
   Info
   Success
   Warning
@@ -2555,13 +2565,21 @@ pub(all) enum ButtonVariant {
 }
 
 #derive(Eq, @debug.Debug)
+pub(all) enum CascaderCheckStrategy {
+  All
+  Parent
+  Child
+}
+
+#derive(Eq, @debug.Debug)
 pub(all) struct CascaderOption {
   value : String
   label : String
   children : Array[CascaderOption]
   disabled : Bool
+  is_leaf : Bool
 }
-pub fn CascaderOption::new(value~ : String, label~ : String, children? : Array[Self], disabled? : Bool) -> Self
+pub fn CascaderOption::new(value~ : String, label~ : String, children? : Array[Self], disabled? : Bool, is_leaf? : Bool) -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) enum CollapseArrowPlacement {
@@ -2577,6 +2595,20 @@ pub(all) struct CollapseItem {
   disabled : Bool
 }
 pub fn CollapseItem::new(id~ : String, title~ : String, extra? : () -> @ui_dsl.Node, disabled? : Bool, () -> @ui_dsl.Node) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ColorPickerAction {
+  Confirm
+  Clear
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ColorPickerMode {
+  Hex
+  Rgb
+  Hsl
+  Hsv
+}
 
 pub(all) struct CommandItem {
   id : String
@@ -2731,6 +2763,13 @@ pub(all) enum NumberInputStatus {
 }
 
 #derive(Eq, @debug.Debug)
+pub(all) enum PaginationSection {
+  Pages
+  SizePicker
+  QuickJumper
+}
+
+#derive(Eq, @debug.Debug)
 pub(all) enum PasswordToggleMode {
   Click
   Mousedown
@@ -2826,6 +2865,12 @@ pub(all) enum TabsPlacement {
 }
 
 #derive(Eq, @debug.Debug)
+pub(all) enum TabsTrigger {
+  Click
+  Hover
+}
+
+#derive(Eq, @debug.Debug)
 pub(all) enum TabsVariant {
   Line
   Bar
@@ -2905,8 +2950,22 @@ pub(all) struct TimelineItem {
   description : String
   timestamp : String
   tone : TimelineTone
+  dashed : Bool
 }
-pub fn TimelineItem::new(title~ : String, description? : String, timestamp? : String, tone? : TimelineTone) -> Self
+pub fn TimelineItem::new(title~ : String, description? : String, timestamp? : String, tone? : TimelineTone, dashed? : Bool) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum TimelineItemPlacement {
+  Left
+  Right
+  Alternate
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum TimelineSize {
+  Medium
+  Large
+}
 
 #derive(Eq, @debug.Debug)
 pub(all) enum TimelineTone {
@@ -2962,6 +3021,35 @@ pub(all) enum TreeCheckState {
   Unchecked
   Indeterminate
   Checked
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum TreeCheckStrategy {
+  All
+  Parent
+  Child
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum TreeCheckboxPlacement {
+  Left
+  Right
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum TreeClickBehavior {
+  Default
+  ToggleExpand
+  ToggleCheck
+  ToggleSelect
+  Ignore
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum TreeDropPosition {
+  Before
+  Inside
+  After
 }
 
 #derive(Eq, @debug.Debug)
@@ -3165,7 +3253,7 @@ pub fn parse_markdown(String) -> Array[MarkdownBlock]
 
 pub fn render_markdown_block(MarkdownBlock, on_link_click? : (String) -> Unit) -> @ui_dsl.Node
 
-pub fn streaming_markdown_view(StreamingMarkdownState, on_link_click? : (String) -> Unit, test_id? : String) -> @ui_dsl.Node
+pub fn streaming_markdown_view(StreamingMarkdownState, char_fade_in? : Bool, char_fade_ms? : Float, char_stagger_ms? : Float, on_link_click? : (String) -> Unit, test_id? : String) -> @ui_dsl.Node
 
 // Errors
 

@@ -12,13 +12,13 @@ import {
 // Values
 pub fn[R] create_router_context() -> RouterContext[R]
 
-pub fn[R, K : Eq] keyed_outlet(Router[R], key~ : (R) -> K, enter_transition? : @ui_protocol.Transition, enter_tx? : Float, enter_ty? : Float, exit_transition? : @ui_protocol.Transition, exit_tx? : Float, exit_ty? : Float, order? : (K) -> Int32, slide_distance? : Float, render~ : (K) -> @ui_dsl.Node) -> @ui_dsl.Node
+pub fn[R, K : Eq] keyed_outlet(Router[R], key~ : (R) -> K, enter_transition? : @ui_protocol.Transition, enter_tx? : Float, enter_ty? : Float, exit_transition? : @ui_protocol.Transition, exit_tx? : Float, exit_ty? : Float, order? : (K) -> Int32, slide_axis? : SlideAxis, slide_distance? : Float, render~ : (K) -> @ui_dsl.Node) -> @ui_dsl.Node
 
 pub fn match_path(String, String) -> Map[String, String]?
 
 pub fn match_route_pattern(String, Array[String]) -> Map[String, String]?
 
-pub fn[R, B : Eq] nested_outlet(Router[R], match_branch~ : (R) -> B?, render~ : (B) -> @ui_dsl.Node, fallback? : () -> @ui_dsl.Node, enter_transition? : @ui_protocol.Transition, enter_tx? : Float, enter_ty? : Float, exit_transition? : @ui_protocol.Transition, exit_tx? : Float, exit_ty? : Float, order? : (B) -> Int32, slide_distance? : Float) -> @ui_dsl.Node
+pub fn[R, B : Eq] nested_outlet(Router[R], match_branch~ : (R) -> B?, render~ : (B) -> @ui_dsl.Node, fallback? : () -> @ui_dsl.Node, enter_transition? : @ui_protocol.Transition, enter_tx? : Float, enter_ty? : Float, exit_transition? : @ui_protocol.Transition, exit_tx? : Float, exit_ty? : Float, order? : (B) -> Int32, slide_axis? : SlideAxis, slide_distance? : Float) -> @ui_dsl.Node
 
 pub fn[R : Eq, T] provide_router(RouterContext[R], Router[R], () -> T) -> T
 
@@ -103,6 +103,12 @@ pub struct RouterNavigationHandle {
   forward : () -> Bool
   can_go_back : () -> Bool
   can_go_forward : () -> Bool
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum SlideAxis {
+  Horizontal
+  Vertical
 }
 
 #derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)

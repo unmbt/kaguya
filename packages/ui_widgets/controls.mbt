@@ -80,7 +80,11 @@ pub fn card(
         Large => @ui_protocol.Edge::all(22.0)
       }
   }
-  let base_shadow : @ui_protocol.BoxShadow? = if elevated {
+  // In Naive UI (`n-card--embedded`), embedded cards use a recessed/tinted surface
+  // without a border or drop shadow unless hovered with `hoverable=true`.
+  let show_border = bordered && !embedded
+  let eff_elevated = elevated && !embedded
+  let base_shadow : @ui_protocol.BoxShadow? = if eff_elevated {
     Some(
       @ui_protocol.BoxShadow::new(
         offset_y=6.0,
@@ -194,8 +198,12 @@ pub fn card(
   }
   let resolve_bg = fn(t : @ui_dsl.ThemeTokens) -> @ui_protocol.Color {
     if embedded {
-      t.bg_surface_secondary
-    } else if elevated {
+      if t.mode == @ui_dsl.ThemeMode::Light {
+        @ui_protocol.Color::hex(0xFAFAFCU)
+      } else {
+        t.bg_surface_secondary
+      }
+    } else if eff_elevated {
       t.bg_surface_elevated
     } else {
       t.bg_surface
@@ -208,7 +216,7 @@ pub fn card(
     height~,
     bg=resolve_bg(t0),
     radius=t0.radius_lg,
-    border_width=if bordered { (1.0 : Float) } else { (0.0 : Float) },
+    border_width=if show_border { (1.0 : Float) } else { (0.0 : Float) },
     border_color=t0.border,
     shadow?=base_shadow,
     animate=@ui_dsl.theme_transition(),
@@ -222,7 +230,13 @@ pub fn card(
       ..@ui_protocol.VisualStyle::empty(),
       bg_color: Some(resolve_bg(t)),
       radius: Some(t.radius_lg),
-      border_width: Some(if bordered { (1.0 : Float) } else { (0.0 : Float) }),
+      border_width: Some(
+        if show_border {
+          (1.0 : Float)
+        } else {
+          (0.0 : Float)
+        },
+      ),
       border_color: Some(if is_hov { t.border_strong } else { t.border }),
       shadow: if is_hov {
         Some(hover_shadow)
@@ -348,7 +362,87 @@ pub fn divider(
       t.border
     }
   }
+  let make_dashed_track = fn(
+    is_vert : Bool,
+    grow : Float,
+    fixed_len : Float?,
+    tid : String?,
+  ) -> @ui_dsl.Node {
+    let container = @ui_dsl.row(
+      style=@ui_dsl.Style::of([
+        if is_vert {
+          @ui_dsl.w(thick)
+        } else {
+          match fixed_len {
+            Some(w) => @ui_dsl.w(w)
+            None => @ui_dsl.w_fill()
+          }
+        },
+        if is_vert {
+          match fixed_len {
+            Some(h) => @ui_dsl.h(h)
+            None => @ui_dsl.h_fill()
+          }
+        } else {
+          @ui_dsl.h(thick)
+        },
+        @ui_dsl.flex_grow(grow),
+        @ui_dsl.clip_overflow(),
+        @ui_dsl.pointer_events_none(),
+      ]),
+      test_id?=tid,
+      children=[],
+    )
+    let rect_sig = @ui_dsl.use_node_rect(container)
+    let dash_indices = @ui_reactive.use_memo(fn() -> Array[Int32] {
+      let r = rect_sig.get()
+      let measured = if is_vert { r.height } else { r.width }
+      let span : Float = if measured > (1.0 : Float) {
+        measured
+      } else {
+        match fixed_len {
+          Some(fl) => fl
+          None => (240.0 : Float)
+        }
+      }
+      let raw_n = (span / (10.0 : Float)).to_int() + 1
+      let n = if raw_n < 2 { 2 } else if raw_n > 140 { 140 } else { raw_n }
+      let out : Array[Int32] = []
+      for i in 0..<n {
+        out.push(i)
+      }
+      out
+    })
+    let dashes = @ui_dsl.for_each(
+      fn() { dash_indices.get() },
+      key=fn(i) { i },
+      direction=if is_vert {
+        @ui_protocol.Direction::Column
+      } else {
+        @ui_protocol.Direction::Row
+      },
+      gap=4.0,
+      fn(_) {
+        let seg = @ui_dsl.row(
+          style=@ui_dsl.Style::of([
+            @ui_dsl.w(if is_vert { thick } else { (6.0 : Float) }),
+            @ui_dsl.h(if is_vert { (6.0 : Float) } else { thick }),
+            @ui_dsl.flex_shrink(0.0),
+            @ui_dsl.bg_dyn(fn() { line_color(@ui_dsl.use_theme()) }),
+            @ui_dsl.animate(@ui_dsl.theme_transition()),
+          ]),
+          children=[],
+        )
+        seg
+      },
+    )
+    @ui_protocol.emit_insert_child(container.id(), dashes.id(), index=-1)
+    container
+  }
   let make_line = fn(grow : Float, fixed_w : Float?) -> @ui_dsl.Node {
+    if dashed {
+      return make_dashed_track(false, grow, fixed_w, None)
+    }
     let n = @ui_dsl.row(
       width=match fixed_w {
         Some(w) => @ui_protocol.Size::Px(w)
@@ -395,6 +489,9 @@ pub fn divider(
       test_id?,
       children=[left_line, lbl, right_line],
     )
+  }
+  if dashed {
+    return make_dashed_track(vertical, 0.0, None, test_id)
   }
   let node = @ui_dsl.row(
     width=if vertical {
@@ -666,12 +763,18 @@ pub fn switch_toggle(
     )
   }
   track_children.push(thumb)
+  let switch_rail_off = fn(t : @ui_dsl.ThemeTokens) -> @ui_protocol.Color {
+    match t.mode {
+      @ui_dsl.ThemeMode::Dark => @ui_protocol.Color::rgba(255, 255, 255, 0.22)
+      @ui_dsl.ThemeMode::Light => @ui_protocol.Color::rgba(0, 0, 0, 0.16)
+    }
+  }
   let track = @ui_dsl.row(
     position=@ui_protocol.PositionMode::Relative,
     width=@ui_protocol.Size::Px(track_w),
     height=@ui_protocol.Size::Px(track_h),
     align=@ui_protocol.Align::Center,
-    bg=if checked.peek() { t0.accent_primary } else { t0.bg_surface_secondary },
+    bg=if checked.peek() { t0.accent_primary } else { switch_rail_off(t0) },
     radius=track_r,
     animate=@ui_protocol.Transition::spring_duration(
       duration_s=0.18,
@@ -685,13 +788,7 @@ pub fn switch_toggle(
     let is_foc = !eff_disabled && focused.get()
     {
       ..@ui_protocol.VisualStyle::empty(),
-      bg_color: Some(
-        if is_on {
-          t.accent_primary
-        } else {
-          t.bg_surface_secondary
-        },
-      ),
+      bg_color: Some(if is_on { t.accent_primary } else { switch_rail_off(t) }),
       radius: Some(track_r),
       shadow: Some(t.focus_ring_shadow(is_foc)),
     }
@@ -723,10 +820,19 @@ pub fn switch_toggle(
     on_change~,
     render=fn(_) {
       @ui_dsl.row(
+        style=@ui_dsl.Style::of([
+          @ui_dsl.cursor(
+            if eff_disabled {
+              @ui_protocol.CursorIcon::NotAllowed
+            } else {
+              @ui_protocol.CursorIcon::Pointer
+            },
+          ),
+        ]),
         gap=10.0,
         padding=@ui_protocol.Edge::symmetric(vertical=4.0, horizontal=2.0),
         align=@ui_protocol.Align::Center,
-        opacity?=if eff_disabled { Some((0.5 : Float)) } else { None },
+        opacity?=if form_disabled { Some((0.45 : Float)) } else { None },
         test_id?,
         children=row_children,
       )

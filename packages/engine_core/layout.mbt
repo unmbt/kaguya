@@ -126,6 +126,7 @@ fn resolve_size_dim(
   spec : @ui_protocol.Size?,
   intrinsic : Float,
   available : Float,
+  definite~ : Bool = true,
 ) -> Float {
   match spec {
     Some(@ui_protocol.Size::Px(px)) =>
@@ -135,7 +136,9 @@ fn resolve_size_dim(
         (0.0 : Float)
       }
     Some(@ui_protocol.Size::Fill) =>
-      if available > (0.0 : Float) {
+      if definite && available > (0.0 : Float) {
+        available
+      } else if available > (0.0 : Float) && intrinsic > available {
         available
       } else {
         intrinsic
@@ -150,6 +153,7 @@ fn clamp_min_max(
   min_spec : @ui_protocol.Size?,
   max_spec : @ui_protocol.Size?,
   available : Float,
+  definite~ : Bool = true,
 ) -> Float {
   let mut out = value
   match max_spec {
@@ -169,7 +173,7 @@ fn clamp_min_max(
         out = mn
       }
     Some(@ui_protocol.Size::Fill) =>
-      if available > (0.0 : Float) && out < available {
+      if definite && available > (0.0 : Float) && out < available {
         out = available
       }
     _ => ()
@@ -478,7 +482,25 @@ fn NodeArena::layout_overlay_children(
     let cm = resolve_margin(cs)
     let avail_w = max_f32((0.0 : Float), ref_w - cm.left - cm.right)
     let avail_h = max_f32((0.0 : Float), ref_h - cm.top - cm.bottom)
-    let (mw, mh) = self.measure_slot(cslot, avail_w, avail_h)
+    let (eff_avail_w, overlay_w_mode) = match (cs.width, cs.left, cs.right) {
+      (Some(@ui_protocol.Size::Px(_)), _, _) => (avail_w, 1)
+      (Some(@ui_protocol.Size::Fill), _, _) =>
+        (avail_w, if avail_w > (0.0 : Float) { 1 } else { 0 })
+      (_, Some(l), Some(r)) =>
+        (max_f32((0.0 : Float), ref_w - l - r - cm.left - cm.right), 2)
+      _ => (avail_w, 0)
+    }
+    let (eff_avail_h, overlay_h_mode) = match (cs.height, cs.top, cs.bottom) {
+      (Some(@ui_protocol.Size::Px(_)), _, _) => (avail_h, 1)
+      (Some(@ui_protocol.Size::Fill), _, _) =>
+        (avail_h, if avail_h > (0.0 : Float) { 1 } else { 0 })
+      (_, Some(t), Some(b)) =>
+        (max_f32((0.0 : Float), ref_h - t - b - cm.top - cm.bottom), 2)
+      _ => (avail_h, 0)
+    }
+    let (mw, mh) = self.measure_slot_ex(
+      cslot, eff_avail_w, eff_avail_h, overlay_w_mode, overlay_h_mode,
+    )
     let raw_w = match (cs.width, cs.left, cs.right) {
       (Some(@ui_protocol.Size::Px(px)), _, _) => px
       (Some(@ui_protocol.Size::Fill), _, _) => avail_w
@@ -558,6 +580,7 @@ fn NodeArena::ensure_meas_cache(self : NodeArena, slot : Int32) -> Unit {
     self.meas_epoch.push(-1)
     self.meas_aw.push(0.0)
     self.meas_ah.push(0.0)
+    self.meas_flags.push(b'\x00')
     self.meas_w.push(0.0)
     self.meas_h.push(0.0)
   }
@@ -572,19 +595,40 @@ fn NodeArena::measure_slot(
   avail_w : Float,
   avail_h : Float,
 ) -> (Float, Float) {
+  self.measure_slot_ex(slot, avail_w, avail_h, 1, 1)
+}
+
+///|
+/// Measure `(width, height)` for a node subtree with per-axis definiteness mode:
+/// - `0` (Indefinite / shrink-to-fit): `Size::Fill` resolves to intrinsic content size.
+/// - `1` (ParentDefinite): `Size::Fill` fills `avail`, while `Auto`/`None` measures children as `0`.
+/// - `2` (SelfFixed): caller already fixed this node's size to `avail`, so children measure with `1`.
+fn NodeArena::measure_slot_ex(
+  self : NodeArena,
+  slot : Int32,
+  avail_w : Float,
+  avail_h : Float,
+  w_mode : Int32,
+  h_mode : Int32,
+) -> (Float, Float) {
   if slot < 0 || !self.alive[slot] {
     return ((0.0 : Float), (0.0 : Float))
   }
   self.ensure_meas_cache(slot)
+  let flags = (w_mode | (h_mode << 2)).to_byte()
   if self.meas_epoch[slot] == self.layout_epoch &&
     self.meas_aw[slot] == avail_w &&
-    self.meas_ah[slot] == avail_h {
+    self.meas_ah[slot] == avail_h &&
+    self.meas_flags[slot] == flags {
     return (self.meas_w[slot], self.meas_h[slot])
   }
-  let (rw, rh) = self.measure_slot_uncached(slot, avail_w, avail_h)
+  let (rw, rh) = self.measure_slot_uncached(
+    slot, avail_w, avail_h, w_mode, h_mode,
+  )
   self.meas_epoch[slot] = self.layout_epoch
   self.meas_aw[slot] = avail_w
   self.meas_ah[slot] = avail_h
+  self.meas_flags[slot] = flags
   self.meas_w[slot] = rw
   self.meas_h[slot] = rh
   (rw, rh)
@@ -596,7 +640,11 @@ fn NodeArena::measure_slot_uncached(
   slot : Int32,
   avail_w : Float,
   avail_h : Float,
+  w_mode : Int32,
+  h_mode : Int32,
 ) -> (Float, Float) {
+  let definite_w = w_mode >= 1
+  let definite_h = h_mode >= 1
   let style = self.layout_style[slot]
   if is_display_none(style) {
     return ((0.0 : Float), (0.0 : Float))
@@ -616,16 +664,23 @@ fn NodeArena::measure_slot_uncached(
         shaped.natural_width
       }
       let w = clamp_min_max(
-        resolve_size_dim(style.width, clamped_w, avail_w),
+        resolve_size_dim(style.width, clamped_w, avail_w, definite=definite_w),
         style.min_width,
         style.max_width,
         avail_w,
+        definite=definite_w,
       )
       let h = clamp_min_max(
-        resolve_size_dim(style.height, shaped.line_height, avail_h),
+        resolve_size_dim(
+          style.height,
+          shaped.line_height,
+          avail_h,
+          definite=definite_h,
+        ),
         style.min_height,
         style.max_height,
         avail_h,
+        definite=definite_h,
       )
       return (w, h)
     }
@@ -648,16 +703,28 @@ fn NodeArena::measure_slot_uncached(
       wrap_limit,
     )
     let w = clamp_min_max(
-      resolve_size_dim(style.width, laid.total_width, avail_w),
+      resolve_size_dim(
+        style.width,
+        laid.total_width,
+        avail_w,
+        definite=definite_w,
+      ),
       style.min_width,
       style.max_width,
       avail_w,
+      definite=definite_w,
     )
     let h = clamp_min_max(
-      resolve_size_dim(style.height, laid.total_height, avail_h),
+      resolve_size_dim(
+        style.height,
+        laid.total_height,
+        avail_h,
+        definite=definite_h,
+      ),
       style.min_height,
       style.max_height,
       avail_h,
+      definite=definite_h,
     )
     return (w, h)
   }
@@ -680,16 +747,18 @@ fn NodeArena::measure_slot_uncached(
       None => ((0.0 : Float), (0.0 : Float))
     }
     let w = clamp_min_max(
-      resolve_size_dim(style.width, iw, avail_w),
+      resolve_size_dim(style.width, iw, avail_w, definite=definite_w),
       style.min_width,
       style.max_width,
       avail_w,
+      definite=definite_w,
     )
     let h = clamp_min_max(
-      resolve_size_dim(style.height, ih, avail_h),
+      resolve_size_dim(style.height, ih, avail_h, definite=definite_h),
       style.min_height,
       style.max_height,
       avail_h,
+      definite=definite_h,
     )
     return (w, h)
   }
@@ -719,32 +788,55 @@ fn NodeArena::measure_slot_uncached(
   let inner_avail_h = max_f32((0.0 : Float), eff_avail_h - pad_v)
 
   // Fast O(1) short-circuit: when both width and height are fully determined by explicit Px or
-  // Fill (with positive available space), intrinsic child measurement is unused and can be skipped.
+  // Fill (with definite positive available space), intrinsic child measurement is unused and can be skipped.
   let fixed_w_only = match style.width {
     Some(@ui_protocol.Size::Px(_)) => true
-    Some(@ui_protocol.Size::Fill) => avail_w > (0.0 : Float)
+    Some(@ui_protocol.Size::Fill) => definite_w && avail_w > (0.0 : Float)
     _ => false
   }
   let fixed_h_only = match style.height {
     Some(@ui_protocol.Size::Px(_)) => true
-    Some(@ui_protocol.Size::Fill) => avail_h > (0.0 : Float)
+    Some(@ui_protocol.Size::Fill) => definite_h && avail_h > (0.0 : Float)
     _ => false
   }
   if fixed_w_only && fixed_h_only {
     return (
       clamp_min_max(
-        resolve_size_dim(style.width, (0.0 : Float), avail_w),
+        resolve_size_dim(
+          style.width,
+          (0.0 : Float),
+          avail_w,
+          definite=definite_w,
+        ),
         style.min_width,
         style.max_width,
         avail_w,
+        definite=definite_w,
       ),
       clamp_min_max(
-        resolve_size_dim(style.height, (0.0 : Float), avail_h),
+        resolve_size_dim(
+          style.height,
+          (0.0 : Float),
+          avail_h,
+          definite=definite_h,
+        ),
         style.min_height,
         style.max_height,
         avail_h,
+        definite=definite_h,
       ),
     )
+  }
+
+  let child_w_mode = if fixed_w_only || (w_mode == 2 && avail_w > (0.0 : Float)) {
+    1
+  } else {
+    0
+  }
+  let child_h_mode = if fixed_h_only || (h_mode == 2 && avail_h > (0.0 : Float)) {
+    1
+  } else {
+    0
   }
 
   if resolve_display(style) == @ui_protocol.DisplayMode::Grid {
@@ -754,7 +846,7 @@ fn NodeArena::measure_slot_uncached(
     let row_gap = resolve_cross_gap(style)
     let grid_avail_w = match style.width {
       Some(@ui_protocol.Size::Px(px)) => max_f32((0.0 : Float), px - pad_h)
-      _ => inner_avail_w
+      _ => if definite_w { inner_avail_w } else { (0.0 : Float) }
     }
     let col_defs = resolve_effective_grid_columns(style, grid_avail_w, col_gap)
     let row_defs = match style.grid_rows {
@@ -777,7 +869,13 @@ fn NodeArena::measure_slot_uncached(
     if need_auto_col_pass {
       for p in placements {
         let cm = resolve_margin(self.layout_style[p.slot])
-        let (cw, _) = self.measure_slot(p.slot, grid_avail_w, inner_avail_h)
+        let (cw, _) = self.measure_slot_ex(
+          p.slot,
+          grid_avail_w,
+          inner_avail_h,
+          0,
+          child_h_mode,
+        )
         let outer_w = cw + cm.left + cm.right
         if p.col_span == 1 && outer_w > auto_col_w[p.col] {
           auto_col_w[p.col] = outer_w
@@ -789,8 +887,14 @@ fn NodeArena::measure_slot_uncached(
     )
     // Re-measure heights against resolved column widths so wrapped flex/text children
     // report exact Auto row heights (matching `layout_grid_children`).
+    let grid_align = match style.align {
+      Some(a) => a
+      None => @ui_protocol.Align::Stretch
+    }
     for p in placements {
-      let cm = resolve_margin(self.layout_style[p.slot])
+      let cstyle = self.layout_style[p.slot]
+      let cm = resolve_margin(cstyle)
+      let eff_align = resolve_child_align(grid_align, cstyle)
       let mut span_w : Float = if p.col_span > 1 {
         col_gap * Float::from_int(p.col_span - 1)
       } else {
@@ -800,7 +904,18 @@ fn NodeArena::measure_slot_uncached(
         span_w = span_w + col_sizes[p.col + dc]
       }
       let avail_cw = max_f32((0.0 : Float), span_w - cm.left - cm.right)
-      let (_, ch) = self.measure_slot(p.slot, avail_cw, inner_avail_h)
+      let cell_w_mode = if eff_align == @ui_protocol.Align::Stretch {
+        2
+      } else {
+        1
+      }
+      let (_, ch) = self.measure_slot_ex(
+        p.slot,
+        avail_cw,
+        inner_avail_h,
+        cell_w_mode,
+        child_h_mode,
+      )
       let outer_h = ch + cm.top + cm.bottom
       if p.row_span == 1 && outer_h > auto_row_h[p.row] {
         auto_row_h[p.row] = outer_h
@@ -826,16 +941,23 @@ fn NodeArena::measure_slot_uncached(
       sum_h = sum_h + h
     }
     let final_w = clamp_min_max(
-      resolve_size_dim(style.width, sum_w + pad_h, avail_w),
+      resolve_size_dim(style.width, sum_w + pad_h, avail_w, definite=definite_w),
       style.min_width,
       style.max_width,
       avail_w,
+      definite=definite_w,
     )
     let final_h = clamp_min_max(
-      resolve_size_dim(style.height, sum_h + pad_v, avail_h),
+      resolve_size_dim(
+        style.height,
+        sum_h + pad_v,
+        avail_h,
+        definite=definite_h,
+      ),
       style.min_height,
       style.max_height,
       avail_h,
+      definite=definite_h,
     )
     return (final_w, final_h)
   }
@@ -861,7 +983,9 @@ fn NodeArena::measure_slot_uncached(
     self.collect_flow_children(slot, flow_children)
     for child in flow_children {
       let cm = resolve_margin(self.layout_style[child])
-      let (cw, ch) = self.measure_slot(child, inner_avail_w, inner_avail_h)
+      let (cw, ch) = self.measure_slot_ex(
+        child, inner_avail_w, inner_avail_h, child_w_mode, child_h_mode,
+      )
       let outer_w = cw + cm.left + cm.right
       let outer_h = ch + cm.top + cm.bottom
       let (im, ic) = match dir {
@@ -910,16 +1034,18 @@ fn NodeArena::measure_slot_uncached(
     }
     return (
       clamp_min_max(
-        resolve_size_dim(style.width, content_w, avail_w),
+        resolve_size_dim(style.width, content_w, avail_w, definite=definite_w),
         style.min_width,
         style.max_width,
         avail_w,
+        definite=definite_w,
       ),
       clamp_min_max(
-        resolve_size_dim(style.height, content_h, avail_h),
+        resolve_size_dim(style.height, content_h, avail_h, definite=definite_h),
         style.min_height,
         style.max_height,
         avail_h,
+        definite=definite_h,
       ),
     )
   }
@@ -937,7 +1063,9 @@ fn NodeArena::measure_slot_uncached(
   for child in flow_children {
     let cs = self.layout_style[child]
     let cm = resolve_margin(cs)
-    let (cw, ch) = self.measure_slot(child, inner_avail_w, inner_avail_h)
+    let (cw, ch) = self.measure_slot_ex(
+      child, inner_avail_w, inner_avail_h, child_w_mode, child_h_mode,
+    )
     let outer_w = cw + cm.left + cm.right
     let outer_h = ch + cm.top + cm.bottom
     let fg = resolve_flex_grow(cs)
@@ -1000,9 +1128,11 @@ fn NodeArena::measure_slot_uncached(
       let target_w = max_f32((0.0 : Float), target_outer_w - cm.left - cm.right)
       let (_, ch2) = if target_w > (0.0 : Float) &&
         target_w < inner_avail_w - (0.5 : Float) {
-        self.measure_slot(child, target_w, inner_avail_h)
+        self.measure_slot_ex(child, target_w, inner_avail_h, 2, child_h_mode)
       } else {
-        self.measure_slot(child, inner_avail_w, inner_avail_h)
+        self.measure_slot_ex(
+          child, inner_avail_w, inner_avail_h, child_w_mode, child_h_mode,
+        )
       }
       refined_cross = max_f32(refined_cross, ch2 + cm.top + cm.bottom)
     }
@@ -1014,16 +1144,18 @@ fn NodeArena::measure_slot_uncached(
   }
   (
     clamp_min_max(
-      resolve_size_dim(style.width, content_w, avail_w),
+      resolve_size_dim(style.width, content_w, avail_w, definite=definite_w),
       style.min_width,
       style.max_width,
       avail_w,
+      definite=definite_w,
     ),
     clamp_min_max(
-      resolve_size_dim(style.height, content_h, avail_h),
+      resolve_size_dim(style.height, content_h, avail_h, definite=definite_h),
       style.min_height,
       style.max_height,
       avail_h,
+      definite=definite_h,
     ),
   )
 }
@@ -1081,7 +1213,7 @@ fn NodeArena::layout_grid_children(
     for idx in 0..<placements.length() {
       let p = placements[idx]
       let cm = resolve_margin(self.layout_style[p.slot])
-      let (cw, ch) = self.measure_slot(p.slot, content_w, content_h)
+      let (cw, ch) = self.measure_slot_ex(p.slot, content_w, content_h, 0, 1)
       measured_w[idx] = cw
       measured_h[idx] = ch
       let outer_w = cw + cm.left + cm.right
@@ -1102,7 +1234,9 @@ fn NodeArena::layout_grid_children(
   // Re-measure heights with resolved column cell widths so wrapped text gets exact Auto row heights.
   for idx in 0..<placements.length() {
     let p = placements[idx]
-    let cm = resolve_margin(self.layout_style[p.slot])
+    let cstyle = self.layout_style[p.slot]
+    let cm = resolve_margin(cstyle)
+    let eff_align = resolve_child_align(align, cstyle)
     let mut span_w : Float = if p.col_span > 1 {
       col_gap * Float::from_int(p.col_span - 1)
     } else {
@@ -1112,7 +1246,18 @@ fn NodeArena::layout_grid_children(
       span_w = span_w + col_sizes[p.col + dc]
     }
     let avail_cw = max_f32((0.0 : Float), span_w - cm.left - cm.right)
-    let (cw, ch) = self.measure_slot(p.slot, avail_cw, content_h)
+    let cell_w_mode = if eff_align == @ui_protocol.Align::Stretch {
+      2
+    } else {
+      1
+    }
+    let (cw, ch) = self.measure_slot_ex(
+      p.slot,
+      avail_cw,
+      content_h,
+      cell_w_mode,
+      1,
+    )
     measured_w[idx] = cw
     measured_h[idx] = ch
     let outer_h = ch + cm.top + cm.bottom
@@ -1404,7 +1549,7 @@ fn NodeArena::layout_flex_line(
           cm_val > (0.0 : Float) &&
           cm_val < container_main - (0.5 : Float) &&
           (child_grow[k] > (0.0 : Float) || child_shrink[k] > (0.0 : Float)) {
-          let (_, re_h) = self.measure_slot(cslot, cm_val, avail_cross)
+          let (_, re_h) = self.measure_slot_ex(cslot, cm_val, avail_cross, 2, 1)
           re_h
         } else {
           child_h[i]

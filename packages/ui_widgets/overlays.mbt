@@ -835,823 +835,6 @@ pub fn tabs(
 }
 
 ///|
-/// Controlled dropdown selector (`A11yRole::ComboBox`) with viewport-clamped scrollable
-/// popup menu (`Menu` / `MenuItem`), unified `ControlSize`/`InputStatus` (inheriting
-/// `FormControlContext`), optional `clearable`, `filterable`, `disabled_values`, `groups`
-/// (`OptGroup`), custom `render_option`, keyboard `ArrowUp`/`ArrowDown`/`Enter`/`Escape`,
-/// and reactive `A11Y_STATE_EXPANDED`.
-pub fn select(
-  selected : @ui_reactive.Signal[String],
-  options : Array[(String, String)],
-  placeholder~ : String = "Select...",
-  width~ : Float = 220.0,
-  size? : @ui_dsl.ControlSize,
-  status? : InputStatus,
-  clearable~ : Bool = false,
-  filterable~ : Bool = false,
-  disabled_values~ : Array[String] = [],
-  groups~ : Array[(String, Array[(String, String)])] = [],
-  render_option? : (String, String) -> @ui_dsl.Node,
-  disabled~ : Bool = false,
-  test_id? : String,
-  on_change~ : (String) -> Unit = fn(_) {  },
-) -> @ui_dsl.Node {
-  let (eff_size, eff_status, eff_disabled) = resolve_form_control(
-    size, status, disabled,
-  )
-  let t0 = @ui_dsl.use_theme_peek()
-  let box_w = if width < (80.0 : Float) { (80.0 : Float) } else { width }
-  let box_h = eff_size.height(t0)
-  let font_sz = eff_size.font_size(t0)
-  let rad = eff_size.radius(t0)
-  let open = @ui_reactive.use_signal(false)
-  let filter_query = @ui_reactive.use_signal("")
-  let highlight_idx = @ui_reactive.use_signal(-1)
-
-  let all_flat : Array[(String, String)] = []
-  for opt in options {
-    all_flat.push(opt)
-  }
-  for grp in groups {
-    for opt in grp.1 {
-      all_flat.push(opt)
-    }
-  }
-  let filtered_memo = @ui_reactive.use_memo(fn() {
-    if !filterable {
-      return all_flat
-    }
-    let q = fw_to_lower_ascii(filter_query.get().trim().to_owned())
-    if q.is_empty() {
-      all_flat
-    } else {
-      let out : Array[(String, String)] = []
-      for opt in all_flat {
-        if fw_to_lower_ascii(opt.1).contains(q) ||
-          fw_to_lower_ascii(opt.0).contains(q) {
-          out.push(opt)
-        }
-      }
-      out
-    }
-  })
-  let is_opt_disabled = fn(val : String) -> Bool {
-    disabled_values.contains(val)
-  }
-  let find_label = fn(val : String) -> String? {
-    for opt in all_flat {
-      if opt.0 == val {
-        return Some(opt.1)
-      }
-    }
-    None
-  }
-  let label_for = fn(val : String) -> String {
-    match find_label(val) {
-      Some(lbl) => lbl
-      None => placeholder
-    }
-  }
-  let close_menu = fn() {
-    open.set(false)
-    filter_query.set("")
-    highlight_idx.set(-1)
-  }
-  let init_matched = find_label(selected.peek()) is Some(_)
-  let trigger_label = @ui_dsl.text_dyn(
-    fn() { label_for(selected.get()) },
-    size=font_sz,
-    color=if init_matched { t0.text_primary } else { t0.text_muted },
-    overflow=@ui_protocol.TextOverflow::Ellipsis,
-    animate=@ui_dsl.theme_transition(),
-  )
-  @ui_dsl.bind_text_style(trigger_label, fn() {
-    let t = @ui_dsl.use_theme()
-    let matched = find_label(selected.get()) is Some(_)
-    {
-      font_size: font_sz,
-      weight: @ui_protocol.FontWeight::Regular,
-      color: if matched {
-        t.text_primary
-      } else {
-        t.text_muted
-      },
-      align: @ui_protocol.TextAlign::Left,
-      monospace: false,
-    }
-  })
-  let clear_btn = @ui_dsl.show(
-    fn() { clearable && !eff_disabled && !selected.get().is_empty() },
-    fn() {
-      let x_txt = @ui_dsl.text(
-        "×",
-        size=13.0,
-        weight=@ui_protocol.FontWeight::SemiBold,
-        color=@ui_dsl.use_theme_peek().text_muted,
-        align=@ui_protocol.TextAlign::Center,
-      )
-      @ui_dsl.bind_text_style(x_txt, fn() {
-        let t = @ui_dsl.use_theme()
-        {
-          font_size: 13.0,
-          weight: @ui_protocol.FontWeight::SemiBold,
-          color: t.text_muted,
-          align: @ui_protocol.TextAlign::Center,
-          monospace: false,
-        }
-      })
-      let cbtn = @ui_dsl.row(
-        style=@ui_dsl.Style::of([
-          @ui_dsl.w(18.0),
-          @ui_dsl.h(18.0),
-          @ui_dsl.radius(999.0),
-          @ui_dsl.align(@ui_protocol.Align::Center),
-          @ui_dsl.justify(@ui_protocol.Justify::Center),
-          @ui_dsl.cursor(@ui_protocol.CursorIcon::Pointer),
-          @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface_secondary }),
-        ]),
-        test_id?=test_id.map(fn(p) { "\{p}-clear" }),
-        children=[x_txt],
-      )
-      @ui_base.headless_button(cbtn, "Clear selection", on_press=fn() {
-        selected.set("")
-        on_change("")
-        close_menu()
-      })
-    },
-  )
-  let chevron = @ui_dsl.text_dyn(
-    fn() { if open.get() { "▴" } else { "▾" } },
-    size=12.0,
-    color=t0.text_muted,
-    align=@ui_protocol.TextAlign::Center,
-    animate=@ui_dsl.theme_transition(),
-  )
-  @ui_dsl.bind_text_style(chevron, fn() {
-    let t = @ui_dsl.use_theme()
-    {
-      font_size: 12.0,
-      weight: @ui_protocol.FontWeight::Regular,
-      color: t.text_muted,
-      align: @ui_protocol.TextAlign::Center,
-      monospace: false,
-    }
-  })
-  let select_focused = @ui_reactive.use_signal(false)
-  let trigger = @ui_dsl.row(
-    style=@ui_dsl.Style::of([
-      @ui_dsl.cursor(
-        if eff_disabled {
-          @ui_protocol.CursorIcon::NotAllowed
-        } else {
-          @ui_protocol.CursorIcon::Pointer
-        },
-      ),
-    ]),
-    width=@ui_protocol.Size::Px(box_w),
-    height=@ui_protocol.Size::Px(box_h),
-    gap=8.0,
-    padding=@ui_protocol.Edge::symmetric(vertical=0.0, horizontal=12.0),
-    align=@ui_protocol.Align::Center,
-    justify=@ui_protocol.Justify::SpaceBetween,
-    bg=t0.bg_surface,
-    radius=rad,
-    border_width=1.0,
-    border_color=t0.border,
-    opacity?=if eff_disabled { Some((0.5 : Float)) } else { None },
-    animate=@ui_protocol.Transition::snappy(),
-    test_id?,
-    children=[
-      @ui_dsl.row(flex_grow=1.0, min_width=@ui_protocol.Size::Px(0.0), children=[
-        trigger_label,
-      ]),
-      @ui_dsl.row(gap=4.0, align=@ui_protocol.Align::Center, children=[
-        clear_btn, chevron,
-      ]),
-    ],
-  )
-  @ui_dsl.bind_visual_style(trigger, fn() {
-    let t = @ui_dsl.use_theme()
-    let is_open = open.get()
-    let is_foc = !eff_disabled && (is_open || select_focused.get())
-    let st = eff_status()
-    let (bc, ring_c) = match st {
-      Error => (t.danger, t.danger)
-      Warning => (t.warning, t.warning)
-      Default =>
-        (if is_foc { t.border_focus } else { t.border }, t.border_focus)
-    }
-    {
-      ..@ui_protocol.VisualStyle::empty(),
-      bg_color: Some(t.bg_surface),
-      radius: Some(rad),
-      border_width: Some(if is_foc { (1.5 : Float) } else { (1.0 : Float) }),
-      border_color: Some(bc),
-      shadow: Some(t.focus_ring_shadow(is_foc, color=ring_c)),
-      opacity: if eff_disabled {
-        Some((0.5 : Float))
-      } else {
-        Some((1.0 : Float))
-      },
-    }
-  })
-  let _ = @ui_reactive.use_effect(fn() {
-    let is_open = open.get()
-    let cur_label = label_for(selected.get())
-    let mut bits = @ui_protocol.A11Y_STATE_FOCUSABLE
-    if eff_disabled {
-      bits = bits | @ui_protocol.A11Y_STATE_DISABLED
-    }
-    if is_open {
-      bits = bits | @ui_protocol.A11Y_STATE_EXPANDED
-    }
-    @ui_protocol.emit_set_semantics(trigger.id(), {
-      role: Some(@ui_protocol.A11yRole::ComboBox),
-      label: Some(placeholder),
-      value: Some(cur_label),
-      description: None,
-      state_bits: Some(bits),
-    })
-  })
-  if !eff_disabled {
-    let move_highlight = fn(delta : Int32) {
-      let opts = filtered_memo.peek()
-      let total = opts.length()
-      if total <= 0 {
-        return
-      }
-      let cur = highlight_idx.peek()
-      let mut next = if cur < 0 {
-        if delta > 0 {
-          0
-        } else {
-          total - 1
-        }
-      } else {
-        (cur + delta + total) % total
-      }
-      for _ in 0..<total {
-        if !is_opt_disabled(opts[next].0) {
-          highlight_idx.set(next)
-          return
-        }
-        next = (next + delta + total) % total
-      }
-    }
-    let handler = @ui_protocol.register_handler(fn(evt) {
-      match evt {
-        @ui_protocol.EventFrame::Pointer(kind=@ui_protocol.EventKind::Click, ..) =>
-          if open.peek() {
-            close_menu()
-          } else {
-            open.set(true)
-          }
-        @ui_protocol.EventFrame::Key(
-          kind=@ui_protocol.EventKind::KeyDown,
-          key_code~,
-          ..
-        ) =>
-          if key_code == @ui_protocol.KEY_DOWN {
-            if !open.peek() {
-              open.set(true)
-            }
-            move_highlight(1)
-          } else if key_code == @ui_protocol.KEY_UP {
-            if !open.peek() {
-              open.set(true)
-            }
-            move_highlight(-1)
-          } else if key_code == @ui_protocol.KEY_ENTER {
-            if open.peek() {
-              let opts = filtered_memo.peek()
-              let hi = highlight_idx.peek()
-              if hi >= 0 && hi < opts.length() {
-                let (v, _) = opts[hi]
-                if !is_opt_disabled(v) {
-                  selected.set(v)
-                  on_change(v)
-                  close_menu()
-                }
-              } else {
-                close_menu()
-              }
-            } else {
-              open.set(true)
-            }
-          } else if key_code == @ui_protocol.KEY_SPACE {
-            if open.peek() {
-              close_menu()
-            } else {
-              open.set(true)
-            }
-          } else if key_code == @ui_protocol.KEY_ESCAPE {
-            close_menu()
-          }
-        @ui_protocol.EventFrame::Focus(focused=is_foc) =>
-          select_focused.set(is_foc)
-        _ => ()
-      }
-    })
-    @ui_protocol.emit_bind_event(
-      trigger.id(),
-      @ui_protocol.EventKind::Click,
-      handler,
-    )
-    @ui_protocol.emit_bind_event(
-      trigger.id(),
-      @ui_protocol.EventKind::KeyDown,
-      handler,
-    )
-    @ui_protocol.emit_bind_event(
-      trigger.id(),
-      @ui_protocol.EventKind::FocusChange,
-      handler,
-    )
-    @ui_reactive.on_cleanup(fn() { @ui_protocol.unregister_handler(handler) })
-  }
-
-  let trig_rect = @ui_dsl.use_node_rect(trigger)
-  let backdrop_tid = match test_id {
-    Some(prefix_tid) => Some("\{prefix_tid}-backdrop")
-    None => None
-  }
-  let backdrop_layer = @ui_dsl.show(fn() { open.get() }, fn() {
-    let bd = @ui_dsl.overlay(
-      position=@ui_protocol.PositionMode::Fixed,
-      left=0.0,
-      right=0.0,
-      top=0.0,
-      bottom=0.0,
-      z_index=689,
-      test_id?=backdrop_tid,
-      children=[],
-    )
-    let bd_hid = @ui_protocol.register_handler(fn(evt) {
-      match evt {
-        @ui_protocol.EventFrame::Pointer(kind=@ui_protocol.EventKind::Click, ..) =>
-          close_menu()
-        @ui_protocol.EventFrame::Key(
-          kind=@ui_protocol.EventKind::KeyDown,
-          key_code~,
-          ..
-        ) if key_code == @ui_protocol.KEY_ESCAPE => close_menu()
-        _ => ()
-      }
-    })
-    @ui_protocol.emit_bind_event(bd.id(), @ui_protocol.EventKind::Click, bd_hid)
-    @ui_protocol.emit_bind_event(
-      bd.id(),
-      @ui_protocol.EventKind::KeyDown,
-      bd_hid,
-    )
-    @ui_reactive.on_cleanup(fn() { @ui_protocol.unregister_handler(bd_hid) })
-    bd
-  })
-
-  let popup = @ui_dsl.show(
-    fn() { open.get() },
-    exit_transition=@ui_protocol.Transition::Tween(
-      duration_ms=130.0,
-      easing=@ui_protocol.Easing::EaseIn,
-    ),
-    exit_opacity=0.0,
-    exit_sx=0.95,
-    exit_sy=0.95,
-    exit_ty=-4.0,
-    fn() {
-      let t = @ui_dsl.use_theme_peek()
-      let tint_for = fn(theme : @ui_dsl.ThemeTokens) -> @ui_protocol.Color {
-        @ui_protocol.Color::rgba(
-          theme.accent_primary.r.to_int(),
-          theme.accent_primary.g.to_int(),
-          theme.accent_primary.b.to_int(),
-          0.14,
-        )
-      }
-      let make_option_row = fn(
-        opt_val : String,
-        opt_label : String,
-        flat_idx : Int32,
-      ) -> @ui_dsl.Node {
-        let opt_dis = is_opt_disabled(opt_val)
-        let is_sel = fn() { selected.get() == opt_val }
-        let init_sel = selected.peek() == opt_val
-        let row_hov = @ui_reactive.use_signal(false)
-        let content_node = match render_option {
-          Some(render_fn) => render_fn(opt_val, opt_label)
-          None => {
-            let item_txt = @ui_dsl.text(
-              opt_label,
-              size=font_sz,
-              weight=if init_sel {
-                @ui_protocol.FontWeight::Medium
-              } else {
-                @ui_protocol.FontWeight::Regular
-              },
-              color=if opt_dis {
-                t.text_muted
-              } else if init_sel {
-                t.accent_primary
-              } else {
-                t.text_primary
-              },
-              animate=@ui_dsl.theme_transition(),
-            )
-            @ui_dsl.bind_text_style(item_txt, fn() {
-              let theme = @ui_dsl.use_theme()
-              let sel = is_sel()
-              {
-                font_size: font_sz,
-                weight: if sel {
-                  @ui_protocol.FontWeight::Medium
-                } else {
-                  @ui_protocol.FontWeight::Regular
-                },
-                color: if opt_dis {
-                  theme.text_muted
-                } else if sel {
-                  theme.accent_primary
-                } else {
-                  theme.text_primary
-                },
-                align: @ui_protocol.TextAlign::Left,
-                monospace: false,
-              }
-            })
-            item_txt
-          }
-        }
-        let check_mark = @ui_dsl.text_dyn(
-          fn() { if is_sel() { "✓" } else { "" } },
-          size=13.0,
-          weight=@ui_protocol.FontWeight::SemiBold,
-          color=t.accent_primary,
-          align=@ui_protocol.TextAlign::Right,
-          animate=@ui_dsl.theme_transition(),
-        )
-        @ui_dsl.bind_text_style(check_mark, fn() {
-          let theme = @ui_dsl.use_theme()
-          {
-            font_size: 13.0,
-            weight: @ui_protocol.FontWeight::SemiBold,
-            color: theme.accent_primary,
-            align: @ui_protocol.TextAlign::Right,
-            monospace: false,
-          }
-        })
-        let item_children : Array[@ui_dsl.Node] = [content_node, check_mark]
-        let opt_tid = match test_id {
-          Some(prefix_tid) => Some("\{prefix_tid}-option-\{opt_val}")
-          None => None
-        }
-        let item_node = @ui_dsl.row(
-          style=@ui_dsl.Style::of([
-            @ui_dsl.cursor(
-              if opt_dis {
-                @ui_protocol.CursorIcon::NotAllowed
-              } else {
-                @ui_protocol.CursorIcon::Pointer
-              },
-            ),
-          ]),
-          width=@ui_protocol.Size::Fill,
-          gap=8.0,
-          padding=@ui_protocol.Edge::symmetric(vertical=7.0, horizontal=10.0),
-          align=@ui_protocol.Align::Center,
-          justify=@ui_protocol.Justify::SpaceBetween,
-          bg?=if init_sel { Some(tint_for(t)) } else { None },
-          radius=t.radius_sm,
-          opacity?=if opt_dis { Some((0.5 : Float)) } else { None },
-          animate=@ui_dsl.theme_transition(),
-          test_id?=opt_tid,
-          children=item_children,
-        )
-        @ui_dsl.bind_visual_style(item_node, fn() {
-          let theme = @ui_dsl.use_theme()
-          let sel = is_sel()
-          let is_hi = !opt_dis &&
-            (highlight_idx.get() == flat_idx || row_hov.get())
-          let bg_c = if sel {
-            Some(tint_for(theme))
-          } else if is_hi {
-            Some(theme.bg_surface_secondary)
-          } else {
-            None
-          }
-          {
-            ..@ui_protocol.VisualStyle::empty(),
-            bg_color: bg_c,
-            radius: Some(theme.radius_sm),
-          }
-        })
-        let _ = @ui_reactive.use_effect(fn() {
-          let mut opt_bits = @ui_protocol.A11Y_STATE_FOCUSABLE
-          if opt_dis {
-            opt_bits = opt_bits | @ui_protocol.A11Y_STATE_DISABLED
-          }
-          if is_sel() {
-            opt_bits = opt_bits | @ui_protocol.A11Y_STATE_SELECTED
-          }
-          @ui_protocol.emit_set_semantics(item_node.id(), {
-            role: Some(@ui_protocol.A11yRole::MenuItem),
-            label: Some(opt_label),
-            value: Some(opt_val),
-            description: None,
-            state_bits: Some(opt_bits),
-          })
-        })
-        if !opt_dis {
-          let item_handler = @ui_protocol.register_handler(fn(evt) {
-            match evt {
-              @ui_protocol.EventFrame::Pointer(
-                kind=@ui_protocol.EventKind::PointerEnter,
-                ..
-              ) => {
-                row_hov.set(true)
-                highlight_idx.set(flat_idx)
-              }
-              @ui_protocol.EventFrame::Pointer(
-                kind=@ui_protocol.EventKind::PointerLeave,
-                ..
-              ) => row_hov.set(false)
-              @ui_protocol.EventFrame::Pointer(
-                kind=@ui_protocol.EventKind::Click,
-                ..
-              ) => {
-                selected.set(opt_val)
-                close_menu()
-                on_change(opt_val)
-              }
-              _ => ()
-            }
-          })
-          @ui_protocol.emit_bind_event(
-            item_node.id(),
-            @ui_protocol.EventKind::PointerEnter,
-            item_handler,
-          )
-          @ui_protocol.emit_bind_event(
-            item_node.id(),
-            @ui_protocol.EventKind::PointerLeave,
-            item_handler,
-          )
-          @ui_protocol.emit_bind_event(
-            item_node.id(),
-            @ui_protocol.EventKind::Click,
-            item_handler,
-          )
-          @ui_reactive.on_cleanup(fn() {
-            @ui_protocol.unregister_handler(item_handler)
-          })
-        }
-        item_node
-      }
-      let menu_children : Array[@ui_dsl.Node] = []
-      if filterable {
-        menu_children.push(
-          text_input(
-            filter_query,
-            placeholder="Filter...",
-            size=InputSize::Small,
-            width=@ui_protocol.Size::Fill,
-            test_id?=test_id.map(fn(p) { "\{p}-search" }),
-          ),
-        )
-      }
-      if filterable {
-        let filtered_indexed = @ui_reactive.use_memo(fn() {
-          let arr = filtered_memo.get()
-          let out : Array[(Int32, String, String)] = Array(
-            capacity=arr.length(),
-          )
-          for i in 0..<arr.length() {
-            out.push((i, arr[i].0, arr[i].1))
-          }
-          out
-        })
-        let filtered_node = @ui_dsl.for_each(
-          fn() { filtered_indexed.get() },
-          key=fn(entry) { entry.1 },
-          fn(entry) { make_option_row(entry.1, entry.2, entry.0) },
-          gap=2.0,
-        )
-        let empty_notice = @ui_dsl.show(
-          fn() { filtered_memo.get().is_empty() },
-          fn() {
-            let em = @ui_dsl.text(
-              "No matching options",
-              size=12.5,
-              color=@ui_dsl.use_theme_peek().text_muted,
-            )
-            @ui_dsl.bind_text_style(em, fn() {
-              let th = @ui_dsl.use_theme()
-              {
-                font_size: 12.5,
-                weight: @ui_protocol.FontWeight::Regular,
-                color: th.text_muted,
-                align: @ui_protocol.TextAlign::Center,
-                monospace: false,
-              }
-            })
-            @ui_dsl.row(
-              width=@ui_protocol.Size::Fill,
-              padding=@ui_protocol.Edge::symmetric(
-                vertical=10.0,
-                horizontal=8.0,
-              ),
-              justify=@ui_protocol.Justify::Center,
-              children=[em],
-            )
-          },
-        )
-        menu_children.push(
-          @ui_dsl.scroll_container(
-            style=@ui_dsl.Style::of([
-              @ui_dsl.max_height(@ui_protocol.Size::Px(220.0)),
-            ]),
-            width=@ui_protocol.Size::Fill,
-            children=[filtered_node, empty_notice],
-          ),
-        )
-      } else {
-        let item_rows : Array[@ui_dsl.Node] = []
-        let mut flat_i = 0
-        for opt in options {
-          item_rows.push(make_option_row(opt.0, opt.1, flat_i))
-          flat_i += 1
-        }
-        for grp in groups {
-          let grp_txt = @ui_dsl.text(
-            grp.0,
-            size=11.0,
-            weight=@ui_protocol.FontWeight::SemiBold,
-            color=t.text_muted,
-          )
-          @ui_dsl.bind_text_style(grp_txt, fn() {
-            let th = @ui_dsl.use_theme()
-            {
-              font_size: 11.0,
-              weight: @ui_protocol.FontWeight::SemiBold,
-              color: th.text_muted,
-              align: @ui_protocol.TextAlign::Left,
-              monospace: false,
-            }
-          })
-          let grp_hdr = @ui_dsl.row(
-            width=@ui_protocol.Size::Fill,
-            padding=@ui_protocol.Edge::only(
-              top=6.0,
-              bottom=2.0,
-              left=10.0,
-              right=10.0,
-            ),
-            children=[grp_txt],
-          )
-          item_rows.push(grp_hdr)
-          for opt in grp.1 {
-            item_rows.push(make_option_row(opt.0, opt.1, flat_i))
-            flat_i += 1
-          }
-        }
-        if item_rows.length() > 7 {
-          menu_children.push(
-            @ui_dsl.scroll_container(
-              style=@ui_dsl.Style::of([
-                @ui_dsl.max_height(@ui_protocol.Size::Px(240.0)),
-              ]),
-              width=@ui_protocol.Size::Fill,
-              children=[
-                @ui_dsl.column(
-                  width=@ui_protocol.Size::Fill,
-                  gap=2.0,
-                  children=item_rows,
-                ),
-              ],
-            ),
-          )
-        } else {
-          for r in item_rows {
-            menu_children.push(r)
-          }
-        }
-      }
-      let menu_tid = match test_id {
-        Some(prefix_tid) => Some("\{prefix_tid}-menu")
-        None => None
-      }
-      let menu_shadow = @ui_protocol.BoxShadow::new(
-        offset_y=8.0,
-        blur=20.0,
-        color=@ui_protocol.Color::rgba(0, 0, 0, 0.28),
-      )
-      let menu = @ui_dsl.overlay(
-        position=@ui_protocol.PositionMode::Fixed,
-        top=box_h + (6.0 : Float),
-        left=0.0,
-        z_index=690,
-        width=@ui_protocol.Size::Px(box_w),
-        padding=@ui_protocol.Edge::all(4.0),
-        gap=2.0,
-        bg=t.bg_surface_elevated,
-        radius=t.radius_md,
-        border_width=1.0,
-        border_color=t.border_subtle,
-        shadow=menu_shadow,
-        test_id?=menu_tid,
-        children=menu_children,
-      )
-      @ui_dsl.bind_layout_style(menu, fn() {
-        let r = trig_rect.get()
-        let (vp_w_raw, vp_h_raw) = @ui_protocol.viewport_size()
-        let vp_w = if vp_w_raw > (0.0 : Float) {
-          vp_w_raw
-        } else {
-          (1280.0 : Float)
-        }
-        let vp_h = if vp_h_raw > (0.0 : Float) {
-          vp_h_raw
-        } else {
-          (720.0 : Float)
-        }
-        let est_h : Float = if all_flat.length() > 7 {
-          248.0
-        } else {
-          Float::from_int(all_flat.length()) * (34.0 : Float) +
-          (if filterable { (48.0 : Float) } else { (16.0 : Float) })
-        }
-        let pos = @ui_base.compute_floating_position(
-          anchor=r,
-          floating_width=box_w,
-          floating_height=est_h,
-          viewport_width=vp_w,
-          viewport_height=vp_h,
-          placement=@ui_base.FloatingPlacement::BottomStart,
-          offset=6.0,
-        )
-        {
-          ..@ui_protocol.LayoutStyle::empty(),
-          left: Some(pos.x),
-          top: Some(pos.y),
-        }
-      })
-      @ui_dsl.bind_visual_style(menu, fn() {
-        let theme = @ui_dsl.use_theme()
-        {
-          ..@ui_protocol.VisualStyle::empty(),
-          bg_color: Some(theme.bg_surface_elevated),
-          radius: Some(theme.radius_md),
-          border_width: Some(1.0),
-          border_color: Some(theme.border_subtle),
-          shadow: Some(menu_shadow),
-        }
-      })
-      @ui_protocol.emit_set_semantics(menu.id(), {
-        ..@ui_protocol.A11yProps::empty(),
-        role: Some(@ui_protocol.A11yRole::Menu),
-        label: Some(placeholder),
-      })
-      let menu_hid = @ui_protocol.register_handler(fn(evt) {
-        match evt {
-          @ui_protocol.EventFrame::Key(
-            kind=@ui_protocol.EventKind::KeyDown,
-            key_code~,
-            ..
-          ) if key_code == @ui_protocol.KEY_ESCAPE => close_menu()
-          _ => ()
-        }
-      })
-      @ui_protocol.emit_bind_event(
-        menu.id(),
-        @ui_protocol.EventKind::Click,
-        menu_hid,
-      )
-      @ui_protocol.emit_bind_event(
-        menu.id(),
-        @ui_protocol.EventKind::KeyDown,
-        menu_hid,
-      )
-      @ui_reactive.on_cleanup(fn() { @ui_protocol.unregister_handler(menu_hid) })
-      @ui_dsl.animate_enter(
-        menu,
-        from_opacity=0.0,
-        from_ty=-8.0,
-        transition=@ui_protocol.Transition::spring_duration(
-          duration_s=0.18,
-          bounce=0.08,
-        ),
-      )
-      menu
-    },
-  )
-
-  @ui_dsl.column(
-    width=@ui_protocol.Size::Px(box_w),
-    position=@ui_protocol.PositionMode::Relative,
-    children=[trigger, backdrop_layer, popup],
-  )
-}
-
-///|
 /// Open/close animation origin style for `modal` dialogs.
 /// - `FromCursor` (default): zooms & fades out from the triggering pointer click position and reverses back on close.
 /// - `FromCenter`: zooms & fades gently from the application viewport center and reverses on close.
@@ -1671,12 +854,16 @@ pub(all) enum ModalAnimation {
 pub fn modal(
   open : @ui_reactive.Signal[Bool],
   title~ : String = "Dialog",
+  title_dyn? : () -> String,
   width~ : Float = 420.0,
   animation~ : ModalAnimation = ModalAnimation::FromCursor,
   draggable~ : Bool = true,
   close_on_backdrop~ : Bool = true,
   focus_trap? : @ui_base.FocusTrapState,
+  initial_focus? : () -> @ui_protocol.NodeId?,
   restore_focus_to? : @ui_protocol.NodeId,
+  on_key_down? : (UInt32, Byte) -> Bool,
+  on_text_input? : (String) -> Unit,
   test_id? : String,
   on_close~ : () -> Unit = fn() {  },
   children~ : () -> Array[@ui_dsl.Node] = fn() { [] },
@@ -1754,13 +941,24 @@ pub fn modal(
     fn() {
       let t0 = @ui_dsl.use_theme_peek()
       let transparent = @ui_protocol.Color::rgba(0, 0, 0, 0.0)
-      let title_txt = @ui_dsl.text(
-        title,
-        size=16.0,
-        weight=@ui_protocol.FontWeight::Bold,
-        color=t0.text_primary,
-        animate=@ui_dsl.theme_transition(),
-      )
+      let title_txt = match title_dyn {
+        Some(tfn) =>
+          @ui_dsl.text_dyn(
+            tfn,
+            size=16.0,
+            weight=@ui_protocol.FontWeight::Bold,
+            color=t0.text_primary,
+            animate=@ui_dsl.theme_transition(),
+          )
+        None =>
+          @ui_dsl.text(
+            title,
+            size=16.0,
+            weight=@ui_protocol.FontWeight::Bold,
+            color=t0.text_primary,
+            animate=@ui_dsl.theme_transition(),
+          )
+      }
       @ui_dsl.bind_text_style(title_txt, fn() {
         let t = @ui_dsl.use_theme()
         {
@@ -1938,8 +1136,18 @@ pub fn modal(
             if key_code == @ui_protocol.KEY_ESCAPE {
               close_now()
             } else {
-              ignore(trap.handle_tab(key_code, modifiers))
+              let handled = match on_key_down {
+                Some(cb) => cb(key_code, modifiers)
+                None => false
+              }
+              if !handled {
+                ignore(trap.handle_tab(key_code, modifiers))
+              }
             }
+          @ui_protocol.EventFrame::Text(
+            kind=@ui_protocol.EventKind::TextInput,
+            content~,
+          ) => if on_text_input is Some(cb) { cb(content) }
           _ => ()
         }
       })
@@ -1953,6 +1161,13 @@ pub fn modal(
         @ui_protocol.EventKind::KeyDown,
         card_handler,
       )
+      if on_text_input is Some(_) {
+        @ui_protocol.emit_bind_event(
+          dialog_card.id(),
+          @ui_protocol.EventKind::TextInput,
+          card_handler,
+        )
+      }
       @ui_reactive.on_cleanup(fn() {
         @ui_protocol.unregister_handler(card_handler)
       })
@@ -1990,8 +1205,18 @@ pub fn modal(
             if key_code == @ui_protocol.KEY_ESCAPE {
               close_now()
             } else {
-              ignore(trap.handle_tab(key_code, modifiers))
+              let handled = match on_key_down {
+                Some(cb) => cb(key_code, modifiers)
+                None => false
+              }
+              if !handled {
+                ignore(trap.handle_tab(key_code, modifiers))
+              }
             }
+          @ui_protocol.EventFrame::Text(
+            kind=@ui_protocol.EventKind::TextInput,
+            content~,
+          ) => if on_text_input is Some(cb) { cb(content) }
           _ => ()
         }
       })
@@ -2005,6 +1230,13 @@ pub fn modal(
         @ui_protocol.EventKind::KeyDown,
         backdrop_handler,
       )
+      if on_text_input is Some(_) {
+        @ui_protocol.emit_bind_event(
+          backdrop.id(),
+          @ui_protocol.EventKind::TextInput,
+          backdrop_handler,
+        )
+      }
       @ui_reactive.on_cleanup(fn() {
         @ui_protocol.unregister_handler(backdrop_handler)
       })
@@ -2165,10 +1397,20 @@ pub fn modal(
         dialog_card.id(),
         @ui_protocol.Transform2D::identity(),
       )
-      @ui_protocol.request_focus(dialog_card.id())
+      let focus_target = fn() -> @ui_protocol.NodeId {
+        match initial_focus {
+          Some(f) =>
+            match f() {
+              Some(nid) => nid
+              None => dialog_card.id()
+            }
+          None => dialog_card.id()
+        }
+      }
+      @ui_protocol.request_focus(focus_target())
       @ui_dsl.next_frame(fn() {
         if open.peek() {
-          @ui_protocol.request_focus(dialog_card.id())
+          @ui_protocol.request_focus(focus_target())
         }
       })
       backdrop

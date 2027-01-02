@@ -777,7 +777,25 @@ fn NodeArena::find_topmost_active_key_overlay(
       let handler_slot = if child_handler != -1 {
         child_handler
       } else if self.event_handlers[slot].contains(key_down_byte) {
-        slot
+        let self_role = self.resolve_slot_a11y_role(
+          slot,
+          slot == self.root_slot,
+        )
+        let is_plain_control = match self_role {
+          @ui_protocol.A11yRole::Button
+          | @ui_protocol.A11yRole::Link
+          | @ui_protocol.A11yRole::Tab
+          | @ui_protocol.A11yRole::CheckBox
+          | @ui_protocol.A11yRole::Switch
+          | @ui_protocol.A11yRole::RadioButton
+          | @ui_protocol.A11yRole::Slider => true
+          _ => false
+        }
+        if is_plain_control {
+          -1
+        } else {
+          slot
+        }
       } else {
         -1
       }

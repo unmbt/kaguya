@@ -342,26 +342,27 @@ pub fn splash_overlay(ctx : @core.StudioContext) -> @ui_dsl.Node {
         ),
       )
 
-      let backdrop = @ui_shader.shader_box(
-        effect=kaguya_splash_shader(),
+      let backdrop = @ui_dsl.overlay(
+        position=@ui_protocol.PositionMode::Absolute,
+        top=0.0,
+        right=0.0,
+        bottom=0.0,
+        left=0.0,
+        z_index=0,
         width=@ui_protocol.Size::Fill,
         height=@ui_protocol.Size::Fill,
-        quality=ctx.effect_quality.peek(),
-        label="Kaguya Celestial Aurora Splash",
-        test_id="splash-shader-backdrop",
-        children=[
-          @ui_dsl.column(
-            width=@ui_protocol.Size::Fill,
-            height=@ui_protocol.Size::Fill,
-            align=@ui_protocol.Align::Center,
-            justify=@ui_protocol.Justify::Center,
-            gap=16.0,
-            padding=@ui_protocol.Edge::all(24.0),
-            children=[
-              emblem_wrap, heading, tagline_block, loader_wrap, skip_wrap,
-            ],
-          ),
-        ],
+        children=[splash_backdrop_layer(ctx)],
+      )
+
+      let foreground = @ui_dsl.column(
+        width=@ui_protocol.Size::Fill,
+        height=@ui_protocol.Size::Fill,
+        align=@ui_protocol.Align::Center,
+        justify=@ui_protocol.Justify::Center,
+        gap=16.0,
+        padding=@ui_protocol.Edge::all(24.0),
+        z_index=1,
+        children=[emblem_wrap, heading, tagline_block, loader_wrap, skip_wrap],
       )
 
       @ui_dsl.overlay(
@@ -375,8 +376,45 @@ pub fn splash_overlay(ctx : @core.StudioContext) -> @ui_dsl.Node {
         height=@ui_protocol.Size::Fill,
         bg=@ui_protocol.Color::hex(0x080A18U),
         test_id="studio-splash",
-        children=[backdrop],
+        children=[backdrop, foreground],
       )
     },
   )
+}
+
+///|
+fn splash_quality_key(q : @ui_protocol.EffectQuality) -> String {
+  match q {
+    @ui_protocol.EffectQuality::Auto => "auto"
+    @ui_protocol.EffectQuality::Full => "full"
+    @ui_protocol.EffectQuality::Reduced => "reduced"
+    @ui_protocol.EffectQuality::Minimal => "minimal"
+  }
+}
+
+///|
+fn splash_backdrop_layer(ctx : @core.StudioContext) -> @ui_dsl.Node {
+  let host = @ui_dsl.for_each(
+    fn() { [ctx.effect_quality.get()] },
+    key=fn(q) { "splash-q-\{splash_quality_key(q)}" },
+    width=@ui_protocol.Size::Fill,
+    fn(q) {
+      @ui_shader.shader_box(
+        effect=kaguya_splash_shader(),
+        width=@ui_protocol.Size::Fill,
+        height=@ui_protocol.Size::Fill,
+        quality=q,
+        label="Kaguya Celestial Aurora Splash",
+        test_id="splash-shader-backdrop",
+      )
+    },
+  )
+  @ui_dsl.bind_layout_style(host, fn() {
+    {
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Fill),
+      height: Some(@ui_protocol.Size::Fill),
+    }
+  })
+  host
 }

@@ -4722,3 +4722,429 @@ test "Phase 21A: eval_cubic_bezier matches linear, boundary, and Naive UI standa
   let _ = arena.step_animations(100.0)
   assert_eq(arena.visual_style_of(root).unwrap().opacity, Some((1.0 : Float)))
 }
+
+///|
+test "SetTextStyle smoothly animates text_color even when FontWeight changes simultaneously" {
+  let arena = @engine_core.NodeArena::new()
+  let txt = @ui_protocol.NodeId::new(1U)
+  let c0 = @ui_protocol.Color::rgb(20, 20, 20)
+  let c1 = @ui_protocol.Color::rgb(20, 180, 100)
+  arena.apply_command(
+    @ui_protocol.Command::CreateNode(
+      id=txt,
+      kind=@ui_protocol.NodeKind::Text,
+      flags=b'\x00',
+      component_slot_id=0U,
+    ),
+  )
+  arena.apply_command(@ui_protocol.Command::SetText(id=txt, content="Kaguya"))
+  arena.apply_command(
+    @ui_protocol.Command::SetTextStyle(id=txt, style={
+      font_size: 13.0,
+      weight: @ui_protocol.FontWeight::Regular,
+      color: c0,
+      align: @ui_protocol.TextAlign::Left,
+      monospace: false,
+    }),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::SetTransition(
+      id=txt,
+      prop_bits=@engine_core.ANIM_BIT_TEXT_COLOR,
+      transition=@ui_protocol.Transition::Tween(
+        duration_ms=200.0,
+        easing=@ui_protocol.Easing::Linear,
+      ),
+    ),
+  )
+  // Simultaneously switch weight Regular -> SemiBold AND color c0 -> c1
+  arena.apply_command(
+    @ui_protocol.Command::SetTextStyle(id=txt, style={
+      font_size: 13.0,
+      weight: @ui_protocol.FontWeight::SemiBold,
+      color: c1,
+      align: @ui_protocol.TextAlign::Left,
+      monospace: false,
+    }),
+  )
+  assert_true(arena.active_animation_count() > 0)
+  let _ = arena.step_animations(100.0)
+  let slot = arena.slot_of(txt).unwrap()
+  let mid_style = arena.text_style[slot]
+  assert_eq(mid_style.weight, @ui_protocol.FontWeight::SemiBold)
+  // Green channel should be midway (~100) rather than snapped to 180
+  let mid_g = mid_style.color.g.to_int()
+  assert_true(mid_g > 60 && mid_g < 140)
+  let _ = arena.step_animations(120.0)
+  let end_style = arena.text_style[slot]
+  assert_eq(end_style.color, c1)
+}
+
+///|
+test "Global Ctrl+K shortcuts reach root, floating Buttons do not hijack Escape, and type_text bubbles to overlay" {
+  let app = @engine_core.HeadlessApp::new(width=800, height=600)
+  let root = @ui_protocol.NodeId::new(1U)
+  let btn = @ui_protocol.NodeId::new(2U)
+  let input = @ui_protocol.NodeId::new(3U)
+  let modal_backdrop = @ui_protocol.NodeId::new(4U)
+  let dialog_card = @ui_protocol.NodeId::new(5U)
+  let floating_fab = @ui_protocol.NodeId::new(6U)
+
+  for id in [root, btn, input, modal_backdrop, dialog_card, floating_fab] {
+    app.apply_command(
+      @ui_protocol.Command::CreateNode(
+        id~,
+        kind=@ui_protocol.NodeKind::Box,
+        flags=b'\x00',
+        component_slot_id=0U,
+      ),
+    )
+  }
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=root, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Px(800.0)),
+      height: Some(@ui_protocol.Size::Px(600.0)),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=modal_backdrop, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      position: Some(@ui_protocol.PositionMode::Fixed),
+      top: Some(0.0),
+      right: Some(0.0),
+      bottom: Some(0.0),
+      left: Some(0.0),
+      z_index: Some(500),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=floating_fab, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      position: Some(@ui_protocol.PositionMode::Fixed),
+      right: Some(20.0),
+      bottom: Some(20.0),
+      width: Some(@ui_protocol.Size::Px(48.0)),
+      height: Some(@ui_protocol.Size::Px(48.0)),
+      z_index: Some(500),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetSemantics(id=btn, props={
+      ..@ui_protocol.A11yProps::empty(),
+      role: Some(@ui_protocol.A11yRole::Button),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetSemantics(id=input, props={
+      ..@ui_protocol.A11yProps::empty(),
+      role: Some(@ui_protocol.A11yRole::TextInput),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetSemantics(id=dialog_card, props={
+      ..@ui_protocol.A11yProps::empty(),
+      role: Some(@ui_protocol.A11yRole::Dialog),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetSemantics(id=floating_fab, props={
+      ..@ui_protocol.A11yProps::empty(),
+      role: Some(@ui_protocol.A11yRole::Button),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=btn, index=-1),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=input, index=-1),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(
+      parent=modal_backdrop,
+      child=dialog_card,
+      index=-1,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(
+      parent=root,
+      child=modal_backdrop,
+      index=-1,
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=floating_fab, index=-1),
+  )
+
+  app.apply_command(
+    @ui_protocol.Command::BindEvent(
+      id=root,
+      kind=@ui_protocol.EventKind::KeyDown,
+      handler_id=@ui_protocol.HandlerId::new(1U),
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::BindEvent(
+      id=btn,
+      kind=@ui_protocol.EventKind::KeyDown,
+      handler_id=@ui_protocol.HandlerId::new(2U),
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::BindEvent(
+      id=input,
+      kind=@ui_protocol.EventKind::KeyDown,
+      handler_id=@ui_protocol.HandlerId::new(3U),
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::BindEvent(
+      id=dialog_card,
+      kind=@ui_protocol.EventKind::KeyDown,
+      handler_id=@ui_protocol.HandlerId::new(4U),
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::BindEvent(
+      id=dialog_card,
+      kind=@ui_protocol.EventKind::TextInput,
+      handler_id=@ui_protocol.HandlerId::new(4U),
+    ),
+  )
+  app.apply_command(
+    @ui_protocol.Command::BindEvent(
+      id=floating_fab,
+      kind=@ui_protocol.EventKind::KeyDown,
+      handler_id=@ui_protocol.HandlerId::new(6U),
+    ),
+  )
+
+  let root_ctrl_k : Ref[Int32] = Ref(0)
+  let root_ctrl_a : Ref[Int32] = Ref(0)
+  let dialog_esc : Ref[Int32] = Ref(0)
+  let dialog_text : Array[String] = []
+  app.set_event_dispatcher(fn(hid, evt) {
+    match evt {
+      @ui_protocol.EventFrame::Key(
+        kind=@ui_protocol.EventKind::KeyDown,
+        key_code~,
+        modifiers~,
+        ..
+      ) =>
+        if hid.value == 1U {
+          let has_ctrl = (modifiers & @ui_protocol.KEY_MOD_CTRL) != b'\x00'
+          if has_ctrl && key_code == 75U {
+            root_ctrl_k.val = root_ctrl_k.val + 1
+          } else if has_ctrl && key_code == @ui_protocol.KEY_A {
+            root_ctrl_a.val = root_ctrl_a.val + 1
+          }
+        } else if hid.value == 4U && key_code == @ui_protocol.KEY_ESCAPE {
+          dialog_esc.val = dialog_esc.val + 1
+        }
+      @ui_protocol.EventFrame::Text(content~, ..) =>
+        if hid.value == 4U {
+          dialog_text.push(content)
+        }
+      _ => ()
+    }
+  })
+  app.advance()
+
+  // 1. Ctrl+K reaches root when nothing is focused, when a button is focused, and when TextInput is focused
+  app.arena().clear_focus()
+  assert_eq(app.press_key(75U, modifiers=@ui_protocol.KEY_MOD_CTRL), true)
+  assert_eq(root_ctrl_k.val, 1)
+
+  app.arena().set_focus(btn)
+  assert_eq(app.press_key(75U, modifiers=@ui_protocol.KEY_MOD_CTRL), true)
+  assert_eq(root_ctrl_k.val, 2)
+
+  app.arena().set_focus(input)
+  assert_eq(app.press_key(75U, modifiers=@ui_protocol.KEY_MOD_CTRL), true)
+  assert_eq(root_ctrl_k.val, 3)
+
+  // Standard editing chord Ctrl+A on TextInput does NOT leak to root
+  assert_eq(
+    app.press_key(@ui_protocol.KEY_A, modifiers=@ui_protocol.KEY_MOD_CTRL),
+    true,
+  )
+  assert_eq(root_ctrl_a.val, 0)
+
+  // 2. Floating Button at z=500 after modal_backdrop (z=500) must NOT steal Escape from Dialog!
+  app.arena().set_focus(btn)
+  assert_eq(app.press_key(@ui_protocol.KEY_ESCAPE), true)
+  assert_eq(dialog_esc.val, 1)
+
+  // 3. Typing text while unfocused routes to active Dialog's TextInput handler
+  app.arena().clear_focus()
+  assert_eq(app.type_text("k"), true)
+  assert_eq(app.ime_commit("按钮"), true)
+  assert_eq(dialog_text, ["k", "按钮"])
+}
+
+///|
+test "IME preedit renders inline without hardcoded blue overlay, hides placeholder, and splices cleanly at caret" {
+  let app = @engine_core.HeadlessApp::new(width=420, height=160)
+  let root = @ui_protocol.NodeId::new(1U)
+  let input_box = @ui_protocol.NodeId::new(2U)
+  let prefix_icon = @ui_protocol.NodeId::new(3U)
+  let text_vp = @ui_protocol.NodeId::new(4U)
+  let edit_txt = @ui_protocol.NodeId::new(5U)
+  for
+    cmd in [
+      @ui_protocol.Command::CreateNode(
+        id=root,
+        kind=@ui_protocol.NodeKind::Box,
+        flags=b'\x00',
+        component_slot_id=0U,
+      ),
+      @ui_protocol.Command::CreateNode(
+        id=input_box,
+        kind=@ui_protocol.NodeKind::Box,
+        flags=b'\x00',
+        component_slot_id=0U,
+      ),
+      @ui_protocol.Command::CreateNode(
+        id=prefix_icon,
+        kind=@ui_protocol.NodeKind::Text,
+        flags=b'\x00',
+        component_slot_id=0U,
+      ),
+      @ui_protocol.Command::CreateNode(
+        id=text_vp,
+        kind=@ui_protocol.NodeKind::Box,
+        flags=b'\x00',
+        component_slot_id=0U,
+      ),
+      @ui_protocol.Command::CreateNode(
+        id=edit_txt,
+        kind=@ui_protocol.NodeKind::Text,
+        flags=b'\x00',
+        component_slot_id=0U,
+      ),
+      @ui_protocol.Command::InsertChild(parent=root, child=input_box, index=-1),
+      @ui_protocol.Command::InsertChild(
+        parent=input_box,
+        child=prefix_icon,
+        index=-1,
+      ),
+      @ui_protocol.Command::InsertChild(
+        parent=input_box,
+        child=text_vp,
+        index=-1,
+      ),
+      @ui_protocol.Command::InsertChild(
+        parent=text_vp,
+        child=edit_txt,
+        index=-1,
+      ),
+      @ui_protocol.Command::SetLayoutStyle(id=input_box, style={
+        ..@ui_protocol.LayoutStyle::empty(),
+        direction: Some(@ui_protocol.Direction::Row),
+        width: Some(@ui_protocol.Size::Px(320.0)),
+        height: Some(@ui_protocol.Size::Px(36.0)),
+        padding: Some(
+          @ui_protocol.Edge::symmetric(vertical=6.0, horizontal=10.0),
+        ),
+        gap: Some(6.0),
+      }),
+      @ui_protocol.Command::SetText(id=prefix_icon, content="Q"),
+      @ui_protocol.Command::SetText(id=edit_txt, content="请输入搜索词"),
+      @ui_protocol.Command::SetTextStyle(id=edit_txt, style={
+        font_size: 14.0,
+        weight: @ui_protocol.FontWeight::Regular,
+        color: @ui_protocol.Color::hex(0x94A3B8U),
+        align: @ui_protocol.TextAlign::Left,
+        monospace: false,
+      }),
+      @ui_protocol.Command::SetVisualStyle(id=edit_txt, style={
+        ..@ui_protocol.VisualStyle::empty(),
+        text_overflow: Some(@ui_protocol.TextOverflow::Clip),
+      }),
+      @ui_protocol.Command::SetTextSelection(
+        id=edit_txt,
+        caret=0,
+        sel_start=0,
+        sel_end=0,
+      ),
+      @ui_protocol.Command::SetSemantics(id=input_box, props={
+        ..@ui_protocol.A11yProps::empty(),
+        role: Some(@ui_protocol.A11yRole::TextInput),
+        value: Some(""),
+      }),
+    ] {
+    app.apply_command(cmd)
+  }
+  app.arena().set_focus(input_box)
+  app.advance()
+
+  // Before preedit, focused_ime_anchor_rect already anchors on edit_txt (not prefix_icon!)
+  assert_true(app.focused_ime_anchor_rect() is Some(_))
+
+  // 1. Preedit on empty input hides placeholder and renders inline without hardcoded indigo blue (#4F46E5)
+  let comp = app.ime_preedit("nihao")
+  assert_true(comp is Some(_))
+  let ops = app.build_display_list()
+  let blue = @ui_protocol.Color::hex(0x4F46E5U)
+  let mut saw_nihao = false
+  let mut saw_placeholder = false
+  let mut saw_hardcoded_blue = false
+  for op in ops {
+    match op {
+      @engine_core.DisplayOp::DrawText(content~, style~, ..) => {
+        if content == "nihao" {
+          saw_nihao = true
+        }
+        if content == "请输入搜索词" {
+          saw_placeholder = true
+        }
+        if style.color == blue {
+          saw_hardcoded_blue = true
+        }
+      }
+      @engine_core.DisplayOp::FillRoundedRect(color~, ..) =>
+        if color == blue {
+          saw_hardcoded_blue = true
+        }
+      _ => ()
+    }
+  }
+  assert_true(saw_nihao)
+  assert_eq(saw_placeholder, false)
+  assert_eq(saw_hardcoded_blue, false)
+
+  // 2. Empty preedit clears composition cleanly and restores placeholder
+  assert_eq(app.ime_preedit(""), None)
+  assert_eq(app.ime_composition(), None)
+
+  // 3. Non-empty input with caret in the middle splices preedit cleanly (no overlap!)
+  app.apply_command(
+    @ui_protocol.Command::SetText(id=edit_txt, content="你好"),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetSemantics(id=input_box, props={
+      ..@ui_protocol.A11yProps::empty(),
+      role: Some(@ui_protocol.A11yRole::TextInput),
+      value: Some("你好"),
+    }),
+  )
+  app.apply_command(
+    @ui_protocol.Command::SetTextSelection(
+      id=edit_txt,
+      caret=1,
+      sel_start=1,
+      sel_end=1,
+    ),
+  )
+  let _ = app.ime_preedit("hen")
+  let ops_mid = app.build_display_list()
+  let mut saw_spliced = false
+  for op in ops_mid {
+    if op is @engine_core.DisplayOp::DrawText(content~, ..) &&
+      content == "你hen好" {
+      saw_spliced = true
+    }
+  }
+  assert_true(saw_spliced)
+}

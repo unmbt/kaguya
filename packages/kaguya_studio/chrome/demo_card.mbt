@@ -227,3 +227,274 @@ pub fn demo_card(
   register_toc_anchor(title, card_node)
   card_node
 }
+
+///|
+/// Interactive Props Playground card with live prop toggles, instant component preview,
+/// reactive generated MoonBit snippet, and one-click code copy.
+pub fn props_playground(
+  ctx : @core.StudioContext,
+  title~ : String,
+  description~ : String = "",
+  test_id~ : String = "",
+  code_fn~ : () -> String,
+  controls~ : () -> @ui_dsl.Node,
+  preview~ : () -> @ui_dsl.Node,
+) -> @ui_dsl.Node {
+  let show_code = @ui_reactive.use_signal(true)
+  let copy_tid = if !test_id.is_empty() {
+    Some("\{test_id}-copy")
+  } else {
+    None
+  }
+  let toggle_tid = if !test_id.is_empty() {
+    Some("\{test_id}-toggle-code")
+  } else {
+    None
+  }
+  let code_tid = if !test_id.is_empty() {
+    Some("\{test_id}-code")
+  } else {
+    None
+  }
+
+  let title_row = @ui_dsl.row(
+    style=@ui_dsl.Style::of([
+      @ui_dsl.w_fill(),
+      @ui_dsl.align(@ui_protocol.Align::Center),
+      @ui_dsl.justify(@ui_protocol.Justify::SpaceBetween),
+      @ui_dsl.gap(8.0),
+      @ui_dsl.cross_gap(6.0),
+      @ui_dsl.flex_wrap(@ui_protocol.FlexWrap::Wrap),
+    ]),
+    children=[
+      @ui_dsl.row(
+        gap=8.0,
+        align=@ui_protocol.Align::Center,
+        flex_wrap=@ui_protocol.FlexWrap::Wrap,
+        children=[
+          @ui_widgets.badge(
+            "Playground",
+            variant=@ui_widgets.BadgeVariant::Accent,
+          ),
+          themed_text(title, size=15.0, weight=@ui_protocol.FontWeight::Bold, color_fn=fn(
+            t,
+          ) {
+            t.text_primary
+          }),
+        ],
+      ),
+      @ui_dsl.row(
+        style=@ui_dsl.Style::of([
+          @ui_dsl.gap(6.0),
+          @ui_dsl.align(@ui_protocol.Align::Center),
+          @ui_dsl.flex_shrink(0.0),
+        ]),
+        children=[
+          bind_clickable(
+            @ui_dsl.row(
+              style=@ui_dsl.Style::of([
+                @ui_dsl.pad_xy(8.0, 4.0),
+                @ui_dsl.align(@ui_protocol.Align::Center),
+                @ui_dsl.justify(@ui_protocol.Justify::Center),
+                @ui_dsl.radius_dyn(fn() { @ui_dsl.use_theme().radius_sm }),
+                @ui_dsl.cursor(@ui_protocol.CursorIcon::Pointer),
+                @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface_secondary }),
+                @ui_dsl.border_dyn(fn() {
+                  (1.0, @ui_dsl.use_theme().border_subtle)
+                }),
+                @ui_dsl.animate(@ui_protocol.Transition::snappy()),
+              ]),
+              test_id?=copy_tid,
+              children=[
+                themed_text_dyn(
+                  fn() {
+                    if ctx.is_zh() {
+                      "复制代码"
+                    } else {
+                      "Copy Snippet"
+                    }
+                  },
+                  size=12.0,
+                  weight=@ui_protocol.FontWeight::Medium,
+                  color_fn=fn(t) { t.text_secondary },
+                ),
+              ],
+            ),
+            "Copy generated code for \{title}",
+            fn() {
+              let snippet = @ui_reactive.untracked(code_fn)
+              @ui_protocol.clipboard_set_text(snippet)
+              let msg = @ui_reactive.untracked(fn() { ctx.t("demo.copied") })
+              ctx.message(
+                "\{msg}: \{title}",
+                variant=@ui_widgets.ToastVariant::Success,
+              )
+            },
+          ),
+          bind_clickable(
+            @ui_dsl.row(
+              style=@ui_dsl.Style::of([
+                @ui_dsl.pad_xy(8.0, 4.0),
+                @ui_dsl.align(@ui_protocol.Align::Center),
+                @ui_dsl.justify(@ui_protocol.Justify::Center),
+                @ui_dsl.radius_dyn(fn() { @ui_dsl.use_theme().radius_sm }),
+                @ui_dsl.cursor(@ui_protocol.CursorIcon::Pointer),
+                @ui_dsl.bg_dyn(fn() {
+                  let t = @ui_dsl.use_theme()
+                  if show_code.get() {
+                    color_alpha(t.accent_primary, b'\x22')
+                  } else {
+                    t.bg_surface_secondary
+                  }
+                }),
+                @ui_dsl.border_dyn(fn() {
+                  let t = @ui_dsl.use_theme()
+                  if show_code.get() {
+                    (1.0, t.accent_primary)
+                  } else {
+                    (1.0, t.border_subtle)
+                  }
+                }),
+                @ui_dsl.animate(@ui_protocol.Transition::snappy()),
+              ]),
+              test_id?=toggle_tid,
+              children=[
+                themed_text_dyn(
+                  fn() { "</>" },
+                  size=12.0,
+                  weight=@ui_protocol.FontWeight::SemiBold,
+                  color_fn=fn(t) {
+                    if show_code.get() {
+                      t.accent_primary
+                    } else {
+                      t.text_secondary
+                    }
+                  },
+                ),
+              ],
+            ),
+            "Toggle generated code for \{title}",
+            selected=fn() { show_code.get() },
+            fn() { show_code.update(fn(v) { !v }) },
+          ),
+        ],
+      ),
+    ],
+  )
+
+  let header_children : Array[@ui_dsl.Node] = [title_row]
+  if !description.is_empty() {
+    header_children.push(
+      @ui_dsl.row(
+        style=@ui_dsl.Style::of([@ui_dsl.w_fill(), @ui_dsl.shrinkable()]),
+        children=[
+          @ui_widgets.selectable_text(description, size=13.0, color_fn=fn(t) {
+            t.text_secondary
+          }),
+        ],
+      ),
+    )
+  }
+
+  let controls_panel = @ui_dsl.column(
+    style=@ui_dsl.Style::of([
+      @ui_dsl.w_fill(),
+      @ui_dsl.gap(10.0),
+      @ui_dsl.pad(12.0),
+      @ui_dsl.radius_dyn(fn() { @ui_dsl.use_theme().radius_sm }),
+      @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface_secondary }),
+      @ui_dsl.border_dyn(fn() { (1.0, @ui_dsl.use_theme().border_subtle) }),
+      @ui_dsl.animate(@ui_dsl.theme_transition()),
+    ]),
+    children=[controls()],
+  )
+
+  let preview_canvas = @ui_dsl.column(
+    style=@ui_dsl.Style::of([
+      @ui_dsl.w_fill(),
+      @ui_dsl.min_height(@ui_protocol.Size::Px(88.0)),
+      @ui_dsl.pad(16.0),
+      @ui_dsl.gap(10.0),
+      @ui_dsl.align(@ui_protocol.Align::Start),
+      @ui_dsl.justify(@ui_protocol.Justify::Center),
+      @ui_dsl.radius_dyn(fn() { @ui_dsl.use_theme().radius_sm }),
+      @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_canvas }),
+      @ui_dsl.border_dyn(fn() { (1.0, @ui_dsl.use_theme().border_subtle) }),
+      @ui_dsl.animate(@ui_dsl.theme_transition()),
+    ]),
+    children=[preview()],
+  )
+
+  let code_footer = @ui_dsl.show(fn() { show_code.get() }, fn() {
+    let code_node = @ui_dsl.text_dyn(
+      code_fn,
+      size=12.5,
+      monospace=true,
+      color=@ui_dsl.use_theme_peek().text_primary,
+      animate=@ui_dsl.theme_transition(),
+      test_id?=code_tid,
+    )
+    @ui_dsl.bind_text_style(code_node, fn() {
+      {
+        font_size: 12.5,
+        weight: @ui_protocol.FontWeight::Regular,
+        color: @ui_dsl.use_theme().text_primary,
+        align: @ui_protocol.TextAlign::Left,
+        monospace: true,
+      }
+    })
+    @ui_dsl.column(
+      style=@ui_dsl.Style::of([
+        @ui_dsl.w_fill(),
+        @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface_secondary }),
+        @ui_dsl.animate(@ui_dsl.theme_transition()),
+      ]),
+      children=[
+        @ui_widgets.divider(),
+        @ui_dsl.column(
+          width=@ui_protocol.Size::Fill,
+          padding=@ui_protocol.Edge::all(12.0),
+          children=[code_node],
+        ),
+      ],
+    )
+  })
+
+  let card_node = @ui_dsl.column(
+    style=@ui_dsl.Style::of([
+      @ui_dsl.w_fill(),
+      @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface }),
+      @ui_dsl.border_dyn(fn() {
+        (1.0, color_alpha(@ui_dsl.use_theme().accent_primary, b'\x55'))
+      }),
+      @ui_dsl.radius_dyn(fn() { @ui_dsl.use_theme().radius_md }),
+      @ui_dsl.animate(@ui_dsl.theme_transition()),
+    ]),
+    test_id?=opt_test_id(test_id),
+    children=[
+      @ui_dsl.column(
+        style=@ui_dsl.Style::of([
+          @ui_dsl.w_fill(),
+          @ui_dsl.gap(6.0),
+          @ui_dsl.pad_edge(
+            @ui_protocol.Edge::only(top=14.0, right=16.0, bottom=8.0, left=16.0),
+          ),
+        ]),
+        children=header_children,
+      ),
+      @ui_dsl.column(
+        style=@ui_dsl.Style::of([
+          @ui_dsl.w_fill(),
+          @ui_dsl.gap(12.0),
+          @ui_dsl.pad_edge(
+            @ui_protocol.Edge::only(top=6.0, right=16.0, bottom=16.0, left=16.0),
+          ),
+        ]),
+        children=[controls_panel, preview_canvas],
+      ),
+      code_footer,
+    ],
+  )
+  register_toc_anchor(title, card_node)
+  card_node
+}

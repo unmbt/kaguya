@@ -1348,10 +1348,15 @@ pub fn HeadlessApp::advance(self : HeadlessApp, ms~ : Double = 16.666) -> Unit {
     }
   }
   let mut laid_out = 0
+  let mut had_scroll_or_transform = self.arena.smooth_scroll_targets.length() >
+    0
   if self.arena.root_slot != -1 {
     let root = self.arena.root_slot
     let root_dirty = self.arena.dirty_self[root] |
       self.arena.dirty_subtree[root]
+    if (root_dirty & (DIRTY_SCROLL | DIRTY_TRANSFORM)) != DIRTY_NONE {
+      had_scroll_or_transform = true
+    }
     if (root_dirty & (DIRTY_LAYOUT | DIRTY_TEXT | DIRTY_TEXT_WRAP)) !=
       DIRTY_NONE {
       self.arena.compute_layout(
@@ -1383,13 +1388,16 @@ pub fn HeadlessApp::advance(self : HeadlessApp, ms~ : Double = 16.666) -> Unit {
   if self.inspector.enabled {
     self.arena.decay_dirty_heatmap()
   }
-  if laid_out > 0 {
+  if laid_out > 0 ||
+    (had_scroll_or_transform && self.arena.layout_observer_slots.length() > 0) {
     let layout_events = self.arena.collect_layout_changes()
     for entry in layout_events {
       let (hid, evt) = entry
       (self.event_dispatcher)(hid, evt)
     }
-    @ui_protocol.notify_post_layout()
+    if laid_out > 0 || layout_events.length() > 0 {
+      @ui_protocol.notify_post_layout()
+    }
   }
   @ui_protocol.notify_frame_step(ms)
   // If a frame-step callback mutated the retained tree (e.g. `tick_exiting_transitions`
@@ -1525,6 +1533,19 @@ pub fn HeadlessApp::active_animation_count(self : HeadlessApp) -> Int32 {
 pub fn HeadlessApp::query_rect(self : HeadlessApp, test_id : String) -> Rect? {
   match self.arena.slot_by_test_id(test_id) {
     Some(slot) => Some(self.arena.layout_rect[slot])
+    None => None
+  }
+}
+
+///|
+/// Return the live viewport screen-space `Rect` (accounting for ancestor scroll offsets
+/// and transforms) of the node identified by `test_id`.
+pub fn HeadlessApp::query_screen_rect(
+  self : HeadlessApp,
+  test_id : String,
+) -> Rect? {
+  match self.arena.slot_by_test_id(test_id) {
+    Some(slot) => Some(self.arena.slot_screen_rect(slot))
     None => None
   }
 }
@@ -2372,6 +2393,13 @@ pub fn HeadlessApp::pointer_up(
       )
       (self.event_dispatcher)(@ui_protocol.HandlerId::new(hid), evt)
       handled = true
+      if button == b'\x00' &&
+        x >= r.x &&
+        x <= r.x + r.width &&
+        y >= r.y &&
+        y <= r.y + r.height {
+        self.dispatch_ancestor_trigger_clicks(cap, x, y, button, modifiers)
+      }
     }
   }
   if !handled {
@@ -2415,6 +2443,69 @@ pub fn HeadlessApp::cursor_at(
 }
 
 ///|
+/// Propagate a completed click on `start_slot` up to enclosing pure-`Click` trigger
+/// wrappers (such as `headless_floating_popover`, `popconfirm`, `dropdown`, or custom
+/// user trigger containers wrapping a `button`), while stopping at `PositionMode::Fixed`
+/// overlay / `Dialog` boundaries and skipping `PointerDown`/`TextInput` containers so
+/// modal backdrops and text inputs are never accidentally triggered.
+fn HeadlessApp::dispatch_ancestor_trigger_clicks(
+  self : HeadlessApp,
+  start_slot : Int32,
+  x : Float,
+  y : Float,
+  button : Byte,
+  modifiers : Byte,
+) -> Unit {
+  if start_slot < 0 ||
+    start_slot >= self.arena.alive.length() ||
+    !self.arena.alive[start_slot] {
+    return
+  }
+  let click_byte = @ui_protocol.EventKind::Click.to_byte()
+  let down_byte = @ui_protocol.EventKind::PointerDown.to_byte()
+  let mut cur = self.arena.parent[start_slot]
+  let mut depth = 0
+  while cur >= 0 &&
+        cur < self.arena.alive.length() &&
+        self.arena.alive[cur] &&
+        depth < 64 {
+    if self.arena.layout_style[cur].position ==
+      Some(@ui_protocol.PositionMode::Fixed) {
+      break
+    }
+    if self.arena.a11y_props.get(cur) is Some(props) {
+      match props.role {
+        Some(@ui_protocol.A11yRole::Dialog) => break
+        Some(@ui_protocol.A11yRole::TextInput)
+        | Some(@ui_protocol.A11yRole::MultilineTextInput) => {
+          cur = self.arena.parent[cur]
+          depth = depth + 1
+          continue
+        }
+        _ => ()
+      }
+    }
+    if self.arena.event_handlers[cur].get(click_byte) is Some(hid) &&
+      !self.arena.event_handlers[cur].contains(down_byte) {
+      let r = self.arena.slot_screen_rect(cur)
+      let evt = @ui_protocol.EventFrame::Pointer(
+        kind=@ui_protocol.EventKind::Click,
+        x~,
+        y~,
+        local_x=x - r.x,
+        local_y=y - r.y,
+        button~,
+        modifiers~,
+      )
+      (self.event_dispatcher)(@ui_protocol.HandlerId::new(hid), evt)
+      return
+    }
+    cur = self.arena.parent[cur]
+    depth = depth + 1
+  }
+}
+
+///|
 /// Perform hit-testing at `(x, y)` and dispatch a `Click` event to the matched handler.
 /// Updates keyboard focus and native `INTER_FOCUSED` bit on the hit node.
 pub fn HeadlessApp::click(self : HeadlessApp, x : Float, y : Float) -> Bool {
@@ -2439,6 +2530,9 @@ pub fn HeadlessApp::click(self : HeadlessApp, x : Float, y : Float) -> Bool {
         modifiers=b'\x00',
       )
       (self.event_dispatcher)(hit.handler_id, evt)
+      if self.arena.slot_of(hit.node_id) is Some(hit_slot) {
+        self.dispatch_ancestor_trigger_clicks(hit_slot, x, y, b'\x00', b'\x00')
+      }
       true
     }
     None => {
@@ -2464,28 +2558,122 @@ pub fn HeadlessApp::click_by_id(
 }
 
 ///|
-/// Dispatch a `TextInput` event to the currently focused node's handler.
+/// Dispatch a `TextInput` event to the focused node, bubbling up ancestors if the focused
+/// node does not accept text input directly, and falling back to the topmost active overlay.
 pub fn HeadlessApp::type_text(self : HeadlessApp, content : String) -> Bool {
+  let text_byte = @ui_protocol.EventKind::TextInput.to_byte()
+  let evt = @ui_protocol.EventFrame::Text(
+    kind=@ui_protocol.EventKind::TextInput,
+    content~,
+  )
   let slot = self.arena.focused_slot
-  if slot < 0 ||
-    !self.arena.alive[slot] ||
-    self.arena.is_slot_effectively_hidden(slot) {
-    return false
+  if slot >= 0 &&
+    slot < self.arena.alive.length() &&
+    self.arena.alive[slot] &&
+    !self.arena.is_slot_effectively_hidden(slot) {
+    let mut cur = slot
+    let mut depth = 0
+    while cur >= 0 &&
+          cur < self.arena.alive.length() &&
+          self.arena.alive[cur] &&
+          depth < 256 {
+      if self.arena.event_handlers[cur].get(text_byte) is Some(hid) {
+        (self.event_dispatcher)(@ui_protocol.HandlerId::new(hid), evt)
+        return true
+      }
+      cur = self.arena.parent[cur]
+      depth = depth + 1
+    }
   }
-  match
-    self.arena.event_handlers[slot].get(
-      @ui_protocol.EventKind::TextInput.to_byte(),
-    ) {
-    Some(hid) => {
-      let evt = @ui_protocol.EventFrame::Text(
-        kind=@ui_protocol.EventKind::TextInput,
-        content~,
-      )
-      (self.event_dispatcher)(@ui_protocol.HandlerId::new(hid), evt)
-      true
+  match self.arena.find_topmost_active_key_overlay() {
+    Some((overlay_root, overlay_handler_slot)) => {
+      if overlay_handler_slot >= 0 &&
+        overlay_handler_slot < self.arena.alive.length() &&
+        self.arena.alive[overlay_handler_slot] {
+        if self.arena.event_handlers[overlay_handler_slot].get(text_byte)
+          is Some(hid) {
+          (self.event_dispatcher)(@ui_protocol.HandlerId::new(hid), evt)
+          return true
+        }
+      }
+      if overlay_root >= 0 &&
+        overlay_root < self.arena.alive.length() &&
+        self.arena.alive[overlay_root] {
+        if self.arena.event_handlers[overlay_root].get(text_byte) is Some(hid) {
+          (self.event_dispatcher)(@ui_protocol.HandlerId::new(hid), evt)
+          return true
+        }
+      }
+      false
     }
     None => false
   }
+}
+
+///|
+/// Compute the screen-space caret/anchor rectangle for the currently focused
+/// editable text node (or active IME composition), used by native OS window
+/// backends to anchor the IME candidate popup cleanly below the caret.
+pub fn HeadlessApp::focused_ime_anchor_rect(self : HeadlessApp) -> Rect? {
+  if self.arena.ime_composition is Some(comp) {
+    return Some(comp.candidate_rect)
+  }
+  let slot = self.arena.focused_slot
+  if slot < 0 ||
+    slot >= self.arena.alive.length() ||
+    !self.arena.alive[slot] ||
+    self.arena.is_slot_effectively_hidden(slot) {
+    return None
+  }
+  if (self.arena.slot_a11y_state_bits(slot) & @ui_protocol.A11Y_STATE_READ_ONLY) !=
+    0U {
+    return None
+  }
+  let text_slot = self.arena.find_ime_text_slot(slot)
+  if text_slot < 0 ||
+    text_slot >= self.arena.alive.length() ||
+    !self.arena.alive[text_slot] ||
+    self.arena.node_kind[text_slot] != @ui_protocol.NodeKind::Text ||
+    (self.arena.node_flags[text_slot] & NODE_FLAG_EDITABLE_TEXT) == 0U {
+    return None
+  }
+  if (
+      self.arena.slot_a11y_state_bits(text_slot) &
+      @ui_protocol.A11Y_STATE_READ_ONLY
+    ) !=
+    0U {
+    return None
+  }
+  let rect = self.arena.slot_screen_rect(text_slot)
+  let tstyle = self.arena.text_style[text_slot]
+  let is_placeholder = self.arena.is_ime_placeholder_slot(slot, text_slot)
+  let content = if is_placeholder {
+    ""
+  } else {
+    self.arena.text_content[text_slot]
+  }
+  let text_ov = self.arena.visual_style[text_slot].text_overflow
+  let max_w : Float? = if text_ov == Some(@ui_protocol.TextOverflow::Clip) ||
+    text_ov == Some(@ui_protocol.TextOverflow::Ellipsis) {
+    None
+  } else if rect.width > (0.0 : Float) {
+    Some(rect.width)
+  } else {
+    None
+  }
+  let laid = self.arena.text_cache.get_or_layout(content, tstyle, max_w)
+  let caret_idx = if is_placeholder {
+    0
+  } else {
+    self.arena.caret_pos[text_slot]
+  }
+  let local_caret = laid.caret_rect(caret_idx)
+  Some({
+    x: rect.x + local_caret.x,
+    y: rect.y + local_caret.y,
+    width: local_caret.width,
+    height: local_caret.height,
+  })
 }
 
 ///|
@@ -2497,95 +2685,60 @@ pub fn HeadlessApp::ime_preedit(
   cursor_start~ : Int32 = 0,
   cursor_end~ : Int32 = 0,
 ) -> ImeComposition? {
-  let slot = self.arena.focused_slot
-  if slot < 0 || !self.arena.alive[slot] {
+  if preedit.is_empty() {
+    self.arena.clear_ime_composition()
     return None
   }
-  // Locate the text node representing the focused input (either self or first Text descendant).
-  let mut text_slot = slot
-  if self.arena.node_kind[slot] != @ui_protocol.NodeKind::Text {
-    let mut c = self.arena.first_child[slot]
-    let mut found = false
-    while c != -1 && !found {
-      if self.arena.node_kind[c] == @ui_protocol.NodeKind::Text {
-        text_slot = c
-        found = true
-      } else {
-        let mut gc = self.arena.first_child[c]
-        while gc != -1 {
-          if self.arena.node_kind[gc] == @ui_protocol.NodeKind::Text {
-            text_slot = gc
-            found = true
-            break
-          }
-          gc = self.arena.next_sibling[gc]
-        }
-      }
-      c = self.arena.next_sibling[c]
-    }
+  let slot = self.arena.focused_slot
+  if slot < 0 ||
+    slot >= self.arena.alive.length() ||
+    !self.arena.alive[slot] ||
+    self.arena.is_slot_effectively_hidden(slot) {
+    return None
   }
-  let rect = self.arena.layout_rect[text_slot]
-  let content = self.arena.text_content[text_slot]
+  if (self.arena.slot_a11y_state_bits(slot) & @ui_protocol.A11Y_STATE_READ_ONLY) !=
+    0U {
+    return None
+  }
+  let text_slot = self.arena.find_ime_text_slot(slot)
+  if text_slot >= 0 &&
+    text_slot < self.arena.alive.length() &&
+    self.arena.alive[text_slot] &&
+    (
+      self.arena.slot_a11y_state_bits(text_slot) &
+      @ui_protocol.A11Y_STATE_READ_ONLY
+    ) !=
+    0U {
+    return None
+  }
+  let rect = self.arena.slot_screen_rect(text_slot)
   let tstyle = self.arena.text_style[text_slot]
+  let text_ov = self.arena.visual_style[text_slot].text_overflow
   let parent_slot = self.arena.parent[text_slot]
-  let container_w = if parent_slot >= 0 && self.arena.alive[parent_slot] {
-    let pw = self.arena.layout_rect[parent_slot].width
-    if pw > rect.width {
-      pw
+  let max_w : Float? = if text_ov == Some(@ui_protocol.TextOverflow::Clip) ||
+    text_ov == Some(@ui_protocol.TextOverflow::Ellipsis) {
+    None
+  } else {
+    let container_w = if parent_slot >= 0 && self.arena.alive[parent_slot] {
+      let pw = self.arena.layout_rect[parent_slot].width
+      if pw > rect.width {
+        pw
+      } else {
+        rect.width
+      }
     } else {
       rect.width
     }
-  } else {
-    rect.width
-  }
-  let max_w : Float? = if container_w > (0.0 : Float) {
-    Some(container_w)
-  } else {
-    None
-  }
-  let content_chars : Array[Char] = []
-  for ch in content {
-    content_chars.push(ch)
-  }
-  let total_base = content_chars.length()
-  let insert_at = if (
-      self.arena.node_flags[text_slot] & NODE_FLAG_EDITABLE_TEXT
-    ) !=
-    0U {
-    let cpos = self.arena.caret_pos[text_slot]
-    if cpos < 0 {
-      0
-    } else if cpos > total_base {
-      total_base
+    if container_w > (0.0 : Float) {
+      Some(container_w)
     } else {
-      cpos
+      None
     }
-  } else {
-    total_base
   }
-  let merged = if insert_at == total_base {
-    content + preedit
-  } else {
-    let sb = StringBuilder(capacity=content.length() + preedit.length())
-    for i in 0..<insert_at {
-      sb.write_char(content_chars[i])
-    }
-    sb.write_string(preedit)
-    for i in insert_at..<total_base {
-      sb.write_char(content_chars[i])
-    }
-    sb.to_string()
-  }
+  let (merged, _pre_lo, _pre_hi, caret_offset, _is_ph) = self.arena.splice_ime_preedit(
+    slot, text_slot, preedit, cursor_end,
+  )
   let laid = self.arena.text_cache.get_or_layout(merged, tstyle, max_w)
-  let caret_offset = if cursor_end > 0 {
-    insert_at + cursor_end
-  } else {
-    let mut p_len = 0
-    for _ in preedit {
-      p_len = p_len + 1
-    }
-    insert_at + p_len
-  }
   let local_caret = laid.caret_rect(caret_offset)
   let candidate_rect : Rect = {
     x: rect.x + local_caret.x,
@@ -2602,33 +2755,78 @@ pub fn HeadlessApp::ime_preedit(
   }
   self.arena.ime_composition = Some(comp)
   self.arena.mark_dirty(slot, DIRTY_PAINT)
+  if text_slot >= 0 && text_slot != slot {
+    self.arena.mark_dirty(text_slot, DIRTY_PAINT)
+  }
   Some(comp)
 }
 
 ///|
 /// Commit an IME composition string to the focused node (`EventKind::ImeCommit`,
-/// falling back to `EventKind::TextInput` if unbound) and clear preedit state.
+/// falling back to `EventKind::TextInput` at each ancestor level and then to the
+/// topmost active overlay) and clear preedit state.
 pub fn HeadlessApp::ime_commit(self : HeadlessApp, content : String) -> Bool {
   self.arena.clear_ime_composition()
+  let ime_byte = @ui_protocol.EventKind::ImeCommit.to_byte()
+  let text_byte = @ui_protocol.EventKind::TextInput.to_byte()
   let slot = self.arena.focused_slot
-  if slot < 0 ||
-    !self.arena.alive[slot] ||
-    self.arena.is_slot_effectively_hidden(slot) {
-    return false
-  }
-  match
-    self.arena.event_handlers[slot].get(
-      @ui_protocol.EventKind::ImeCommit.to_byte(),
-    ) {
-    Some(hid) => {
-      let evt = @ui_protocol.EventFrame::Text(
-        kind=@ui_protocol.EventKind::ImeCommit,
-        content~,
-      )
-      (self.event_dispatcher)(@ui_protocol.HandlerId::new(hid), evt)
-      true
+  if slot >= 0 &&
+    slot < self.arena.alive.length() &&
+    self.arena.alive[slot] &&
+    !self.arena.is_slot_effectively_hidden(slot) {
+    let mut cur = slot
+    let mut depth = 0
+    while cur >= 0 &&
+          cur < self.arena.alive.length() &&
+          self.arena.alive[cur] &&
+          depth < 256 {
+      if self.arena.event_handlers[cur].get(ime_byte) is Some(hid) {
+        let evt = @ui_protocol.EventFrame::Text(
+          kind=@ui_protocol.EventKind::ImeCommit,
+          content~,
+        )
+        (self.event_dispatcher)(@ui_protocol.HandlerId::new(hid), evt)
+        return true
+      }
+      if self.arena.event_handlers[cur].get(text_byte) is Some(hid) {
+        let evt = @ui_protocol.EventFrame::Text(
+          kind=@ui_protocol.EventKind::TextInput,
+          content~,
+        )
+        (self.event_dispatcher)(@ui_protocol.HandlerId::new(hid), evt)
+        return true
+      }
+      cur = self.arena.parent[cur]
+      depth = depth + 1
     }
-    None => self.type_text(content)
+  }
+  match self.arena.find_topmost_active_key_overlay() {
+    Some((overlay_root, overlay_handler_slot)) => {
+      for target in [overlay_handler_slot, overlay_root] {
+        if target >= 0 &&
+          target < self.arena.alive.length() &&
+          self.arena.alive[target] {
+          if self.arena.event_handlers[target].get(ime_byte) is Some(hid) {
+            let evt = @ui_protocol.EventFrame::Text(
+              kind=@ui_protocol.EventKind::ImeCommit,
+              content~,
+            )
+            (self.event_dispatcher)(@ui_protocol.HandlerId::new(hid), evt)
+            return true
+          }
+          if self.arena.event_handlers[target].get(text_byte) is Some(hid) {
+            let evt = @ui_protocol.EventFrame::Text(
+              kind=@ui_protocol.EventKind::TextInput,
+              content~,
+            )
+            (self.event_dispatcher)(@ui_protocol.HandlerId::new(hid), evt)
+            return true
+          }
+        }
+      }
+      false
+    }
+    None => false
   }
 }
 
@@ -2757,6 +2955,16 @@ pub fn HeadlessApp::press_key(
       }
       None => {
         if fslot < 0 || self.arena.is_slot_effectively_hidden(fslot) {
+          let rslot = self.arena.root_slot
+          if rslot >= 0 &&
+            rslot < self.arena.alive.length() &&
+            self.arena.alive[rslot] &&
+            !self.arena.is_slot_effectively_hidden(rslot) {
+            if self.arena.event_handlers[rslot].get(key_down_byte) is Some(hid) {
+              (self.event_dispatcher)(@ui_protocol.HandlerId::new(hid), evt)
+              return true
+            }
+          }
           return false
         }
         let mut dispatched = false
@@ -2790,30 +2998,118 @@ pub fn HeadlessApp::press_key(
       }
     }
   }
+  let evt = @ui_protocol.EventFrame::Key(
+    kind=@ui_protocol.EventKind::KeyDown,
+    key_code~,
+    modifiers~,
+    repeat~,
+  )
+  let mods_i = modifiers.to_int()
+  let has_ctrl_or_meta = (mods_i & @ui_protocol.KEY_MOD_CTRL.to_int()) != 0 ||
+    (mods_i & @ui_protocol.KEY_MOD_META.to_int()) != 0
   let fslot = self.arena.focused_slot
-  if fslot < 0 || self.arena.is_slot_effectively_hidden(fslot) {
-    return false
-  }
-  let mut cur = fslot
-  let mut depth = 0
-  while cur >= 0 &&
-        cur < self.arena.alive.length() &&
-        self.arena.alive[cur] &&
-        depth < 256 {
-    if self.arena.event_handlers[cur].get(key_down_byte) is Some(hid) {
-      let evt = @ui_protocol.EventFrame::Key(
-        kind=@ui_protocol.EventKind::KeyDown,
-        key_code~,
-        modifiers~,
-        repeat~,
-      )
-      (self.event_dispatcher)(@ui_protocol.HandlerId::new(hid), evt)
-      return true
+  let mut dispatched = false
+  let mut dispatched_slot : Int32 = -1
+  if fslot >= 0 &&
+    fslot < self.arena.alive.length() &&
+    self.arena.alive[fslot] &&
+    !self.arena.is_slot_effectively_hidden(fslot) {
+    let mut cur = fslot
+    let mut depth = 0
+    while cur >= 0 &&
+          cur < self.arena.alive.length() &&
+          self.arena.alive[cur] &&
+          depth < 256 {
+      if self.arena.event_handlers[cur].get(key_down_byte) is Some(hid) {
+        (self.event_dispatcher)(@ui_protocol.HandlerId::new(hid), evt)
+        dispatched = true
+        dispatched_slot = cur
+        break
+      }
+      cur = self.arena.parent[cur]
+      depth = depth + 1
     }
-    cur = self.arena.parent[cur]
-    depth = depth + 1
+  } else {
+    // Nothing focused (or focused node hidden): route to topmost active overlay first, else root.
+    match self.arena.find_topmost_active_key_overlay() {
+      Some((_, overlay_handler_slot)) =>
+        if overlay_handler_slot >= 0 &&
+          overlay_handler_slot < self.arena.alive.length() &&
+          self.arena.alive[overlay_handler_slot] {
+          if self.arena.event_handlers[overlay_handler_slot].get(key_down_byte)
+            is Some(hid) {
+            (self.event_dispatcher)(@ui_protocol.HandlerId::new(hid), evt)
+            dispatched = true
+            dispatched_slot = overlay_handler_slot
+          }
+        }
+      None => ()
+    }
+    if !dispatched {
+      let rslot = self.arena.root_slot
+      if rslot >= 0 &&
+        rslot < self.arena.alive.length() &&
+        self.arena.alive[rslot] &&
+        !self.arena.is_slot_effectively_hidden(rslot) {
+        if self.arena.event_handlers[rslot].get(key_down_byte) is Some(hid) {
+          (self.event_dispatcher)(@ui_protocol.HandlerId::new(hid), evt)
+          dispatched = true
+          dispatched_slot = rslot
+        }
+      }
+    }
   }
-  false
+  // Global Ctrl/Meta shortcut chords (e.g. Ctrl+K / Cmd+K) reach root's global
+  // shortcut handler even when a child control or dialog is focused, unless a
+  // focused editable text input owns the standard editing chord.
+  let rslot = self.arena.root_slot
+  if has_ctrl_or_meta &&
+    dispatched_slot != rslot &&
+    rslot >= 0 &&
+    rslot < self.arena.alive.length() &&
+    self.arena.alive[rslot] &&
+    !self.arena.is_slot_effectively_hidden(rslot) {
+    let is_focused_text_edit_chord = if fslot >= 0 &&
+      fslot < self.arena.alive.length() &&
+      self.arena.alive[fslot] &&
+      !self.arena.is_slot_effectively_hidden(fslot) {
+      let role = self.arena.resolve_slot_a11y_role(
+        fslot,
+        fslot == self.arena.root_slot,
+      )
+      if role == @ui_protocol.A11yRole::TextInput ||
+        role == @ui_protocol.A11yRole::MultilineTextInput {
+        let vk = if key_code >= 97U && key_code <= 122U {
+          key_code - 32U
+        } else {
+          key_code
+        }
+        vk == @ui_protocol.KEY_A ||
+        vk == @ui_protocol.KEY_C ||
+        vk == @ui_protocol.KEY_V ||
+        vk == @ui_protocol.KEY_X ||
+        vk == @ui_protocol.KEY_Y ||
+        vk == @ui_protocol.KEY_Z ||
+        vk == @ui_protocol.KEY_LEFT ||
+        vk == @ui_protocol.KEY_RIGHT ||
+        vk == @ui_protocol.KEY_HOME ||
+        vk == @ui_protocol.KEY_END ||
+        vk == @ui_protocol.KEY_BACKSPACE ||
+        vk == @ui_protocol.KEY_DELETE
+      } else {
+        false
+      }
+    } else {
+      false
+    }
+    if !is_focused_text_edit_chord {
+      if self.arena.event_handlers[rslot].get(key_down_byte) is Some(hid) {
+        (self.event_dispatcher)(@ui_protocol.HandlerId::new(hid), evt)
+        dispatched = true
+      }
+    }
+  }
+  dispatched
 }
 
 ///|

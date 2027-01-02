@@ -12,12 +12,19 @@ fn header_nav_tab(
   target : @core.StudioRoute,
   a11y_label : String,
   test_id : String,
+  tab_rects : Map[String, @ui_reactive.ReadonlySignal[@ui_dsl.NodeRect]],
 ) -> @ui_dsl.Node {
   let is_active = fn() -> Bool { router.current().section() == section_id }
+  let hovered = @ui_reactive.use_signal(false)
+  let tab_text_tr = @ui_protocol.Transition::Tween(
+    duration_ms=260.0,
+    easing=@ui_protocol.Easing::EaseInOut,
+  )
   let label_node = themed_text_dyn(
     fn() { ctx.t(i18n_key) },
     size=13.0,
     weight=@ui_protocol.FontWeight::Medium,
+    animate=tab_text_tr,
     color_fn=fn(t) {
       if is_active() {
         t.accent_primary
@@ -33,20 +40,9 @@ fn header_nav_tab(
       }
     },
   )
-  let indicator = @ui_dsl.row(
-    style=@ui_dsl.Style::of([
-      @ui_dsl.w(20.0),
-      @ui_dsl.h(2.0),
-      @ui_dsl.radius(1.0),
-      @ui_dsl.animate(@ui_protocol.Transition::snappy()),
-      @ui_dsl.bg_dyn(fn() {
-        if is_active() {
-          @ui_dsl.use_theme().accent_primary
-        } else {
-          transparent()
-        }
-      }),
-    ]),
+  // Reserve 2px bottom height so label aligns cleanly above the sliding underline inside `header-active-pill`.
+  let indicator_spacer = @ui_dsl.row(
+    style=@ui_dsl.Style::of([@ui_dsl.w(20.0), @ui_dsl.h(2.0)]),
   )
   let tab = @ui_dsl.column(
     style=@ui_dsl.Style::of([
@@ -58,8 +54,8 @@ fn header_nav_tab(
       @ui_dsl.cursor(@ui_protocol.CursorIcon::Pointer),
       @ui_dsl.bg_dyn(fn() {
         let t = @ui_dsl.use_theme()
-        if is_active() {
-          color_alpha(t.accent_primary, b'\x1C')
+        if hovered.get() && !is_active() {
+          color_alpha(t.text_primary, b'\x0C')
         } else {
           transparent()
         }
@@ -67,8 +63,33 @@ fn header_nav_tab(
       @ui_dsl.animate(@ui_protocol.Transition::snappy()),
     ]),
     test_id~,
-    children=[label_node, indicator],
+    children=[label_node, indicator_spacer],
   )
+  tab_rects[section_id] = @ui_dsl.use_node_rect(tab)
+  let hov_hid = @ui_protocol.register_handler(fn(ev) {
+    match ev {
+      @ui_protocol.EventFrame::Pointer(
+        kind=@ui_protocol.EventKind::PointerEnter,
+        ..
+      ) => hovered.set(true)
+      @ui_protocol.EventFrame::Pointer(
+        kind=@ui_protocol.EventKind::PointerLeave,
+        ..
+      ) => hovered.set(false)
+      _ => ()
+    }
+  })
+  @ui_protocol.emit_bind_event(
+    tab.id(),
+    @ui_protocol.EventKind::PointerEnter,
+    hov_hid,
+  )
+  @ui_protocol.emit_bind_event(
+    tab.id(),
+    @ui_protocol.EventKind::PointerLeave,
+    hov_hid,
+  )
+  @ui_reactive.on_cleanup(fn() { @ui_protocol.unregister_handler(hov_hid) })
   bind_clickable(
     tab,
     a11y_label,
@@ -192,45 +213,141 @@ pub fn site_header(ctx : @core.StudioContext) -> @ui_dsl.Node {
     },
   )
 
-  // Primary 4-section navigation tabs
-  let nav_tabs = @ui_dsl.row(gap=2.0, align=@ui_protocol.Align::Center, children=[
-    header_nav_tab(
-      ctx,
-      router,
-      "home",
-      "nav.home",
-      @core.StudioRoute::Home,
-      "Home",
-      "nav-home",
-    ),
-    header_nav_tab(
-      ctx,
-      router,
-      "docs",
-      "nav.docs",
-      @core.StudioRoute::Doc("introduction"),
-      "Docs",
-      "nav-docs",
-    ),
-    header_nav_tab(
-      ctx,
-      router,
-      "components",
-      "nav.components",
-      @core.StudioRoute::Component("button"),
-      "Components",
-      "nav-components",
-    ),
-    header_nav_tab(
-      ctx,
-      router,
-      "labs",
-      "nav.labs",
-      @core.StudioRoute::Lab("mcp-todo"),
-      "Labs",
-      "nav-labs",
-    ),
-  ])
+  // Primary 4-section navigation tabs with horizontal sliding active pill & underline
+  let tab_rects : Map[String, @ui_reactive.ReadonlySignal[@ui_dsl.NodeRect]] = Map([],
+  )
+  let hdr_pill_visible = @ui_reactive.use_signal(false)
+  let hdr_pill_bar = @ui_dsl.row(
+    style=@ui_dsl.Style::of([
+      @ui_dsl.w(20.0),
+      @ui_dsl.h(2.0),
+      @ui_dsl.radius(1.0),
+      @ui_dsl.pointer_events_none(),
+      @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().accent_primary }),
+      @ui_dsl.animate(@ui_dsl.theme_transition()),
+    ]),
+  )
+  let hdr_active_pill = @ui_dsl.column(
+    position=@ui_protocol.PositionMode::Absolute,
+    top=0.0,
+    left=0.0,
+    z_index=0,
+    width=@ui_protocol.Size::Px(0.0),
+    height=@ui_protocol.Size::Px(0.0),
+    style=@ui_dsl.Style::of([
+      @ui_dsl.pad_edge(@ui_protocol.Edge::only(bottom=6.0)),
+      @ui_dsl.align(@ui_protocol.Align::Center),
+      @ui_dsl.justify(@ui_protocol.Justify::End),
+      @ui_dsl.pointer_events_none(),
+      @ui_dsl.opacity_dyn(fn() {
+        if hdr_pill_visible.get() {
+          1.0
+        } else {
+          0.0
+        }
+      }),
+      @ui_dsl.radius_dyn(fn() { @ui_dsl.use_theme().radius_sm }),
+      @ui_dsl.bg_dyn(fn() {
+        color_alpha(@ui_dsl.use_theme().accent_primary, b'\x1C')
+      }),
+    ]),
+    test_id="header-active-pill",
+    children=[hdr_pill_bar],
+  )
+  let nav_tabs = @ui_dsl.row(
+    position=@ui_protocol.PositionMode::Relative,
+    gap=2.0,
+    align=@ui_protocol.Align::Center,
+    children=[
+      hdr_active_pill,
+      header_nav_tab(
+        ctx,
+        router,
+        "home",
+        "nav.home",
+        @core.StudioRoute::Home,
+        "Home",
+        "nav-home",
+        tab_rects,
+      ),
+      header_nav_tab(
+        ctx,
+        router,
+        "docs",
+        "nav.docs",
+        @core.StudioRoute::Doc("introduction"),
+        "Docs",
+        "nav-docs",
+        tab_rects,
+      ),
+      header_nav_tab(
+        ctx,
+        router,
+        "components",
+        "nav.components",
+        @core.StudioRoute::Component("button"),
+        "Components",
+        "nav-components",
+        tab_rects,
+      ),
+      header_nav_tab(
+        ctx,
+        router,
+        "labs",
+        "nav.labs",
+        @core.StudioRoute::Lab("mcp-todo"),
+        "Labs",
+        "nav-labs",
+        tab_rects,
+      ),
+    ],
+  )
+  let nav_host_rect = @ui_dsl.use_node_rect(nav_tabs)
+  let hdr_pill_tr = @ui_protocol.Transition::spring_duration(
+    duration_s=0.28,
+    bounce=0.06,
+  )
+  let hdr_pill_init : Ref[Bool] = Ref(false)
+  let _ = @ui_reactive.use_effect(fn() {
+    let sec = router.current().section()
+    let hr = nav_host_rect.get()
+    match tab_rects.get(sec) {
+      Some(rect_sig) => {
+        let tr = rect_sig.get()
+        if tr.width > (0.5 : Float) && tr.height > (0.5 : Float) {
+          let rel_x = tr.x - hr.x
+          let rel_y = tr.y - hr.y
+          if !hdr_pill_init.val {
+            hdr_pill_init.val = true
+            @ui_protocol.emit_set_transition(
+              hdr_active_pill.id(),
+              0xFFFFU,
+              @ui_protocol.Transition::Instant,
+            )
+          } else {
+            @ui_protocol.emit_set_transition(
+              hdr_active_pill.id(),
+              0xFFFFU,
+              hdr_pill_tr,
+            )
+          }
+          @ui_protocol.emit_set_layout(hdr_active_pill.id(), {
+            ..@ui_protocol.LayoutStyle::empty(),
+            width: Some(@ui_protocol.Size::Px(tr.width)),
+            height: Some(@ui_protocol.Size::Px(tr.height)),
+          })
+          @ui_protocol.emit_set_transform(
+            hdr_active_pill.id(),
+            @ui_protocol.Transform2D::translate(rel_x, rel_y),
+          )
+          if !hdr_pill_visible.peek() {
+            hdr_pill_visible.set(true)
+          }
+        }
+      }
+      None => ()
+    }
+  })
 
   let left_group = @ui_dsl.row(
     gap=10.0,

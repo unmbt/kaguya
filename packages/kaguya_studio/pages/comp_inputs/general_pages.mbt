@@ -686,18 +686,248 @@ fn render_button_page(
     ),
   ])
 
+  let sizes_styles_card = @chrome.demo_card(
+    ctx,
+    title=ci_pick(
+      zh, "四档尺寸、语义色与按钮组", "Sizes, Semantic Variants & ButtonGroup",
+    ),
+    description=ci_pick(
+      zh, "完整覆盖 Tiny/Small/Medium/Large 四档高度、Info/Success/Warning 语义色、Tertiary/Dashed/Round/Loading 与 ButtonGroup。",
+      "Full 4-tier ControlSize heights, Info/Success/Warning tones, Tertiary/Dashed/Round/Loading states, and ButtonGroup.",
+    ),
+    code=(
+      #|@ui_widgets.button("Tiny", size=@ui_dsl.ControlSize::Tiny)
+      #|@ui_widgets.button("Info", variant=@ui_widgets.ButtonVariant::Info)
+      #|@ui_widgets.button("Dashed", dashed=true, round=true)
+      #|@ui_widgets.button_group([btn1, btn2, btn3])
+    ),
+    test_id="demo-button-parity",
+    fn() {
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=10.0, children=[
+        ci_wrap_row([
+          @ui_widgets.button("Tiny", size=@ui_dsl.ControlSize::Tiny),
+          @ui_widgets.button("Small", size=@ui_dsl.ControlSize::Small),
+          @ui_widgets.button("Medium", size=@ui_dsl.ControlSize::Medium),
+          @ui_widgets.button("Large", size=@ui_dsl.ControlSize::Large),
+        ]),
+        ci_wrap_row([
+          @ui_widgets.button("Info", variant=@ui_widgets.ButtonVariant::Info),
+          @ui_widgets.button(
+            "Success",
+            variant=@ui_widgets.ButtonVariant::Success,
+          ),
+          @ui_widgets.button(
+            "Warning",
+            variant=@ui_widgets.ButtonVariant::Warning,
+          ),
+          @ui_widgets.button(
+            "Tertiary",
+            variant=@ui_widgets.ButtonVariant::Primary,
+            tertiary=true,
+          ),
+          @ui_widgets.button("Dashed", dashed=true),
+          @ui_widgets.button(
+            "Round",
+            variant=@ui_widgets.ButtonVariant::Primary,
+            round=true,
+          ),
+          @ui_widgets.button(
+            "Loading",
+            variant=@ui_widgets.ButtonVariant::Primary,
+            loading=true,
+          ),
+        ]),
+        @ui_widgets.button_group(
+          [
+            @ui_widgets.button(
+              ci_pick(zh, "左对齐", "Left"),
+              variant=@ui_widgets.ButtonVariant::Secondary,
+              size=@ui_dsl.ControlSize::Small,
+            ),
+            @ui_widgets.button(
+              ci_pick(zh, "居中", "Center"),
+              variant=@ui_widgets.ButtonVariant::Secondary,
+              size=@ui_dsl.ControlSize::Small,
+            ),
+            @ui_widgets.button(
+              ci_pick(zh, "右对齐", "Right"),
+              variant=@ui_widgets.ButtonVariant::Secondary,
+              size=@ui_dsl.ControlSize::Small,
+            ),
+          ],
+          test_id="button-demo-group",
+        ),
+      ])
+    },
+  )
+
+  let pg_variant = @ui_reactive.use_signal("primary")
+  let pg_size = @ui_reactive.use_signal("medium")
+  let pg_round = @ui_reactive.use_signal(false)
+  let pg_dashed = @ui_reactive.use_signal(false)
+  let pg_loading = @ui_reactive.use_signal(false)
+  let pg_disabled = @ui_reactive.use_signal(false)
+  let pg_clicks : @ui_reactive.Signal[Int32] = @ui_reactive.use_signal(0)
+
+  let button_playground = @chrome.props_playground(
+    ctx,
+    title=ci_pick(
+      zh, "交互式属性演练场", "Interactive Props Playground",
+    ),
+    description=ci_pick(
+      zh, "实时组合 Button 的变体、尺寸、圆角、虚线、加载与禁用状态，下方自动生成对应 MoonBit 调用代码。",
+      "Combine Button variant, size, round, dashed, loading, and disabled props live with generated MoonBit code.",
+    ),
+    test_id="playground-button",
+    code_fn=fn() {
+      let v_expr = match pg_variant.get() {
+        "secondary" => "@ui_widgets.ButtonVariant::Secondary"
+        "info" => "@ui_widgets.ButtonVariant::Info"
+        "success" => "@ui_widgets.ButtonVariant::Success"
+        "danger" => "@ui_widgets.ButtonVariant::Danger"
+        _ => "@ui_widgets.ButtonVariant::Primary"
+      }
+      let s_expr = match pg_size.get() {
+        "tiny" => "@ui_dsl.ControlSize::Tiny"
+        "small" => "@ui_dsl.ControlSize::Small"
+        "large" => "@ui_dsl.ControlSize::Large"
+        _ => "@ui_dsl.ControlSize::Medium"
+      }
+      "@ui_widgets.button(\"Deploy Build\", variant=\{v_expr}, size=\{s_expr}, round=\{pg_round.get()}, dashed=\{pg_dashed.get()}, loading=\{pg_loading.get()}, disabled=\{pg_disabled.get()})"
+    },
+    controls=fn() {
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=10.0, children=[
+        ci_wrap_row(
+          [
+            @ui_widgets.segmented_control(
+              pg_variant,
+              [
+                ("primary", "Primary"),
+                ("secondary", "Secondary"),
+                ("info", "Info"),
+                ("success", "Success"),
+                ("danger", "Danger"),
+              ],
+              test_id="playground-button-variant",
+            ),
+            @ui_widgets.segmented_control(
+              pg_size,
+              [
+                ("tiny", "Tiny"),
+                ("small", "Small"),
+                ("medium", "Medium"),
+                ("large", "Large"),
+              ],
+              test_id="playground-button-size",
+            ),
+          ],
+          gap=10.0,
+        ),
+        ci_wrap_row(
+          [
+            @ui_widgets.switch_toggle(
+              pg_round,
+              label="round",
+              test_id="playground-button-round",
+            ),
+            @ui_widgets.switch_toggle(
+              pg_dashed,
+              label="dashed",
+              test_id="playground-button-dashed",
+            ),
+            @ui_widgets.switch_toggle(
+              pg_loading,
+              label="loading",
+              test_id="playground-button-loading",
+            ),
+            @ui_widgets.switch_toggle(
+              pg_disabled,
+              label="disabled",
+              test_id="playground-button-disabled",
+            ),
+          ],
+          gap=12.0,
+        ),
+      ])
+    },
+    preview=fn() {
+      @ui_dsl.row(
+        width=@ui_protocol.Size::Fill,
+        gap=12.0,
+        align=@ui_protocol.Align::Center,
+        flex_wrap=@ui_protocol.FlexWrap::Wrap,
+        children=[
+          @ui_dsl.for_each(
+            fn() {
+              [
+                (
+                  pg_variant.get(),
+                  pg_size.get(),
+                  pg_round.get(),
+                  pg_dashed.get(),
+                  pg_loading.get(),
+                  pg_disabled.get(),
+                ),
+              ]
+            },
+            key=fn(p) { "\{p.0}-\{p.1}-\{p.2}-\{p.3}-\{p.4}-\{p.5}" },
+            fn(p) {
+              let variant = match p.0 {
+                "secondary" => @ui_widgets.ButtonVariant::Secondary
+                "info" => @ui_widgets.ButtonVariant::Info
+                "success" => @ui_widgets.ButtonVariant::Success
+                "danger" => @ui_widgets.ButtonVariant::Danger
+                _ => @ui_widgets.ButtonVariant::Primary
+              }
+              let size = match p.1 {
+                "tiny" => @ui_dsl.ControlSize::Tiny
+                "small" => @ui_dsl.ControlSize::Small
+                "large" => @ui_dsl.ControlSize::Large
+                _ => @ui_dsl.ControlSize::Medium
+              }
+              @ui_widgets.button(
+                ci_pick(zh, "部署构建", "Deploy Build"),
+                variant~,
+                size~,
+                round=p.2,
+                dashed=p.3,
+                loading=p.4,
+                disabled=p.5,
+                test_id="playground-button-live",
+                on_click=fn() { pg_clicks.update(fn(c) { c + 1 }) },
+              )
+            },
+          ),
+          ci_readout_chip(
+            fn() {
+              if ctx.is_zh() {
+                "点击次数：\{pg_clicks.get()}"
+              } else {
+                "Clicks: \{pg_clicks.get()}"
+              }
+            },
+            test_id="playground-button-clicks",
+          ),
+        ],
+      )
+    },
+  )
+
   let page = @chrome.page_animated_shell(
     [
       @chrome.page_header(
         title=ci_pick(zh, "按钮 Button", "Button"),
         subtitle=ci_pick(
-          zh, "用于触发即时业务动作，Primary/Danger 支持 Naive UI 向外光波、Secondary/Ghost 支持内部水波纹，并内置响应式 disabled_when 与破坏性操作安全标记。",
-          "Trigger immediate actions with Naive UI outward border wave (Primary/Danger), internal water ripple (Secondary/Ghost), reactive disabled_when, and destructive safety markers.",
+          zh, "用于触发即时业务动作，支持四档 ControlSize、五色语义变体、Tertiary/Dashed/Round/Loading 形态与 ButtonGroup。",
+          "Trigger immediate actions with 4 ControlSize tiers, 5 semantic tones, Tertiary/Dashed/Round/Loading styles, and ButtonGroup.",
         ),
         badge="ui_widgets",
         test_id="page-header-button",
       ),
-      @chrome.demo_grid([basic_card, disabled_card, counter_card, row_card]),
+      button_playground,
+      @chrome.demo_grid([
+        basic_card, disabled_card, sizes_styles_card, counter_card, row_card,
+      ]),
       api,
     ],
     test_id="page-comp-button",
@@ -706,6 +936,12 @@ fn render_button_page(
   let toc : Array[(String, String)] = [
     ("basic", ci_pick(zh, "基础变体", "Basic Variants")),
     ("disabled", ci_pick(zh, "禁用与破坏性", "Disabled & Destructive")),
+    (
+      "parity",
+      ci_pick(
+        zh, "四档尺寸、语义色与按钮组", "Sizes, Semantic Variants & ButtonGroup",
+      ),
+    ),
     ("counter", ci_pick(zh, "交互计数器", "Interactive Counter")),
     ("theme-row", ci_pick(zh, "操作栏与主题", "Button Row & Theme")),
     ("api", "API"),
@@ -1349,27 +1585,91 @@ fn render_badge_page(
     },
   )
 
-  let api = @chrome.api_table(ctx, title="badge API", [
-    (
-      "label",
-      "String",
-      "-",
-      ci_pick(zh, "徽标文本内容", "Badge label text"),
+  let overlay_card = @chrome.demo_card(
+    ctx,
+    title=ci_pick(
+      zh, "右上角通知角标 badge_overlay", "Corner Badge Overlay",
     ),
+    description=ci_pick(
+      zh, "包裹任意头像或按钮，支持 max=99（99+ 封顶）、dot 小红点、show_zero 与 120Hz processing 呼吸动效。",
+      "Wrap any avatar or button with superscript counts (max=99 -> 99+), dot, show_zero, and 120Hz processing pulse.",
+    ),
+    code=(
+      #|@ui_widgets.badge_overlay(
+      #|  @ui_widgets.avatar("KU", size=38.0),
+      #|  count=fn() { unread.get() },
+      #|  max=99,
+      #|  processing=true,
+      #|)
+    ),
+    test_id="demo-badge-overlay",
+    fn() {
+      ci_wrap_row(
+        [
+          @ui_widgets.badge_overlay(
+            @ui_widgets.avatar("KU", size=38.0),
+            count=fn() { unread.get() },
+            max=99,
+            variant=@ui_widgets.BadgeVariant::Danger,
+            test_id="badge-overlay-count",
+          ),
+          @ui_widgets.badge_overlay(
+            @ui_widgets.button(
+              ci_pick(zh, "通知中心", "Inbox"),
+              variant=@ui_widgets.ButtonVariant::Secondary,
+            ),
+            count=fn() { 128 },
+            max=99,
+            variant=@ui_widgets.BadgeVariant::Danger,
+            test_id="badge-overlay-max99",
+          ),
+          @ui_widgets.badge_overlay(
+            @ui_widgets.avatar("AI", size=38.0),
+            dot=true,
+            processing=true,
+            variant=@ui_widgets.BadgeVariant::Success,
+            test_id="badge-overlay-processing",
+          ),
+          @ui_widgets.badge_overlay(
+            @ui_widgets.button(
+              "Zero",
+              variant=@ui_widgets.ButtonVariant::Secondary,
+            ),
+            count=fn() { 0 },
+            show_zero=true,
+            variant=@ui_widgets.BadgeVariant::Neutral,
+            test_id="badge-overlay-zero",
+          ),
+        ],
+        gap=18.0,
+      )
+    },
+  )
+
+  let api = @chrome.api_table(ctx, title="badge & badge_overlay API", [
     (
-      "variant",
-      "BadgeVariant",
-      "Neutral",
+      "label / variant",
+      "String / BadgeVariant",
+      "- / Neutral",
       ci_pick(
-        zh, "语义色：Neutral | Accent | Success | Warning | Danger", "Semantic tone: Neutral | Accent | Success | Warning | Danger",
+        zh, "状态胶囊文案与语义色（Neutral | Accent | Success | Warning | Danger）",
+        "Badge text & semantic tone",
       ),
     ),
     (
-      "test_id",
-      "String?",
-      "None",
+      "badge_overlay(child, count?, max?, dot?, processing?)",
+      "Node",
+      "max=99 / dot=false",
       ci_pick(
-        zh, "自动化测试定位 ID", "Stable selector ID for automation",
+        zh, "包裹式角标、99+ 封顶、小红点与呼吸动效", "Corner overlay badge with 99+ cap, dot, and pulse",
+      ),
+    ),
+    (
+      "show_zero / offset_x / offset_y",
+      "Bool / Float / Float",
+      "false / 0.0 / 0.0",
+      ci_pick(
+        zh, "零值显示开关与角标偏移微调", "Zero visibility and corner offset tuning",
       ),
     ),
   ])
@@ -1379,13 +1679,13 @@ fn render_badge_page(
       @chrome.page_header(
         title=ci_pick(zh, "徽标 Badge", "Badge"),
         subtitle=ci_pick(
-          zh, "轻量语义状态胶囊与计数标记，适合版本号、运行指标、消息角标与权限标签。",
-          "Compact semantic status pills and counters for version tags, metrics, unread indicators, and role labels.",
+          zh, "轻量语义状态胶囊与右上角包裹式通知角标 badge_overlay（99+ 封顶、圆点与呼吸动效）。",
+          "Semantic status pills and corner notification badge_overlay with 99+ cap, dot, and breathing pulse.",
         ),
         badge="ui_widgets",
         test_id="page-header-badge",
       ),
-      @chrome.demo_grid([variants_card, count_card]),
+      @chrome.demo_grid([variants_card, count_card, overlay_card]),
       api,
     ],
     test_id="page-comp-badge",
@@ -1393,7 +1693,14 @@ fn render_badge_page(
 
   let toc : Array[(String, String)] = [
     ("variants", ci_pick(zh, "语义徽标变体", "Semantic Variants")),
-    ("count", ci_pick(zh, "动态计数与圆点", "Dynamic Count & Dot")),
+    (
+      "count",
+      ci_pick(zh, "动态计数与圆点状态", "Dynamic Count & Status Dot"),
+    ),
+    (
+      "overlay",
+      ci_pick(zh, "右上角通知角标 badge_overlay", "Corner Badge Overlay"),
+    ),
     ("api", "API"),
   ]
   (page, toc)
@@ -1612,6 +1919,74 @@ fn render_avatar_page(
     },
   )
 
+  let group_rgba_card = @chrome.demo_card(
+    ctx,
+    title=ci_pick(
+      zh, "头像组 AvatarGroup 与 RGBA 图像", "AvatarGroup (+N) & Image RGBA",
+    ),
+    description=ci_pick(
+      zh, "重叠堆叠头像组自动计算 +N 溢出角标，并支持直接传入解码后的 RGBA 像素头像。",
+      "Overlapping avatar_group with automatic +N overflow badge plus direct RGBA bitmap avatars.",
+    ),
+    code=(
+      #|@ui_widgets.avatar_group([
+      #|  @ui_widgets.AvatarGroupItem::new(name="Alice"),
+      #|  @ui_widgets.AvatarGroupItem::new(name="Bob"),
+      #|  ...,
+      #|], max=3, size=36.0)
+    ),
+    test_id="demo-avatar-group",
+    fn() {
+      let rgba_buf : Array[Byte] = []
+      for y in 0..<16 {
+        for x in 0..<16 {
+          rgba_buf.push((40 + x * 12).to_byte())
+          rgba_buf.push((160 + y * 5).to_byte())
+          rgba_buf.push((140 + (15 - x) * 6).to_byte())
+          rgba_buf.push(b'\xFF')
+        }
+      }
+      let img_bytes = Bytes::from_array(rgba_buf)
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=12.0, children=[
+        @ui_widgets.avatar_group(
+          [
+            @ui_widgets.AvatarGroupItem::new(
+              name="Kaguya",
+              image_rgba=img_bytes,
+              image_width=16,
+              image_height=16,
+            ),
+            @ui_widgets.AvatarGroupItem::new(name="Alice Lin"),
+            @ui_widgets.AvatarGroupItem::new(name="Bob Chen"),
+            @ui_widgets.AvatarGroupItem::new(name="Carol Wu"),
+            @ui_widgets.AvatarGroupItem::new(name="David Zhao"),
+          ],
+          max=3,
+          size=36.0,
+          test_id="avatar-demo-group",
+        ),
+        ci_wrap_row(
+          [
+            @ui_widgets.avatar(
+              "Bitmap",
+              image_rgba=img_bytes,
+              img_width=16,
+              img_height=16,
+              size=40.0,
+              test_id="avatar-demo-rgba",
+            ),
+            @ui_widgets.avatar(
+              "Fallback",
+              size=40.0,
+              test_id="avatar-demo-fallback",
+            ),
+          ],
+          gap=12.0,
+        ),
+      ])
+    },
+  )
+
   let api = @chrome.api_table(ctx, title="avatar API", [
     (
       "name",
@@ -1688,7 +2063,7 @@ fn render_avatar_page(
         badge="ui_widgets",
         test_id="page-header-avatar",
       ),
-      @chrome.demo_grid([shape_card, status_card, color_card]),
+      @chrome.demo_grid([shape_card, status_card, color_card, group_rgba_card]),
       api,
     ],
     test_id="page-comp-avatar",
@@ -1698,6 +2073,12 @@ fn render_avatar_page(
     ("shapes", ci_pick(zh, "尺寸与形状", "Sizes & Shapes")),
     ("status", ci_pick(zh, "在线状态", "Presence Status")),
     ("colors", ci_pick(zh, "自定义背景色", "Custom Palettes")),
+    (
+      "group",
+      ci_pick(
+        zh, "头像组 AvatarGroup 与 RGBA 图像", "AvatarGroup (+N) & Image RGBA",
+      ),
+    ),
     ("api", "API"),
   ]
   (page, toc)
@@ -1953,6 +2334,47 @@ fn render_card_page(
     },
   )
 
+  let embedded_code =
+    #|@ui_widgets.card(
+    #|  title="📖 如何成功",
+    #|  embedded=true,
+    #|  bordered=false,
+    #|  width=@ui_protocol.Size::Px(320.0),
+    #|  children=[
+    #|    @ui_dsl.text("如果你年轻的时候不 996，你什么时候可以 996？..."),
+    #|  ],
+    #|)
+  let embedded_card = @chrome.demo_card(
+    ctx,
+    title=ci_pick(zh, "嵌入效果", "Embedded"),
+    description=ci_pick(
+      zh, "在亮色模式下，有的时候你希望背景色暗一点，来和纯色背景分割。嵌入卡片会自动去除描边边框与悬浮阴影。",
+      "In light mode, an embedded card uses a subtly tinted background without border or shadow to separate from a solid canvas.",
+    ),
+    code=embedded_code,
+    test_id="demo-card-embedded",
+    fn() {
+      @ui_widgets.card(
+        title=ci_pick(zh, "📖 如何成功", "📖 How to Succeed"),
+        embedded=true,
+        bordered=false,
+        width=@ui_protocol.Size::Fill,
+        gap=10.0,
+        test_id="card-demo-embedded",
+        children=[
+          @ui_widgets.selectable_text(
+            ci_pick(
+              zh, "如果你年轻的时候不 996，你什么时候可以 996？你一辈子没有 996，你觉得你就很骄傲了？这个世界上，我们每一个人都希望成功，都希望美好生活，都希望被尊重，我请问大家，你不付出超越别人的努力和时间，你怎么能够实现你想要的成功？",
+              "Embedded card without border or elevation shadow, using Naive UI's colorEmbedded surface token to separate cleanly from the parent container.",
+            ),
+            size=13.0,
+            color_fn=fn(t) { t.text_secondary },
+          ),
+        ],
+      )
+    },
+  )
+
   let api = @chrome.api_table(ctx, title="card API", [
     (
       "padding",
@@ -2004,6 +2426,118 @@ fn render_card_page(
     ),
   ])
 
+  let pg_elevated = @ui_reactive.use_signal(true)
+  let pg_bordered = @ui_reactive.use_signal(true)
+  let pg_hoverable = @ui_reactive.use_signal(true)
+  let pg_embedded = @ui_reactive.use_signal(false)
+  let pg_card_size = @ui_reactive.use_signal("medium")
+
+  let card_playground = @chrome.props_playground(
+    ctx,
+    title=ci_pick(
+      zh, "交互式属性演练场", "Interactive Props Playground",
+    ),
+    description=ci_pick(
+      zh, "实时调节 Card 的悬浮层级、描边、悬停反馈、嵌入背景与尺寸档位。",
+      "Live-toggle Card elevated, bordered, hoverable, embedded, and size props with instant snippet generation.",
+    ),
+    test_id="playground-card",
+    code_fn=fn() {
+      let s_expr = match pg_card_size.get() {
+        "small" => "@ui_dsl.ControlSize::Small"
+        "large" => "@ui_dsl.ControlSize::Large"
+        _ => "@ui_dsl.ControlSize::Medium"
+      }
+      let eff_b = pg_bordered.get() && !pg_embedded.get()
+      let eff_e = pg_elevated.get() && !pg_embedded.get()
+      "@ui_widgets.card(title=\"Release Summary\", size=\{s_expr}, elevated=\{eff_e}, bordered=\{eff_b}, hoverable=\{pg_hoverable.get()}, embedded=\{pg_embedded.get()}, children=[...])"
+    },
+    controls=fn() {
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=10.0, children=[
+        @ui_widgets.segmented_control(
+          pg_card_size,
+          [("small", "Small"), ("medium", "Medium"), ("large", "Large")],
+          test_id="playground-card-size",
+        ),
+        ci_wrap_row(
+          [
+            @ui_widgets.switch_toggle(
+              pg_elevated,
+              label="elevated",
+              test_id="playground-card-elevated",
+            ),
+            @ui_widgets.switch_toggle(
+              pg_bordered,
+              label="bordered",
+              test_id="playground-card-bordered",
+            ),
+            @ui_widgets.switch_toggle(
+              pg_hoverable,
+              label="hoverable",
+              test_id="playground-card-hoverable",
+            ),
+            @ui_widgets.switch_toggle(
+              pg_embedded,
+              label="embedded",
+              test_id="playground-card-embedded",
+            ),
+          ],
+          gap=12.0,
+        ),
+      ])
+    },
+    preview=fn() {
+      @ui_dsl.for_each(
+        fn() {
+          [
+            (
+              pg_card_size.get(),
+              pg_elevated.get(),
+              pg_bordered.get(),
+              pg_hoverable.get(),
+              pg_embedded.get(),
+            ),
+          ]
+        },
+        key=fn(p) { "\{p.0}-\{p.1}-\{p.2}-\{p.3}-\{p.4}" },
+        width=@ui_protocol.Size::Fill,
+        fn(p) {
+          let size = match p.0 {
+            "small" => @ui_dsl.ControlSize::Small
+            "large" => @ui_dsl.ControlSize::Large
+            _ => @ui_dsl.ControlSize::Medium
+          }
+          @ui_widgets.card(
+            title=ci_pick(zh, "发布概览卡片", "Release Summary"),
+            width=@ui_protocol.Size::Fill,
+            size~,
+            elevated=p.1,
+            bordered=p.2,
+            hoverable=p.3,
+            embedded=p.4,
+            test_id="playground-card-live",
+            header_extra=fn() {
+              @ui_widgets.badge(
+                "v0.22",
+                variant=@ui_widgets.BadgeVariant::Success,
+              )
+            },
+            children=[
+              ci_text(
+                ci_pick(
+                  zh, "Native AOT 静态链接与 120Hz 动画轨道均已通过 Headless 布局审计。",
+                  "Native AOT static link and 120Hz animation tracks verified via Headless layout audit.",
+                ),
+                size=13.0,
+                tone=CiTone::Secondary,
+              ),
+            ],
+          )
+        },
+      )
+    },
+  )
+
   let page = @chrome.page_animated_shell(
     [
       @chrome.page_header(
@@ -2015,7 +2549,8 @@ fn render_card_page(
         badge="ui_widgets",
         test_id="page-header-card",
       ),
-      @chrome.demo_grid([surface_card, slots_card]),
+      card_playground,
+      @chrome.demo_grid([surface_card, slots_card, embedded_card]),
       api,
     ],
     test_id="page-comp-card",
@@ -2024,6 +2559,7 @@ fn render_card_page(
   let toc : Array[(String, String)] = [
     ("variants", ci_pick(zh, "标准与悬浮卡片", "Standard & Elevated")),
     ("slots", ci_pick(zh, "标题、正文与底栏", "Header, Body & Footer")),
+    ("embedded", ci_pick(zh, "嵌入效果", "Embedded")),
     ("api", "API"),
   ]
   (page, toc)
@@ -2175,6 +2711,149 @@ fn render_kbd_page(
     },
   )
 
+  let live_key = @ui_reactive.use_signal("")
+  let live_key_card = @chrome.demo_card(
+    ctx,
+    title=ci_pick(
+      zh, "实时按键高亮监听", "Live Keyboard Press Highlight",
+    ),
+    description=ci_pick(
+      zh, "点击下方监听面板聚焦后按下键盘按键（如 K / Enter / Esc / Tab / Space），对应键帽立即响应高亮。",
+      "Focus the live pad below and press keys (K / Enter / Esc / Tab / Space) to light up matching keycaps.",
+    ),
+    code=(
+      #|@ui_protocol.emit_bind_event(pad.id(), @ui_protocol.EventKind::KeyDown, hid)
+    ),
+    test_id="demo-kbd-live",
+    fn() {
+      let keys_list = ["Ctrl", "Shift", "K", "Enter", "Esc", "Tab", "Space"]
+      let key_pills : Array[@ui_dsl.Node] = []
+      for k in keys_list {
+        let key_name = k
+        key_pills.push(
+          @ui_dsl.row(
+            style=@ui_dsl.Style::of([
+              @ui_dsl.pad_xy(10.0, 5.0),
+              @ui_dsl.radius_dyn(fn() { @ui_dsl.use_theme().radius_sm }),
+              @ui_dsl.bg_dyn(fn() {
+                let t = @ui_dsl.use_theme()
+                if live_key.get() == key_name {
+                  t.accent_primary
+                } else {
+                  t.bg_surface_secondary
+                }
+              }),
+              @ui_dsl.border_dyn(fn() {
+                let t = @ui_dsl.use_theme()
+                (
+                  (1.0 : Float),
+                  if live_key.get() == key_name {
+                    t.accent_primary
+                  } else {
+                    t.border
+                  },
+                )
+              }),
+              @ui_dsl.animate(@ui_protocol.Transition::snappy()),
+            ]),
+            children=[
+              @ui_dsl.text_dyn(
+                fn() { key_name },
+                size=12.5,
+                weight=@ui_protocol.FontWeight::SemiBold,
+                color=@ui_dsl.use_theme_peek().text_primary,
+              ),
+            ],
+          ),
+        )
+      }
+      let pad = @ui_dsl.column(
+        style=@ui_dsl.Style::of([
+          @ui_dsl.w_fill(),
+          @ui_dsl.pad(12.0),
+          @ui_dsl.gap(10.0),
+          @ui_dsl.radius_dyn(fn() { @ui_dsl.use_theme().radius_sm }),
+          @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface_secondary }),
+          @ui_dsl.border_dyn(fn() { (1.0, @ui_dsl.use_theme().border_subtle) }),
+          @ui_dsl.cursor(@ui_protocol.CursorIcon::Pointer),
+        ]),
+        test_id="kbd-live-pad",
+        children=[
+          @ui_dsl.row(
+            width=@ui_protocol.Size::Fill,
+            gap=8.0,
+            cross_gap=8.0,
+            flex_wrap=@ui_protocol.FlexWrap::Wrap,
+            children=key_pills,
+          ),
+          ci_readout_chip(fn() {
+            let cur = live_key.get()
+            if cur.is_empty() {
+              ci_pick(
+                zh, "点击此处聚焦并按任意键...", "Click to focus & press a key...",
+              )
+            } else {
+              ci_pick(zh, "当前按下：\{cur}", "Pressed: \{cur}")
+            }
+          }),
+        ],
+      )
+      @ui_protocol.emit_set_semantics(pad.id(), {
+        ..@ui_protocol.A11yProps::empty(),
+        role: Some(@ui_protocol.A11yRole::Button),
+        label: Some("Live Keyboard Pad"),
+        state_bits: Some(@ui_protocol.A11Y_STATE_FOCUSABLE),
+      })
+      let hid = @ui_protocol.register_handler(fn(ev) {
+        match ev {
+          @ui_protocol.EventFrame::Pointer(
+            kind=@ui_protocol.EventKind::PointerDown,
+            ..
+          ) => @ui_protocol.request_focus(pad.id())
+          @ui_protocol.EventFrame::Key(
+            kind=@ui_protocol.EventKind::KeyDown,
+            key_code~,
+            modifiers~,
+            ..
+          ) =>
+            if key_code == @ui_protocol.KEY_ENTER {
+              live_key.set("Enter")
+            } else if key_code == @ui_protocol.KEY_ESCAPE {
+              live_key.set("Esc")
+            } else if key_code == @ui_protocol.KEY_TAB {
+              live_key.set("Tab")
+            } else if key_code == @ui_protocol.KEY_SPACE {
+              live_key.set("Space")
+            } else if key_code == 75U || key_code == 107U {
+              live_key.set("K")
+            } else if (modifiers & @ui_protocol.KEY_MOD_CTRL) != b'\x00' {
+              live_key.set("Ctrl")
+            } else if (modifiers & @ui_protocol.KEY_MOD_SHIFT) != b'\x00' {
+              live_key.set("Shift")
+            } else {
+              live_key.set("Key#\{key_code}")
+            }
+          @ui_protocol.EventFrame::Key(kind=@ui_protocol.EventKind::KeyUp, ..) =>
+            live_key.set("")
+          _ => ()
+        }
+      })
+      @ui_protocol.emit_bind_event(
+        pad.id(),
+        @ui_protocol.EventKind::PointerDown,
+        hid,
+      )
+      @ui_protocol.emit_bind_event(
+        pad.id(),
+        @ui_protocol.EventKind::KeyDown,
+        hid,
+      )
+      @ui_protocol.emit_bind_event(pad.id(), @ui_protocol.EventKind::KeyUp, hid)
+      @ui_reactive.on_cleanup(fn() { @ui_protocol.unregister_handler(hid) })
+      pad
+    },
+  )
+
   let api = @chrome.api_table(ctx, title="kbd API", [
     (
       "keys",
@@ -2205,13 +2884,13 @@ fn render_kbd_page(
       @chrome.page_header(
         title=ci_pick(zh, "快捷键 Kbd", "Kbd"),
         subtitle=ci_pick(
-          zh, "清晰直观的键盘快捷键键帽与按键序列提示组件，常用于命令面板、菜单与文档说明。",
-          "Crisp keyboard keycaps and chord sequences for command palettes, menus, and shortcut guides.",
+          zh, "清晰直观的键盘快捷键键帽与按键序列提示组件，支持实时按键高亮监听。",
+          "Crisp keyboard keycaps and chord sequences with live keyboard press highlighting.",
         ),
         badge="ui_widgets",
         test_id="page-header-kbd",
       ),
-      @chrome.demo_grid([combos_card, sep_card]),
+      @chrome.demo_grid([combos_card, sep_card, live_key_card]),
       api,
     ],
     test_id="page-comp-kbd",
@@ -2220,6 +2899,10 @@ fn render_kbd_page(
   let toc : Array[(String, String)] = [
     ("combos", ci_pick(zh, "常用组合键", "Key Combinations")),
     ("separators", ci_pick(zh, "自定义分隔符", "Custom Separators")),
+    (
+      "live",
+      ci_pick(zh, "实时按键高亮监听", "Live Keyboard Press Highlight"),
+    ),
     ("api", "API"),
   ]
   (page, toc)
@@ -2358,13 +3041,57 @@ fn render_divider_page(
     },
   )
 
+  let dashed_title_card = @chrome.demo_card(
+    ctx,
+    title=ci_pick(
+      zh, "虚线与内嵌标题对齐", "Dashed & Embedded Title Placement",
+    ),
+    description=ci_pick(
+      zh, "支持真实虚线段渲染 dashed=true，以及内置 title 左/中/右三向对齐。",
+      "True dashed segment rendering via dashed=true plus built-in title placement (Left / Center / Right).",
+    ),
+    code=(
+      #|@ui_widgets.divider(dashed=true)
+      #|@ui_widgets.divider(title="Left", title_placement=Left)
+      #|@ui_widgets.divider(title="Center Dashed", title_placement=Center, dashed=true)
+      #|@ui_widgets.divider(title="Right", title_placement=Right)
+    ),
+    test_id="demo-divider-dashed-title",
+    fn() {
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=12.0, children=[
+        @ui_widgets.divider(dashed=true, test_id="divider-demo-dashed"),
+        @ui_widgets.divider(
+          title=ci_pick(zh, "左对齐标题", "Left Title"),
+          title_placement=@ui_widgets.DividerTitlePlacement::Left,
+        ),
+        @ui_widgets.divider(
+          title=ci_pick(zh, "居中虚线标题", "Center Dashed"),
+          title_placement=@ui_widgets.DividerTitlePlacement::Center,
+          dashed=true,
+        ),
+        @ui_widgets.divider(
+          title=ci_pick(zh, "右对齐标题", "Right Title"),
+          title_placement=@ui_widgets.DividerTitlePlacement::Right,
+        ),
+      ])
+    },
+  )
+
   let api = @chrome.api_table(ctx, title="divider API", [
     (
-      "vertical",
-      "Bool",
-      "false",
+      "vertical / dashed",
+      "Bool / Bool",
+      "false / false",
       ci_pick(
-        zh, "false 为水平铺满宽度，true 为垂直铺满高度", "false fills width horizontally; true fills height vertically",
+        zh, "垂直方向与真实虚线段模式", "Vertical axis and true dashed segment rendering",
+      ),
+    ),
+    (
+      "title / title_placement",
+      "String? / DividerTitlePlacement",
+      "None / Center",
+      ci_pick(
+        zh, "内嵌标题与 Left / Center / Right 对齐", "Embedded label & alignment",
       ),
     ),
     (
@@ -2375,12 +3102,6 @@ fn render_divider_page(
         zh, "分割线厚度（最小钳位为 1.0px）", "Line thickness in pixels (clamped to >= 1.0)",
       ),
     ),
-    (
-      "test_id",
-      "String?",
-      "None",
-      ci_pick(zh, "自动化定位 ID", "Stable selector ID"),
-    ),
   ])
 
   let page = @chrome.page_animated_shell(
@@ -2388,13 +3109,13 @@ fn render_divider_page(
       @chrome.page_header(
         title=ci_pick(zh, "分割线 Divider", "Divider"),
         subtitle=ci_pick(
-          zh, "用于区隔内容段落与工具栏分组的主题自适应水平/垂直分割线。",
-          "Theme-adaptive horizontal and vertical separators for content sections and inline toolbars.",
+          zh, "用于区隔内容段落与工具栏分组的主题自适应实线/虚线与带标题分割线。",
+          "Theme-adaptive solid, dashed, vertical, and titled separators for sections and toolbars.",
         ),
         badge="ui_widgets",
         test_id="page-header-divider",
       ),
-      @chrome.demo_grid([horiz_card, vert_card]),
+      @chrome.demo_grid([horiz_card, vert_card, dashed_title_card]),
       api,
     ],
     test_id="page-comp-divider",
@@ -2403,6 +3124,12 @@ fn render_divider_page(
   let toc : Array[(String, String)] = [
     ("horizontal", ci_pick(zh, "水平分割线", "Horizontal Dividers")),
     ("vertical", ci_pick(zh, "垂直与带标题分隔", "Vertical & Labeled")),
+    (
+      "dashed",
+      ci_pick(
+        zh, "虚线与内嵌标题对齐", "Dashed & Embedded Title Placement",
+      ),
+    ),
     ("api", "API"),
   ]
   (page, toc)

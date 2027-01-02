@@ -168,15 +168,27 @@ fn page_tabs(
     code="#|@ui_widgets.tabs(active, items, prefix=..., suffix=...)",
     test_id="demo-tabs-prefix",
     fn() {
+      let compact_items : Array[@ui_widgets.TabItem] = [
+        @ui_widgets.TabItem::new(id="oasis", label="Oasis", fn() {
+          themed_text("Prefix & suffix tab 1.", size=13.0)
+        }),
+        @ui_widgets.TabItem::new(id="beatles", label="Beatles", fn() {
+          themed_text("Prefix & suffix tab 2.", size=13.0)
+        }),
+        @ui_widgets.TabItem::new(id="jay", label="Jay", fn() {
+          themed_text("Prefix & suffix tab 3.", size=13.0)
+        }),
+      ]
       @ui_widgets.tabs(
         t6,
-        make_demo_items(),
+        compact_items,
+        size=@ui_dsl.ControlSize::Small,
         prefix=fn() {
-          @ui_widgets.badge("Prefix", variant=@ui_widgets.BadgeVariant::Info)
+          @ui_widgets.badge("Pre", variant=@ui_widgets.BadgeVariant::Info)
         },
         suffix=fn() {
           @ui_widgets.button(
-            "Action",
+            "Act",
             size=@ui_dsl.ControlSize::Tiny,
             variant=@ui_widgets.ButtonVariant::Secondary,
           )
@@ -500,6 +512,98 @@ fn page_tabs(
     ),
   ])
 
+  let pg_tab_active = @ui_reactive.use_signal("oasis")
+  let pg_tab_variant = @ui_reactive.use_signal("line")
+  let pg_tab_size = @ui_reactive.use_signal("medium")
+  let pg_tab_animated = @ui_reactive.use_signal(true)
+
+  let tabs_playground = @chrome.props_playground(
+    ctx,
+    title=zh_en(ctx, "交互式属性演练场", "Interactive Props Playground"),
+    description=zh_en(
+      ctx, "实时切换 Tabs 的 4 种风格（Line / Bar / Card / Segment）、3 档尺寸与 120Hz 面板切换动效。",
+      "Live-switch Tabs variant (Line / Bar / Card / Segment), size, and 120Hz pane animation.",
+    ),
+    test_id="playground-tabs",
+    code_fn=fn() {
+      let v_expr = match pg_tab_variant.get() {
+        "bar" => "@ui_widgets.TabsVariant::Bar"
+        "card" => "@ui_widgets.TabsVariant::Card"
+        "segment" => "@ui_widgets.TabsVariant::Segment"
+        _ => "@ui_widgets.TabsVariant::Line"
+      }
+      let s_expr = match pg_tab_size.get() {
+        "small" => "@ui_dsl.ControlSize::Small"
+        "large" => "@ui_dsl.ControlSize::Large"
+        _ => "@ui_dsl.ControlSize::Medium"
+      }
+      "@ui_widgets.tabs(active, items, variant=\{v_expr}, size=\{s_expr}, animated=\{pg_tab_animated.get()})"
+    },
+    controls=fn() {
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=10.0, children=[
+        @ui_dsl.row(
+          width=@ui_protocol.Size::Fill,
+          gap=10.0,
+          cross_gap=8.0,
+          flex_wrap=@ui_protocol.FlexWrap::Wrap,
+          align=@ui_protocol.Align::Center,
+          children=[
+            @ui_widgets.segmented_control(
+              pg_tab_variant,
+              [
+                ("line", "Line"),
+                ("bar", "Bar"),
+                ("card", "Card"),
+                ("segment", "Segment"),
+              ],
+              test_id="playground-tabs-variant",
+            ),
+            @ui_widgets.segmented_control(
+              pg_tab_size,
+              [("small", "Small"), ("medium", "Medium"), ("large", "Large")],
+              test_id="playground-tabs-size",
+            ),
+            @ui_widgets.switch_toggle(
+              pg_tab_animated,
+              label="animated",
+              test_id="playground-tabs-animated",
+            ),
+          ],
+        ),
+      ])
+    },
+    preview=fn() {
+      @ui_dsl.for_each(
+        fn() {
+          [(pg_tab_variant.get(), pg_tab_size.get(), pg_tab_animated.get())]
+        },
+        key=fn(p) { "\{p.0}-\{p.1}-\{p.2}" },
+        width=@ui_protocol.Size::Fill,
+        fn(p) {
+          let variant = match p.0 {
+            "bar" => @ui_widgets.TabsVariant::Bar
+            "card" => @ui_widgets.TabsVariant::Card
+            "segment" => @ui_widgets.TabsVariant::Segment
+            _ => @ui_widgets.TabsVariant::Line
+          }
+          let size = match p.1 {
+            "small" => @ui_dsl.ControlSize::Small
+            "large" => @ui_dsl.ControlSize::Large
+            _ => @ui_dsl.ControlSize::Medium
+          }
+          @ui_widgets.tabs(
+            pg_tab_active,
+            make_demo_items(),
+            variant~,
+            size~,
+            animated=p.2,
+            test_id="playground-tabs-live",
+          )
+        },
+      )
+    },
+  )
+
   let node = @chrome.page_animated_shell(
     [
       @chrome.page_header(
@@ -511,6 +615,7 @@ fn page_tabs(
         badge="Navigation",
         test_id="page-header-tabs",
       ),
+      tabs_playground,
       @chrome.demo_grid([
         c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15, c16,
       ]),
@@ -1942,7 +2047,14 @@ fn page_command_palette(
               test_id="cmd-palette-open-btn",
               on_click=fn() { palette_open.set(true) },
             ),
-            @ui_widgets.kbd(["Ctrl", "K"]),
+            @ui_widgets.kbd(["Ctrl", "Shift", "P"]),
+            themed_text(
+              zh_en(
+                ctx, "（注：Studio 顶层全局搜索占用 Ctrl+K）", "(Note: Studio global search reserves Ctrl+K)",
+              ),
+              size=12.0,
+              muted=true,
+            ),
             @ui_widgets.button(
               "Clear Log",
               variant=@ui_widgets.ButtonVariant::Ghost,

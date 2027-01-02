@@ -232,6 +232,152 @@ fn page_modal(
     ),
   ])
 
+  let pg_modal_open = @ui_reactive.use_signal(false)
+  let pg_modal_anim = @ui_reactive.use_signal("cursor")
+  let pg_modal_width = @ui_reactive.use_signal("standard")
+  let pg_modal_draggable = @ui_reactive.use_signal(true)
+  let pg_modal_backdrop = @ui_reactive.use_signal(true)
+
+  let modal_playground = @chrome.props_playground(
+    ctx,
+    title=zh_en(ctx, "交互式属性演练场", "Interactive Props Playground"),
+    description=zh_en(
+      ctx, "实时配置 Modal 的入场轨迹（FromCursor / FromCenter）、宽度、可拖拽与点击遮罩关闭，然后点击按钮预览。",
+      "Configure Modal animation origin, width, draggable title bar, and backdrop dismissal, then launch live.",
+    ),
+    test_id="playground-modal",
+    code_fn=fn() {
+      let a_expr = if pg_modal_anim.get() == "center" {
+        "@ui_widgets.ModalAnimation::FromCenter"
+      } else {
+        "@ui_widgets.ModalAnimation::FromCursor"
+      }
+      let w_expr = match pg_modal_width.get() {
+        "compact" => "360.0"
+        "wide" => "540.0"
+        _ => "440.0"
+      }
+      "@ui_widgets.modal(open, title=\"Playground Modal\", width=\{w_expr}, animation=\{a_expr}, draggable=\{pg_modal_draggable.get()}, close_on_backdrop=\{pg_modal_backdrop.get()}, children=fn() { ... })"
+    },
+    controls=fn() {
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=10.0, children=[
+        @ui_dsl.row(
+          width=@ui_protocol.Size::Fill,
+          gap=10.0,
+          cross_gap=8.0,
+          flex_wrap=@ui_protocol.FlexWrap::Wrap,
+          align=@ui_protocol.Align::Center,
+          children=[
+            @ui_widgets.segmented_control(
+              pg_modal_anim,
+              [("cursor", "FromCursor"), ("center", "FromCenter")],
+              test_id="playground-modal-anim",
+            ),
+            @ui_widgets.segmented_control(
+              pg_modal_width,
+              [("compact", "360px"), ("standard", "440px"), ("wide", "540px")],
+              test_id="playground-modal-width",
+            ),
+            @ui_widgets.switch_toggle(
+              pg_modal_draggable,
+              label="draggable",
+              test_id="playground-modal-draggable",
+            ),
+            @ui_widgets.switch_toggle(
+              pg_modal_backdrop,
+              label="close_on_backdrop",
+              test_id="playground-modal-backdrop",
+            ),
+          ],
+        ),
+      ])
+    },
+    preview=fn() {
+      @ui_dsl.row(
+        width=@ui_protocol.Size::Fill,
+        gap=10.0,
+        align=@ui_protocol.Align::Center,
+        flex_wrap=@ui_protocol.FlexWrap::Wrap,
+        children=[
+          @ui_widgets.button(
+            zh_en(ctx, "打开演练弹窗", "Open Playground Modal"),
+            variant=@ui_widgets.ButtonVariant::Primary,
+            test_id="playground-modal-open-btn",
+            on_click=fn() { pg_modal_open.set(true) },
+          ),
+          readout_pill(
+            fn() {
+              if pg_modal_open.get() {
+                "Modal: Open"
+              } else {
+                "Modal: Closed"
+              }
+            },
+            test_id="playground-modal-readout",
+          ),
+          @ui_dsl.for_each(
+            fn() {
+              [
+                (
+                  pg_modal_anim.get(),
+                  pg_modal_width.get(),
+                  pg_modal_draggable.get(),
+                  pg_modal_backdrop.get(),
+                ),
+              ]
+            },
+            key=fn(p) { "\{p.0}-\{p.1}-\{p.2}-\{p.3}" },
+            fn(p) {
+              let animation = if p.0 == "center" {
+                @ui_widgets.ModalAnimation::FromCenter
+              } else {
+                @ui_widgets.ModalAnimation::FromCursor
+              }
+              let width : Float = match p.1 {
+                "compact" => 360.0
+                "wide" => 540.0
+                _ => 440.0
+              }
+              @ui_widgets.modal(
+                pg_modal_open,
+                title=zh_en(ctx, "属性演练弹窗", "Playground Modal"),
+                width~,
+                animation~,
+                draggable=p.2,
+                close_on_backdrop=p.3,
+                test_id="playground-modal-live",
+                on_close=fn() { pg_modal_open.set(false) },
+                children=fn() {
+                  [
+                    themed_text(
+                      zh_en(
+                        ctx, "当前参数已实时生效：支持拖拽标题栏、点击遮罩（按配置）与 Esc 关闭。",
+                        "Active props applied live: drag title bar, click backdrop (per toggle), or press Esc.",
+                      ),
+                      size=13.0,
+                    ),
+                    @ui_dsl.row(
+                      width=@ui_protocol.Size::Fill,
+                      justify=@ui_protocol.Justify::End,
+                      children=[
+                        @ui_widgets.button(
+                          zh_en(ctx, "关闭", "Close"),
+                          variant=@ui_widgets.ButtonVariant::Primary,
+                          test_id="playground-modal-close-btn",
+                          on_click=fn() { pg_modal_open.set(false) },
+                        ),
+                      ],
+                    ),
+                  ]
+                },
+              )
+            },
+          ),
+        ],
+      )
+    },
+  )
+
   let node = @chrome.page_animated_shell(
     [
       @chrome.page_header(
@@ -243,6 +389,7 @@ fn page_modal(
         badge="Overlays",
         test_id="page-header-modal",
       ),
+      modal_playground,
       @chrome.demo_grid([modal_demo, alert_dialog_demo]),
       api,
     ],
@@ -893,6 +1040,133 @@ fn page_toast(
     ),
   ])
 
+  let pg_toast_channel = @ui_reactive.use_signal("message")
+  let pg_toast_variant = @ui_reactive.use_signal("success")
+  let pg_toast_dur = @ui_reactive.use_signal("normal")
+
+  let toast_playground = @chrome.props_playground(
+    ctx,
+    title=zh_en(ctx, "交互式属性演练场", "Interactive Props Playground"),
+    description=zh_en(
+      ctx, "实时选择通道（顶部 Message / 右上角 Notification）、语义变体与自动关闭时长并立即触发。",
+      "Pick Message vs Notification channel, semantic variant, and auto-dismiss duration, then fire live.",
+    ),
+    test_id="playground-toast",
+    code_fn=fn() {
+      let v_expr = match pg_toast_variant.get() {
+        "info" => "@ui_widgets.ToastVariant::Info"
+        "warning" => "@ui_widgets.ToastVariant::Warning"
+        "danger" => "@ui_widgets.ToastVariant::Danger"
+        _ => "@ui_widgets.ToastVariant::Success"
+      }
+      let d_expr = match pg_toast_dur.get() {
+        "short" => "1500.0"
+        "sticky" => "0.0"
+        _ => "3000.0"
+      }
+      if pg_toast_channel.get() == "notify" {
+        "ctx.toast.push(\"Build Ready\", description=\"All checks passed\", variant=\{v_expr}, duration_ms=\{d_expr})"
+      } else {
+        "ctx.messages.push(\"Saved successfully\", variant=\{v_expr}, duration_ms=\{d_expr})"
+      }
+    },
+    controls=fn() {
+      @ui_dsl.row(
+        width=@ui_protocol.Size::Fill,
+        gap=10.0,
+        cross_gap=8.0,
+        flex_wrap=@ui_protocol.FlexWrap::Wrap,
+        align=@ui_protocol.Align::Center,
+        children=[
+          @ui_widgets.segmented_control(
+            pg_toast_channel,
+            [("message", "Message"), ("notify", "Notification")],
+            test_id="playground-toast-channel",
+          ),
+          @ui_widgets.segmented_control(
+            pg_toast_variant,
+            [
+              ("info", "Info"),
+              ("success", "Success"),
+              ("warning", "Warning"),
+              ("danger", "Danger"),
+            ],
+            test_id="playground-toast-variant",
+          ),
+          @ui_widgets.segmented_control(
+            pg_toast_dur,
+            [("short", "1.5s"), ("normal", "3.0s"), ("sticky", "Sticky")],
+            test_id="playground-toast-duration",
+          ),
+        ],
+      )
+    },
+    preview=fn() {
+      @ui_dsl.row(
+        width=@ui_protocol.Size::Fill,
+        gap=10.0,
+        cross_gap=8.0,
+        align=@ui_protocol.Align::Center,
+        flex_wrap=@ui_protocol.FlexWrap::Wrap,
+        children=[
+          @ui_widgets.button(
+            zh_en(ctx, "立即发送提示", "Trigger Toast"),
+            variant=@ui_widgets.ButtonVariant::Primary,
+            test_id="playground-toast-trigger-btn",
+            on_click=fn() {
+              let variant = match pg_toast_variant.peek() {
+                "info" => @ui_widgets.ToastVariant::Info
+                "warning" => @ui_widgets.ToastVariant::Warning
+                "danger" => @ui_widgets.ToastVariant::Danger
+                _ => @ui_widgets.ToastVariant::Success
+              }
+              let dur : Double = match pg_toast_dur.peek() {
+                "short" => 1500.0
+                "sticky" => 0.0
+                _ => 3000.0
+              }
+              if pg_toast_channel.peek() == "notify" {
+                ignore(
+                  ctx.toast.push(
+                    zh_en(ctx, "属性演练通知", "Playground Notification"),
+                    description=zh_en(
+                      ctx, "由 Toast Playground 实时参数触发。", "Triggered live from Toast Playground.",
+                    ),
+                    variant~,
+                    duration_ms=dur,
+                  ),
+                )
+              } else {
+                ignore(
+                  ctx.messages.push(
+                    zh_en(ctx, "属性演练轻提示", "Playground Message"),
+                    variant~,
+                    duration_ms=dur,
+                  ),
+                )
+              }
+            },
+          ),
+          @ui_widgets.button(
+            zh_en(ctx, "清空全部", "Clear All"),
+            variant=@ui_widgets.ButtonVariant::Ghost,
+            test_id="playground-toast-clear-btn",
+            on_click=fn() {
+              ctx.messages.clear()
+              ctx.toast.clear()
+            },
+          ),
+          readout_pill(
+            fn() {
+              "Messages: \{ctx.messages.items.get().length()} · Notifications: \{ctx.toast.items.get().length()}"
+            },
+            test_id="playground-toast-readout",
+          ),
+        ],
+      )
+    },
+  )
+
   let node = @chrome.page_animated_shell(
     [
       @chrome.page_header(
@@ -904,6 +1178,7 @@ fn page_toast(
         badge="Feedback",
         test_id="page-header-toast",
       ),
+      toast_playground,
       @chrome.demo_grid([message_demo, toast_demo]),
       api,
     ],

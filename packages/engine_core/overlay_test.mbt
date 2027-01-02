@@ -688,3 +688,170 @@ test "HeadlessApp::advance immediately relayouts when frame_step removes an exit
   assert_eq(app.arena().layout_rect_of(sibling).unwrap().y, (0.0 : Float))
   assert_eq(app.stats().idle_skipped, false)
 }
+
+///|
+test "auto-sized overlays and flex columns shrink-wrap Size::Fill children and stretch them on layout" {
+  let arena = @engine_core.NodeArena::new()
+  let root = @ui_protocol.NodeId::new(1U)
+  let row_box = @ui_protocol.NodeId::new(2U)
+  let auto_col = @ui_protocol.NodeId::new(3U)
+  let col_div = @ui_protocol.NodeId::new(4U)
+  let col_leaf = @ui_protocol.NodeId::new(5U)
+  let pop = @ui_protocol.NodeId::new(6U)
+  let pop_hdr = @ui_protocol.NodeId::new(7U)
+  let pop_hdr_leaf = @ui_protocol.NodeId::new(8U)
+  let pop_div = @ui_protocol.NodeId::new(9U)
+  let pop_body = @ui_protocol.NodeId::new(10U)
+  let pop_body_leaf = @ui_protocol.NodeId::new(11U)
+
+  for
+    id in [
+      root, row_box, auto_col, col_div, col_leaf, pop, pop_hdr, pop_hdr_leaf, pop_div,
+      pop_body, pop_body_leaf,
+    ] {
+    arena.apply_command(
+      @ui_protocol.Command::CreateNode(
+        id~,
+        kind=@ui_protocol.NodeKind::Box,
+        flags=b'\x00',
+        component_slot_id=0U,
+      ),
+    )
+  }
+  arena.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=root, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      direction: Some(@ui_protocol.Direction::Column),
+      width: Some(@ui_protocol.Size::Fill),
+      height: Some(@ui_protocol.Size::Fill),
+    }),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=row_box, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      direction: Some(@ui_protocol.Direction::Row),
+      width: Some(@ui_protocol.Size::Fill),
+    }),
+  )
+  // Auto-width column inside a Fill row containing a Fill divider and a 90px leaf
+  arena.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=auto_col, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      direction: Some(@ui_protocol.Direction::Column),
+    }),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=col_div, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Fill),
+      height: Some(@ui_protocol.Size::Px(1.0)),
+    }),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=col_leaf, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Px(90.0)),
+      height: Some(@ui_protocol.Size::Px(20.0)),
+    }),
+  )
+  // Auto-width Fixed overlay (like Popover with header + divider + body)
+  arena.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=pop, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      position: Some(@ui_protocol.PositionMode::Fixed),
+      direction: Some(@ui_protocol.Direction::Column),
+      left: Some(20.0),
+      top: Some(20.0),
+      z_index: Some(750),
+    }),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=pop_hdr, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      direction: Some(@ui_protocol.Direction::Column),
+      width: Some(@ui_protocol.Size::Fill),
+      padding: Some(@ui_protocol.Edge::symmetric(vertical=8.0, horizontal=14.0)),
+    }),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=pop_hdr_leaf, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Px(110.0)),
+      height: Some(@ui_protocol.Size::Px(18.0)),
+    }),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=pop_div, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Fill),
+      height: Some(@ui_protocol.Size::Px(1.0)),
+    }),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=pop_body, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      direction: Some(@ui_protocol.Direction::Column),
+      width: Some(@ui_protocol.Size::Fill),
+      padding: Some(@ui_protocol.Edge::symmetric(vertical=8.0, horizontal=14.0)),
+    }),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::SetLayoutStyle(id=pop_body_leaf, style={
+      ..@ui_protocol.LayoutStyle::empty(),
+      width: Some(@ui_protocol.Size::Px(40.0)),
+      height: Some(@ui_protocol.Size::Px(18.0)),
+    }),
+  )
+
+  arena.apply_command(
+    @ui_protocol.Command::InsertChild(parent=auto_col, child=col_leaf, index=-1),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::InsertChild(parent=auto_col, child=col_div, index=-1),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::InsertChild(parent=row_box, child=auto_col, index=-1),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::InsertChild(
+      parent=pop_hdr,
+      child=pop_hdr_leaf,
+      index=-1,
+    ),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::InsertChild(
+      parent=pop_body,
+      child=pop_body_leaf,
+      index=-1,
+    ),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::InsertChild(parent=pop, child=pop_hdr, index=-1),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::InsertChild(parent=pop, child=pop_div, index=-1),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::InsertChild(parent=pop, child=pop_body, index=-1),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=row_box, index=-1),
+  )
+  arena.apply_command(
+    @ui_protocol.Command::InsertChild(parent=root, child=pop, index=-1),
+  )
+
+  arena.compute_layout(1280.0, 720.0)
+
+  // Auto-width column must shrink-wrap to 90px (NOT 1280px), and its Fill divider stretches to 90px.
+  assert_eq(arena.layout_rect_of(auto_col).unwrap().width, (90.0 : Float))
+  assert_eq(arena.layout_rect_of(col_div).unwrap().width, (90.0 : Float))
+
+  // Auto-width Fixed popover must shrink-wrap to max(110+28, 40+28) = 138px (NOT 1280px),
+  // and its Fill header, divider, and body must all stretch to 138px.
+  assert_eq(arena.layout_rect_of(pop).unwrap().width, (138.0 : Float))
+  assert_eq(arena.layout_rect_of(pop_hdr).unwrap().width, (138.0 : Float))
+  assert_eq(arena.layout_rect_of(pop_div).unwrap().width, (138.0 : Float))
+  assert_eq(arena.layout_rect_of(pop_body).unwrap().width, (138.0 : Float))
+}

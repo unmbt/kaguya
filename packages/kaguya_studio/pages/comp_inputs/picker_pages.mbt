@@ -220,9 +220,58 @@ fn render_date_picker_page(
     },
   )
 
+  let range_dates : @ui_reactive.Signal[(String, String)] = @ui_reactive.use_signal(
+    ("2026-06-01", "2026-06-15"),
+  )
+  let range_card = @chrome.demo_card(
+    ctx,
+    title=ci_pick(
+      zh, "日期范围、快捷预设与禁用日期", "DateRangePicker, Shortcuts & Disabled Dates",
+    ),
+    description=ci_pick(
+      zh, "使用 date_range_picker 选择起止区间，支持快捷选项 shortcuts 与 is_date_disabled 禁用逻辑。",
+      "Paired date_range_picker with preset shortcuts and is_date_disabled predicate.",
+    ),
+    code=(
+      #|@ui_widgets.date_range_picker(
+      #|  range_sig,
+      #|  shortcuts=[("Next 7 Days", ("2026-06-01", "2026-06-08"))],
+      #|  is_date_disabled=fn(_y, _m, d) { d % 7 == 0 },
+      #|)
+    ),
+    test_id="demo-date-range",
+    fn() {
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=10.0, children=[
+        @ui_widgets.date_range_picker(
+          range_dates,
+          today=(2026, 6, 1),
+          shortcuts=[
+            (
+              ci_pick(zh, "未来 7 天", "Next 7 Days"),
+              ("2026-06-01", "2026-06-08"),
+            ),
+            (
+              ci_pick(zh, "六月整月", "Full June"),
+              ("2026-06-01", "2026-06-30"),
+            ),
+          ],
+          is_date_disabled=fn(_y, _m, d) { d == 13 || d == 27 },
+          test_id="picker-demo-date-range",
+        ),
+        ci_readout_chip(
+          fn() {
+            let (s, e) = range_dates.get()
+            "\{s}  ~  \{e}"
+          },
+          tone=CiTone::Accent,
+        ),
+      ])
+    },
+  )
+
   let api = @chrome.api_table(
     ctx,
-    title="date_picker, time_picker & datetime_picker API",
+    title="date_picker, date_range_picker & datetime_picker API",
     [
       (
         "value",
@@ -291,7 +340,7 @@ fn render_date_picker_page(
         badge="ui_widgets",
         test_id="page-header-date-picker",
       ),
-      @chrome.demo_grid([date_card, dt_card]),
+      @chrome.demo_grid([date_card, dt_card, range_card]),
       api,
     ],
     test_id="page-comp-date-picker",
@@ -300,6 +349,12 @@ fn render_date_picker_page(
   let toc : Array[(String, String)] = [
     ("date-time", ci_pick(zh, "日期与时间选择", "Date & Time")),
     ("datetime", ci_pick(zh, "日期时间与状态", "DateTime & States")),
+    (
+      "range",
+      ci_pick(
+        zh, "日期范围、快捷预设与禁用日期", "DateRangePicker, Shortcuts & Disabled Dates",
+      ),
+    ),
     ("api", "API"),
   ]
   (page, toc)

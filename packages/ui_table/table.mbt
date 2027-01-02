@@ -793,11 +793,16 @@ pub fn virtual_table(
     }
   }
 
-  // Sticky Naive UI-grade header row: uniform `header_height`, single vertical hairline dividers
-  // between cells, clean bottom separator, ellipsis overflow clipping, and 6px resize handles.
-  let header_cells : Array[@ui_dsl.Node] = []
+  // Sticky Naive UI-grade header row split into 3 bands:
+  // Left-fixed (expand + select + frozen) | Middle scrollable (synced via `scroll_x`) | Right-fixed.
+  let scroll_x : @ui_reactive.Signal[Float] = @ui_reactive.use_signal(
+    (0.0 : Float),
+  )
+  let header_left_cells : Array[@ui_dsl.Node] = []
+  let header_mid_cells : Array[@ui_dsl.Node] = []
+  let header_right_cells : Array[@ui_dsl.Node] = []
   if has_expand {
-    header_cells.push(
+    header_left_cells.push(
       @ui_dsl.row(
         style=@ui_dsl.Style::of([
           @ui_dsl.position(@ui_protocol.PositionMode::Relative),
@@ -852,7 +857,7 @@ pub fn virtual_table(
         }
       },
     )
-    header_cells.push(
+    header_left_cells.push(
       @ui_dsl.row(
         style=@ui_dsl.Style::of([
           @ui_dsl.position(@ui_protocol.PositionMode::Relative),
@@ -1114,7 +1119,95 @@ pub fn virtual_table(
         let _ = state.toggle_sort(cid)
       })
     }
-    header_cells.push(cell)
+    if col.frozen || col.fixed == ColumnFixed::Left {
+      header_left_cells.push(cell)
+    } else if col.fixed == ColumnFixed::Right {
+      header_right_cells.push(cell)
+    } else {
+      header_mid_cells.push(cell)
+    }
+  }
+  let make_band_children = fn(
+    left_c : Array[@ui_dsl.Node],
+    mid_c : Array[@ui_dsl.Node],
+    right_c : Array[@ui_dsl.Node],
+    row_h : Float,
+  ) -> (Array[@ui_dsl.Node], @ui_dsl.Node?) {
+    let parts : Array[@ui_dsl.Node] = []
+    for c in left_c {
+      parts.push(c)
+    }
+    let mut mid_vp_out : @ui_dsl.Node? = None
+    if !mid_c.is_empty() {
+      let mid_strip = @ui_dsl.row(
+        style=@ui_dsl.Style::of([
+          @ui_dsl.h(row_h),
+          @ui_dsl.align(@ui_protocol.Align::Center),
+        ]),
+        children=mid_c,
+      )
+      @ui_dsl.bind_transform(mid_strip, fn() {
+        @ui_protocol.Transform2D::translate(-scroll_x.get(), 0.0)
+      })
+      let mid_vp = @ui_dsl.scroll_container(
+        scrollbar_mode=@ui_protocol.ScrollbarMode::Hidden,
+        style=@ui_dsl.Style::of([
+          @ui_dsl.flex_grow(1.0),
+          @ui_dsl.shrinkable(),
+          @ui_dsl.min_width(@ui_protocol.Size::Px(0.0)),
+          @ui_dsl.h(row_h),
+        ]),
+        children=[mid_strip],
+      )
+      mid_vp_out = Some(mid_vp)
+      parts.push(mid_vp)
+    }
+    for c in right_c {
+      parts.push(c)
+    }
+    (parts, mid_vp_out)
+  }
+  let (hdr_parts, header_mid_vp) = make_band_children(
+    header_left_cells, header_mid_cells, header_right_cells, header_height,
+  )
+  let mid_vp_rect = match header_mid_vp {
+    Some(vp) => Some(@ui_dsl.use_node_rect(vp))
+    None => None
+  }
+  let mid_content_w = @ui_reactive.use_memo(fn() -> Float {
+    let mut sum : Float = 0.0
+    for col in cols {
+      if !col.frozen && col.fixed == ColumnFixed::None {
+        sum = sum + state.column_width(col.id)
+      }
+    }
+    sum
+  })
+  let max_scroll_x = @ui_reactive.use_memo(fn() -> Float {
+    let vp_w : Float = match mid_vp_rect {
+      Some(rs) => rs.get().width
+      None => (0.0 : Float)
+    }
+    if vp_w <= (1.0 : Float) {
+      (0.0 : Float)
+    } else {
+      let diff = mid_content_w.get() - vp_w
+      if diff > (0.0 : Float) {
+        diff
+      } else {
+        (0.0 : Float)
+      }
+    }
+  })
+  let clamp_scroll_x = fn(next : Float) -> Float {
+    let hi = @ui_reactive.untracked(fn() { max_scroll_x.get() })
+    if next < (0.0 : Float) {
+      (0.0 : Float)
+    } else if next > hi {
+      hi
+    } else {
+      next
+    }
   }
   let header_row = @ui_dsl.row(
     style=@ui_dsl.Style::of([
@@ -1125,7 +1218,7 @@ pub fn virtual_table(
       @ui_dsl.clip_overflow(),
       @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface_secondary }),
     ]),
-    children=header_cells,
+    children=hdr_parts,
   )
   let header_divider = @ui_dsl.column(
     style=@ui_dsl.Style::of([
@@ -1181,7 +1274,9 @@ pub fn virtual_table(
         }
         let init_orig_row = orig_row_peek()
         let row_hovered = @ui_reactive.use_signal(false)
-        let row_cells : Array[@ui_dsl.Node] = []
+        let row_left_cells : Array[@ui_dsl.Node] = []
+        let row_mid_cells : Array[@ui_dsl.Node] = []
+        let row_right_cells : Array[@ui_dsl.Node] = []
         if has_expand {
           let exp_tid = test_id.map(fn(p) { "\{p}-expand-\{init_orig_row}" })
           let chevron = @ui_dsl.text_dyn(
@@ -1229,7 +1324,7 @@ pub fn virtual_table(
             "Toggle expand row \{init_orig_row}",
             on_press=fn() { state.toggle_row_expand(orig_row_peek()) },
           )
-          row_cells.push(exp_btn)
+          row_left_cells.push(exp_btn)
         }
         if selectable {
           let row_chk_tid = test_id.map(fn(p) {
@@ -1241,7 +1336,7 @@ pub fn virtual_table(
             test_id?=row_chk_tid,
             fn() { state.toggle_row_selection(orig_row_peek()) },
           )
-          row_cells.push(
+          row_left_cells.push(
             @ui_dsl.row(
               style=@ui_dsl.Style::of([
                 @ui_dsl.w(36.0),
@@ -1334,15 +1429,23 @@ pub fn virtual_table(
           } else if is_first_right_fixed {
             cell_props.push(@ui_dsl.shadow(right_fixed_shadow))
           }
-          row_cells.push(
-            @ui_dsl.row(
-              style=@ui_dsl.Style::of(cell_props),
-              children=cell_children,
-            ),
+          let cell_node = @ui_dsl.row(
+            style=@ui_dsl.Style::of(cell_props),
+            children=cell_children,
           )
+          if col.frozen || col.fixed == ColumnFixed::Left {
+            row_left_cells.push(cell_node)
+          } else if col.fixed == ColumnFixed::Right {
+            row_right_cells.push(cell_node)
+          } else {
+            row_mid_cells.push(cell_node)
+          }
         }
-        row_cells.push(table_bottom_hairline())
         let rh = Float::from_double(state.list_state.row_height(vis_idx))
+        let (row_parts, _) = make_band_children(
+          row_left_cells, row_mid_cells, row_right_cells, rh,
+        )
+        row_parts.push(table_bottom_hairline())
         let row_node = @ui_dsl.row(
           style=@ui_dsl.Style::of([
             @ui_dsl.position(@ui_protocol.PositionMode::Relative),
@@ -1365,7 +1468,7 @@ pub fn virtual_table(
               }
             }),
           ]),
-          children=row_cells,
+          children=row_parts,
         )
         let handler = @ui_protocol.register_handler(fn(evt) {
           match evt {
@@ -1523,12 +1626,14 @@ pub fn virtual_table(
         for e in entries {
           sum_map[e.0] = e.1
         }
-        let sum_cells : Array[@ui_dsl.Node] = []
+        let sum_left : Array[@ui_dsl.Node] = []
+        let sum_mid : Array[@ui_dsl.Node] = []
+        let sum_right : Array[@ui_dsl.Node] = []
         if has_expand {
-          sum_cells.push(@ui_dsl.row(width=@ui_protocol.Size::Px(32.0)))
+          sum_left.push(@ui_dsl.row(width=@ui_protocol.Size::Px(32.0)))
         }
         if selectable {
-          sum_cells.push(@ui_dsl.row(width=@ui_protocol.Size::Px(36.0)))
+          sum_left.push(@ui_dsl.row(width=@ui_protocol.Size::Px(36.0)))
         }
         for col in cols {
           let cid = col.id
@@ -1536,32 +1641,40 @@ pub fn virtual_table(
             Some(n) => n
             None => @ui_dsl.text("")
           }
-          sum_cells.push(
-            @ui_dsl.row(
-              style=@ui_dsl.Style::of([
-                @ui_dsl.h(36.0),
-                @ui_dsl.flex_shrink(0.0),
-                @ui_dsl.pad_xy(12.0, 0.0),
-                @ui_dsl.align(@ui_protocol.Align::Center),
-                @ui_dsl.justify(col_justify(col.align)),
-                @ui_dsl.layout_dyn(fn() {
-                  {
-                    ..@ui_protocol.LayoutStyle::empty(),
-                    width: Some(@ui_protocol.Size::Px(state.column_width(cid))),
-                  }
-                }),
-              ]),
-              children=[content],
-            ),
+          let sc = @ui_dsl.row(
+            style=@ui_dsl.Style::of([
+              @ui_dsl.h(36.0),
+              @ui_dsl.flex_shrink(0.0),
+              @ui_dsl.pad_xy(12.0, 0.0),
+              @ui_dsl.align(@ui_protocol.Align::Center),
+              @ui_dsl.justify(col_justify(col.align)),
+              @ui_dsl.layout_dyn(fn() {
+                {
+                  ..@ui_protocol.LayoutStyle::empty(),
+                  width: Some(@ui_protocol.Size::Px(state.column_width(cid))),
+                }
+              }),
+            ]),
+            children=[content],
           )
+          if col.frozen || col.fixed == ColumnFixed::Left {
+            sum_left.push(sc)
+          } else if col.fixed == ColumnFixed::Right {
+            sum_right.push(sc)
+          } else {
+            sum_mid.push(sc)
+          }
         }
+        let (sum_parts, _) = make_band_children(
+          sum_left, sum_mid, sum_right, 36.0,
+        )
         @ui_dsl.row(
           style=@ui_dsl.Style::of([
             @ui_dsl.w_fill(),
             @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface_secondary }),
           ]),
           test_id?=test_id.map(fn(p) { "\{p}-summary" }),
-          children=sum_cells,
+          children=sum_parts,
         )
       },
     )
@@ -1577,6 +1690,150 @@ pub fn virtual_table(
     table_children.push(summary_divider)
     table_children.push(sum_row)
   }
+  // Synchronized horizontal scrollbar strip shown whenever scrollable middle columns overflow.
+  let hscroll_bar = @ui_dsl.show(fn() { max_scroll_x.get() > (1.0 : Float) }, fn() {
+    let thumb = @ui_dsl.row(
+      style=@ui_dsl.Style::of([
+        @ui_dsl.h(6.0),
+        @ui_dsl.radius(3.0),
+        @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().border_strong }),
+        @ui_dsl.layout_dyn(fn() {
+          let vp_w : Float = match mid_vp_rect {
+            Some(rs) => rs.get().width
+            None => (200.0 : Float)
+          }
+          let total_w = mid_content_w.get()
+          let ratio = if total_w > (1.0 : Float) {
+            vp_w / total_w
+          } else {
+            (1.0 : Float)
+          }
+          let tw = vp_w * ratio
+          let clamped = if tw < (32.0 : Float) {
+            (32.0 : Float)
+          } else if tw > vp_w {
+            vp_w
+          } else {
+            tw
+          }
+          {
+            ..@ui_protocol.LayoutStyle::empty(),
+            width: Some(@ui_protocol.Size::Px(clamped)),
+          }
+        }),
+      ]),
+      children=[],
+    )
+    @ui_dsl.bind_transform(thumb, fn() {
+      let vp_w : Float = match mid_vp_rect {
+        Some(rs) => rs.get().width
+        None => (200.0 : Float)
+      }
+      let max_sx = max_scroll_x.get()
+      let total_w = mid_content_w.get()
+      let ratio = if total_w > (1.0 : Float) {
+        vp_w / total_w
+      } else {
+        (1.0 : Float)
+      }
+      let tw = {
+        let raw = vp_w * ratio
+        if raw < (32.0 : Float) {
+          (32.0 : Float)
+        } else if raw > vp_w {
+          vp_w
+        } else {
+          raw
+        }
+      }
+      let travel = vp_w - tw
+      let tx = if max_sx > (0.5 : Float) && travel > (0.0 : Float) {
+        scroll_x.get() / max_sx * travel
+      } else {
+        (0.0 : Float)
+      }
+      @ui_protocol.Transform2D::translate(tx, 0.0)
+    })
+    let track = @ui_dsl.row(
+      style=@ui_dsl.Style::of([
+        @ui_dsl.w_fill(),
+        @ui_dsl.h(12.0),
+        @ui_dsl.pad_xy(4.0, 3.0),
+        @ui_dsl.align(@ui_protocol.Align::Center),
+        @ui_dsl.cursor(@ui_protocol.CursorIcon::Pointer),
+        @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface_secondary }),
+      ]),
+      test_id?=test_id.map(fn(p) { "\{p}-hscroll" }),
+      children=[thumb],
+    )
+    let track_rect = @ui_dsl.use_node_rect(track)
+    let h_dragging : Ref[Bool] = Ref(false)
+    let h_hid = @ui_protocol.register_handler(fn(evt) {
+      let jump_to = fn(px : Float) {
+        let r = track_rect.peek()
+        if r.width > (1.0 : Float) {
+          let frac = (px - r.x) / r.width
+          let c_frac = if frac < (0.0 : Float) {
+            (0.0 : Float)
+          } else if frac > (1.0 : Float) {
+            (1.0 : Float)
+          } else {
+            frac
+          }
+          let hi = @ui_reactive.untracked(fn() { max_scroll_x.get() })
+          scroll_x.set(c_frac * hi)
+        }
+      }
+      match evt {
+        @ui_protocol.EventFrame::Pointer(
+          kind=@ui_protocol.EventKind::PointerDown,
+          x~,
+          button~,
+          ..
+        ) =>
+          if button == b'\x00' {
+            h_dragging.val = true
+            jump_to(x)
+          }
+        @ui_protocol.EventFrame::Pointer(
+          kind=@ui_protocol.EventKind::PointerMove,
+          x~,
+          ..
+        ) => if h_dragging.val { jump_to(x) }
+        @ui_protocol.EventFrame::Pointer(
+          kind=@ui_protocol.EventKind::PointerUp,
+          ..
+        ) => h_dragging.val = false
+        _ => ()
+      }
+    })
+    @ui_protocol.emit_bind_event(
+      track.id(),
+      @ui_protocol.EventKind::PointerDown,
+      h_hid,
+    )
+    @ui_protocol.emit_bind_event(
+      track.id(),
+      @ui_protocol.EventKind::PointerMove,
+      h_hid,
+    )
+    @ui_protocol.emit_bind_event(
+      track.id(),
+      @ui_protocol.EventKind::PointerUp,
+      h_hid,
+    )
+    @ui_reactive.on_cleanup(fn() { @ui_protocol.unregister_handler(h_hid) })
+    track
+  })
+  let body_with_hscroll = @ui_dsl.column(width=@ui_protocol.Size::Fill, children=[
+    @ui_widgets.spin_box(
+      loading,
+      body_or_empty,
+      test_id?=test_id.map(fn(p) { "\{p}-spin" }),
+    ),
+    hscroll_bar,
+  ])
+  table_children[2] = body_with_hscroll
   let table_card = @ui_dsl.column(
     style=@ui_dsl.Style::of([
       @ui_dsl.clip_overflow(),
@@ -1593,6 +1850,21 @@ pub fn virtual_table(
     test_id?,
     children=table_children,
   )
+  let wheel_hid = @ui_protocol.register_handler(fn(evt) {
+    match evt {
+      @ui_protocol.EventFrame::Scroll(dx~, ..) =>
+        if dx != (0.0 : Float) {
+          scroll_x.set(clamp_scroll_x(scroll_x.peek() + dx))
+        }
+      _ => ()
+    }
+  })
+  @ui_protocol.emit_bind_event(
+    table_card.id(),
+    @ui_protocol.EventKind::Scroll,
+    wheel_hid,
+  )
+  @ui_reactive.on_cleanup(fn() { @ui_protocol.unregister_handler(wheel_hid) })
   if !paginated {
     table_card
   } else {

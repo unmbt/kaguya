@@ -36,12 +36,14 @@ pub struct McpProxyRouter {
   selector : @local_ipc.InstanceSelector
   mut active_record : @local_ipc.InstanceRecord?
   mut client : @local_ipc.IpcClient?
+  mut on_notification : (String) -> Unit
   // private fields
 }
 pub fn McpProxyRouter::close(Self) -> Unit
 pub fn McpProxyRouter::handle_jsonrpc_line(Self, String) -> String?
 pub fn McpProxyRouter::new(app_id~ : String, version? : String, selector? : @local_ipc.InstanceSelector, list_instances? : (() -> Array[@local_ipc.InstanceRecord])?) -> Self
 pub fn McpProxyRouter::selected_instance(Self) -> @local_ipc.InstanceRecord?
+pub fn McpProxyRouter::set_notification_hook(Self, (String) -> Unit) -> Unit
 pub fn McpProxyRouter::try_recv_notification(Self, timeout_ms? : Int32) -> String?
 
 pub struct McpWindowHost {

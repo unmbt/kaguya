@@ -211,6 +211,205 @@ fn i18n_live_demo(ctx : @core.StudioContext, is_zh : Bool) -> @ui_dsl.Node {
 }
 
 ///|
+fn query_boundary_live_demo(
+  ctx : @core.StudioContext,
+  is_zh : Bool,
+) -> @ui_dsl.Node {
+  let client = @ui_query.QueryClient::new()
+  let endpoint = @ui_reactive.use_signal("packages")
+  let fail_mode = @ui_reactive.use_signal(false)
+  let fetch_count : @ui_reactive.Signal[Int32] = @ui_reactive.use_signal(0)
+  let last_source = @ui_reactive.use_signal("init")
+  let query = @ui_query.use_query(
+    key=fn() { "studio/\{endpoint.get()}" },
+    client~,
+    tables=["studio"],
+    fetcher=fn(key, finish) {
+      let next_n = fetch_count.peek() + 1
+      fetch_count.set(next_n)
+      if fail_mode.peek() {
+        last_source.set("error (#\{next_n})")
+        finish(Err("Simulated 503 for \{key}"))
+      } else {
+        last_source.set("fetched (#\{next_n})")
+        let payload = if key.contains("users") {
+          "3 active collaborators · cached under key \{key}"
+        } else if key.contains("releases") {
+          "kaguya v0.22.0-rc1 · native AOT verified (\{key})"
+        } else {
+          "18 workspace packages · dual-target clean (\{key})"
+        }
+        finish(Ok(payload))
+      }
+    },
+  )
+  let code =
+    #|let client = @ui_query.QueryClient::new()
+    #|let query = @ui_query.use_query(
+    #|  key=fn() { "studio/\{endpoint.get()}" },
+    #|  client~,
+    #|  tables=["studio"],
+    #|  fetcher=fn(key, finish) { finish(Ok("Payload for \{key}")) },
+    #|)
+    #|@ui_dsl.resource_boundary(
+    #|  loading=fn() { @ui_widgets.spinner(label="Loading...") },
+    #|  error=fn(msg, retry) { @ui_widgets.alert(msg, variant=Danger) },
+    #|  fn() { ... },
+    #|)
+  @chrome.demo_card(
+    ctx,
+    title=if is_zh {
+      "实时 ui_query + resource_boundary 沙盒"
+    } else {
+      "Live ui_query + resource_boundary Sandbox"
+    },
+    description=if is_zh {
+      "切换资源键触发真实 QueryClient 请求与缓存失效，开启模拟错误体验 resource_boundary 错误态与一键重试。"
+    } else {
+      "Switch query keys to exercise live QueryClient fetching and table invalidation, or toggle simulated errors to test resource_boundary recovery."
+    },
+    code~,
+    test_id="doc-query-boundary-demo",
+    fn() {
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=12.0, children=[
+        @ui_dsl.row(
+          width=@ui_protocol.Size::Fill,
+          gap=10.0,
+          cross_gap=8.0,
+          flex_wrap=@ui_protocol.FlexWrap::Wrap,
+          align=@ui_protocol.Align::Center,
+          children=[
+            @ui_widgets.segmented_control(
+              endpoint,
+              [
+                ("packages", "packages"),
+                ("users", "users"),
+                ("releases", "releases"),
+              ],
+              test_id="doc-query-endpoint-seg",
+            ),
+            @ui_widgets.switch_toggle(
+              fail_mode,
+              label=if is_zh { "模拟失败" } else { "Simulate Error" },
+              test_id="doc-query-fail-switch",
+            ),
+            @ui_widgets.button(
+              if is_zh {
+                "表级失效并刷新"
+              } else {
+                "Invalidate & Refetch"
+              },
+              variant=@ui_widgets.ButtonVariant::Secondary,
+              test_id="doc-query-invalidate-btn",
+              on_click=fn() { client.invalidate("studio") },
+            ),
+          ],
+        ),
+        @ui_dsl.resource_boundary(
+          test_id="doc-query-resource-boundary",
+          loading=fn() {
+            @ui_dsl.row(gap=8.0, align=@ui_protocol.Align::Center, children=[
+              @ui_widgets.spinner(
+                size=@ui_widgets.SpinnerSize::Sm,
+                label="Loading query...",
+              ),
+              vdoc_text_dyn(
+                fn() {
+                  if is_zh {
+                    "正在拉取数据..."
+                  } else {
+                    "Fetching query..."
+                  }
+                },
+                size=13.0,
+                color_fn=fn(t) { t.text_secondary },
+              ),
+            ])
+          },
+          error=fn(msg, retry) {
+            @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=8.0, children=[
+              @ui_widgets.alert(
+                if is_zh {
+                  "查询失败"
+                } else {
+                  "Query Failed"
+                },
+                description=msg,
+                variant=@ui_widgets.AlertVariant::Danger,
+                test_id="doc-query-error-alert",
+              ),
+              @ui_widgets.button(
+                if is_zh {
+                  "恢复并重试"
+                } else {
+                  "Recover & Retry"
+                },
+                variant=@ui_widgets.ButtonVariant::Primary,
+                test_id="doc-query-retry-btn",
+                on_click=fn() {
+                  fail_mode.set(false)
+                  retry()
+                },
+              ),
+            ])
+          },
+          fn() {
+            @ui_dsl.register_boundary_resource(
+              fn() {
+                match query.status.get() {
+                  @ui_query.QueryStatus::Loading =>
+                    @ui_dsl.ResourceStatus::Loading
+                  @ui_query.QueryStatus::Error(err) =>
+                    @ui_dsl.ResourceStatus::Failed(err)
+                  _ => @ui_dsl.ResourceStatus::Ready
+                }
+              },
+              retry=fn() { query.refetch() },
+            )
+            @ui_dsl.column(
+              style=@ui_dsl.Style::of([
+                @ui_dsl.w_fill(),
+                @ui_dsl.pad(12.0),
+                @ui_dsl.gap(6.0),
+                @ui_dsl.radius_dyn(fn() { @ui_dsl.use_theme().radius_sm }),
+                @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface_secondary }),
+                @ui_dsl.border_dyn(fn() {
+                  (1.0, @ui_dsl.use_theme().border_subtle)
+                }),
+                @ui_dsl.animate(@ui_dsl.theme_transition()),
+              ]),
+              test_id="doc-query-result-card",
+              children=[
+                vdoc_text_dyn(
+                  fn() {
+                    match query.data.get() {
+                      Some(v) => v
+                      None => "Idle"
+                    }
+                  },
+                  size=13.5,
+                  weight=@ui_protocol.FontWeight::SemiBold,
+                  color_fn=fn(t) { t.text_primary },
+                  test_id="doc-query-data-text",
+                ),
+                vdoc_text_dyn(
+                  fn() {
+                    "Fetch count: \{fetch_count.get()} · Status: \{last_source.get()}"
+                  },
+                  size=12.0,
+                  color_fn=fn(t) { t.text_secondary },
+                  test_id="doc-query-meta-text",
+                ),
+              ],
+            )
+          },
+        ),
+      ])
+    },
+  )
+}
+
+///|
 fn render_i18n_net_query_doc_body(
   ctx : @core.StudioContext,
   is_zh : Bool,
@@ -289,6 +488,7 @@ fn render_i18n_net_query_doc_body(
           "Following the single-threaded MoonBit GC invariant, ui_net executes HTTP/SSE/WebSocket I/O on native worker threads and dispatches raw bytes back to the UI thread. ui_query layers request deduplication, SWR caching, tag-based invalidation, and @ui_dsl.resource_boundary integration on top."
         },
       ),
+      query_boundary_live_demo(ctx, is_zh),
       @chrome.doc_code_block(
         ctx,
         net_query_code,

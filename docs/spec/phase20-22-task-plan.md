@@ -197,6 +197,6 @@ flowchart LR
 
 每个 Phase 交付前依次核验并勾选：
 
-- [ ] **Phase 20 收口**：`T20-01` ~ `T20-17` 全部完成；`cmd/bench` 产出优化前后 GPU/CPU 与新增场景对比报告；`moon check --deny-warn --target all`、`moon test --target all` 与 `packages/dev_host_v8` 校验全绿。
-- [ ] **Phase 21 收口**：`T21-01` ~ `T21-12`（及按需选定的 `T21-13`）全部完成；`moon info` 审阅全部 `.mbti` 确认零破坏；Release `cmd/main` 体积/依赖零膨胀；`docs/llms.txt` 与 `docs/llms-full.txt` 重新生成。
-- [ ] **Phase 22 收口**：`T22-01` ~ `T22-07` 全部完成；`studio_wbtest.mbt` 全路由双视口 0 溢出（含 `color-picker` 严格模式）+ 语言热切换回归全绿；`moonx scripts/check_docs_sync.mbtx` 通过；更新 `docs/README.md` 与 `docs/spec/requirements.md` 最终状态。
+- [x] **Phase 20 收口**：`T20-01` ~ `T20-17` 全部完成；`cmd/bench` 产出优化前后 GPU/CPU 与新增场景对比报告；`moon check --deny-warn --target all`、`moon test --target all` 与 `packages/dev_host_v8` 校验全绿。
+- [x] **Phase 21 收口**：`T21-01` ~ `T21-12`（及协同项 `P21-CO-01` ~ `P21-CO-07`）全部完成；`moon info` 审阅全部 `.mbti` 确认零破坏；Release `cmd/main` 体积/依赖零膨胀；`docs/llms.txt` 与 `docs/llms-full.txt` 重新生成。
+- [x] **Phase 22 收口**：`T22-01` ~ `T22-07` 全部完成；`studio_wbtest.mbt` 全路由双视口 0 溢出（含 `color-picker` 严格模式）+ 语言热切换回归 + 键盘搜索与 7 大 Props Playground 回归全绿；`moonx scripts/check_docs_sync.mbtx` 通过；更新 `docs/README.md` 与 `docs/spec/requirements.md` 最终状态。

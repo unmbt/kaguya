@@ -137,6 +137,149 @@ fn resolve_joined_radius(
 }
 
 ///|
+/// Rasterize an anti-aliased rounded-rectangle dashed border (`1px` stroke, seamless
+/// periodic dashes curving smoothly around corners, pills, and circles) into an RGBA buffer.
+fn render_dashed_rounded_rect_rgba(
+  logical_w : Float,
+  logical_h : Float,
+  radius : Float,
+  color : @ui_protocol.Color,
+) -> (Int32, Int32, Bytes) {
+  let w_d = logical_w.to_double()
+  let h_d = logical_h.to_double()
+  let max_dim = if w_d > h_d { w_d } else { h_d }
+  let scale : Int32 = if max_dim <= 420.0 { 2 } else { 1 }
+  let scale_d = scale.to_double()
+  let raw_pw = (w_d * scale_d + 0.5).to_int()
+  let raw_ph = (h_d * scale_d + 0.5).to_int()
+  let pw = if raw_pw < 2 { 2 } else if raw_pw > 1024 { 1024 } else { raw_pw }
+  let ph = if raw_ph < 2 { 2 } else if raw_ph > 512 { 512 } else { raw_ph }
+  let buf : Array[Byte] = Array::make(pw * ph * 4, b'\x00')
+  let inset = 0.55
+  let hx = if w_d * 0.5 - inset > 0.0 { w_d * 0.5 - inset } else { 0.0 }
+  let hy = if h_d * 0.5 - inset > 0.0 { h_d * 0.5 - inset } else { 0.0 }
+  let min_h = if hx < hy { hx } else { hy }
+  let r_raw = radius.to_double() - inset
+  let r = if r_raw < 0.0 { 0.0 } else if r_raw > min_h { min_h } else { r_raw }
+  let bx = hx - r
+  let by = hy - r
+  let cx = w_d * 0.5
+  let cy = h_d * 0.5
+  let half_pi = 1.5707963267948966
+  let l_top = 2.0 * bx
+  let l_arc = half_pi * r
+  let l_right = 2.0 * by
+  let l_bot = 2.0 * bx
+  let l_left = 2.0 * by
+  let perimeter = l_top + l_right + l_bot + l_left + 4.0 * l_arc
+  if perimeter <= 1.0 {
+    return (pw, ph, Bytes::from_array(buf))
+  }
+  let target_period = 6.0
+  let n_raw = (perimeter / target_period + 0.5).to_int()
+  let n_dashes = if n_raw < 4 { 4 } else { n_raw }
+  let period = perimeter / n_dashes.to_double()
+  let dash_len = period * 0.54
+  let stroke_half = 0.55
+  let aa = 0.45
+  let max_dist = stroke_half + aa
+  let dash_aa = 0.45
+  let cr = color.r
+  let cg = color.g
+  let cb = color.b
+  let ca_base = color.a.to_int().to_double() / 255.0
+  let inv_sx = w_d / pw.to_double()
+  let inv_sy = h_d / ph.to_double()
+  for py in 0..<ph {
+    let ly = (py.to_double() + 0.5) * inv_sy
+    let ry = ly - cy
+    let ary = if ry < 0.0 { -ry } else { ry }
+    let dy = ary - by
+    let oy = if dy > 0.0 { dy } else { 0.0 }
+    let oy2 = oy * oy
+    for px in 0..<pw {
+      let lx = (px.to_double() + 0.5) * inv_sx
+      let rx = lx - cx
+      let arx = if rx < 0.0 { -rx } else { rx }
+      let dx = arx - bx
+      let ox = if dx > 0.0 { dx } else { 0.0 }
+      let inner = if dx > dy { dx } else { dy }
+      let sdf = (ox * ox + oy2).sqrt() +
+        (if inner < 0.0 { inner } else { 0.0 }) -
+        r
+      let ad = if sdf < 0.0 { -sdf } else { sdf }
+      if ad >= max_dist {
+        continue
+      }
+      let radial_raw = (max_dist - ad) / (2.0 * aa)
+      let radial_a = if radial_raw > 1.0 { 1.0 } else { radial_raw }
+      let s = if arx <= bx && ry <= 0.0 {
+        rx + bx
+      } else if rx > bx && ry < -by {
+        l_top + r * @math.atan2(rx - bx, -(ry + by))
+      } else if rx >= 0.0 && ary <= by {
+        l_top + l_arc + (ry + by)
+      } else if rx > bx && ry > by {
+        l_top + l_arc + l_right + r * @math.atan2(ry - by, rx - bx)
+      } else if arx <= bx && ry > 0.0 {
+        l_top + 2.0 * l_arc + l_right + (bx - rx)
+      } else if rx < -bx && ry > by {
+        l_top +
+        2.0 * l_arc +
+        l_right +
+        l_bot +
+        r * @math.atan2(-(rx + bx), ry - by)
+      } else if rx < 0.0 && ary <= by {
+        l_top + 3.0 * l_arc + l_right + l_bot + (by - ry)
+      } else {
+        l_top +
+        3.0 * l_arc +
+        l_right +
+        l_bot +
+        l_left +
+        r * @math.atan2(-(ry + by), -(rx + bx))
+      }
+      let s_pos = if s < 0.0 { s + perimeter } else { s }
+      let k = (s_pos / period).to_int().to_double()
+      let mut u = s_pos - k * period
+      if u < 0.0 {
+        u = u + period
+      } else if u >= period {
+        u = u - period
+      }
+      let dash_a = if u < dash_len {
+        let edge_in = if u < dash_aa { u / dash_aa } else { 1.0 }
+        let edge_out = if dash_len - u < dash_aa {
+          (dash_len - u) / dash_aa
+        } else {
+          1.0
+        }
+        if edge_in < edge_out {
+          edge_in
+        } else {
+          edge_out
+        }
+      } else if period - u < dash_aa {
+        (dash_aa - (period - u)) / dash_aa * 0.25
+      } else {
+        0.0
+      }
+      let alpha_f = ca_base * radial_a * dash_a
+      if alpha_f > 0.004 {
+        let a_i = (alpha_f * 255.0 + 0.5).to_int()
+        let a_b = (if a_i > 255 { 255 } else { a_i }).to_byte()
+        let off = (py * pw + px) * 4
+        buf[off] = cr
+        buf[off + 1] = cg
+        buf[off + 2] = cb
+        buf[off + 3] = a_b
+      }
+    }
+  }
+  (pw, ph, Bytes::from_array(buf))
+}
+
+///|
 /// two-phase confirmation (`CONFIRM_REQUIRED` + one-time `confirm_token`).
 pub fn button(
   label : String,
@@ -216,6 +359,7 @@ pub fn button(
     t : @ui_dsl.ThemeTokens,
     is_hov : Bool,
     is_act : Bool,
+    is_foc : Bool,
   ) -> @ui_protocol.Color? {
     let transparent = @ui_protocol.Color::rgba(0, 0, 0, 0.0)
     if text_only {
@@ -226,7 +370,7 @@ pub fn button(
       return Some(
         if is_act {
           widget_color_alpha(base, 0.18)
-        } else if is_hov {
+        } else if is_hov || is_foc {
           widget_color_alpha(base, 0.12)
         } else {
           transparent
@@ -238,7 +382,7 @@ pub fn button(
       return Some(
         if is_act {
           widget_color_alpha(base, 0.28)
-        } else if is_hov {
+        } else if is_hov || is_foc {
           widget_color_alpha(base, 0.20)
         } else {
           widget_color_alpha(base, 0.12)
@@ -250,10 +394,10 @@ pub fn button(
       return Some(
         if is_act {
           widget_color_alpha(base, 0.14)
-        } else if is_hov {
+        } else if is_hov || is_foc {
           widget_color_alpha(base, 0.08)
         } else {
-          t.bg_surface
+          transparent
         },
       )
     }
@@ -310,7 +454,7 @@ pub fn button(
         Some(
           if is_act {
             widget_color_alpha(t.text_primary, 0.14)
-          } else if is_hov {
+          } else if is_hov || is_foc {
             widget_color_alpha(t.text_primary, 0.08)
           } else {
             transparent
@@ -338,27 +482,41 @@ pub fn button(
       Secondary | Ghost => t.text_primary
     }
   }
+  let resolve_dashed_color = fn(
+    t : @ui_dsl.ThemeTokens,
+    is_hov : Bool,
+    is_act : Bool,
+    is_foc : Bool,
+  ) -> @ui_protocol.Color {
+    match variant {
+      Secondary | Ghost =>
+        if is_act {
+          t.accent_pressed
+        } else if is_hov || is_foc {
+          t.accent_hover
+        } else {
+          t.border
+        }
+      _ => {
+        let (base, hov, act) = tone_triad(t)
+        if is_act {
+          act
+        } else if is_hov || is_foc {
+          hov
+        } else {
+          base
+        }
+      }
+    }
+  }
   let resolve_border = fn(
     t : @ui_dsl.ThemeTokens,
     is_hov : Bool,
     is_act : Bool,
   ) -> (Float, @ui_protocol.Color) {
     let transparent = @ui_protocol.Color::rgba(0, 0, 0, 0.0)
-    if text_only || tertiary || quaternary {
+    if text_only || tertiary || quaternary || dashed {
       return ((0.0 : Float), transparent)
-    }
-    if dashed {
-      let (base, hov, act) = tone_triad(t)
-      return (
-        (1.5 : Float),
-        if is_act {
-          act
-        } else if is_hov {
-          hov
-        } else {
-          base
-        },
-      )
     }
     match variant {
       Primary =>
@@ -462,6 +620,34 @@ pub fn button(
   if icon_after is Some(render_after) {
     btn_children.push(render_after())
   }
+  let dashed_img_opt : @ui_dsl.Node? = if dashed {
+    let blank = Bytes::from_array([b'\x00', b'\x00', b'\x00', b'\x00'])
+    let img = @ui_dsl.image_rgba(
+      blank,
+      img_width=1,
+      img_height=1,
+      image_id=@ui_protocol.hash_rgba_image(1, 1, blank),
+      width=@ui_protocol.Size::Fill,
+      height=@ui_protocol.Size::Fill,
+      test_id?=test_id.map(fn(p) { "\{p}-dashed-border" }),
+    )
+    @ui_protocol.emit_set_layout(img.id(), {
+      ..@ui_protocol.LayoutStyle::empty(),
+      position: Some(@ui_protocol.PositionMode::Absolute),
+      top: Some((0.0 : Float)),
+      right: Some((0.0 : Float)),
+      bottom: Some((0.0 : Float)),
+      left: Some((0.0 : Float)),
+    })
+    @ui_protocol.emit_set_visual(img.id(), {
+      ..@ui_protocol.VisualStyle::empty(),
+      pointer_events_none: Some(true),
+    })
+    btn_children.push(img)
+    Some(img)
+  } else {
+    None
+  }
   let btn_width : @ui_protocol.Size = if circle {
     @ui_protocol.Size::Px(btn_height)
   } else if block {
@@ -470,6 +656,11 @@ pub fn button(
     @ui_protocol.Size::Auto
   }
   let node = @ui_dsl.row(
+    position?=if dashed {
+      Some(@ui_protocol.PositionMode::Relative)
+    } else {
+      None
+    },
     style=@ui_dsl.Style::of([
       @ui_dsl.cursor(
         if init_disabled {
@@ -485,7 +676,7 @@ pub fn button(
     padding=@ui_protocol.Edge::symmetric(vertical=0.0, horizontal=btn_px),
     align=@ui_protocol.Align::Center,
     justify=@ui_protocol.Justify::Center,
-    bg?=resolve_bg(initial_theme, false, false),
+    bg?=resolve_bg(initial_theme, false, false, false),
     radius=btn_radius(initial_theme),
     border_width=bw0,
     border_color=bc0,
@@ -494,6 +685,38 @@ pub fn button(
     test_id?,
     children=btn_children,
   )
+  if dashed_img_opt is Some(dashed_img) {
+    let btn_rect = @ui_dsl.use_node_rect(node)
+    let last_sig : Ref[(Int32, Int32, Int32, @ui_protocol.Color)?] = Ref(None)
+    let _ = @ui_reactive.use_effect(fn() {
+      let r = btn_rect.get()
+      let t = @ui_dsl.use_theme()
+      let dis = is_disabled()
+      let hov = !dis && hovered.get()
+      let act = !dis && pressed.get()
+      let foc = !dis && focused.get()
+      let rw = r.width
+      let rh = r.height
+      if rw < (2.0 : Float) || rh < (2.0 : Float) {
+        return
+      }
+      let rad = resolve_joined_radius(node.id(), btn_radius(t))
+      let col = resolve_dashed_color(t, hov, act, foc)
+      let key = (
+        (rw * (2.0 : Float)).to_int(),
+        (rh * (2.0 : Float)).to_int(),
+        (rad * (2.0 : Float)).to_int(),
+        col,
+      )
+      if last_sig.val == Some(key) {
+        return
+      }
+      last_sig.val = Some(key)
+      let (pw, ph, rgba) = render_dashed_rounded_rect_rgba(rw, rh, rad, col)
+      let img_id = @ui_protocol.hash_rgba_image(pw, ph, rgba)
+      @ui_protocol.emit_set_image(dashed_img.id(), img_id, pw, ph, rgba)
+    })
+  }
   @ui_dsl.bind_visual_style(node, fn() {
     let t = @ui_dsl.use_theme()
     let dis = is_disabled()
@@ -510,19 +733,31 @@ pub fn button(
       Warning => t.warning
       _ => t.border_focus
     }
-    let shadow : @ui_protocol.BoxShadow? = if foc {
+    // Naive UI parity: never emit a Gaussian blur shadow behind transparent/subtle
+    // Ghost, Secondary, Quaternary, Tertiary, Dashed, or Text-only buttons.
+    let use_focus_glow = match variant {
+      Ghost | Secondary => false
+      _ => !tertiary && !quaternary && !dashed && !text_only
+    }
+    let shadow : @ui_protocol.BoxShadow? = if use_focus_glow && foc {
       Some(t.focus_ring_shadow(true, color=focus_color))
-    } else if was_foc {
+    } else if use_focus_glow && was_foc {
       Some(t.focus_ring_shadow(false))
     } else {
       None
     }
     {
       ..@ui_protocol.VisualStyle::empty(),
-      bg_color: resolve_bg(t, hov, act),
+      bg_color: resolve_bg(t, hov, act, foc),
       radius: Some(resolve_joined_radius(node.id(), btn_radius(t))),
       border_width: Some(bw),
-      border_color: Some(if foc { focus_color } else { bc }),
+      border_color: Some(
+        if foc && bw > (0.0 : Float) {
+          focus_color
+        } else {
+          bc
+        },
+      ),
       shadow,
       opacity: Some(if dis { (0.5 : Float) } else { (1.0 : Float) }),
       cursor: Some(
@@ -1231,6 +1466,7 @@ fn input_password_toggle_button(
 pub fn text_input(
   value : @ui_reactive.Signal[String],
   placeholder~ : String = "",
+  placeholder_dyn? : () -> String,
   disabled~ : Bool = false,
   read_only~ : Bool = false,
   secret~ : Bool = false,
@@ -1252,6 +1488,7 @@ pub fn text_input(
   on_focus? : () -> Unit,
   on_blur? : () -> Unit,
   on_clear? : () -> Unit,
+  on_key_down? : (UInt32, Byte) -> Bool,
   on_submit~ : (String) -> Unit = fn(_) {  },
 ) -> @ui_dsl.Node {
   let form_ctx = @ui_dsl.use_form_control_context()
@@ -1286,6 +1523,7 @@ pub fn text_input(
   text_input_impl(
     value,
     placeholder~,
+    placeholder_dyn?,
     disabled=eff_disabled,
     read_only~,
     secret~,
@@ -1308,6 +1546,7 @@ pub fn text_input(
     on_focus?,
     on_blur?,
     on_clear?,
+    on_key_down?,
     on_submit~,
   )
 }
@@ -1316,6 +1555,7 @@ pub fn text_input(
 fn text_input_impl(
   value : @ui_reactive.Signal[String],
   placeholder~ : String,
+  placeholder_dyn? : () -> String,
   disabled~ : Bool,
   read_only~ : Bool,
   secret~ : Bool,
@@ -1338,6 +1578,7 @@ fn text_input_impl(
   on_focus? : () -> Unit,
   on_blur? : () -> Unit,
   on_clear? : () -> Unit,
+  on_key_down? : (UInt32, Byte) -> Bool,
   on_submit~ : (String) -> Unit,
 ) -> @ui_dsl.Node {
   let editor = TextEditState::new(initial=value.peek(), multiline=false)
@@ -1403,7 +1644,10 @@ fn text_input_impl(
         })
       }
       if cur.length() == 0 {
-        placeholder
+        match placeholder_dyn {
+          Some(pfn) => pfn()
+          None => placeholder
+        }
       } else if is_masked {
         input_mask_secret_visual(cur)
       } else {
@@ -2011,6 +2255,8 @@ fn text_input_impl(
         @ui_protocol.EventFrame::Focus(focused=is_f) => {
           focused.set(is_f)
           if is_f {
+            sync_selection()
+            ensure_caret_visible()
             if on_focus is Some(f) {
               f()
             }
@@ -2043,6 +2289,9 @@ fn text_input_impl(
           modifiers~,
           ..
         ) => {
+          if on_key_down is Some(f) && f(key_code, modifiers) {
+            return
+          }
           let m = modifiers.to_int()
           let ctrl = (
               m &
@@ -2963,6 +3212,11 @@ pub fn virtual_list_dynamic(
       row_node
     },
   )
+  @ui_protocol.emit_set_layout(list_body.id(), {
+    ..@ui_protocol.LayoutStyle::empty(),
+    width: Some(@ui_protocol.Size::Fill),
+    align: Some(@ui_protocol.Align::Stretch),
+  })
 
   let scroller = @ui_dsl.scroll_container(
     width~,

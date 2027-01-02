@@ -1,12 +1,21 @@
 ///|
+fn shader_quality_key(q : @ui_protocol.EffectQuality) -> String {
+  match q {
+    @ui_protocol.EffectQuality::Auto => "auto"
+    @ui_protocol.EffectQuality::Full => "full"
+    @ui_protocol.EffectQuality::Reduced => "reduced"
+    @ui_protocol.EffectQuality::Minimal => "minimal"
+  }
+}
+
+///|
 fn shader_live_preview_node(
   preset : String,
   speed_sig : @ui_reactive.Signal[Float],
   intensity_sig : @ui_reactive.Signal[Float],
   trigger_sig : @ui_reactive.Signal[Float],
-  quality_sig : @ui_reactive.Signal[@ui_protocol.EffectQuality],
+  q : @ui_protocol.EffectQuality,
 ) -> @ui_dsl.Node {
-  let q = quality_sig.peek()
   match preset {
     "spectrum" =>
       @ui_shader.shader_box(
@@ -176,51 +185,27 @@ fn live_shader_demo(ctx : @core.StudioContext, is_zh : Bool) -> @ui_dsl.Node {
             @ui_dsl.animate(@ui_dsl.theme_transition()),
           ]),
           children=[
-            @ui_dsl.show(fn() { preset.get() == "aurora" }, fn() {
-              shader_live_preview_node(
-                "aurora",
-                speed,
-                intensity,
-                trigger,
-                ctx.effect_quality,
-              )
-            }),
-            @ui_dsl.show(fn() { preset.get() == "spectrum" }, fn() {
-              shader_live_preview_node(
-                "spectrum",
-                speed,
-                intensity,
-                trigger,
-                ctx.effect_quality,
-              )
-            }),
-            @ui_dsl.show(fn() { preset.get() == "knob" }, fn() {
-              shader_live_preview_node(
-                "knob",
-                speed,
-                intensity,
-                trigger,
-                ctx.effect_quality,
-              )
-            }),
-            @ui_dsl.show(fn() { preset.get() == "pad" }, fn() {
-              shader_live_preview_node(
-                "pad",
-                speed,
-                intensity,
-                trigger,
-                ctx.effect_quality,
-              )
-            }),
-            @ui_dsl.show(fn() { preset.get() == "weather" }, fn() {
-              shader_live_preview_node(
-                "weather",
-                speed,
-                intensity,
-                trigger,
-                ctx.effect_quality,
-              )
-            }),
+            @ui_dsl.for_each(
+              fn() { [(preset.get(), ctx.effect_quality.get())] },
+              key=fn(p) { "\{p.0}-\{shader_quality_key(p.1)}" },
+              width=@ui_protocol.Size::Fill,
+              fn(p) {
+                @ui_dsl.row(
+                  width=@ui_protocol.Size::Fill,
+                  align=@ui_protocol.Align::Center,
+                  justify=@ui_protocol.Justify::Center,
+                  children=[
+                    shader_live_preview_node(
+                      p.0,
+                      speed,
+                      intensity,
+                      trigger,
+                      p.1,
+                    ),
+                  ],
+                )
+              },
+            ),
           ],
         ),
         @ui_dsl.row(

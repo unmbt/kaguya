@@ -268,6 +268,7 @@ typedef struct {
   HCURSOR win32_cursors[12];
   void *win32_drop_target;
   int32_t win32_ole_inited;
+  uint16_t win32_high_surrogate;
 #elif defined(__linux__)
   void *x_display;
   unsigned long x_window;

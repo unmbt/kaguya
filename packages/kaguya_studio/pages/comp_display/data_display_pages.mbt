@@ -1223,6 +1223,107 @@ fn page_image_preview(
     ),
   ])
 
+  let fit_demo = @chrome.demo_card(
+    ctx,
+    title=zh_en(
+      ctx, "四种 ImageFit 适配模式与破损回退", "4 ImageFit Modes & Broken Fallback",
+    ),
+    description=zh_en(
+      ctx, "对比 Contain / Cover / Fill / ScaleDown 四种图片填充策略，并演示资源缺失时的 fallback 兜底渲染。",
+      "Compare Contain, Cover, Fill, and ScaleDown scaling modes alongside broken-source fallback rendering.",
+    ),
+    code=(
+      #|@ui_image.image(src, width=Px(120.0), height=Px(84.0), fit=@ui_image.ImageFit::Cover)
+      #|@ui_image.image(bad_src, fallback=fn(err) { ... })
+    ),
+    test_id="demo-image-fit-modes",
+    fn() {
+      let rgba_buf : Array[Byte] = []
+      for y in 0..<24 {
+        for x in 0..<48 {
+          rgba_buf.push((30 + x * 4).to_byte())
+          rgba_buf.push((120 + y * 5).to_byte())
+          rgba_buf.push((200 - x * 2).to_byte())
+          rgba_buf.push(b'\xFF')
+        }
+      }
+      let wide_src = @ui_image.ImageSource::Rgba(
+        Bytes::from_array(rgba_buf),
+        width=48,
+        height=24,
+      )
+      let make_fit_tile = fn(
+        label : String,
+        fit_mode : @ui_image.ImageFit,
+      ) -> @ui_dsl.Node {
+        @ui_dsl.column(gap=6.0, align=@ui_protocol.Align::Center, children=[
+          @ui_dsl.row(
+            style=@ui_dsl.Style::of([
+              @ui_dsl.w(116.0),
+              @ui_dsl.h(84.0),
+              @ui_dsl.clip_overflow(),
+              @ui_dsl.radius_dyn(fn() { @ui_dsl.use_theme().radius_sm }),
+              @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface_secondary }),
+              @ui_dsl.border_dyn(fn() {
+                ((1.0 : Float), @ui_dsl.use_theme().border_subtle)
+              }),
+            ]),
+            children=[
+              @ui_image.image(
+                wide_src,
+                width=@ui_protocol.Size::Px(116.0),
+                height=@ui_protocol.Size::Px(84.0),
+                fit=fit_mode,
+              ),
+            ],
+          ),
+          themed_text(label, size=12.0, muted=true),
+        ])
+      }
+      @ui_dsl.row(
+        width=@ui_protocol.Size::Fill,
+        gap=12.0,
+        cross_gap=12.0,
+        flex_wrap=@ui_protocol.FlexWrap::Wrap,
+        children=[
+          make_fit_tile("Contain", @ui_image.ImageFit::Contain),
+          make_fit_tile("Cover", @ui_image.ImageFit::Cover),
+          make_fit_tile("Fill", @ui_image.ImageFit::Fill),
+          make_fit_tile("ScaleDown", @ui_image.ImageFit::ScaleDown),
+          @ui_dsl.column(gap=6.0, align=@ui_protocol.Align::Center, children=[
+            @ui_image.image(
+              @ui_image.ImageSource::Asset("__nonexistent_asset__.png"),
+              width=@ui_protocol.Size::Px(116.0),
+              height=@ui_protocol.Size::Px(84.0),
+              fallback=fn(_) {
+                @ui_dsl.row(
+                  style=@ui_dsl.Style::of([
+                    @ui_dsl.w(116.0),
+                    @ui_dsl.h(84.0),
+                    @ui_dsl.align(@ui_protocol.Align::Center),
+                    @ui_dsl.justify(@ui_protocol.Justify::Center),
+                    @ui_dsl.radius_dyn(fn() { @ui_dsl.use_theme().radius_sm }),
+                    @ui_dsl.bg_dyn(fn() {
+                      @ui_dsl.use_theme().bg_surface_secondary
+                    }),
+                  ]),
+                  children=[
+                    themed_text(
+                      zh_en(ctx, "加载失败兜底", "Fallback"),
+                      size=11.5,
+                      muted=true,
+                    ),
+                  ],
+                )
+              },
+            ),
+            themed_text("Fallback", size=12.0, muted=true),
+          ]),
+        ],
+      )
+    },
+  )
+
   let node = @chrome.page_animated_shell(
     [
       @chrome.page_header(
@@ -1230,14 +1331,14 @@ fn page_image_preview(
           ctx, "图片与预览 Image / ImagePreview", "Image & ImagePreview",
         ),
         subtitle=zh_en(
-          ctx, "Naive UI 风格图片展示与全视口灯箱预览（z_index=750）：内置 README 封面图、多图相册左右切换、居中底部药丸工具栏（左/右旋转、1:1、放大/缩小、真实下载、关闭）以及滚轮缩放与拖拽平移。",
-          "Naive UI-style image tiles and full-viewport Lightbox (z_index=750) showcasing README covers, multi-image ←/→ gallery switching, bottom pill toolbar (rotate L/R, 1:1, zoom, real file download, close), wheel zoom, and drag-to-pan.",
+          ctx, "Naive UI 风格图片展示、四种 ImageFit 适配模式与全视口灯箱预览（z_index=750）。",
+          "Naive UI-style image tiles, 4 ImageFit scaling modes, broken fallback, and full-viewport Lightbox.",
         ),
         badge="Media",
         test_id="page-header-image-preview",
       ),
       @chrome.demo_grid(
-        [single_demo, gallery_demo, controlled_demo],
+        [single_demo, fit_demo, gallery_demo, controlled_demo],
         single_col=true,
       ),
       api,
@@ -1247,6 +1348,12 @@ fn page_image_preview(
 
   let toc = [
     ("single-preview", zh_en(ctx, "基础单图预览", "Single Image Preview")),
+    (
+      "image-fit",
+      zh_en(
+        ctx, "四种 ImageFit 适配模式与破损回退", "4 ImageFit Modes & Broken Fallback",
+      ),
+    ),
     ("image-group", zh_en(ctx, "多图相册预览", "Multi-Image Gallery")),
     (
       "controlled-mode",
@@ -2629,9 +2736,9 @@ fn page_virtual_list(
   let dyn_code =
     #|let state = @ui_widgets.VirtualListState::new(default_height=48.0)
     #|state.set_item_height(0, 72.0)
-    #|state.scroll_to_index(120)
+    #|state.scroll_to_index(499)
     #|@ui_widgets.virtual_list_dynamic(
-    #|  fn() { 400 },
+    #|  fn() { 1000 },
     #|  state~,
     #|  viewport_height=220.0,
     #|  width=@ui_protocol.Size::Fill,
@@ -2850,7 +2957,7 @@ fn page_virtual_list(
             @ui_widgets.button(
               "Jump #500",
               variant=@ui_widgets.ButtonVariant::Secondary,
-              test_id="vlist-dyn-jump-350",
+              test_id="vlist-dyn-jump-500",
               on_click=fn() {
                 dyn_state.scroll_to_index(499)
                 dyn_jump_target.set(499)

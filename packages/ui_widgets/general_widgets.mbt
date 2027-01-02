@@ -369,8 +369,32 @@ pub fn typo_heading(
 }
 
 ///|
+fn estimate_text_natural_width(content : String, font_size : Float) -> Float {
+  let mut w : Float = 0.0
+  for ch in content {
+    let cp = ch.to_int()
+    if cp > 0x2E7F {
+      w = w + font_size
+    } else if ch == ' ' ||
+      ch == 'i' ||
+      ch == 'l' ||
+      ch == 'I' ||
+      ch == '.' ||
+      ch == ',' {
+      w = w + font_size * (0.34 : Float)
+    } else if ch == 'm' || ch == 'w' || ch == 'M' || ch == 'W' {
+      w = w + font_size * (0.82 : Float)
+    } else {
+      w = w + font_size * (0.56 : Float)
+    }
+  }
+  w
+}
+
+///|
 /// Naive UI `NEllipsis`: width-constrained text that truncates with `…` (or `line_clamp`
-/// max height) and automatically reveals the full text in a hover `tooltip` when enabled.
+/// max height) and automatically reveals the full text in a hover `tooltip` only when
+/// the text actually overflows its measured container bounds.
 pub fn ellipsis(
   content : String,
   max_width~ : Float = 240.0,
@@ -403,18 +427,82 @@ pub fn ellipsis(
     }
   })
   let max_h = Float::from_int(clamp_lines) * size * (1.45 : Float)
-  let box_node = @ui_dsl.row(
+  let clip_mask = @ui_dsl.row(
     style=@ui_dsl.Style::of([
       @ui_dsl.max_width(@ui_protocol.Size::Px(max_width)),
       @ui_dsl.max_height(@ui_protocol.Size::Px(max_h)),
       @ui_dsl.clip_overflow(),
+      @ui_dsl.pointer_events_none(),
     ]),
-    test_id?=if show_tooltip { None } else { test_id },
     children=[txt],
   )
-  if show_tooltip {
-    tooltip(content, box_node, test_id?)
-  } else {
-    box_node
+  let box_node = @ui_dsl.row(
+    style=@ui_dsl.Style::of([
+      @ui_dsl.max_width(@ui_protocol.Size::Px(max_width)),
+    ]),
+    test_id?=if show_tooltip { None } else { test_id },
+    children=[clip_mask],
+  )
+  if !show_tooltip {
+    return box_node
   }
+  let box_rect = @ui_dsl.use_node_rect(box_node)
+  let txt_rect = @ui_dsl.use_node_rect(txt)
+  let est_natural_w = estimate_text_natural_width(content, size)
+  let is_overflowing = fn() -> Bool {
+    let br = box_rect.get()
+    let tr = txt_rect.get()
+    let eff_w = if br.width > (1.0 : Float) { br.width } else { max_width }
+    if clamp_lines > 1 {
+      let multi_cap = eff_w * Float::from_int(clamp_lines)
+      tr.height > max_h + (1.0 : Float) ||
+      est_natural_w > multi_cap - (2.0 : Float)
+    } else {
+      tr.width > eff_w + (1.0 : Float) || est_natural_w > eff_w - (2.0 : Float)
+    }
+  }
+  let tip_open = @ui_reactive.use_signal(false)
+  let _ = @ui_reactive.use_effect(fn() {
+    if !is_overflowing() && tip_open.peek() {
+      tip_open.set(false)
+    }
+  })
+  popover(
+    open=tip_open,
+    placement=@ui_base.FloatingPlacement::Top,
+    trigger_mode=PopoverTrigger::Hover,
+    show_arrow=true,
+    delay_ms=120.0,
+    on_open_change=fn(next_open) {
+      if next_open && !@ui_reactive.untracked(is_overflowing) {
+        tip_open.set(false)
+      }
+    },
+    test_id?,
+    trigger=fn() { box_node },
+    content=fn() {
+      let tip_txt = @ui_dsl.text(
+        content,
+        size=12.5,
+        color=t0.text_primary,
+        overflow=@ui_protocol.TextOverflow::Wrap,
+      )
+      @ui_dsl.bind_text_style(tip_txt, fn() {
+        let t = @ui_dsl.use_theme()
+        {
+          font_size: 12.5,
+          weight: @ui_protocol.FontWeight::Regular,
+          color: t.text_primary,
+          align: @ui_protocol.TextAlign::Left,
+          monospace: false,
+        }
+      })
+      @ui_dsl.column(
+        style=@ui_dsl.Style::of([
+          @ui_dsl.max_width(@ui_protocol.Size::Px(320.0)),
+        ]),
+        children=[tip_txt],
+      )
+    },
+  )
 }

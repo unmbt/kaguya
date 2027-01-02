@@ -850,3 +850,66 @@ test "nested_outlet supports directional order slide transitions" {
   scope.dispose()
   @ui_protocol.clear_direct_sink()
 }
+
+///|
+test "nested_outlet supports directional vertical slide transitions matching menu order" {
+  @ui_protocol.reset_bridge()
+  @ui_dsl.reset_dsl_mounts()
+  let enter_tys : Array[Float] = []
+  let exit_tys : Array[Float] = []
+  @ui_protocol.set_direct_sink(fn(cmd) {
+    match cmd {
+      @ui_protocol.Command::SetTransform(transform~, ..) =>
+        if transform.ty != (0.0 : Float) {
+          enter_tys.push(transform.ty)
+        }
+      @ui_protocol.Command::SetTransformWithVelocity(transform~, ..) =>
+        if transform.ty != (0.0 : Float) {
+          exit_tys.push(transform.ty)
+        }
+      _ => ()
+    }
+  })
+
+  let router = @ui_router.Router::new(
+    TestRoute::Settings(section="intro"),
+    store_key="p22_vert_nested",
+  )
+  let tr = @ui_protocol.Transition::Tween(
+    duration_ms=160.0,
+    easing=@ui_protocol.Easing::EaseOut,
+  )
+  let (_, scope) = @ui_reactive.with_scope(fn() {
+    let _ = @ui_router.nested_outlet(
+      router,
+      match_branch=fn(r) {
+        match r {
+          Settings(section~) => Some(section)
+          _ => None
+        }
+      },
+      render=fn(sec) { @ui_dsl.text(sec) },
+      order=fn(sec) { if sec == "intro" { 0 } else { 1 } },
+      slide_axis=@ui_router.SlideAxis::Vertical,
+      slide_distance=44.0,
+      enter_transition=tr,
+      exit_transition=tr,
+    )
+  })
+
+  // Moving DOWN menu (0 -> 1): outgoing exits UP (-44.0), incoming enters from BELOW (+44.0)
+  assert_eq(router.push(TestRoute::Settings(section="quickstart")), true)
+  assert_eq(exit_tys, [(-44.0 : Float)])
+  assert_eq(enter_tys, [(44.0 : Float)])
+
+  // Moving UP menu (1 -> 0): outgoing exits DOWN (+44.0), incoming enters from ABOVE (-44.0)
+  enter_tys.clear()
+  exit_tys.clear()
+  assert_eq(router.push(TestRoute::Settings(section="intro")), true)
+  assert_eq(exit_tys, [(44.0 : Float)])
+  assert_eq(enter_tys, [(-44.0 : Float)])
+
+  let _ = @ui_dsl.tick_exiting_transitions(200.0)
+  scope.dispose()
+  @ui_protocol.clear_direct_sink()
+}

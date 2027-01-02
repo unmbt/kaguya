@@ -2544,8 +2544,8 @@ pub fn NativeWindow::run_loop(
           app.active_animation_count() > 0 ||
           @ui_protocol.has_active_frame_timers()
         )
-      if app.ime_composition() is Some(comp) {
-        self.set_ime_candidate_rect(comp.candidate_rect)
+      if app.focused_ime_anchor_rect() is Some(ime_rect) {
+        self.set_ime_candidate_rect(ime_rect)
       }
       // Only pay full A11y tree diff/JSON serialization cost when an OS assistive client is connected.
       if a11y_active {
@@ -2701,8 +2701,8 @@ pub fn NativeWindow::pump_frame(
   let _ = @ui_reactive.drain_ui_tasks()
   let _ = self.drain_a11y_actions(app)
   app.advance(ms=dt_ms)
-  if app.ime_composition() is Some(comp) {
-    self.set_ime_candidate_rect(comp.candidate_rect)
+  if app.focused_ime_anchor_rect() is Some(ime_rect) {
+    self.set_ime_candidate_rect(ime_rect)
   }
   let _ = self.sync_a11y(app)
   let _ = self.render_and_present(app, bg~)

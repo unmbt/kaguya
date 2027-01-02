@@ -1,6 +1,6 @@
 # Kaguya 下一阶段需求规格说明书（Phase 20–22：无损性能优化、Naive UI 深度对标与 Studio 重塑）
 
-> **文档状态**：`Proposed`（基于 `9e5994a` 基线的四份全栈只读审计汇总整理）
+> **文档状态**：`Implemented`（Phase 20 全栈无损性能优化、Phase 21 Naive UI 深度对标组件体系、Phase 22 Kaguya Studio/Demo Apps/Examples 全面重塑及文档门禁均已完成闭环验收）
 >
 > **前置基线**：Phase 0–19 均已闭环落地（双模式 Host/Guest 协议、Push-Pull 响应式、SoA 引擎、多 Pass GPU 特效管线、`ui_store` 插件与持久化、`ui_router` 守卫与工作区、`kaguya add` 模板体系、51 页 Kaguya Studio）。
 >

@@ -1,5 +1,5 @@
 ///|
-/// Phase 5/8 desktop widget showcase demonstrating reactive Light/Dark theming,
+/// Desktop widget showcase demonstrating reactive Light/Dark theming,
 /// composable `Style::of([...])`, zero `Some(...)` optional parameters,
 /// and the full interactive widget kit.
 pub fn showcase_app() -> @ui_dsl.Node {
@@ -10,7 +10,8 @@ pub fn showcase_app() -> @ui_dsl.Node {
   let plan = @ui_reactive.use_signal("pro")
   let volume = @ui_reactive.use_signal((40.0 : Float))
   let region = @ui_reactive.use_signal("tokyo")
-  let faq_open = @ui_reactive.use_signal(false)
+  let faq_expanded : @ui_reactive.Signal[Array[String]] = @ui_reactive.use_signal([],
+  )
   let modal_open = @ui_reactive.use_signal(false)
   let under_clicks = @ui_reactive.use_signal(0)
 
@@ -45,7 +46,7 @@ pub fn showcase_app() -> @ui_dsl.Node {
     let header = @ui_dsl.row(width=Fill, align=Center, justify=SpaceBetween, children=[
       @ui_dsl.row(gap=8.0, align=Center, children=[
         title,
-        @ui_widgets.badge("Phase 8", variant=Accent, test_id="showcase-badge"),
+        @ui_widgets.badge("Kaguya UI", variant=Accent, test_id="showcase-badge"),
       ]),
       @ui_widgets.switch_toggle(
         dark_mode,
@@ -108,9 +109,10 @@ pub fn showcase_app() -> @ui_dsl.Node {
             test_id="under-btn",
             on_click=fn() { under_clicks.update(fn(n) { n + 1 }) },
           ),
-          @ui_dsl.text_dyn(
+          demo_themed_text_dyn(
             fn() { "clicks=\{under_clicks.get()}" },
             size=12.0,
+            muted=true,
             test_id="under-clicks-text",
           ),
         ]),
@@ -118,19 +120,19 @@ pub fn showcase_app() -> @ui_dsl.Node {
     }
 
     let details_panel = fn() {
-      @ui_widgets.accordion(
-        faq_open,
-        title="Architecture Notes",
-        test_id="faq-accordion",
-        children=fn() {
-          [
-            @ui_dsl.text(
+      @ui_widgets.collapse(
+        [
+          @ui_widgets.CollapseItem::new(id="arch", title="Architecture Notes", fn() {
+            demo_themed_text(
               "Zero-relayout reactive theming and z-ordered overlays.",
               size=13.0,
               test_id="faq-body-text",
-            ),
-          ]
-        },
+            )
+          }),
+        ],
+        expanded=faq_expanded,
+        lazy_mount=true,
+        test_id="faq-accordion",
       )
     }
 
@@ -154,7 +156,7 @@ pub fn showcase_app() -> @ui_dsl.Node {
       test_id="confirm-modal",
       children=fn() {
         [
-          @ui_dsl.text(
+          demo_themed_text(
             "Modal overlays trap pointer events cleanly.",
             size=13.0,
             test_id="modal-body-text",

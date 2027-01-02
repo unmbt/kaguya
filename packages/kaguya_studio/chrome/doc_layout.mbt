@@ -2,28 +2,24 @@
 fn sidebar_nav_row(
   ctx : @core.StudioContext,
   item : @core.NavItem,
+  item_rects : Map[String, @ui_reactive.ReadonlySignal[@ui_dsl.NodeRect]],
 ) -> @ui_dsl.Node {
   let is_active = fn() -> Bool { ctx.router.current() == item.route }
-  let indicator = @ui_dsl.row(
-    style=@ui_dsl.Style::of([
-      @ui_dsl.w(3.0),
-      @ui_dsl.h(14.0),
-      @ui_dsl.radius(2.0),
-      @ui_dsl.animate(@ui_protocol.Transition::snappy()),
-      @ui_dsl.bg_dyn(fn() {
-        if is_active() {
-          @ui_dsl.use_theme().accent_primary
-        } else {
-          transparent()
-        }
-      }),
-    ]),
+  let hovered = @ui_reactive.use_signal(false)
+  let nav_text_tr = @ui_protocol.Transition::Tween(
+    duration_ms=260.0,
+    easing=@ui_protocol.Easing::EaseInOut,
+  )
+  // Reserve 3px slot on the left so label aligns cleanly with the sliding accent bar inside `sidebar-active-pill`.
+  let indicator_spacer = @ui_dsl.row(
+    style=@ui_dsl.Style::of([@ui_dsl.w(3.0), @ui_dsl.h(14.0)]),
   )
   let title_node = themed_text_dyn(
     fn() { item.title(ctx.is_zh()) },
     size=13.0,
     weight=@ui_protocol.FontWeight::Regular,
     overflow=@ui_protocol.TextOverflow::Ellipsis,
+    animate=nav_text_tr,
     color_fn=fn(t) {
       if is_active() {
         t.accent_primary
@@ -56,7 +52,7 @@ fn sidebar_nav_row(
       @ui_dsl.shrinkable(),
       @ui_dsl.clip_overflow(),
     ]),
-    children=[indicator, title_wrap],
+    children=[indicator_spacer, title_wrap],
   )
   let row_children : Array[@ui_dsl.Node] = [left_pair]
   if !item.badge.is_empty() {
@@ -92,8 +88,8 @@ fn sidebar_nav_row(
       @ui_dsl.animate(@ui_protocol.Transition::snappy()),
       @ui_dsl.bg_dyn(fn() {
         let t = @ui_dsl.use_theme()
-        if is_active() {
-          color_alpha(t.accent_primary, b'\x22')
+        if hovered.get() && !is_active() {
+          color_alpha(t.text_primary, b'\x0C')
         } else {
           transparent()
         }
@@ -102,6 +98,31 @@ fn sidebar_nav_row(
     test_id="sidebar-item-" + item.slug,
     children=row_children,
   )
+  item_rects[item.route.to_path()] = @ui_dsl.use_node_rect(row_node)
+  let hover_hid = @ui_protocol.register_handler(fn(ev) {
+    match ev {
+      @ui_protocol.EventFrame::Pointer(
+        kind=@ui_protocol.EventKind::PointerEnter,
+        ..
+      ) => hovered.set(true)
+      @ui_protocol.EventFrame::Pointer(
+        kind=@ui_protocol.EventKind::PointerLeave,
+        ..
+      ) => hovered.set(false)
+      _ => ()
+    }
+  })
+  @ui_protocol.emit_bind_event(
+    row_node.id(),
+    @ui_protocol.EventKind::PointerEnter,
+    hover_hid,
+  )
+  @ui_protocol.emit_bind_event(
+    row_node.id(),
+    @ui_protocol.EventKind::PointerLeave,
+    hover_hid,
+  )
+  @ui_reactive.on_cleanup(fn() { @ui_protocol.unregister_handler(hover_hid) })
   bind_clickable(
     row_node,
     item.title_en,
@@ -112,12 +133,49 @@ fn sidebar_nav_row(
 }
 
 ///|
-fn build_sidebar_groups(
+fn build_sidebar_menu(
   ctx : @core.StudioContext,
   groups : Array[@core.NavGroup],
-) -> Array[@ui_dsl.Node] {
+) -> @ui_dsl.Node {
   let multi = groups.length() > 1
-  let nodes : Array[@ui_dsl.Node] = []
+  let item_rects : Map[String, @ui_reactive.ReadonlySignal[@ui_dsl.NodeRect]] = Map([],
+  )
+  let pill_visible = @ui_reactive.use_signal(false)
+  let pill_tr = @ui_protocol.Transition::spring_duration(
+    duration_s=0.28,
+    bounce=0.06,
+  )
+  let pill_bar = @ui_dsl.row(
+    style=@ui_dsl.Style::of([
+      @ui_dsl.w(3.0),
+      @ui_dsl.h(14.0),
+      @ui_dsl.radius(2.0),
+      @ui_dsl.pointer_events_none(),
+      @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().accent_primary }),
+      @ui_dsl.animate(@ui_dsl.theme_transition()),
+    ]),
+  )
+  let active_pill = @ui_dsl.row(
+    position=@ui_protocol.PositionMode::Absolute,
+    top=0.0,
+    left=0.0,
+    z_index=0,
+    width=@ui_protocol.Size::Px(0.0),
+    height=@ui_protocol.Size::Px(0.0),
+    style=@ui_dsl.Style::of([
+      @ui_dsl.pad_edge(@ui_protocol.Edge::only(left=10.0)),
+      @ui_dsl.align(@ui_protocol.Align::Center),
+      @ui_dsl.pointer_events_none(),
+      @ui_dsl.opacity_dyn(fn() { if pill_visible.get() { 1.0 } else { 0.0 } }),
+      @ui_dsl.radius_dyn(fn() { @ui_dsl.use_theme().radius_sm }),
+      @ui_dsl.bg_dyn(fn() {
+        color_alpha(@ui_dsl.use_theme().accent_primary, b'\x22')
+      }),
+    ]),
+    test_id="sidebar-active-pill",
+    children=[pill_bar],
+  )
+  let nodes : Array[@ui_dsl.Node] = [active_pill]
   for group in groups {
     let g = group
     let header_txt = themed_text_dyn(
@@ -144,7 +202,7 @@ fn build_sidebar_groups(
     )
     let item_nodes : Array[@ui_dsl.Node] = [group_header]
     for item in g.items {
-      item_nodes.push(sidebar_nav_row(ctx, item))
+      item_nodes.push(sidebar_nav_row(ctx, item, item_rects))
     }
     nodes.push(
       @ui_dsl.column(
@@ -154,14 +212,58 @@ fn build_sidebar_groups(
       ),
     )
   }
-  nodes
+  let host = @ui_dsl.column(
+    position=@ui_protocol.PositionMode::Relative,
+    width=@ui_protocol.Size::Fill,
+    gap=10.0,
+    children=nodes,
+  )
+  let host_rect = @ui_dsl.use_node_rect(host)
+  let pill_initialized : Ref[Bool] = Ref(false)
+  let _ = @ui_reactive.use_effect(fn() {
+    let cur_path = ctx.router.current().to_path()
+    let hr = host_rect.get()
+    match item_rects.get(cur_path) {
+      Some(rect_sig) => {
+        let ir = rect_sig.get()
+        if ir.height > (0.5 : Float) && ir.width > (0.5 : Float) {
+          let rel_x = ir.x - hr.x
+          let rel_y = ir.y - hr.y
+          if !pill_initialized.val {
+            pill_initialized.val = true
+            @ui_protocol.emit_set_transition(
+              active_pill.id(),
+              0xFFFFU,
+              @ui_protocol.Transition::Instant,
+            )
+          } else {
+            @ui_protocol.emit_set_transition(active_pill.id(), 0xFFFFU, pill_tr)
+          }
+          @ui_protocol.emit_set_layout(active_pill.id(), {
+            ..@ui_protocol.LayoutStyle::empty(),
+            width: Some(@ui_protocol.Size::Px(ir.width)),
+            height: Some(@ui_protocol.Size::Px(ir.height)),
+          })
+          @ui_protocol.emit_set_transform(
+            active_pill.id(),
+            @ui_protocol.Transform2D::translate(rel_x, rel_y),
+          )
+          if !pill_visible.peek() {
+            pill_visible.set(true)
+          }
+        }
+      }
+      None => ()
+    }
+  })
+  host
 }
 
 ///|
 priv struct TocAnchorEntry {
   id : Int32
   title : String
-  rect_sig : @ui_reactive.ReadonlySignal[@ui_dsl.NodeRect]
+  rect_ref : Ref[@ui_dsl.NodeRect]
 }
 
 ///|
@@ -170,13 +272,16 @@ priv struct TocAnchorEntry {
 struct TocScrollController {
   mut next_id : Int32
   mut scroll_node_id : @ui_protocol.NodeId?
-  mut scroll_rect_sig : @ui_reactive.ReadonlySignal[@ui_dsl.NodeRect]?
+  mut scroll_rect_ref : Ref[@ui_dsl.NodeRect]?
   anchors : Array[TocAnchorEntry]
   selected_anchor : @ui_reactive.Signal[String]
   toc_sig : @ui_reactive.Signal[Array[(String, String)]]
   mut locked_anchor : String?
   mut locked_target_y : Float
   mut last_scroll_y : Float
+  mut cached_toc_len : Int32
+  mut cached_anchor_len : Int32
+  mut cached_pairs : Array[(String, Ref[@ui_dsl.NodeRect])]
 }
 
 ///|
@@ -194,13 +299,16 @@ pub fn TocScrollController::new(
   {
     next_id: 1,
     scroll_node_id: None,
-    scroll_rect_sig: None,
+    scroll_rect_ref: None,
     anchors: [],
     selected_anchor: @ui_reactive.use_signal(first),
     toc_sig,
     locked_anchor: None,
     locked_target_y: 0.0,
     last_scroll_y: 0.0,
+    cached_toc_len: -1,
+    cached_anchor_len: -1,
+    cached_pairs: [],
   }
 }
 
@@ -218,11 +326,33 @@ pub fn with_toc_controller(
 /// `TocScrollController` (if present) for automatic scroll-spy and click-to-scroll.
 pub fn register_toc_anchor(title : String, node : @ui_dsl.Node) -> Unit {
   if @ui_reactive.use_context(toc_controller_context) is Some(ctrl) {
-    let rect_sig = @ui_dsl.use_node_rect(node)
+    let rect_ref : Ref[@ui_dsl.NodeRect] = Ref({
+      x: (0.0 : Float),
+      y: (0.0 : Float),
+      width: (0.0 : Float),
+      height: (0.0 : Float),
+    })
+    let hid = @ui_protocol.register_handler(fn(evt) {
+      if evt is @ui_protocol.EventFrame::LayoutChanged(x~, y~, width~, height~) {
+        rect_ref.val = { x, y, width, height, }
+      }
+    })
+    @ui_protocol.emit_bind_event(
+      node.id(),
+      @ui_protocol.EventKind::LayoutChanged,
+      hid,
+    )
     let entry_id = ctrl.next_id
     ctrl.next_id = ctrl.next_id + 1
-    ctrl.anchors.push({ id: entry_id, title, rect_sig, })
+    ctrl.anchors.push({ id: entry_id, title, rect_ref, })
+    ctrl.cached_anchor_len = -1
     @ui_reactive.on_cleanup(fn() {
+      @ui_protocol.emit_bind_event(
+        node.id(),
+        @ui_protocol.EventKind::LayoutChanged,
+        @ui_protocol.HandlerId::new(0U),
+      )
+      @ui_protocol.unregister_handler(hid)
       let mut found = -1
       for i in 0..<ctrl.anchors.length() {
         if ctrl.anchors[i].id == entry_id {
@@ -233,6 +363,7 @@ pub fn register_toc_anchor(title : String, node : @ui_dsl.Node) -> Unit {
       if found >= 0 {
         let _ = ctrl.anchors.remove(found)
       }
+      ctrl.cached_anchor_len = -1
     })
   }
 }
@@ -269,74 +400,94 @@ fn TocScrollController::resolve_anchor_offsets(
   if toc_items.length() == 0 || self.anchors.length() == 0 {
     return out
   }
-  let scroll_top : Float = match self.scroll_rect_sig {
-    Some(sr) => sr.peek().y
+  let scroll_top : Float = match self.scroll_rect_ref {
+    Some(sr) => sr.val.y
     None => (0.0 : Float)
   }
-  let sorted : Array[(String, Float)] = []
-  for a in self.anchors {
-    let r = a.rect_sig.peek()
-    if r.height > (0.0 : Float) || r.y > (0.0 : Float) {
-      let rel_y = r.y - scroll_top - (20.0 : Float)
-      let clamped_y = if rel_y < (0.0 : Float) { (0.0 : Float) } else { rel_y }
-      sorted.push((a.title, clamped_y))
-    }
-  }
-  if sorted.length() == 0 {
-    return out
-  }
-  for i in 1..<sorted.length() {
-    let key = sorted[i]
-    let mut j = i - 1
-    while j >= 0 && sorted[j].1 > key.1 {
-      sorted[j + 1] = sorted[j]
-      j = j - 1
-    }
-    sorted[j + 1] = key
-  }
-  let used : Array[Bool] = Array::make(sorted.length(), false)
-  let matched : Array[Int32] = Array::make(toc_items.length(), -1)
-  for ti in 0..<toc_items.length() {
-    let (aid, alabel) = toc_items[ti]
-    let norm_l = toc_norm_text(alabel)
-    let norm_id = toc_norm_text(aid)
-    let mut best_idx = -1
-    for ai in 0..<sorted.length() {
-      if used[ai] {
-        continue
-      }
-      let norm_t = toc_norm_text(sorted[ai].0)
-      if norm_t == norm_l ||
-        (
-          norm_l.length() >= 2 &&
-          (norm_t.contains(norm_l) || norm_l.contains(norm_t))
-        ) ||
-        (norm_id.length() >= 3 && norm_t.contains(norm_id)) {
-        best_idx = ai
-        break
+  if self.cached_toc_len != toc_items.length() ||
+    self.cached_anchor_len != self.anchors.length() {
+    let sorted : Array[(String, Float, Ref[@ui_dsl.NodeRect])] = []
+    for a in self.anchors {
+      let r = a.rect_ref.val
+      if r.height > (0.0 : Float) || r.y > (0.0 : Float) {
+        let doc_y = r.y - scroll_top + self.last_scroll_y - (20.0 : Float)
+        let clamped_y = if doc_y < (0.0 : Float) {
+          (0.0 : Float)
+        } else {
+          doc_y
+        }
+        sorted.push((a.title, clamped_y, a.rect_ref))
       }
     }
-    if best_idx >= 0 {
-      matched[ti] = best_idx
-      used[best_idx] = true
+    if sorted.length() == 0 {
+      return out
     }
+    for i in 1..<sorted.length() {
+      let key = sorted[i]
+      let mut j = i - 1
+      while j >= 0 && sorted[j].1 > key.1 {
+        sorted[j + 1] = sorted[j]
+        j = j - 1
+      }
+      sorted[j + 1] = key
+    }
+    let used : Array[Bool] = Array::make(sorted.length(), false)
+    let matched : Array[Int32] = Array::make(toc_items.length(), -1)
+    let norm_sorted : Array[String] = sorted.map(fn(s) { toc_norm_text(s.0) })
+    for ti in 0..<toc_items.length() {
+      let (aid, alabel) = toc_items[ti]
+      let norm_l = toc_norm_text(alabel)
+      let norm_id = toc_norm_text(aid)
+      let mut best_idx = -1
+      for ai in 0..<sorted.length() {
+        if used[ai] {
+          continue
+        }
+        let norm_t = norm_sorted[ai]
+        if norm_t == norm_l ||
+          (
+            norm_l.length() >= 2 &&
+            (norm_t.contains(norm_l) || norm_l.contains(norm_t))
+          ) ||
+          (norm_id.length() >= 3 && norm_t.contains(norm_id)) {
+          best_idx = ai
+          break
+        }
+      }
+      if best_idx >= 0 {
+        matched[ti] = best_idx
+        used[best_idx] = true
+      }
+    }
+    let pairs : Array[(String, Ref[@ui_dsl.NodeRect])] = Array(
+      capacity=toc_items.length(),
+    )
+    let mut cursor = 0
+    for ti in 0..<toc_items.length() {
+      if matched[ti] < 0 {
+        while cursor < sorted.length() && used[cursor] {
+          cursor = cursor + 1
+        }
+        if cursor < sorted.length() {
+          matched[ti] = cursor
+          used[cursor] = true
+          cursor = cursor + 1
+        } else {
+          matched[ti] = sorted.length() - 1
+        }
+      }
+      let idx = matched[ti]
+      pairs.push((toc_items[ti].0, sorted[idx].2))
+    }
+    self.cached_toc_len = toc_items.length()
+    self.cached_anchor_len = self.anchors.length()
+    self.cached_pairs = pairs
   }
-  let mut cursor = 0
-  for ti in 0..<toc_items.length() {
-    if matched[ti] < 0 {
-      while cursor < sorted.length() && used[cursor] {
-        cursor = cursor + 1
-      }
-      if cursor < sorted.length() {
-        matched[ti] = cursor
-        used[cursor] = true
-        cursor = cursor + 1
-      } else {
-        matched[ti] = sorted.length() - 1
-      }
-    }
-    let idx = matched[ti]
-    out.push((toc_items[ti].0, sorted[idx].1))
+  for pair in self.cached_pairs {
+    let r = pair.1.val
+    let doc_y = r.y - scroll_top + self.last_scroll_y - (20.0 : Float)
+    let clamped_y = if doc_y < (0.0 : Float) { (0.0 : Float) } else { doc_y }
+    out.push((pair.0, clamped_y))
   }
   out
 }
@@ -418,15 +569,37 @@ pub fn TocScrollController::scroll_to_anchor(
 pub fn bind_toc_scroll_container(
   ctrl : TocScrollController,
   scroll_node : @ui_dsl.Node,
+  on_scroll_y? : (Float) -> Unit,
 ) -> Unit {
-  let rect_sig = @ui_dsl.use_node_rect(scroll_node)
+  let rect_ref : Ref[@ui_dsl.NodeRect] = Ref({
+    x: (0.0 : Float),
+    y: (0.0 : Float),
+    width: (0.0 : Float),
+    height: (0.0 : Float),
+  })
+  let rect_hid = @ui_protocol.register_handler(fn(evt) {
+    if evt is @ui_protocol.EventFrame::LayoutChanged(x~, y~, width~, height~) {
+      rect_ref.val = { x, y, width, height, }
+    }
+  })
+  @ui_protocol.emit_bind_event(
+    scroll_node.id(),
+    @ui_protocol.EventKind::LayoutChanged,
+    rect_hid,
+  )
   ctrl.scroll_node_id = Some(scroll_node.id())
-  ctrl.scroll_rect_sig = Some(rect_sig)
+  ctrl.scroll_rect_ref = Some(rect_ref)
   ctrl.locked_anchor = None
   ctrl.last_scroll_y = 0.0
+  ctrl.cached_anchor_len = -1
   let scroll_hid = @ui_protocol.register_handler(fn(evt) {
     match evt {
-      @ui_protocol.EventFrame::Scroll(scroll_y~, ..) => ctrl.on_scroll(scroll_y)
+      @ui_protocol.EventFrame::Scroll(scroll_y~, ..) => {
+        ctrl.on_scroll(scroll_y)
+        if on_scroll_y is Some(cb) {
+          cb(scroll_y)
+        }
+      }
       _ => ()
     }
   })
@@ -436,10 +609,16 @@ pub fn bind_toc_scroll_container(
     scroll_hid,
   )
   @ui_reactive.on_cleanup(fn() {
+    @ui_protocol.emit_bind_event(
+      scroll_node.id(),
+      @ui_protocol.EventKind::LayoutChanged,
+      @ui_protocol.HandlerId::new(0U),
+    )
+    @ui_protocol.unregister_handler(rect_hid)
     @ui_protocol.unregister_handler(scroll_hid)
     if ctrl.scroll_node_id == Some(scroll_node.id()) {
       ctrl.scroll_node_id = None
-      ctrl.scroll_rect_sig = None
+      ctrl.scroll_rect_ref = None
     }
   })
 }
@@ -486,10 +665,9 @@ pub fn doc_layout_shell(
       @ui_dsl.w_fill(),
       @ui_dsl.h_fill(),
       @ui_dsl.pad(12.0),
-      @ui_dsl.gap(10.0),
     ]),
     test_id="doc-sidebar-scroll",
-    children=build_sidebar_groups(ctx, groups),
+    children=[build_sidebar_menu(ctx, groups)],
   )
   let sidebar_tr = @ui_protocol.Transition::Tween(
     duration_ms=260.0,
@@ -820,10 +998,22 @@ pub fn doc_layout_shell(
           @ui_dsl.animate(@ui_dsl.theme_transition()),
         ]),
       )
+      let toc_scroll = @ui_dsl.scroll_container(
+        style=@ui_dsl.Style::of([
+          @ui_dsl.w_fill(),
+          @ui_dsl.h_fill(),
+          @ui_dsl.flex_grow(1.0),
+          @ui_dsl.min_height(@ui_protocol.Size::Px(0.0)),
+        ]),
+        scrollbar_mode=@ui_protocol.ScrollbarMode::Overlay,
+        test_id="doc-toc-scroll",
+        children=[toc_list],
+      )
       let toc_inner = @ui_dsl.column(
         style=@ui_dsl.Style::of([
           @ui_dsl.w(179.0),
           @ui_dsl.h_fill(),
+          @ui_dsl.min_height(@ui_protocol.Size::Px(0.0)),
           @ui_dsl.gap(6.0),
           @ui_dsl.pad_edge(
             @ui_protocol.Edge::only(
@@ -836,7 +1026,7 @@ pub fn doc_layout_shell(
           @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_canvas }),
           @ui_dsl.animate(@ui_dsl.theme_transition()),
         ]),
-        children=[toc_heading, toc_list],
+        children=[toc_heading, toc_scroll],
       )
       @ui_dsl.row(
         style=@ui_dsl.Style::of([

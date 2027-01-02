@@ -2587,7 +2587,24 @@ fn NodeArena::emit_display_slot(
       self.is_slot_focus_active(slot)
     let raw_s = self.selection_start[slot]
     let raw_e = self.selection_end[slot]
-    let has_sel = is_editable && raw_s != raw_e
+    let active_ime : (ImeComposition, Int32)? = match self.ime_composition {
+      Some(comp) =>
+        if comp.preedit.length() > 0 {
+          match self.slot_of(comp.node_id) {
+            Some(owner_slot) =>
+              if self.find_ime_text_slot(owner_slot) == slot {
+                Some((comp, owner_slot))
+              } else {
+                None
+              }
+            None => None
+          }
+        } else {
+          None
+        }
+      None => None
+    }
+    let has_sel = is_editable && raw_s != raw_e && active_ime is None
     let wrap_w : Float? = if rect.width > (0.0 : Float) {
       Some(rect.width)
     } else {
@@ -2596,25 +2613,54 @@ fn NodeArena::emit_display_slot(
     let text_ov = visual.text_overflow
     let is_ellipsis = text_ov == Some(@ui_protocol.TextOverflow::Ellipsis)
     let is_clip = text_ov == Some(@ui_protocol.TextOverflow::Clip)
-    let display_content = if is_ellipsis && rect.width > (0.0 : Float) {
-      self.text_cache.get_or_truncate_ellipsis(
-        self.text_content[slot],
-        self.text_style[slot],
-        rect.width,
-      )
-    } else {
-      self.text_content[slot]
+    let mut render_text_style = self.text_style[slot]
+    let mut ime_preedit_lo : Int32 = -1
+    let mut ime_preedit_hi : Int32 = -1
+    let mut ime_caret_idx : Int32 = self.caret_pos[slot]
+    let display_content = match active_ime {
+      Some((comp, owner_slot)) => {
+        let (merged, pre_lo, pre_hi, caret_idx, is_ph) = self.splice_ime_preedit(
+          owner_slot,
+          slot,
+          comp.preedit,
+          comp.cursor_end,
+        )
+        ime_preedit_lo = pre_lo
+        ime_preedit_hi = pre_hi
+        ime_caret_idx = caret_idx
+        if is_ph {
+          let pc = render_text_style.color
+          let lum = pc.r.to_int() * 299 +
+            pc.g.to_int() * 587 +
+            pc.b.to_int() * 114
+          let crisp_col = if lum >= 110000 {
+            @ui_protocol.Color::rgba(241, 245, 249, 0.92)
+          } else {
+            @ui_protocol.Color::rgba(31, 41, 55, 0.92)
+          }
+          render_text_style = { ..render_text_style, color: crisp_col, }
+        }
+        merged
+      }
+      None =>
+        if is_ellipsis && rect.width > (0.0 : Float) {
+          self.text_cache.get_or_truncate_ellipsis(
+            self.text_content[slot],
+            render_text_style,
+            rect.width,
+          )
+        } else {
+          self.text_content[slot]
+        }
     }
     let text_max_w : Float? = if is_ellipsis || is_clip { None } else { wrap_w }
     let clip_text = (is_ellipsis || is_clip) &&
       draw_rect.width > (0.0 : Float) &&
       draw_rect.height > (0.0 : Float)
-    let laid_opt : LaidOutText? = if has_sel || focused {
+    let laid_opt : LaidOutText? = if has_sel || focused || active_ime is Some(_) {
       Some(
         self.text_cache.get_or_layout(
-          display_content,
-          self.text_style[slot],
-          text_max_w,
+          display_content, render_text_style, text_max_w,
         ),
       )
     } else {
@@ -2694,25 +2740,97 @@ fn NodeArena::emit_display_slot(
         x=draw_rect.x,
         y=draw_rect.y,
         content=display_content,
-        style=self.text_style[slot],
+        style=render_text_style,
         opacity~,
         scale_x=eff_sx,
         scale_y=eff_sy,
         max_width=text_max_w,
       ),
     )
+    if active_ime is Some(_) &&
+      ime_preedit_hi > ime_preedit_lo &&
+      laid_opt is Some(laid) {
+      let uc = render_text_style.color
+      let underline_col : @ui_protocol.Color = {
+        r: uc.r,
+        g: uc.g,
+        b: uc.b,
+        a: b'\x8C',
+      }
+      for line in laid.lines {
+        if ime_preedit_hi <= line.logical_start ||
+          ime_preedit_lo > line.logical_end {
+          continue
+        }
+        let line_lo = if ime_preedit_lo > line.logical_start {
+          ime_preedit_lo
+        } else {
+          line.logical_start
+        }
+        let line_hi = if ime_preedit_hi < line.logical_end {
+          ime_preedit_hi
+        } else {
+          line.logical_end
+        }
+        let mut x0 = line.x_offset
+        let mut x1 = line.x_offset
+        let mut cursor_x = line.x_offset
+        let mut found_x0 = line_lo <= line.logical_start
+        let mut found_x1 = false
+        for cl in line.clusters {
+          if !found_x0 && cl.char_start >= line_lo {
+            x0 = cursor_x
+            found_x0 = true
+          }
+          let next_x = cursor_x + cl.advance
+          if cl.char_end <= line_hi {
+            x1 = next_x
+            found_x1 = true
+          } else if cl.char_start < line_hi {
+            x1 = next_x
+            found_x1 = true
+          }
+          cursor_x = next_x
+        }
+        if !found_x0 {
+          x0 = cursor_x
+        }
+        if !found_x1 {
+          x1 = cursor_x
+        }
+        let seg_w = x1 - x0
+        if seg_w > (0.0 : Float) {
+          ops.push(
+            DisplayOp::FillRoundedRect(
+              rect={
+                x: draw_rect.x + x0 * eff_sx,
+                y: draw_rect.y +
+                (line.y_offset + line.height - (1.5 : Float)) * eff_sy,
+                width: seg_w * eff_sx,
+                height: max_f32((1.0 : Float), (1.0 : Float) * eff_sy),
+              },
+              radius=0.0,
+              color=underline_col,
+              opacity~,
+            ),
+          )
+        }
+      }
+    }
     if clip_text {
       ops.push(DisplayOp::PopClip)
     }
-    if focused && self.is_caret_blink_visible() && laid_opt is Some(laid) {
-      let c_rect = laid.caret_rect(self.caret_pos[slot])
+    if focused &&
+      (self.is_caret_blink_visible() || active_ime is Some(_)) &&
+      laid_opt is Some(laid) {
+      let c_rect = laid.caret_rect(ime_caret_idx)
       let caret_rel_x = c_rect.x * eff_sx
       if !clip_text ||
         (
           caret_rel_x >= (-1.0 : Float) &&
           caret_rel_x <= draw_rect.width + (1.5 : Float) * eff_sx
         ) {
-        let tc = self.text_style[slot].color
+        let tc = render_text_style.color
         let caret_color : @ui_protocol.Color = {
           r: tc.r,
           g: tc.g,
@@ -3163,44 +3281,6 @@ pub fn NodeArena::build_display_list(
   if inspector is Some(cfg) && cfg.enabled {
     self.emit_inspector_overlay(
       viewport_width, viewport_height, cfg, stats, ops,
-    )
-  }
-  if self.ime_composition is Some(comp) && comp.preedit.length() > 0 {
-    let caret = comp.candidate_rect
-    let shaped = shape_text(comp.preedit, 14.0)
-    let preedit_w = max_f32((8.0 : Float), shaped.natural_width)
-    let preedit_x = max_f32((0.0 : Float), caret.x - preedit_w)
-    let underline_rect : Rect = {
-      x: preedit_x,
-      y: caret.y + caret.height - (2.0 : Float),
-      width: preedit_w,
-      height: 2.0,
-    }
-    ops.push(
-      DisplayOp::FillRoundedRect(
-        rect=underline_rect,
-        radius=0.0,
-        color=@ui_protocol.Color::hex(0x4F46E5U),
-        opacity=1.0,
-      ),
-    )
-    ops.push(
-      DisplayOp::DrawText(
-        x=preedit_x,
-        y=caret.y,
-        content=comp.preedit,
-        style={
-          font_size: 14.0,
-          weight: @ui_protocol.FontWeight::Regular,
-          color: @ui_protocol.Color::hex(0x4F46E5U),
-          align: @ui_protocol.TextAlign::Left,
-          monospace: false,
-        },
-        opacity=1.0,
-        scale_x=1.0,
-        scale_y=1.0,
-        max_width=None,
-      ),
     )
   }
   if overlay is Some(err) {

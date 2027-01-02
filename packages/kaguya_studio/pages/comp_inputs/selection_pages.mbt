@@ -218,18 +218,80 @@ fn render_checkbox_page(
     ),
   ])
 
+  let group_selected : @ui_reactive.Signal[Array[String]] = @ui_reactive.use_signal([
+      "native", "hmr",
+    ],
+  )
+  let check_all = @ui_reactive.use_signal(false)
+  let indet_card = @chrome.demo_card(
+    ctx,
+    title=ci_pick(
+      zh, "半选态 Indeterminate 与受控组", "Indeterminate & CheckboxGroup (min/max)",
+    ),
+    description=ci_pick(
+      zh, "支持真实 indeterminate_when 三态全选联动，以及 checkbox_group 的 min=1 / max=3 选择上下限与单项禁用。",
+      "Real tri-state indeterminate_when select-all synced with checkbox_group min=1/max=3 bounds and disabled_values.",
+    ),
+    code=(
+      #|@ui_widgets.checkbox(all, indeterminate_when=fn() { n > 0 && n < 4 }, label="Select All")
+      #|@ui_widgets.checkbox_group(selected, options, min=1, max=3, disabled_values=["legacy"])
+    ),
+    test_id="demo-checkbox-indeterminate",
+    fn() {
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=10.0, children=[
+        @ui_widgets.checkbox(
+          check_all,
+          label=ci_pick(zh, "全选特性", "Select All Features"),
+          indeterminate_when=fn() {
+            let n = group_selected.get().length()
+            n > 0 && n < 3
+          },
+          test_id="cb-demo-indet-all",
+          on_change=fn(next) {
+            if next {
+              group_selected.set(["native", "hmr", "mcp"])
+            } else {
+              group_selected.set(["native"])
+            }
+          },
+        ),
+        @ui_widgets.checkbox_group(
+          group_selected,
+          [
+            ("native", "Native AOT"),
+            ("hmr", "V8 HMR"),
+            ("mcp", "MCP Agent"),
+            ("legacy", "Legacy (Disabled)"),
+          ],
+          min=1,
+          max=3,
+          direction=@ui_protocol.Direction::Row,
+          disabled_values=["legacy"],
+          test_id="cb-demo-group-min-max",
+        ),
+        ci_readout_chip(
+          fn() {
+            let cur = group_selected.get()
+            "selected (\{cur.length()}/3) = \{ci_join_strings(cur, ", ")}"
+          },
+          tone=CiTone::Accent,
+        ),
+      ])
+    },
+  )
+
   let page = @chrome.page_animated_shell(
     [
       @chrome.page_header(
         title=ci_pick(zh, "复选框 Checkbox", "Checkbox"),
         subtitle=ci_pick(
-          zh, "用于多项独立布尔选项或批量勾选列表，支持键盘无障碍与受控信号绑定。",
-          "Boolean selection control for standalone preferences and multi-option checklists with keyboard accessibility.",
+          zh, "支持独立勾选、三态半选 indeterminate 与带 min/max 上下限的 checkbox_group。",
+          "Standalone checkboxes, tri-state indeterminate select-all, and bounded checkbox_group.",
         ),
         badge="ui_widgets",
         test_id="page-header-checkbox",
       ),
-      @chrome.demo_grid([basic_card, group_card]),
+      @chrome.demo_grid([basic_card, group_card, indet_card]),
       api,
     ],
     test_id="page-comp-checkbox",
@@ -238,6 +300,12 @@ fn render_checkbox_page(
   let toc : Array[(String, String)] = [
     ("basic", ci_pick(zh, "基础与禁用", "Basic & Disabled")),
     ("group", ci_pick(zh, "复选框组", "Checkbox Group")),
+    (
+      "indeterminate",
+      ci_pick(
+        zh, "半选态 Indeterminate 与受控组", "Indeterminate & CheckboxGroup (min/max)",
+      ),
+    ),
     ("api", "API"),
   ]
   (page, toc)
@@ -421,6 +489,104 @@ fn render_switch_page(
     ),
   ])
 
+  let pg_sw_checked = @ui_reactive.use_signal(true)
+  let pg_sw_size = @ui_reactive.use_signal("medium")
+  let pg_sw_round = @ui_reactive.use_signal(true)
+  let pg_sw_loading = @ui_reactive.use_signal(false)
+  let pg_sw_disabled = @ui_reactive.use_signal(false)
+
+  let switch_playground = @chrome.props_playground(
+    ctx,
+    title=ci_pick(
+      zh, "交互式属性演练场", "Interactive Props Playground",
+    ),
+    description=ci_pick(
+      zh, "实时组合 Switch 的尺寸、圆角/方形、加载态与禁用态，即时同步生成调用代码。",
+      "Combine Switch size, round/square shape, loading, and disabled props live.",
+    ),
+    test_id="playground-switch",
+    code_fn=fn() {
+      let s_expr = match pg_sw_size.get() {
+        "small" => "@ui_dsl.ControlSize::Small"
+        "large" => "@ui_dsl.ControlSize::Large"
+        _ => "@ui_dsl.ControlSize::Medium"
+      }
+      "@ui_widgets.switch_toggle(checked, label=\"Live Sync\", size=\{s_expr}, round=\{pg_sw_round.get()}, loading=\{pg_sw_loading.get()}, disabled=\{pg_sw_disabled.get()})"
+    },
+    controls=fn() {
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=10.0, children=[
+        @ui_widgets.segmented_control(
+          pg_sw_size,
+          [("small", "Small"), ("medium", "Medium"), ("large", "Large")],
+          test_id="playground-switch-size",
+        ),
+        ci_wrap_row(
+          [
+            @ui_widgets.switch_toggle(
+              pg_sw_round,
+              label="round",
+              test_id="playground-switch-round",
+            ),
+            @ui_widgets.switch_toggle(
+              pg_sw_loading,
+              label="loading",
+              test_id="playground-switch-loading",
+            ),
+            @ui_widgets.switch_toggle(
+              pg_sw_disabled,
+              label="disabled",
+              test_id="playground-switch-disabled",
+            ),
+          ],
+          gap=12.0,
+        ),
+      ])
+    },
+    preview=fn() {
+      @ui_dsl.row(
+        width=@ui_protocol.Size::Fill,
+        gap=12.0,
+        align=@ui_protocol.Align::Center,
+        flex_wrap=@ui_protocol.FlexWrap::Wrap,
+        children=[
+          @ui_dsl.for_each(
+            fn() {
+              [
+                (
+                  pg_sw_size.get(),
+                  pg_sw_round.get(),
+                  pg_sw_loading.get(),
+                  pg_sw_disabled.get(),
+                ),
+              ]
+            },
+            key=fn(p) { "\{p.0}-\{p.1}-\{p.2}-\{p.3}" },
+            fn(p) {
+              let size = match p.0 {
+                "small" => @ui_dsl.ControlSize::Small
+                "large" => @ui_dsl.ControlSize::Large
+                _ => @ui_dsl.ControlSize::Medium
+              }
+              @ui_widgets.switch_toggle(
+                pg_sw_checked,
+                label=ci_pick(zh, "实时同步", "Live Sync"),
+                size~,
+                round=p.1,
+                loading=p.2,
+                disabled=p.3,
+                test_id="playground-switch-live",
+              )
+            },
+          ),
+          ci_readout_chip(
+            fn() { "checked = \{pg_sw_checked.get()}" },
+            test_id="playground-switch-readout",
+          ),
+        ],
+      )
+    },
+  )
+
   let page = @chrome.page_animated_shell(
     [
       @chrome.page_header(
@@ -432,6 +598,7 @@ fn render_switch_page(
         badge="ui_widgets",
         test_id="page-header-switch",
       ),
+      switch_playground,
       @chrome.demo_grid([basic_card, disabled_card]),
       api,
     ],
@@ -650,18 +817,53 @@ fn render_radio_page(
     ],
   )
 
+  let radio_btn_val = @ui_reactive.use_signal("medium")
+  let radio_btn_card = @chrome.demo_card(
+    ctx,
+    title=ci_pick(
+      zh, "按钮式单选组 RadioButtonGroup", "RadioButtonGroup & Per-Item Disabled",
+    ),
+    description=ci_pick(
+      zh, "使用 radio_button_group 渲染连体按钮单选栏，支持统一尺寸与 disabled_values 单项禁用。",
+      "Joined button-style radio bar via radio_button_group with ControlSize and disabled_values.",
+    ),
+    code=(
+      #|@ui_widgets.radio_button_group(val, [("small","Small"),("medium","Medium"),("large","Large")], disabled_values=["legacy"])
+    ),
+    test_id="demo-radio-button-group",
+    fn() {
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=10.0, children=[
+        @ui_widgets.radio_button_group(
+          radio_btn_val,
+          [
+            ("small", "Small"),
+            ("medium", "Medium"),
+            ("large", "Large"),
+            ("legacy", "Legacy"),
+          ],
+          disabled_values=["legacy"],
+          test_id="radio-btn-group-demo",
+        ),
+        ci_readout_chip(
+          fn() { "selected = \{radio_btn_val.get()}" },
+          tone=CiTone::Accent,
+        ),
+      ])
+    },
+  )
+
   let page = @chrome.page_animated_shell(
     [
       @chrome.page_header(
         title=ci_pick(zh, "单选框 Radio", "Radio"),
         subtitle=ci_pick(
-          zh, "互斥单选组与紧凑分段控制器，适用于模式切换、密度选择与渲染后端配置。",
-          "Mutually exclusive radio groups and segmented pill controls for mode switching and configuration.",
+          zh, "互斥单选组与连体按钮式 RadioButtonGroup（独立分段切换器已拆分至 Segmented 页）。",
+          "Mutually exclusive radio groups and joined RadioButtonGroup (standalone segmented control now has its own page).",
         ),
         badge="ui_widgets",
         test_id="page-header-radio",
       ),
-      @chrome.demo_grid([radio_card, seg_card]),
+      @chrome.demo_grid([radio_card, radio_btn_card, seg_card]),
       api,
     ],
     test_id="page-comp-radio",
@@ -669,6 +871,12 @@ fn render_radio_page(
 
   let toc : Array[(String, String)] = [
     ("radio-group", ci_pick(zh, "单选组", "Radio Group")),
+    (
+      "radio-button",
+      ci_pick(
+        zh, "按钮式单选组 RadioButtonGroup", "RadioButtonGroup & Per-Item Disabled",
+      ),
+    ),
     ("segmented", ci_pick(zh, "分段单选与禁用", "Segmented & Disabled")),
     ("api", "API"),
   ]
@@ -869,18 +1077,56 @@ fn render_slider_page(
     ),
   ])
 
+  let range_val : @ui_reactive.Signal[(Float, Float)] = @ui_reactive.use_signal(
+    ((20.0 : Float), (75.0 : Float)),
+  )
+  let range_card = @chrome.demo_card(
+    ctx,
+    title=ci_pick(
+      zh, "双滑块区间与刻度标记", "Dual-Thumb Range Slider & Marks",
+    ),
+    description=ci_pick(
+      zh, "通过 range_slider 支持双滑块区间拖拽、悬浮数值提示与比例刻度 marks。",
+      "Dual-thumb range_slider with crossover-safe dragging, hover tooltip, and proportional marks.",
+    ),
+    code=(
+      #|@ui_widgets.range_slider(range_sig, min=0.0, max=100.0, step=5.0, marks=[(0.0,"0°C"),(50.0,"50°C"),(100.0,"100°C")])
+    ),
+    test_id="demo-slider-range",
+    fn() {
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=12.0, children=[
+        @ui_widgets.range_slider(
+          range_val,
+          min=0.0,
+          max=100.0,
+          step=5.0,
+          width=260.0,
+          marks=[(0.0, "0%"), (50.0, "50%"), (100.0, "100%")],
+          test_id="slider-demo-range",
+        ),
+        ci_readout_chip(
+          fn() {
+            let (lo, hi) = range_val.get()
+            "range = [\{lo.to_int()}%, \{hi.to_int()}%]"
+          },
+          tone=CiTone::Accent,
+        ),
+      ])
+    },
+  )
+
   let page = @chrome.page_animated_shell(
     [
       @chrome.page_header(
         title=ci_pick(zh, "滑块 Slider", "Slider"),
         subtitle=ci_pick(
-          zh, "通过拖拽或方向键在连续/步进区间内选择数值，轻松与进度条或实时预览联动。",
-          "Select continuous or stepped numeric values via drag or arrow keys, reactively linked to previews and progress bars.",
+          zh, "通过拖拽或方向键选择单值或双滑块区间数值，支持悬浮 Tooltip 与刻度标记。",
+          "Select single or dual-thumb range values via drag or arrow keys with tooltips and marks.",
         ),
         badge="ui_widgets",
         test_id="page-header-slider",
       ),
-      @chrome.demo_grid([stepped_card, cont_card]),
+      @chrome.demo_grid([stepped_card, cont_card, range_card]),
       api,
     ],
     test_id="page-comp-slider",
@@ -892,202 +1138,12 @@ fn render_slider_page(
       "continuous",
       ci_pick(zh, "连续微调与禁用", "Continuous & Disabled"),
     ),
-    ("api", "API"),
-  ]
-  (page, toc)
-}
-
-///|
-/// Dedicated showcase page for `@ui_widgets.select` and `@ui_widgets.combobox`.
-fn render_select_page(
-  ctx : @core.StudioContext,
-) -> (@ui_dsl.Node, Array[(String, String)]) {
-  let zh = ctx.is_zh_peek()
-  let select_target = @ui_reactive.use_signal("native")
-  let select_disabled = @ui_reactive.use_signal("release")
-  let combo_pkg = @ui_reactive.use_signal("ui_widgets")
-
-  let select_code =
-    #|let target = @ui_reactive.use_signal("native")
-    #|@ui_widgets.select(
-    #|  target,
-    #|  [("native", "Native AOT"), ("js", "JS / V8"), ("wasm-gc", "Wasm-GC")],
-    #|  placeholder="Choose target...",
-    #|  width=240.0,
-    #|  test_id="demo-select",
-    #|)
-  let select_card = @chrome.demo_card(
-    ctx,
-    title=ci_pick(zh, "标准下拉选择 select", "Dropdown Select"),
-    description=ci_pick(
-      zh, "轻量悬浮下拉菜单，支持受控值绑定、自定义宽度、on_change 回调与 disabled=true 禁用态。",
-      "Floating dropdown selector with controlled signal binding, custom width, on_change callback, and disabled state.",
-    ),
-    code=select_code,
-    test_id="demo-select-basic",
-    fn() {
-      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=12.0, children=[
-        ci_text(
-          ci_pick(zh, "编译目标 (select)", "Compile Target (select)"),
-          size=12.0,
-          weight=@ui_protocol.FontWeight::Medium,
-          tone=CiTone::Secondary,
-        ),
-        @ui_widgets.select(
-          select_target,
-          [
-            ("native", "Native AOT (Zero Bloat)"),
-            ("js", "JS / V8 Dev HMR"),
-            ("wasm-gc", "WebAssembly GC"),
-          ],
-          placeholder=ci_pick(zh, "选择目标平台...", "Choose target..."),
-          width=240.0,
-          test_id="sel-demo-select",
-          on_change=fn(v) {
-            ctx.message("Target: \{v}", variant=@ui_widgets.ToastVariant::Info)
-          },
-        ),
-        ci_text(
-          ci_pick(
-            zh, "禁用下拉框 (disabled=true)", "Disabled Select (disabled=true)",
-          ),
-          size=12.0,
-          weight=@ui_protocol.FontWeight::Medium,
-          tone=CiTone::Secondary,
-        ),
-        @ui_widgets.select(
-          select_disabled,
-          [("release", "Release Profile (Locked)")],
-          width=240.0,
-          disabled=true,
-          test_id="sel-demo-select-disabled",
-        ),
-        ci_readout_chip(
-          fn() { "target=\{select_target.get()}" },
-          tone=CiTone::Accent,
-          test_id="sel-demo-select-readout",
-        ),
-      ])
-    },
-  )
-
-  let combo_code =
-    #|let pkg = @ui_reactive.use_signal("ui_widgets")
-    #|@ui_widgets.combobox(
-    #|  pkg,
-    #|  [
-    #|    ("ui_dsl", "ui_dsl — Declarative Layout"),
-    #|    ("ui_widgets", "ui_widgets — Component Kit"),
-    #|    ("ui_form", "ui_form — Reactive Form"),
-    #|  ],
-    #|  placeholder="Filter packages...",
-    #|  test_id="demo-combobox",
-    #|)
-  let combo_card = @chrome.demo_card(
-    ctx,
-    title=ci_pick(zh, "可搜索组合框 combobox", "Searchable Combobox"),
-    description=ci_pick(
-      zh, "内置实时关键字过滤下拉列表，适合长列表包名、命令或城市检索。",
-      "Dropdown with instant keyword filtering ideal for long option lists, package names, and quick lookup.",
-    ),
-    code=combo_code,
-    test_id="demo-combobox-search",
-    fn() {
-      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=12.0, children=[
-        @ui_widgets.combobox(
-          combo_pkg,
-          [
-            ("ui_dsl", "ui_dsl — Declarative Layout Tree"),
-            ("ui_widgets", "ui_widgets — Desktop Component Kit"),
-            ("ui_form", "ui_form — Reactive Form Validation"),
-            ("ui_router", "ui_router — Typed ADT Routing"),
-            ("ui_mcp", "ui_mcp — AI-Native MCP Server"),
-            ("engine_core", "engine_core — 120Hz Layout & Motion"),
-          ],
-          placeholder=ci_pick(
-            zh, "输入关键字过滤包名...", "Filter packages...",
-          ),
-          test_id="sel-demo-combobox",
-        ),
-        ci_readout_chip(
-          fn() { "package=\{combo_pkg.get()}" },
-          test_id="sel-demo-combobox-readout",
-        ),
-      ])
-    },
-  )
-
-  let api = @chrome.api_table(ctx, title="select & combobox API", [
     (
-      "selected",
-      "Signal[String]",
-      "-",
+      "range",
       ci_pick(
-        zh, "受控选中项值信号", "Controlled selected option signal",
+        zh, "双滑块区间与刻度标记", "Dual-Thumb Range Slider & Marks",
       ),
     ),
-    (
-      "options",
-      "Array[(String, String)]",
-      "-",
-      ci_pick(
-        zh, "(value, label) 下拉选项列表", "Array of (value, label) pairs",
-      ),
-    ),
-    (
-      "placeholder",
-      "String",
-      "\"Select...\"",
-      ci_pick(
-        zh, "未选中或搜索框空值提示", "Placeholder shown when unselected or filtering",
-      ),
-    ),
-    (
-      "width / disabled",
-      "Float / Bool",
-      "220.0 / false",
-      ci_pick(
-        zh, "仅 select：宽度像素与禁用状态", "select only: pixel width and disabled state",
-      ),
-    ),
-    (
-      "on_change",
-      "(String) -> Unit",
-      "fn(_) {}",
-      ci_pick(
-        zh, "选择变更回调", "Callback invoked when selection changes",
-      ),
-    ),
-    (
-      "test_id",
-      "String?",
-      "None",
-      ci_pick(
-        zh, "自动化测试定位 ID", "Stable selector ID for automation",
-      ),
-    ),
-  ])
-
-  let page = @chrome.page_animated_shell(
-    [
-      @chrome.page_header(
-        title=ci_pick(zh, "选择器 Select", "Select"),
-        subtitle=ci_pick(
-          zh, "单选下拉选择器与支持实时关键字过滤的组合框，自动处理浮层视口边界与键盘导航。",
-          "Single-option dropdown selector and searchable combobox with viewport-clamped popovers and keyboard support.",
-        ),
-        badge="ui_widgets",
-        test_id="page-header-select",
-      ),
-      @chrome.demo_grid([select_card, combo_card]),
-      api,
-    ],
-    test_id="page-comp-select",
-  )
-
-  let toc : Array[(String, String)] = [
-    ("select", ci_pick(zh, "标准下拉选择", "Dropdown Select")),
-    ("combobox", ci_pick(zh, "可搜索组合框", "Searchable Combobox")),
     ("api", "API"),
   ]
   (page, toc)

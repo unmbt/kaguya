@@ -72,7 +72,7 @@ pub fn theme_editor_overlay(ctx : @core.StudioContext) -> @ui_dsl.Node {
       position=@ui_protocol.PositionMode::Fixed,
       right=24.0,
       bottom=24.0,
-      z_index=500,
+      z_index=100,
       style=@ui_dsl.Style::of([
         @ui_dsl.w(48.0),
         @ui_dsl.h(48.0),
@@ -98,11 +98,10 @@ pub fn theme_editor_overlay(ctx : @core.StudioContext) -> @ui_dsl.Node {
     fn() { ctx.theme_drawer_open.set(true) },
   )
 
-  let drawer_title = @ui_reactive.untracked(fn() { ctx.t("theme_editor.title") })
-
   let drawer_node = @ui_widgets.drawer(
     ctx.theme_drawer_open,
-    title=drawer_title,
+    title="Theme Editor",
+    title_dyn=fn() { ctx.t("theme_editor.title") },
     side=@ui_widgets.DrawerSide::Right,
     size=340.0,
     test_id="theme-editor-drawer",

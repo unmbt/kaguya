@@ -179,6 +179,7 @@ pub struct NodeArena {
   priv meas_epoch : Array[Int32]
   priv meas_aw : Array[Float]
   priv meas_ah : Array[Float]
+  priv meas_flags : Array[Byte]
   priv meas_w : Array[Float]
   priv meas_h : Array[Float]
   priv mut pointer_move_handlers : Int32
@@ -270,6 +271,7 @@ pub fn NodeArena::new() -> NodeArena {
     meas_epoch: [],
     meas_aw: [],
     meas_ah: [],
+    meas_flags: [],
     meas_w: [],
     meas_h: [],
     pointer_move_handlers: 0,
@@ -394,6 +396,7 @@ pub fn NodeArena::clone_snapshot(self : NodeArena) -> NodeArena {
     meas_epoch: [],
     meas_aw: [],
     meas_ah: [],
+    meas_flags: [],
     meas_w: [],
     meas_h: [],
     pointer_move_handlers: self.pointer_move_handlers,
@@ -615,6 +618,7 @@ pub fn NodeArena::restore_from(self : NodeArena, snap : NodeArena) -> Unit {
   self.meas_epoch.clear()
   self.meas_aw.clear()
   self.meas_ah.clear()
+  self.meas_flags.clear()
   self.meas_w.clear()
   self.meas_h.clear()
   self.pointer_move_handlers = snap.pointer_move_handlers
@@ -797,12 +801,177 @@ pub fn NodeArena::ime_composition(self : NodeArena) -> ImeComposition? {
 }
 
 ///|
+/// Locate the target `NodeKind::Text` slot for IME composition on `slot`,
+/// preferring an editable text descendant (`NODE_FLAG_EDITABLE_TEXT`) in tree
+/// order (skipping prefix icons/labels and descending through scroll containers).
+fn NodeArena::find_ime_text_slot(self : NodeArena, slot : Int32) -> Int32 {
+  if slot < 0 || slot >= self.alive.length() || !self.alive[slot] {
+    return slot
+  }
+  if self.node_kind[slot] == @ui_protocol.NodeKind::Text {
+    return slot
+  }
+  let queue : Array[(Int32, Int32)] = []
+  let mut c = self.first_child[slot]
+  while c != -1 && c < self.alive.length() {
+    if self.alive[c] {
+      queue.push((c, 1))
+    }
+    c = self.next_sibling[c]
+  }
+  let mut fallback_text : Int32 = -1
+  let mut head = 0
+  while head < queue.length() {
+    let (cur, depth) = queue[head]
+    head = head + 1
+    if self.node_kind[cur] == @ui_protocol.NodeKind::Text {
+      if (self.node_flags[cur] & NODE_FLAG_EDITABLE_TEXT) != 0U {
+        return cur
+      }
+      if fallback_text == -1 {
+        fallback_text = cur
+      }
+    } else if depth < 8 {
+      let mut ch = self.first_child[cur]
+      while ch != -1 && ch < self.alive.length() {
+        if self.alive[ch] {
+          queue.push((ch, depth + 1))
+        }
+        ch = self.next_sibling[ch]
+      }
+    }
+  }
+  if fallback_text != -1 {
+    fallback_text
+  } else {
+    slot
+  }
+}
+
+///|
+/// Return true when `text_slot` belongs to an input container whose current
+/// accessibility value is empty (meaning `text_slot` is displaying placeholder
+/// text that should be hidden while active IME preedit is rendered inline).
+fn NodeArena::is_ime_placeholder_slot(
+  self : NodeArena,
+  owner_slot : Int32,
+  text_slot : Int32,
+) -> Bool {
+  if owner_slot < 0 ||
+    owner_slot == text_slot ||
+    owner_slot >= self.alive.length() ||
+    !self.alive[owner_slot] {
+    return false
+  }
+  match self.a11y_props.get(owner_slot) {
+    Some(props) =>
+      match props.role {
+        Some(@ui_protocol.A11yRole::TextInput)
+        | Some(@ui_protocol.A11yRole::MultilineTextInput) =>
+          match props.value {
+            Some(v) => v.is_empty()
+            None => false
+          }
+        _ => false
+      }
+    None => false
+  }
+}
+
+///|
+/// Splice an IME preedit string into `text_slot`'s text content at the active
+/// caret (or replacing the active selection / placeholder).
+/// Returns `(merged_text, preedit_start, preedit_end, caret_offset, is_placeholder)`.
+fn NodeArena::splice_ime_preedit(
+  self : NodeArena,
+  owner_slot : Int32,
+  text_slot : Int32,
+  preedit : String,
+  cursor_end : Int32,
+) -> (String, Int32, Int32, Int32, Bool) {
+  let is_placeholder = self.is_ime_placeholder_slot(owner_slot, text_slot)
+  let base = if is_placeholder { "" } else { self.text_content[text_slot] }
+  let base_chars : Array[Char] = []
+  for ch in base {
+    base_chars.push(ch)
+  }
+  let total_base = base_chars.length()
+  let (rep_lo, rep_hi) = if is_placeholder {
+    (0, 0)
+  } else if (self.node_flags[text_slot] & NODE_FLAG_EDITABLE_TEXT) != 0U {
+    let raw_s = self.selection_start[text_slot]
+    let raw_e = self.selection_end[text_slot]
+    if raw_s != raw_e {
+      let lo0 = if raw_s < raw_e { raw_s } else { raw_e }
+      let hi0 = if raw_s > raw_e { raw_s } else { raw_e }
+      let lo = if lo0 < 0 {
+        0
+      } else if lo0 > total_base {
+        total_base
+      } else {
+        lo0
+      }
+      let hi = if hi0 < lo {
+        lo
+      } else if hi0 > total_base {
+        total_base
+      } else {
+        hi0
+      }
+      (lo, hi)
+    } else {
+      let cpos = self.caret_pos[text_slot]
+      let clamped = if cpos < 0 {
+        0
+      } else if cpos > total_base {
+        total_base
+      } else {
+        cpos
+      }
+      (clamped, clamped)
+    }
+  } else {
+    (total_base, total_base)
+  }
+  let merged = if rep_lo == total_base && rep_hi == total_base {
+    base + preedit
+  } else if rep_lo == 0 && rep_hi == total_base {
+    preedit
+  } else {
+    let sb = StringBuilder(capacity=base.length() + preedit.length())
+    for i in 0..<rep_lo {
+      sb.write_char(base_chars[i])
+    }
+    sb.write_string(preedit)
+    for i in rep_hi..<total_base {
+      sb.write_char(base_chars[i])
+    }
+    sb.to_string()
+  }
+  let mut p_len = 0
+  for _ in preedit {
+    p_len = p_len + 1
+  }
+  let preedit_end = rep_lo + p_len
+  let caret_offset = if cursor_end > 0 && cursor_end <= p_len {
+    rep_lo + cursor_end
+  } else {
+    preedit_end
+  }
+  (merged, rep_lo, preedit_end, caret_offset, is_placeholder)
+}
+
+///|
 /// Clear any active IME composition state.
 pub fn NodeArena::clear_ime_composition(self : NodeArena) -> Unit {
   if self.ime_composition is Some(comp) {
     self.ime_composition = None
     if self.slot_of(comp.node_id) is Some(slot) {
       self.mark_dirty(slot, DIRTY_PAINT)
+      let text_slot = self.find_ime_text_slot(slot)
+      if text_slot >= 0 && text_slot != slot {
+        self.mark_dirty(text_slot, DIRTY_PAINT)
+      }
     }
   }
 }
@@ -2107,7 +2276,8 @@ fn NodeArena::recycle_subtree(self : NodeArena, slot : Int32) -> Unit {
 
 ///|
 /// Collect `EventFrame::LayoutChanged` notifications for every alive node that opted in
-/// via `BindEvent(LayoutChanged)` whose computed layout `Rect` changed since the last report.
+/// via `BindEvent(LayoutChanged)` whose live viewport screen `Rect` (accounting for
+/// ancestor scroll offsets and transforms) changed since the last report.
 /// Runs in O(observers) with zero work when no layout observers are registered.
 pub fn NodeArena::collect_layout_changes(
   self : NodeArena,
@@ -2118,7 +2288,7 @@ pub fn NodeArena::collect_layout_changes(
   let out : Array[(@ui_protocol.HandlerId, @ui_protocol.EventFrame)] = []
   self.layout_observer_slots.each(fn(slot, hid) {
     if slot >= 0 && slot < self.alive.length() && self.alive[slot] {
-      let rect = self.layout_rect[slot]
+      let rect = self.slot_screen_rect(slot)
       let changed = match self.last_reported_layout.get(slot) {
         Some(prev) => prev != rect
         None => true
@@ -3663,10 +3833,12 @@ pub fn NodeArena::apply_command(
           cur.monospace != style.monospace
         let cfg = self.transition_cfg[slot]
         let bits = self.transition_bits[slot]
-        if !layout_changed &&
-          cur.color != style.color &&
+        if cur.color != style.color &&
           cfg != @ui_protocol.Transition::Instant &&
           (bits & ANIM_BIT_TEXT_COLOR) != 0U {
+          if layout_changed {
+            self.text_style[slot] = { ..style, color: cur.color, }
+          }
           let gen = self.generations[slot]
           let a = self.animations.upsert(
             slot,
@@ -3700,11 +3872,16 @@ pub fn NodeArena::apply_command(
             Float::from_int(style.color.a.to_int()),
             cfg,
           )
+          let base_dirty = if layout_changed {
+            DIRTY_TEXT | DIRTY_LAYOUT | DIRTY_PAINT
+          } else {
+            DIRTY_PAINT
+          }
           if a || b || c || d {
-            self.mark_dirty(slot, DIRTY_PAINT | DIRTY_ANIMATION)
+            self.mark_dirty(slot, base_dirty | DIRTY_ANIMATION)
           } else {
             self.text_style[slot] = style
-            self.mark_dirty(slot, DIRTY_PAINT)
+            self.mark_dirty(slot, base_dirty)
           }
         } else {
           self.text_style[slot] = style

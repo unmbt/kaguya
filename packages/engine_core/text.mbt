@@ -789,6 +789,7 @@ pub fn break_shaped_lines(
         Some(limit) =>
           limit > (0.0 : Float) &&
           cur.length() > 0 &&
+          !c.is_whitespace &&
           cur_w + c.advance > limit + (0.01 : Float)
         None => false
       }

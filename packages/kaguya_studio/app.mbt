@@ -3,6 +3,7 @@ fn wrap_page_scroll(
   toc_ctrl : @chrome.TocScrollController,
   page : @ui_dsl.Node,
 ) -> @ui_dsl.Node {
+  let scroll_y = @ui_reactive.use_signal((0.0 : Float))
   let sc = @ui_dsl.scroll_container(
     style=@ui_dsl.Style::of([
       @ui_dsl.w_fill(),
@@ -14,8 +15,29 @@ fn wrap_page_scroll(
     test_id="doc-content-scroll",
     children=[page],
   )
-  @chrome.bind_toc_scroll_container(toc_ctrl, sc)
-  sc
+  @chrome.bind_toc_scroll_container(toc_ctrl, sc, on_scroll_y=fn(sy) {
+    scroll_y.set(sy)
+  })
+  let back_top_btn = @ui_widgets.back_top(
+    scroll_y,
+    visibility_height=240.0,
+    right=26.0,
+    bottom=84.0,
+    test_id="studio-back-top",
+    on_click=fn() {
+      @ui_protocol.scroll_to(sc.id(), 0.0, 0.0, smooth=true)
+      scroll_y.set((0.0 : Float))
+    },
+  )
+  @ui_dsl.column(
+    style=@ui_dsl.Style::of([
+      @ui_dsl.w_fill(),
+      @ui_dsl.h_fill(),
+      @ui_dsl.flex_grow(1.0),
+      @ui_dsl.shrinkable(),
+    ]),
+    children=[sc, back_top_btn],
+  )
 }
 
 ///|
@@ -69,6 +91,14 @@ fn render_section_shell(
   let toc_sig : @ui_reactive.Signal[Array[(String, String)]] = @ui_reactive.use_signal([],
   )
   let toc_ctrl = @chrome.TocScrollController::new(toc_sig)
+  let slug_rank : Map[String, Int32] = Map([])
+  let mut rank_seq : Int32 = 0
+  for group in groups {
+    for item in group.items {
+      slug_rank[item.slug] = rank_seq
+      rank_seq = rank_seq + 1
+    }
+  }
   let last_slug : Ref[String?] = Ref(None)
   let content = @ui_router.nested_outlet(
     ctx.router,
@@ -81,21 +111,40 @@ fn render_section_shell(
         None => last_slug.val
       }
     },
+    order=fn(slug) { slug_rank.get(slug).unwrap_or(0) },
+    slide_axis=@ui_router.SlideAxis::Vertical,
+    slide_distance=48.0,
     enter_transition=@ui_protocol.Transition::spring_duration(
-      duration_s=0.22,
-      bounce=0.0,
+      duration_s=0.30,
+      bounce=0.04,
     ),
-    enter_tx=10.0,
     exit_transition=@ui_protocol.Transition::Tween(
-      duration_ms=120.0,
+      duration_ms=220.0,
       easing=@ui_protocol.Easing::EaseOut,
     ),
-    exit_tx=-6.0,
     render=fn(slug) {
       @chrome.with_toc_controller(toc_ctrl, fn() {
-        let (node, toc) = resolve_page(ctx, slug)
-        @ui_reactive.untracked(fn() { toc_sig.set(toc) })
-        wrap_page_scroll(toc_ctrl, node)
+        let build_locale_page = fn() {
+          let (node, toc) = resolve_page(ctx, slug)
+          @ui_reactive.untracked(fn() { toc_sig.set(toc) })
+          wrap_page_scroll(toc_ctrl, node)
+        }
+        @ui_dsl.column(
+          style=@ui_dsl.Style::of([
+            @ui_dsl.w_fill(),
+            @ui_dsl.h_fill(),
+            @ui_dsl.flex_grow(1.0),
+            @ui_dsl.shrinkable(),
+          ]),
+          test_id="doc-page-frame-\{slug}",
+          children=[
+            @ui_dsl.show(
+              fn() { ctx.is_zh() },
+              fallback=build_locale_page,
+              build_locale_page,
+            ),
+          ],
+        )
       })
     },
   )

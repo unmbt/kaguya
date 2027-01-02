@@ -1,6 +1,7 @@
 import {
   "unmbt/kaguya/packages/ui_dsl",
   "unmbt/kaguya/packages/ui_dynamic",
+  "unmbt/kaguya/packages/ui_form",
   "unmbt/kaguya/packages/ui_markdown",
   "unmbt/kaguya/packages/ui_mcp",
   "unmbt/kaguya/packages/ui_mcp/widgets" @ui_mcp_widgets,

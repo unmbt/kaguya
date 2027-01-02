@@ -1439,6 +1439,7 @@ fn desktop_menu_item_row(
 pub fn drawer(
   open : @ui_reactive.Signal[Bool],
   title~ : String = "",
+  title_dyn? : () -> String,
   side~ : DrawerSide = DrawerSide::Right,
   size~ : Float = 360.0,
   min_size~ : Float = 220.0,
@@ -1579,13 +1580,24 @@ pub fn drawer(
       exit_ty=dir_ty,
       fn() {
         let t0 = @ui_dsl.use_theme_peek()
-        let title_node = @ui_dsl.text(
-          title,
-          size=16.0,
-          weight=@ui_protocol.FontWeight::SemiBold,
-          color=t0.text_primary,
-          animate=@ui_dsl.theme_transition(),
-        )
+        let title_node = match title_dyn {
+          Some(tfn) =>
+            @ui_dsl.text_dyn(
+              tfn,
+              size=16.0,
+              weight=@ui_protocol.FontWeight::SemiBold,
+              color=t0.text_primary,
+              animate=@ui_dsl.theme_transition(),
+            )
+          None =>
+            @ui_dsl.text(
+              title,
+              size=16.0,
+              weight=@ui_protocol.FontWeight::SemiBold,
+              color=t0.text_primary,
+              animate=@ui_dsl.theme_transition(),
+            )
+        }
         @ui_dsl.bind_text_style(title_node, fn() {
           let t = @ui_dsl.use_theme()
           {
@@ -2081,6 +2093,9 @@ pub fn tooltip(
       t.border_subtle
     }
   }
+  let tip_arrow_coords : @ui_reactive.Signal[(Float, Float)] = @ui_reactive.use_signal(
+    ((14.0 : Float), (10.0 : Float)),
+  )
   @ui_base.headless_tooltip(
     placement~,
     offset=8.0,
@@ -2097,6 +2112,21 @@ pub fn tooltip(
     ),
     exit_opacity=0.0,
     exit_ty=4.0,
+    on_position_computed=fn(pos, ar, fw, fh) {
+      let next_arrow = @ui_base.compute_floating_arrow(
+        pos.placement,
+        ar,
+        pos.x,
+        pos.y,
+        fw,
+        fh,
+        arrow_size=8.5,
+        edge_padding=10.0,
+      )
+      if tip_arrow_coords.peek() != next_arrow {
+        tip_arrow_coords.set(next_arrow)
+      }
+    },
     test_id?,
     render_trigger=fn(_) { trigger },
     render_content=fn(resolved_placement) {
@@ -2125,6 +2155,7 @@ pub fn tooltip(
             resolved_placement,
             fn() { tip_bg(@ui_dsl.use_theme()) },
             fn() { tip_border(@ui_dsl.use_theme()) },
+            arrow_coords=tip_arrow_coords,
           ),
         )
       }
@@ -5541,15 +5572,17 @@ pub fn pagination(
   let effective_total_pages_peek = fn() -> Int32 {
     @ui_reactive.untracked(effective_total_pages_get)
   }
-  let (btn_dim, btn_font, btn_pad_h, jumper_size) : (
+  let (btn_dim, btn_font, btn_pad_h, jumper_size, picker_size) : (
     Float,
     Float,
     Float,
     InputSize,
+    @ui_dsl.ControlSize,
   ) = match size {
-    Tiny | Small => (24.0, 12.0, 6.0, InputSize::Tiny)
-    Medium => (28.0, 13.5, 7.0, InputSize::Small)
-    Large => (34.0, 14.5, 9.0, InputSize::Medium)
+    Tiny | Small =>
+      (26.0, 12.0, 6.0, InputSize::Small, @ui_dsl.ControlSize::Small)
+    Medium => (30.0, 13.5, 7.0, InputSize::Small, @ui_dsl.ControlSize::Small)
+    Large => (34.0, 14.5, 9.0, InputSize::Medium, @ui_dsl.ControlSize::Medium)
   }
   let base_id = match test_id {
     Some(tid) => tid
@@ -5881,30 +5914,33 @@ pub fn pagination(
           for sz in eff_page_sizes {
             opts.push(("\{sz}", "\{sz} / page"))
           }
-          row_children.push(
-            select(
-              ps_str,
-              opts,
-              size~,
-              width=112.0,
-              disabled~,
-              test_id="\{base_id}-size-picker",
-              on_change=fn(raw) {
-                for sz in eff_page_sizes {
-                  if "\{sz}" == raw {
-                    ps_sig.set(sz)
-                    on_page_size_change(sz)
-                    let new_tot = effective_total_pages_peek()
-                    if page.peek() > new_tot {
-                      page.set(new_tot)
-                      on_change(new_tot)
-                    }
-                    break
+          let picker_node = select(
+            ps_str,
+            opts,
+            size=picker_size,
+            width=112.0,
+            disabled~,
+            test_id="\{base_id}-size-picker",
+            on_change=fn(raw) {
+              for sz in eff_page_sizes {
+                if "\{sz}" == raw {
+                  ps_sig.set(sz)
+                  on_page_size_change(sz)
+                  let new_tot = effective_total_pages_peek()
+                  if page.peek() > new_tot {
+                    page.set(new_tot)
+                    on_change(new_tot)
                   }
+                  break
                 }
-              },
-            ),
+              }
+            },
           )
+          @ui_protocol.emit_set_layout(picker_node.id(), {
+            ..@ui_protocol.LayoutStyle::empty(),
+            height: Some(@ui_protocol.Size::Px(btn_dim)),
+          })
+          row_children.push(picker_node)
         }
       PaginationSection::QuickJumper =>
         if show_quick_jumper {
@@ -5924,23 +5960,27 @@ pub fn pagination(
               monospace: false,
             }
           })
+          let jumper_input = text_input(
+            jump_text,
+            placeholder="Page",
+            size=jumper_size,
+            disabled~,
+            width=@ui_protocol.Size::Px(64.0),
+            test_id="\{base_id}-jumper",
+            on_submit=fn(raw) {
+              if parse_int(raw) is Some(target) {
+                go_to(target)
+                jump_text.set("")
+              }
+            },
+          )
+          @ui_protocol.emit_set_layout(jumper_input.id(), {
+            ..@ui_protocol.LayoutStyle::empty(),
+            height: Some(@ui_protocol.Size::Px(btn_dim)),
+          })
           row_children.push(
             @ui_dsl.row(gap=6.0, align=@ui_protocol.Align::Center, children=[
-              goto_lbl,
-              text_input(
-                jump_text,
-                placeholder="Page",
-                size=jumper_size,
-                disabled~,
-                width=@ui_protocol.Size::Px(64.0),
-                test_id="\{base_id}-jumper",
-                on_submit=fn(raw) {
-                  if parse_int(raw) is Some(target) {
-                    go_to(target)
-                    jump_text.set("")
-                  }
-                },
-              ),
+              goto_lbl, jumper_input,
             ]),
           )
         }
@@ -5958,6 +5998,7 @@ pub fn pagination(
   }
   @ui_dsl.row(
     gap=8.0,
+    cross_gap=6.0,
     align=@ui_protocol.Align::Center,
     flex_wrap=@ui_protocol.FlexWrap::Wrap,
     test_id?,

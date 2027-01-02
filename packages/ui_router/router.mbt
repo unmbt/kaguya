@@ -956,6 +956,7 @@ pub fn[R : Eq] stack_outlet(
   @ui_protocol.emit_create_node(host_id, @ui_protocol.NodeKind::Box)
   @ui_protocol.emit_set_layout(host_id, {
     ..@ui_protocol.LayoutStyle::empty(),
+    position: Some(@ui_protocol.PositionMode::Relative),
     width: Some(@ui_protocol.Size::Fill),
     height: Some(@ui_protocol.Size::Fill),
     flex_grow: Some(1.0),
@@ -966,6 +967,8 @@ pub fn[R : Eq] stack_outlet(
     ..@ui_protocol.VisualStyle::empty(),
     clip_overflow: Some(true),
   })
+  let has_transitions = enter_transition is Some(_) ||
+    exit_transition is Some(_)
   let captured_ctx = @ui_reactive.capture_context_snapshot()
   let current_route : Ref[R?] = Ref(None)
   let current_node : Ref[@ui_dsl.Node?] = Ref(None)
@@ -981,7 +984,19 @@ pub fn[R : Eq] stack_outlet(
     let prev_scope_opt = current_scope.val
     let (next_node, next_scope) = @ui_reactive.with_scope(fn() {
       @ui_reactive.with_context_snapshot(captured_ctx, fn() {
-        render(next_route)
+        let inner = render(next_route)
+        if has_transitions {
+          @ui_dsl.column(
+            width=@ui_protocol.Size::Fill,
+            height=@ui_protocol.Size::Fill,
+            flex_grow=1.0,
+            min_width=@ui_protocol.Size::Px(0.0),
+            min_height=@ui_protocol.Size::Px(0.0),
+            children=[inner],
+          )
+        } else {
+          inner
+        }
       })
     })
     match (prev_node_opt, prev_scope_opt, exit_transition) {
@@ -993,8 +1008,14 @@ pub fn[R : Eq] stack_outlet(
           position: Some(@ui_protocol.PositionMode::Absolute),
           top: Some(0.0),
           left: Some(0.0),
+          right: Some(0.0),
+          bottom: Some(0.0),
           width: Some(@ui_protocol.Size::Fill),
           height: Some(@ui_protocol.Size::Fill),
+        })
+        @ui_protocol.emit_set_visual(old_node.id, {
+          ..@ui_protocol.VisualStyle::empty(),
+          pointer_events_none: Some(true),
         })
         @ui_protocol.emit_insert_child(host_id, next_node.id)
         @ui_dsl.schedule_exit_transition(old_node, old_scope, tr, to_ty=-6.0)
@@ -1027,11 +1048,19 @@ pub fn[R : Eq] stack_outlet(
 }
 
 ///|
+/// Axis for order-driven directional cross-slide transitions in `keyed_outlet` / `nested_outlet`.
+#derive(Eq, Debug)
+pub(all) enum SlideAxis {
+  Horizontal
+  Vertical
+}
+
+///|
 /// Master-detail nested outlet: keeps the enclosing layout mounted while swapping only the
 /// matched child branch `B` whenever `match_branch(router.current())` changes.
 /// Supports optional enter/exit transitions (detaching the exiting subtree to absolute positioning
 /// and deferring scope disposal through `@ui_dsl.schedule_exit_transition`) and optional
-/// directional left/right slide transitions via `order` + `slide_distance`.
+/// directional horizontal or vertical slide transitions via `order` + `slide_axis` + `slide_distance`.
 pub fn[R, B : Eq] nested_outlet(
   router : Router[R],
   match_branch~ : (R) -> B?,
@@ -1044,6 +1073,7 @@ pub fn[R, B : Eq] nested_outlet(
   exit_tx~ : Float = 0.0,
   exit_ty~ : Float = 0.0,
   order? : (B) -> Int32,
+  slide_axis~ : SlideAxis = SlideAxis::Horizontal,
   slide_distance~ : Float = 48.0,
 ) -> @ui_dsl.Node {
   let host_id = @ui_protocol.alloc_node_id()
@@ -1053,6 +1083,7 @@ pub fn[R, B : Eq] nested_outlet(
     @ui_protocol.emit_create_node(host_id, @ui_protocol.NodeKind::Box)
     @ui_protocol.emit_set_layout(host_id, {
       ..@ui_protocol.LayoutStyle::empty(),
+      position: Some(@ui_protocol.PositionMode::Relative),
       width: Some(@ui_protocol.Size::Fill),
       height: Some(@ui_protocol.Size::Fill),
       flex_grow: Some(1.0),
@@ -1088,11 +1119,23 @@ pub fn[R, B : Eq] nested_outlet(
         let prev_rank = rank_fn(prev_b)
         let next_rank = rank_fn(next_b)
         if next_rank > prev_rank {
-          // Moving forward left-to-right: outgoing exits LEFT, incoming enters from RIGHT.
-          (slide_distance, 0.0, -slide_distance, 0.0)
+          match slide_axis {
+            Horizontal =>
+              // Moving forward left-to-right: outgoing exits LEFT, incoming enters from RIGHT.
+              (slide_distance, 0.0, -slide_distance, 0.0)
+            Vertical =>
+              // Moving forward top-to-bottom: outgoing exits UP, incoming enters from BELOW.
+              (0.0, slide_distance, 0.0, -slide_distance)
+          }
         } else if next_rank < prev_rank {
-          // Moving backward right-to-left: outgoing exits RIGHT, incoming enters from LEFT.
-          (-slide_distance, 0.0, slide_distance, 0.0)
+          match slide_axis {
+            Horizontal =>
+              // Moving backward right-to-left: outgoing exits RIGHT, incoming enters from LEFT.
+              (-slide_distance, 0.0, slide_distance, 0.0)
+            Vertical =>
+              // Moving backward bottom-to-top: outgoing exits DOWN, incoming enters from ABOVE.
+              (0.0, -slide_distance, 0.0, slide_distance)
+          }
         } else {
           (enter_tx, enter_ty, exit_tx, exit_ty)
         }
@@ -1103,9 +1146,24 @@ pub fn[R, B : Eq] nested_outlet(
     let prev_scope_opt = current_scope.val
     let (next_node, next_scope) = @ui_reactive.with_scope(fn() {
       @ui_reactive.with_context_snapshot(captured_ctx, fn() {
-        match matched {
+        let inner = match matched {
           Some(b) => render(b)
           None => fallback()
+        }
+        // Always wrap inside a real Box when transitions are enabled so enter/exit
+        // transform, opacity, and Absolute exit detachment work even when `render`
+        // returns a transparent `NodeKind::Group` (e.g. `@ui_dsl.show(...)`).
+        if has_transitions {
+          @ui_dsl.column(
+            width=@ui_protocol.Size::Fill,
+            height=@ui_protocol.Size::Fill,
+            flex_grow=1.0,
+            min_width=@ui_protocol.Size::Px(0.0),
+            min_height=@ui_protocol.Size::Px(0.0),
+            children=[inner],
+          )
+        } else {
+          inner
         }
       })
     })
@@ -1120,6 +1178,10 @@ pub fn[R, B : Eq] nested_outlet(
           bottom: Some(0.0),
           width: Some(@ui_protocol.Size::Fill),
           height: Some(@ui_protocol.Size::Fill),
+        })
+        @ui_protocol.emit_set_visual(old_node.id, {
+          ..@ui_protocol.VisualStyle::empty(),
+          pointer_events_none: Some(true),
         })
         @ui_protocol.emit_insert_child(host_id, next_node.id)
         @ui_dsl.schedule_exit_transition(
@@ -1175,6 +1237,7 @@ pub fn[R, K : Eq] keyed_outlet(
   exit_tx~ : Float = 0.0,
   exit_ty~ : Float = 0.0,
   order? : (K) -> Int32,
+  slide_axis~ : SlideAxis = SlideAxis::Horizontal,
   slide_distance~ : Float = 48.0,
   render~ : (K) -> @ui_dsl.Node,
 ) -> @ui_dsl.Node {
@@ -1182,6 +1245,7 @@ pub fn[R, K : Eq] keyed_outlet(
   @ui_protocol.emit_create_node(host_id, @ui_protocol.NodeKind::Box)
   @ui_protocol.emit_set_layout(host_id, {
     ..@ui_protocol.LayoutStyle::empty(),
+    position: Some(@ui_protocol.PositionMode::Relative),
     width: Some(@ui_protocol.Size::Fill),
     height: Some(@ui_protocol.Size::Fill),
     flex_grow: Some(1.0),
@@ -1192,6 +1256,8 @@ pub fn[R, K : Eq] keyed_outlet(
     ..@ui_protocol.VisualStyle::empty(),
     clip_overflow: Some(true),
   })
+  let has_transitions = enter_transition is Some(_) ||
+    exit_transition is Some(_)
   let captured_ctx = @ui_reactive.capture_context_snapshot()
   let current_key : Ref[K?] = Ref(None)
   let current_node : Ref[@ui_dsl.Node?] = Ref(None)
@@ -1214,11 +1280,15 @@ pub fn[R, K : Eq] keyed_outlet(
         let prev_rank = rank_fn(prev_k)
         let next_rank = rank_fn(next_key)
         if next_rank > prev_rank {
-          // Moving forward left-to-right: outgoing exits LEFT, incoming enters from RIGHT.
-          (slide_distance, 0.0, -slide_distance, 0.0)
+          match slide_axis {
+            Horizontal => (slide_distance, 0.0, -slide_distance, 0.0)
+            Vertical => (0.0, slide_distance, 0.0, -slide_distance)
+          }
         } else if next_rank < prev_rank {
-          // Moving backward right-to-left: outgoing exits RIGHT, incoming enters from LEFT.
-          (-slide_distance, 0.0, slide_distance, 0.0)
+          match slide_axis {
+            Horizontal => (-slide_distance, 0.0, slide_distance, 0.0)
+            Vertical => (0.0, -slide_distance, 0.0, slide_distance)
+          }
         } else {
           (enter_tx, enter_ty, exit_tx, exit_ty)
         }
@@ -1228,7 +1298,21 @@ pub fn[R, K : Eq] keyed_outlet(
     let prev_node_opt = current_node.val
     let prev_scope_opt = current_scope.val
     let (next_node, next_scope) = @ui_reactive.with_scope(fn() {
-      @ui_reactive.with_context_snapshot(captured_ctx, fn() { render(next_key) })
+      @ui_reactive.with_context_snapshot(captured_ctx, fn() {
+        let inner = render(next_key)
+        if has_transitions {
+          @ui_dsl.column(
+            width=@ui_protocol.Size::Fill,
+            height=@ui_protocol.Size::Fill,
+            flex_grow=1.0,
+            min_width=@ui_protocol.Size::Px(0.0),
+            min_height=@ui_protocol.Size::Px(0.0),
+            children=[inner],
+          )
+        } else {
+          inner
+        }
+      })
     })
     match (prev_node_opt, prev_scope_opt, exit_transition) {
       (Some(old_node), Some(old_scope), Some(tr)) => {
@@ -1241,6 +1325,10 @@ pub fn[R, K : Eq] keyed_outlet(
           bottom: Some(0.0),
           width: Some(@ui_protocol.Size::Fill),
           height: Some(@ui_protocol.Size::Fill),
+        })
+        @ui_protocol.emit_set_visual(old_node.id, {
+          ..@ui_protocol.VisualStyle::empty(),
+          pointer_events_none: Some(true),
         })
         @ui_protocol.emit_insert_child(host_id, next_node.id)
         @ui_dsl.schedule_exit_transition(

@@ -1000,18 +1000,24 @@ pub fn scroll_container(
     @ui_protocol.Transition::Instant,
   )
   @ui_protocol.emit_create_node(id, @ui_protocol.NodeKind::Scroll)
+  let eff_height = match opt_override(height, s_layout.height) {
+    Some(h) => h
+    None =>
+      if s_layout.max_height is Some(_) {
+        @ui_protocol.Size::Auto
+      } else {
+        @ui_protocol.Size::Fill
+      }
+  }
   @ui_protocol.emit_set_layout(id, {
-    ..@ui_protocol.LayoutStyle::empty(),
-    direction: Some(@ui_protocol.Direction::Column),
+    ..s_layout,
+    direction: Some(
+      s_layout.direction.unwrap_or(@ui_protocol.Direction::Column),
+    ),
     width: Some(
       opt_override(width, s_layout.width).unwrap_or(@ui_protocol.Size::Fill),
     ),
-    height: Some(
-      opt_override(height, s_layout.height).unwrap_or(@ui_protocol.Size::Fill),
-    ),
-    padding: s_layout.padding,
-    margin: s_layout.margin,
-    gap: s_layout.gap,
+    height: Some(eff_height),
     scrollbar_mode: opt_override(scrollbar_mode, s_layout.scrollbar_mode),
   })
   let has_dyn_visual = match style {

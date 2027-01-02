@@ -374,18 +374,148 @@ fn page_virtual_table(
     ),
   ])
 
+  // Rich-cell DataTable with Left/Right pinned columns, synchronized horizontal scroll,
+  // pagination, striped rows, summary row, and empty-state toggle.
+  let rich_empty = @ui_reactive.use_signal(false)
+  let rich_cols : Array[@ui_table.TableColumn] = [
+    @ui_table.TableColumn::new(
+      id="id",
+      title="ID",
+      width=88.0,
+      fixed=@ui_table.ColumnFixed::Left,
+    ),
+    @ui_table.TableColumn::new(id="service", title="Service", width=180.0),
+    @ui_table.TableColumn::new(id="region", title="Region", width=130.0),
+    @ui_table.TableColumn::new(
+      id="latency",
+      title="p99 (ms)",
+      width=110.0,
+      align=@ui_table.ColumnAlign::Right,
+    ),
+    @ui_table.TableColumn::new(id="status", title="Status", width=120.0),
+    @ui_table.TableColumn::new(
+      id="action",
+      title="Action",
+      width=110.0,
+      sortable=false,
+      fixed=@ui_table.ColumnFixed::Right,
+    ),
+  ]
+  let rich_state = @ui_table.TableState::new(rich_cols, row_height=38.0)
+  let rich_rows : Array[(String, String, String, String, String)] = [
+    ("SVC-01", "Layout SoA Engine", "ap-northeast-1", "1.2", "Healthy"),
+    ("SVC-02", "V8 HMR Injector", "us-west-2", "2.4", "Healthy"),
+    ("SVC-03", "Kawase GPU Pass", "eu-central-1", "4.8", "Warning"),
+    ("SVC-04", "IPC Stream Broker", "ap-southeast-1", "1.7", "Healthy"),
+    ("SVC-05", "AccessKit Bridge", "us-east-1", "6.9", "Degraded"),
+    ("SVC-06", "Font Atlas Shaper", "ap-northeast-1", "0.9", "Healthy"),
+  ]
+  let rich_table_demo = @chrome.demo_card(
+    ctx,
+    title=zh_en(
+      ctx, "富单元格、左右固定列横向同步滚动与空态", "Rich Cells, Sticky Left/Right Columns, Pagination & Empty State",
+    ),
+    description=zh_en(
+      ctx, "演示 render_cell 自定义标签/按钮单元格、左右列固定 + 中间列横向同步滚动、汇总行、内置分页与空态切换。",
+      "Demonstrates custom render_cell tags/buttons, sticky Left/Right columns with synced horizontal scroll, summary, pagination, and empty state.",
+    ),
+    code=(
+      #|@ui_table.virtual_table(
+      #|  row_count,
+      #|  state~,
+      #|  cell_text=...,
+      #|  render_cell=fn(row, col) { ... },
+      #|  striped=true,
+      #|  paginated=true,
+      #|)
+    ),
+    test_id="demo-vtable-rich",
+    fn() {
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=10.0, children=[
+        @ui_widgets.switch_toggle(
+          rich_empty,
+          label=zh_en(
+            ctx, "模拟空数据态 (0 行)", "Simulate Empty Data (0 rows)",
+          ),
+          test_id="vtable-rich-empty-toggle",
+        ),
+        @ui_table.virtual_table(
+          fn() { if rich_empty.get() { 0 } else { rich_rows.length() } },
+          state=rich_state,
+          cell_text=fn(r, col) {
+            let item = rich_rows[r % rich_rows.length()]
+            match col {
+              "id" => item.0
+              "service" => item.1
+              "region" => item.2
+              "latency" => item.3
+              "status" => item.4
+              _ => "Ping"
+            }
+          },
+          render_cell=fn(r, col) {
+            let item = rich_rows[r % rich_rows.length()]
+            match col {
+              "status" => {
+                let v = match item.4 {
+                  "Healthy" => @ui_widgets.TagVariant::Success
+                  "Warning" => @ui_widgets.TagVariant::Warning
+                  _ => @ui_widgets.TagVariant::Danger
+                }
+                @ui_widgets.tag(
+                  item.4,
+                  variant=v,
+                  size=@ui_dsl.ControlSize::Tiny,
+                )
+              }
+              "action" =>
+                @ui_widgets.button(
+                  "Ping",
+                  variant=@ui_widgets.ButtonVariant::Secondary,
+                  size=@ui_dsl.ControlSize::Tiny,
+                  on_click=fn() {
+                    ctx.message(
+                      "Pinged \{item.0}",
+                      variant=@ui_widgets.ToastVariant::Info,
+                    )
+                  },
+                )
+              "id" =>
+                themed_text(
+                  item.0,
+                  size=12.5,
+                  weight=@ui_protocol.FontWeight::SemiBold,
+                )
+              "service" => themed_text(item.1, size=12.5)
+              "region" => themed_text(item.2, size=12.5, muted=true)
+              _ => themed_text("\{item.3} ms", size=12.5)
+            }
+          },
+          striped=true,
+          paginated=true,
+          page_sizes=[4, 6],
+          viewport_height=180.0,
+          test_id="demo-vtable-rich-grid",
+        ),
+      ])
+    },
+  )
+
   let node = @chrome.page_animated_shell(
     [
       @chrome.page_header(
         title=zh_en(ctx, "虚拟数据表 VirtualTable", "VirtualTable"),
         subtitle=zh_en(
-          ctx, "基于 @ui_table 的高性能虚拟数据表：支持 500+ 行响应式排序/过滤、三态多选、列宽拖拽、冻结列与可展开行详情。",
-          "High-performance virtualized data table supporting 500+ row reactive sort/filter, tri-state multi-select, column resize, frozen columns, and expandable rows.",
+          ctx, "基于 @ui_table 的高性能虚拟数据表：支持 500+ 行响应式排序/过滤、富单元格插槽、左右固定列横向同步滚动与分页。",
+          "High-performance virtualized data table with rich cells, sticky Left/Right columns, synced horizontal scroll, sort/filter, and pagination.",
         ),
         badge="Data",
         test_id="page-header-virtual-table",
       ),
-      @chrome.demo_grid([full_table_demo, compact_demo], single_col=true),
+      @chrome.demo_grid(
+        [full_table_demo, rich_table_demo, compact_demo],
+        single_col=true,
+      ),
       api,
     ],
     test_id="page-virtual-table",
@@ -396,6 +526,12 @@ fn page_virtual_table(
       "full-table",
       zh_en(
         ctx, "500 行全功能虚拟数据表", "500-Row Full-Featured Table",
+      ),
+    ),
+    (
+      "rich-table",
+      zh_en(
+        ctx, "富单元格、左右固定列横向同步滚动与空态", "Rich Cells, Sticky Left/Right Columns, Pagination & Empty State",
       ),
     ),
     (
@@ -762,24 +898,100 @@ fn page_markdown(
     ),
   ])
 
+  let live_md_src = @ui_reactive.use_signal(
+    "### Live Dual-Pane Markdown\n\n1. Pure MoonBit parser\n2. Ordered lists & **bold** spans\n3. Clickable [Kaguya GitHub](https://github.com/unmbt/kaguya) link",
+  )
+  let clicked_link = @ui_reactive.use_signal(
+    zh_en(
+      ctx, "点击右侧预览中的链接测试回调", "Click any link in the preview",
+    ),
+  )
+  let live_md_demo = @chrome.demo_card(
+    ctx,
+    title=zh_en(
+      ctx, "双栏实时编辑预览与链接点击", "Dual-Pane Live Editor & Link Callback",
+    ),
+    description=zh_en(
+      ctx, "左侧编辑 Markdown 源码，右侧即时渲染有序列表 1. 与可点击链接 on_link_click。",
+      "Edit Markdown source on the left to preview live ordered lists and clickable on_link_click links on the right.",
+    ),
+    code=(
+      #|@ui_markdown.markdown_view(src, on_link_click=fn(url) { ... })
+    ),
+    test_id="demo-markdown-live-dual",
+    fn() {
+      @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=10.0, children=[
+        @ui_dsl.grid(
+          auto_fit_min=240.0,
+          gap=12.0,
+          row_gap=12.0,
+          width=@ui_protocol.Size::Fill,
+          children=[
+            @ui_widgets.textarea(
+              live_md_src,
+              min_rows=6,
+              max_rows=10,
+              width=@ui_protocol.Size::Fill,
+              test_id="md-live-editor-input",
+            ),
+            @ui_dsl.column(
+              style=@ui_dsl.Style::of([
+                @ui_dsl.w_fill(),
+                @ui_dsl.pad(12.0),
+                @ui_dsl.radius_dyn(fn() { @ui_dsl.use_theme().radius_sm }),
+                @ui_dsl.bg_dyn(fn() { @ui_dsl.use_theme().bg_surface_secondary }),
+                @ui_dsl.border_dyn(fn() {
+                  ((1.0 : Float), @ui_dsl.use_theme().border_subtle)
+                }),
+              ]),
+              children=[
+                @ui_markdown.markdown_view(
+                  live_md_src,
+                  on_link_click=fn(url) {
+                    clicked_link.set("on_link_click -> \{url}")
+                    ctx.message(
+                      "Link: \{url}",
+                      variant=@ui_widgets.ToastVariant::Info,
+                    )
+                  },
+                  test_id="md-live-preview",
+                ),
+              ],
+            ),
+          ],
+        ),
+        readout_pill(fn() { clicked_link.get() }, test_id="md-link-log"),
+      ])
+    },
+  )
+
   let node = @chrome.page_animated_shell(
     [
       @chrome.page_header(
-        title=zh_en(ctx, "Markdown 与生成式 UI", "Markdown & Dynamic UI"),
+        title=zh_en(ctx, "Markdown 渲染", "Markdown"),
         subtitle=zh_en(
-          ctx, "纯 MoonBit 富文本 Markdown 解析、AI 增量流式渲染以及白名单安全的 JSON 生成式界面沙箱。",
-          "Pure MoonBit Markdown rendering, incremental AI streaming blocks, and whitelist-safe Generative UI surfaces.",
+          ctx, "纯 MoonBit 富文本 Markdown 实时双栏编辑、可点击链接、有序列表与 AI 增量流式渲染（生成式 UI 已独立至 GenUI 专页）。",
+          "Pure MoonBit live dual-pane Markdown editor, clickable links, ordered lists, and AI streaming blocks.",
         ),
         badge="AI-Native",
         test_id="page-header-markdown",
       ),
-      @chrome.demo_grid([md_demo, stream_demo, dynamic_demo], single_col=true),
+      @chrome.demo_grid(
+        [live_md_demo, md_demo, stream_demo, dynamic_demo],
+        single_col=true,
+      ),
       api,
     ],
     test_id="page-markdown",
   )
 
   let toc = [
+    (
+      "live-dual",
+      zh_en(
+        ctx, "双栏实时编辑预览与链接点击", "Dual-Pane Live Editor & Link Callback",
+      ),
+    ),
     ("markdown", zh_en(ctx, "Markdown 文档渲染", "Markdown Document")),
     ("streaming", zh_en(ctx, "AI 增量流式渲染", "AI Streaming Markdown")),
     ("dynamic-ui", zh_en(ctx, "生成式 UI 沙箱", "Dynamic UI Sandbox")),
@@ -986,14 +1198,70 @@ fn page_code_editor(
             )
           },
         ),
+        @ui_dsl.row(
+          width=@ui_protocol.Size::Fill,
+          gap=8.0,
+          align=@ui_protocol.Align::Center,
+          flex_wrap=@ui_protocol.FlexWrap::Wrap,
+          children=[
+            @ui_widgets.button(
+              zh_en(ctx, "添加多光标", "Add Multi-Cursor"),
+              variant=@ui_widgets.ButtonVariant::Secondary,
+              size=@ui_dsl.ControlSize::Small,
+              test_id="editor-add-cursor-btn",
+              on_click=fn() {
+                let st = if editor_lang.get() == "json" {
+                  json_editor_state
+                } else {
+                  mbt_editor_state
+                }
+                let next_off = st.primary_cursor().caret + 16
+                let max_off = st.text().length()
+                st.add_cursor(if next_off < max_off { next_off } else { 0 })
+                editor_ops.update(fn(n) { n + 1 })
+              },
+            ),
+            @ui_widgets.button(
+              zh_en(ctx, "单光标重置", "Single Cursor"),
+              variant=@ui_widgets.ButtonVariant::Ghost,
+              size=@ui_dsl.ControlSize::Small,
+              on_click=fn() {
+                let st = if editor_lang.get() == "json" {
+                  json_editor_state
+                } else {
+                  mbt_editor_state
+                }
+                st.set_cursors([0])
+                editor_ops.update(fn(n) { n + 1 })
+              },
+            ),
+          ],
+        ),
         readout_pill(
           fn() {
-            let lang_lbl = if editor_lang.get() == "json" {
-              "JSON"
-            } else {
-              "MoonBit"
+            let is_json = editor_lang.get() == "json"
+            let lang_lbl = if is_json { "JSON" } else { "MoonBit" }
+            let st = if is_json { json_editor_state } else { mbt_editor_state }
+            let cur = st.primary_cursor()
+            let src = st.text()
+            let mut ln = 1
+            let mut col = 1
+            let mut idx = 0
+            for ch in src {
+              if idx >= cur.caret {
+                break
+              }
+              if ch == '\n' {
+                ln = ln + 1
+                col = 1
+              } else {
+                col = col + 1
+              }
+              idx = idx + 1
             }
-            "Language: \{lang_lbl} · Line numbers: \{show_lines.get()} · Ops: \{editor_ops.get()} · Click & drag to select"
+            let curs_n = st.cursors().length()
+            let _ = editor_ops.get()
+            "Ln \{ln}, Col \{col} · Cursors: \{curs_n} · \{lang_lbl} · Line numbers: \{show_lines.get()}"
           },
           test_id="editor-status-readout",
         ),
@@ -1826,11 +2094,16 @@ fn page_empty(
     code=empty_code,
     test_id="demo-empty-state",
     fn() {
+      let empty_svg = "<svg viewBox=\"0 0 24 24\"><rect x=\"3\" y=\"5\" width=\"18\" height=\"14\" rx=\"2\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\"/><path d=\"M3 13h5l2 3h4l2-3h5\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linejoin=\"round\"/></svg>"
       @ui_dsl.column(width=@ui_protocol.Size::Fill, gap=10.0, children=[
         @ui_widgets.empty_state(
           "No Visual Snapshots Yet",
           description="Run your first HeadlessApp capture to establish a baseline.",
-          icon_text="[ ]",
+          icon_node=fn() {
+            @ui_svg.svg_icon(empty_svg, size=32.0, color_fn=fn(t) {
+              t.text_muted
+            })
+          },
           action_label="Create Snapshot",
           on_action=fn() {
             empty_action_count.update(fn(c) { c + 1 })
@@ -2019,10 +2292,14 @@ fn page_result(
           ],
         ),
         @ui_dsl.show(fn() { result_mode.get() == "success" }, fn() {
+          let ok_svg = "<svg viewBox=\"0 0 24 24\"><circle cx=\"12\" cy=\"12\" r=\"9\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\"/><path d=\"M8 12.5l2.5 2.5L16 9.5\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>"
           @ui_widgets.result_view(
             @ui_widgets.ResultStatus::Success,
             "Build & Audit Passed",
             subtitle="0 warnings across Native AOT and JS dual targets.",
+            icon_node=fn() {
+              @ui_svg.svg_icon(ok_svg, size=36.0, color_fn=fn(t) { t.success })
+            },
             actions=[
               @ui_widgets.button(
                 "Continue",

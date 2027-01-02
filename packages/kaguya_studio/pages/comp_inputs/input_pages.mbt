@@ -513,8 +513,13 @@ fn render_input_page(
   )
 
   // 6. Prefix & Suffix Card
+  let search_svg = "<svg viewBox=\"0 0 24 24\"><circle cx=\"11\" cy=\"11\" r=\"7\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\"/><path d=\"M20 20l-3.5-3.5\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\"/></svg>"
   let affix_code =
-    #|@ui_widgets.text_input(search, prefix=fn() { @ui_dsl.text("🔍") }, clearable=true)
+    #|@ui_widgets.text_input(
+    #|  search,
+    #|  prefix=fn() { @ui_svg.svg_icon(search_svg, size=14.0, follow_theme=true) },
+    #|  clearable=true,
+    #|)
     #|@ui_widgets.text_input(
     #|  price,
     #|  prefix=fn() { @ui_dsl.text("￥") },
@@ -524,8 +529,8 @@ fn render_input_page(
     ctx,
     title=ci_pick(zh, "前缀与后缀", "Prefix & Suffix"),
     description=ci_pick(
-      zh, "通过 prefix 与 suffix 插槽在输入框内嵌搜索图标、货币符号或单位文案。",
-      "Embed leading icons, currency symbols, or trailing unit labels inside the input box via prefix and suffix slots.",
+      zh, "通过 prefix 与 suffix 插槽在输入框内嵌矢量 SVG 图标、货币符号或单位文案。",
+      "Embed vector SVG icons, currency symbols, or trailing unit labels inside the input box via prefix and suffix slots.",
     ),
     code=affix_code,
     test_id="demo-text-input-affix",
@@ -537,7 +542,11 @@ fn render_input_page(
             zh, "搜索组件或文档...", "Search components...",
           ),
           clearable=true,
-          prefix=fn() { ci_text("🔍", size=12.5, tone=CiTone::Muted) },
+          prefix=fn() {
+            @ui_svg.svg_icon(search_svg, size=14.0, color_fn=fn(t) {
+              t.text_muted
+            })
+          },
           width=@ui_protocol.Size::Fill,
           test_id="ti-demo-prefix-search",
         ),
@@ -2575,6 +2584,185 @@ fn render_form_page(
     },
   )
 
+  // 3. Comprehensive Visual Form (`@ui_form.form` + `form_item` + `matches_field` + delayed `validating`)
+  let full_form = @ui_form.use_form()
+  let pwd_field = full_form.field(
+    "password",
+    "",
+    validator=@ui_form.compose_validators([
+      @ui_form.required(
+        message=ci_pick(zh, "请输入密码", "Password is required"),
+      ),
+      @ui_form.min_length(
+        6,
+        message=ci_pick(zh, "密码至少 6 位", "At least 6 characters"),
+      ),
+    ]),
+  )
+  let confirm_field = full_form.field(
+    "confirm_password",
+    "",
+    validator=@ui_form.matches_field(
+      "password",
+      pwd_field.value,
+      message=ci_pick(
+        zh, "两次输入的密码不一致", "Passwords do not match",
+      ),
+    ),
+  )
+  let quota_val = @ui_reactive.use_signal(8.0)
+  let region_val = @ui_reactive.use_signal("tokyo")
+  let notify_val = @ui_reactive.use_signal(true)
+  let launch_date = @ui_reactive.use_signal("2026-06-01")
+  let delay_validating = @ui_reactive.use_signal(false)
+  let delay_feedback : @ui_reactive.Signal[String?] = @ui_reactive.use_signal(
+    None,
+  )
+
+  let full_form_card = @chrome.demo_card(
+    ctx,
+    title=ci_pick(
+      zh, "可视化 Form / FormItem 与全控件联动", "Visual Form / FormItem & Multi-Control Suite",
+    ),
+    description=ci_pick(
+      zh, "通过 @ui_form.form 与 form_item 统一下发 size / status / 必填星号与错误反馈，联动 matches_field 密码确认与真实异步 validating 加载态。",
+      "Coordinate size, status, required markers, matches_field confirmation, multi-control bindings, and delayed async validating via @ui_form.form & form_item.",
+    ),
+    code=(
+      #|@ui_form.form(ctrl, size=@ui_dsl.ControlSize::Medium, children=fn() { [
+      #|  @ui_form.form_item(label="Password", field=pwd, required=true, children=...),
+      #|  @ui_form.form_item(label="Confirm", field=confirm, required=true, children=...),
+      #|] })
+    ),
+    test_id="demo-form-visual-suite",
+    fn() {
+      @ui_form.form(
+        full_form,
+        size=@ui_dsl.ControlSize::Medium,
+        width=@ui_protocol.Size::Fill,
+        test_id="form-visual-root",
+        children=fn() {
+          [
+            @ui_form.form_item(
+              label=ci_pick(zh, "设置密码", "Password"),
+              field=pwd_field,
+              required=true,
+              children=fn() {
+                @ui_widgets.text_input(
+                  pwd_field.value,
+                  secret=true,
+                  placeholder=ci_pick(
+                    zh, "至少 6 位字符", "At least 6 characters",
+                  ),
+                  width=@ui_protocol.Size::Fill,
+                  test_id="form-suite-pwd",
+                )
+              },
+            ),
+            @ui_form.form_item(
+              label=ci_pick(
+                zh, "确认密码 (matches_field)", "Confirm Password",
+              ),
+              field=confirm_field,
+              required=true,
+              children=fn() {
+                @ui_widgets.text_input(
+                  confirm_field.value,
+                  secret=true,
+                  placeholder=ci_pick(
+                    zh, "再次输入密码", "Re-enter password",
+                  ),
+                  width=@ui_protocol.Size::Fill,
+                  test_id="form-suite-confirm",
+                )
+              },
+            ),
+            @ui_form.form_item_custom(
+              label=ci_pick(zh, "集群区域与配额", "Region & Quota"),
+              validating=fn() { delay_validating.get() },
+              feedback=fn() { delay_feedback.get() },
+              children=fn() {
+                ci_wrap_row([
+                  @ui_widgets.select(
+                    region_val,
+                    [
+                      ("tokyo", "Tokyo"),
+                      ("singapore", "Singapore"),
+                      ("frankfurt", "Frankfurt"),
+                    ],
+                    width=180.0,
+                    test_id="form-suite-region",
+                  ),
+                  @ui_widgets.number_input(
+                    quota_val,
+                    min=1.0,
+                    max=64.0,
+                    step=1.0,
+                    width=@ui_protocol.Size::Px(120.0),
+                    test_id="form-suite-quota",
+                  ),
+                  @ui_widgets.date_picker(
+                    launch_date,
+                    width=@ui_protocol.Size::Px(170.0),
+                    test_id="form-suite-date",
+                  ),
+                ])
+              },
+            ),
+            @ui_widgets.switch_toggle(
+              notify_val,
+              label=ci_pick(
+                zh, "启用部署告警通知", "Enable deployment alerts",
+              ),
+              test_id="form-suite-notify",
+            ),
+            ci_wrap_row([
+              @ui_widgets.button(
+                ci_pick(zh, "校验并提交", "Validate & Submit"),
+                variant=@ui_widgets.ButtonVariant::Primary,
+                test_id="form-suite-submit",
+                on_click=fn() {
+                  ignore(
+                    full_form.submit(fn() {
+                      ctx.message(
+                        ci_pick(
+                          zh, "全控件表单校验通过！", "Multi-control form valid!",
+                        ),
+                        variant=@ui_widgets.ToastVariant::Success,
+                      )
+                    }),
+                  )
+                },
+              ),
+              @ui_widgets.button(
+                ci_pick(
+                  zh, "切换异步校验中状态", "Toggle Async Validating",
+                ),
+                variant=@ui_widgets.ButtonVariant::Secondary,
+                test_id="form-suite-async-toggle",
+                on_click=fn() {
+                  let next = !delay_validating.peek()
+                  delay_validating.set(next)
+                  if next {
+                    delay_feedback.set(
+                      Some(
+                        ci_pick(
+                          zh, "正在远端检查配额...", "Checking remote quota...",
+                        ),
+                      ),
+                    )
+                  } else {
+                    delay_feedback.set(None)
+                  }
+                },
+              ),
+            ]),
+          ]
+        },
+      )
+    },
+  )
+
   let api = @chrome.api_table(ctx, title="ui_form API", [
     (
       "use_form()",
@@ -2648,7 +2836,10 @@ fn render_form_page(
         badge="ui_form",
         test_id="page-header-form",
       ),
-      @chrome.demo_grid([form_card, async_card], single_col=true),
+      @chrome.demo_grid(
+        [form_card, async_card, full_form_card],
+        single_col=true,
+      ),
       api,
     ],
     test_id="page-comp-form",

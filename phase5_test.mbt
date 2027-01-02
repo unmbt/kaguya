@@ -153,7 +153,7 @@ test "Phase 5 end-to-end showcase: O(delta) theme switch, spring switch, slider,
   app.advance()
   assert_true(
     dispatcher.act(
-      @kaguya.AutomationTarget::TestId("faq-accordion-header"),
+      @kaguya.AutomationTarget::TestId("faq-accordion-header-arch"),
       @kaguya.AutomationAct::Expand,
     ).ok,
   )
@@ -161,7 +161,7 @@ test "Phase 5 end-to-end showcase: O(delta) theme switch, spring switch, slider,
   assert_true(app.dump_tree().contains("Zero-relayout reactive theming"))
   assert_true(
     dispatcher.act(
-      @kaguya.AutomationTarget::TestId("faq-accordion-header"),
+      @kaguya.AutomationTarget::TestId("faq-accordion-header-arch"),
       @kaguya.AutomationAct::Collapse,
     ).ok,
   )

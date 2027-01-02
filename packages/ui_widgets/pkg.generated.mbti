@@ -3,6 +3,7 @@ package "unmbt/kaguya/packages/ui_widgets"
 
 import {
   "moonbitlang/core/debug",
+  "moonbitlang/core/ref",
   "unmbt/kaguya/packages/ui_base",
   "unmbt/kaguya/packages/ui_dsl",
   "unmbt/kaguya/packages/ui_protocol",
@@ -74,7 +75,7 @@ pub fn descriptions(Array[DescriptionItem], title? : String, columns? : Int32, s
 
 pub fn divider(vertical? : Bool, thickness? : Float, title? : String, title_placement? : DividerTitlePlacement, dashed? : Bool, test_id? : String) -> @ui_dsl.Node
 
-pub fn drawer(@ui_reactive.Signal[Bool], title? : String, side? : DrawerSide, size? : Float, min_size? : Float, max_size? : Float, resizable? : Bool, header_extra? : () -> @ui_dsl.Node, footer? : () -> @ui_dsl.Node, show_mask? : Bool, mask_closable? : Bool, close_on_esc? : Bool, focus_trap? : @ui_base.FocusTrapState, restore_focus_to? : @ui_protocol.NodeId, test_id? : String, on_close? : () -> Unit, children? : () -> Array[@ui_dsl.Node]) -> @ui_dsl.Node
+pub fn drawer(@ui_reactive.Signal[Bool], title? : String, title_dyn? : () -> String, side? : DrawerSide, size? : Float, min_size? : Float, max_size? : Float, resizable? : Bool, header_extra? : () -> @ui_dsl.Node, footer? : () -> @ui_dsl.Node, show_mask? : Bool, mask_closable? : Bool, close_on_esc? : Bool, focus_trap? : @ui_base.FocusTrapState, restore_focus_to? : @ui_protocol.NodeId, test_id? : String, on_close? : () -> Unit, children? : () -> Array[@ui_dsl.Node]) -> @ui_dsl.Node
 
 pub fn dropdown_menu(String, Array[MenuActionItem], trigger_node? : @ui_dsl.Node, trigger_mode? : PopoverTrigger, placement? : @ui_base.FloatingPlacement, open? : @ui_reactive.Signal[Bool], test_id? : String) -> @ui_dsl.Node
 
@@ -126,7 +127,7 @@ pub fn menubar(Array[MenubarMenu], active_menu? : @ui_reactive.Signal[String], t
 
 pub fn message_host(ToastStore, top_offset? : Float, keep_alive_on_hover? : Bool, test_id? : String) -> @ui_dsl.Node
 
-pub fn modal(@ui_reactive.Signal[Bool], title? : String, width? : Float, animation? : ModalAnimation, draggable? : Bool, close_on_backdrop? : Bool, focus_trap? : @ui_base.FocusTrapState, restore_focus_to? : @ui_protocol.NodeId, test_id? : String, on_close? : () -> Unit, children? : () -> Array[@ui_dsl.Node]) -> @ui_dsl.Node
+pub fn modal(@ui_reactive.Signal[Bool], title? : String, title_dyn? : () -> String, width? : Float, animation? : ModalAnimation, draggable? : Bool, close_on_backdrop? : Bool, focus_trap? : @ui_base.FocusTrapState, initial_focus? : () -> @ui_protocol.NodeId?, restore_focus_to? : @ui_protocol.NodeId, on_key_down? : (UInt32, Byte) -> Bool, on_text_input? : (String) -> Unit, test_id? : String, on_close? : () -> Unit, children? : () -> Array[@ui_dsl.Node]) -> @ui_dsl.Node
 
 pub fn motion_color_transition() -> @ui_protocol.Transition
 
@@ -140,7 +141,7 @@ pub fn motion_icon_switch() -> @ui_protocol.Transition
 
 pub fn motion_spring_pop() -> @ui_protocol.Transition
 
-pub fn multi_select(@ui_reactive.Signal[Array[String]], Array[(String, String)], placeholder? : String, size? : @ui_dsl.ControlSize, status? : InputStatus, searchable? : Bool, max_tag_count? : Int32, max_selection? : Int32, tag_creatable? : Bool, disabled_values? : Array[String], render_option? : (String, String) -> @ui_dsl.Node, disabled? : Bool, width? : Float, test_id? : String, on_change? : (Array[String]) -> Unit) -> @ui_dsl.Node
+pub fn multi_select(@ui_reactive.Signal[Array[String]], Array[(String, String)], options_fn? : () -> Array[SelectOptionEntry], placeholder? : String, size? : @ui_dsl.ControlSize, menu_size? : @ui_dsl.ControlSize, status? : InputStatus, clearable? : Bool, clear_created_options_on_clear? : Bool, clear_filter_after_select? : Bool, searchable? : Bool, filterable? : Bool, filter? : (String, SelectOption) -> Bool, remote? : Bool, loading? : Bool, loading_signal? : @ui_reactive.Signal[Bool], max_tag_count? : Int32, max_tag_count_mode? : SelectMaxTagCount, max_selection? : Int32, tag_creatable? : Bool, tag? : Bool, on_create? : (String) -> SelectOption, fallback_option? : SelectFallbackMode, consistent_menu_width? : Bool, virtual_scroll? : Bool, max_menu_height? : Float, show? : @ui_reactive.Signal[Bool], show_menu? : Bool, show_arrow? : Bool, show_checkmark? : Bool, show_on_focus? : Bool, keyboard? : Bool, reset_menu_on_options_change? : Bool, placement? : @ui_base.FloatingPlacement, disabled_values? : Array[String], groups? : Array[(String, Array[(String, String)])], render_label? : (SelectOption, Bool) -> @ui_dsl.Node, render_group_label? : (String, String) -> @ui_dsl.Node, render_option? : (String, String) -> @ui_dsl.Node, render_option_wrapper? : (@ui_dsl.Node, SelectOption, Bool) -> @ui_dsl.Node, render_tag? : (SelectOption, () -> Unit) -> @ui_dsl.Node, render_arrow? : (Bool) -> @ui_dsl.Node, header? : () -> @ui_dsl.Node, action? : () -> @ui_dsl.Node, empty? : () -> @ui_dsl.Node, controller? : SelectController, disabled? : Bool, width? : Float, fill_width? : Bool, test_id? : String, on_change? : (Array[String]) -> Unit, on_update_values? : (Array[String], Array[SelectOption]) -> Unit, on_search? : (String) -> Unit, on_clear? : () -> Unit, on_focus? : () -> Unit, on_blur? : () -> Unit, on_update_show? : (Bool) -> Unit, on_scroll? : (SelectScrollInfo) -> Unit) -> @ui_dsl.Node
 
 pub fn nav_menu(Array[NavMenuItem], @ui_reactive.Signal[String], expanded? : @ui_reactive.Signal[Array[String]], accordion? : Bool, collapsed? : Bool, horizontal? : Bool, inverted? : Bool, indent? : Float, width? : Float, test_id? : String, on_select? : (String) -> Unit) -> @ui_dsl.Node
 
@@ -156,9 +157,11 @@ pub fn pin_input(@ui_reactive.Signal[String], length? : Int32, mask? : Bool, siz
 
 pub fn popconfirm(String, String, confirm_label? : String, cancel_label? : String, trigger_node? : @ui_dsl.Node, placement? : @ui_base.FloatingPlacement, confirm_variant? : ButtonVariant, open? : @ui_reactive.Signal[Bool], loading? : @ui_reactive.Signal[Bool], on_cancel? : () -> Unit, test_id? : String, on_confirm~ : () -> Unit) -> @ui_dsl.Node
 
-pub fn popover(trigger~ : () -> @ui_dsl.Node, content~ : () -> @ui_dsl.Node, placement? : @ui_base.FloatingPlacement, trigger_mode? : PopoverTrigger, show_arrow? : Bool, delay_ms? : Float, offset? : Float, width? : Float, header? : () -> @ui_dsl.Node, footer? : () -> @ui_dsl.Node, open? : @ui_reactive.Signal[Bool], on_open_change? : (Bool) -> Unit, test_id? : String) -> @ui_dsl.Node
+pub fn popover(trigger~ : () -> @ui_dsl.Node, content~ : () -> @ui_dsl.Node, placement? : @ui_base.FloatingPlacement, trigger_mode? : PopoverTrigger, show_arrow? : Bool, keep_alive_on_hover? : Bool, delay_ms? : Float, leave_delay_ms? : Float, offset? : Float, flip? : Bool, overlap? : Bool, overlap_signal? : @ui_reactive.Signal[Bool], raw? : Bool, scrollable? : Bool, match_trigger_width? : Bool, width? : Float, max_width? : Float, max_height? : Float, padding? : @ui_protocol.Edge, header_padding? : @ui_protocol.Edge, content_padding? : @ui_protocol.Edge, footer_padding? : @ui_protocol.Edge, anchor_point? : @ui_reactive.Signal[(Float, Float)], close_on_outside_click? : Bool, header? : () -> @ui_dsl.Node, footer? : () -> @ui_dsl.Node, open? : @ui_reactive.Signal[Bool], on_open_change? : (Bool) -> Unit, test_id? : String) -> @ui_dsl.Node
 
-pub fn popselect(@ui_reactive.Signal[String], Array[(String, String)], trigger~ : () -> @ui_dsl.Node, placement? : @ui_base.FloatingPlacement, trigger_mode? : PopoverTrigger, disabled_values? : Array[String], max_height? : Float, width? : Float, test_id? : String, on_change? : (String) -> Unit) -> @ui_dsl.Node
+pub fn popselect(@ui_reactive.Signal[String], Array[(String, String)], trigger~ : () -> @ui_dsl.Node, placement? : @ui_base.FloatingPlacement, trigger_mode? : PopoverTrigger, size? : @ui_dsl.ControlSize, scrollable? : Bool, disabled_values? : Array[String], max_height? : Float, width? : Float, header? : () -> @ui_dsl.Node, action? : () -> @ui_dsl.Node, empty? : () -> @ui_dsl.Node, test_id? : String, on_change? : (String) -> Unit) -> @ui_dsl.Node
+
+pub fn popselect_multiple(@ui_reactive.Signal[Array[String]], Array[(String, String)], trigger~ : () -> @ui_dsl.Node, placement? : @ui_base.FloatingPlacement, trigger_mode? : PopoverTrigger, size? : @ui_dsl.ControlSize, scrollable? : Bool, disabled_values? : Array[String], max_height? : Float, width? : Float, header? : () -> @ui_dsl.Node, action? : () -> @ui_dsl.Node, empty? : () -> @ui_dsl.Node, test_id? : String, on_change? : (Array[String]) -> Unit) -> @ui_dsl.Node
 
 pub fn previewable_image(ImagePreviewItem, thumb_width? : Float, thumb_height? : Float, radius? : Float, preview_disabled? : Bool, on_download? : (ImagePreviewItem) -> Unit, test_id? : String) -> @ui_dsl.Node
 
@@ -184,7 +187,9 @@ pub fn scroll_view(width? : @ui_protocol.Size, height? : @ui_protocol.Size, scro
 
 pub fn segmented_control(@ui_reactive.Signal[String], Array[(String, String)], test_id? : String, on_change? : (String) -> Unit) -> @ui_dsl.Node
 
-pub fn select(@ui_reactive.Signal[String], Array[(String, String)], placeholder? : String, width? : Float, size? : @ui_dsl.ControlSize, status? : InputStatus, clearable? : Bool, filterable? : Bool, disabled_values? : Array[String], groups? : Array[(String, Array[(String, String)])], render_option? : (String, String) -> @ui_dsl.Node, disabled? : Bool, test_id? : String, on_change? : (String) -> Unit) -> @ui_dsl.Node
+pub fn select(@ui_reactive.Signal[String], Array[(String, String)], options_fn? : () -> Array[SelectOptionEntry], placeholder? : String, width? : Float, fill_width? : Bool, size? : @ui_dsl.ControlSize, menu_size? : @ui_dsl.ControlSize, status? : InputStatus, clearable? : Bool, clear_created_options_on_clear? : Bool, filterable? : Bool, filter? : (String, SelectOption) -> Bool, remote? : Bool, loading? : Bool, loading_signal? : @ui_reactive.Signal[Bool], tag? : Bool, on_create? : (String) -> SelectOption, fallback_option? : SelectFallbackMode, consistent_menu_width? : Bool, virtual_scroll? : Bool, max_menu_height? : Float, show? : @ui_reactive.Signal[Bool], show_menu? : Bool, show_arrow? : Bool, show_checkmark? : Bool, show_on_focus? : Bool, keyboard? : Bool, reset_menu_on_options_change? : Bool, placement? : @ui_base.FloatingPlacement, disabled_values? : Array[String], groups? : Array[(String, Array[(String, String)])], render_label? : (SelectOption, Bool) -> @ui_dsl.Node, render_group_label? : (String, String) -> @ui_dsl.Node, render_option? : (String, String) -> @ui_dsl.Node, render_option_wrapper? : (@ui_dsl.Node, SelectOption, Bool) -> @ui_dsl.Node, render_tag? : (SelectOption, () -> Unit) -> @ui_dsl.Node, render_arrow? : (Bool) -> @ui_dsl.Node, header? : () -> @ui_dsl.Node, action? : () -> @ui_dsl.Node, empty? : () -> @ui_dsl.Node, controller? : SelectController, disabled? : Bool, test_id? : String, on_change? : (String) -> Unit, on_update_value? : (String, SelectOption?) -> Unit, on_search? : (String) -> Unit, on_clear? : () -> Unit, on_focus? : () -> Unit, on_blur? : () -> Unit, on_update_show? : (Bool) -> Unit, on_scroll? : (SelectScrollInfo) -> Unit) -> @ui_dsl.Node
+
+pub fn select_entries_from_raw(Array[SelectRawNode], label_field? : String, value_field? : String, children_field? : String) -> Array[SelectOptionEntry]
 
 pub fn selectable_text(String, size? : Float, weight? : @ui_protocol.FontWeight, color? : @ui_protocol.Color, color_fn? : (@ui_dsl.ThemeTokens) -> @ui_protocol.Color, align? : @ui_protocol.TextAlign, test_id? : String) -> @ui_dsl.Node
 
@@ -222,7 +227,7 @@ pub fn tag_input(@ui_reactive.Signal[Array[String]], placeholder? : String, test
 
 pub fn text_area(@ui_reactive.Signal[String], placeholder? : String, disabled? : Bool, read_only? : Bool, width? : @ui_protocol.Size, height? : @ui_protocol.Size, font_size? : Float, test_id? : String, on_submit? : (String) -> Unit) -> @ui_dsl.Node
 
-pub fn text_input(@ui_reactive.Signal[String], placeholder? : String, disabled? : Bool, read_only? : Bool, secret? : Bool, size? : InputSize, status? : InputStatus, round? : Bool, clearable? : Bool, show_password_on? : PasswordToggleMode, prefix? : () -> @ui_dsl.Node, suffix? : () -> @ui_dsl.Node, loading? : Bool, loading_signal? : @ui_reactive.Signal[Bool], max_length? : Int32, show_count? : Bool, allow_input? : (String) -> Bool, width? : @ui_protocol.Size, test_id? : String, on_input? : (String) -> Unit, on_focus? : () -> Unit, on_blur? : () -> Unit, on_clear? : () -> Unit, on_submit? : (String) -> Unit) -> @ui_dsl.Node
+pub fn text_input(@ui_reactive.Signal[String], placeholder? : String, placeholder_dyn? : () -> String, disabled? : Bool, read_only? : Bool, secret? : Bool, size? : InputSize, status? : InputStatus, round? : Bool, clearable? : Bool, show_password_on? : PasswordToggleMode, prefix? : () -> @ui_dsl.Node, suffix? : () -> @ui_dsl.Node, loading? : Bool, loading_signal? : @ui_reactive.Signal[Bool], max_length? : Int32, show_count? : Bool, allow_input? : (String) -> Bool, width? : @ui_protocol.Size, test_id? : String, on_input? : (String) -> Unit, on_focus? : () -> Unit, on_blur? : () -> Unit, on_clear? : () -> Unit, on_key_down? : (UInt32, Byte) -> Bool, on_submit? : (String) -> Unit) -> @ui_dsl.Node
 
 pub fn textarea(@ui_reactive.Signal[String], placeholder? : String, size? : @ui_dsl.ControlSize, status? : InputStatus, clearable? : Bool, autosize? : Bool, min_rows? : Int32, max_rows? : Int32, max_length? : Int32, show_count? : Bool, disabled? : Bool, read_only? : Bool, width? : @ui_protocol.Size, font_size? : Float, test_id? : String, on_change? : (String) -> Unit, on_submit? : (String) -> Unit) -> @ui_dsl.Node
 
@@ -556,6 +561,74 @@ pub(all) enum ResultStatus {
   Info
   Forbidden
   NotFound
+}
+
+pub struct SelectController {
+  focus_fn : @ref.Ref[() -> Unit]
+  blur_fn : @ref.Ref[() -> Unit]
+  focus_input_fn : @ref.Ref[() -> Unit]
+  blur_input_fn : @ref.Ref[() -> Unit]
+  open_fn : @ref.Ref[() -> Unit]
+  close_fn : @ref.Ref[() -> Unit]
+}
+pub fn SelectController::blur(Self) -> Unit
+pub fn SelectController::blur_input(Self) -> Unit
+pub fn SelectController::close(Self) -> Unit
+pub fn SelectController::focus(Self) -> Unit
+pub fn SelectController::focus_input(Self) -> Unit
+pub fn SelectController::new() -> Self
+pub fn SelectController::open(Self) -> Unit
+
+pub(all) enum SelectFallbackMode {
+  Default
+  Disabled
+  Custom((String) -> SelectOption)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum SelectMaxTagCount {
+  Unlimited
+  Fixed(Int32)
+  Responsive
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct SelectOption {
+  value : String
+  label : String
+  disabled : Bool
+  tag : String
+  description : String
+  color : @ui_protocol.Color?
+}
+pub fn SelectOption::from_pair((String, String)) -> Self
+pub fn SelectOption::new(String, String, disabled? : Bool, tag? : String, description? : String, color? : @ui_protocol.Color) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum SelectOptionEntry {
+  Option(SelectOption)
+  Group(key~ : String, label~ : String, children~ : Array[SelectOption])
+}
+pub fn SelectOptionEntry::group(key~ : String, label~ : String, children~ : Array[SelectOption]) -> Self
+pub fn SelectOptionEntry::item(SelectOption) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct SelectRawNode {
+  fields : Map[String, String]
+  disabled : Bool
+  is_group : Bool
+  key : String
+  children_map : Map[String, Array[SelectRawNode]]
+}
+pub fn SelectRawNode::group(key~ : String, Map[String, String], children_field? : String, children? : Array[Self]) -> Self
+pub fn SelectRawNode::option(Map[String, String], disabled? : Bool) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct SelectScrollInfo {
+  scroll_y : Float
+  viewport_height : Float
+  content_height : Float
+  at_bottom : Bool
 }
 
 #derive(Eq, @debug.Debug)

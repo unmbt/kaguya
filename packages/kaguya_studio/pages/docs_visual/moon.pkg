@@ -10,6 +10,7 @@ import {
   "unmbt/kaguya/packages/ui_svg",
   "unmbt/kaguya/packages/ui_lottie",
   "unmbt/kaguya/packages/ui_i18n",
+  "unmbt/kaguya/packages/ui_query",
   "unmbt/kaguya/packages/ui_mcp",
   "unmbt/kaguya/packages/ui_mcp/widgets" @ui_mcp_widgets,
   "unmbt/kaguya/packages/platform_shell",

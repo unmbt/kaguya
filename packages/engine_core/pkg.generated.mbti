@@ -984,6 +984,7 @@ pub fn HeadlessApp::error_overlay(Self) -> ErrorOverlay?
 pub fn HeadlessApp::fling_node(Self, @ui_protocol.NodeId, to_tx? : Float, to_ty? : Float, vx? : Float, vy? : Float, transition? : @ui_protocol.Transition) -> Unit
 pub fn HeadlessApp::focus_next(Self) -> @ui_protocol.NodeId?
 pub fn HeadlessApp::focus_prev(Self) -> @ui_protocol.NodeId?
+pub fn HeadlessApp::focused_ime_anchor_rect(Self) -> Rect?
 pub fn HeadlessApp::frame_count(Self) -> Int32
 pub fn HeadlessApp::handle_error_overlay_key(Self, UInt32) -> ErrorOverlayAction?
 pub fn HeadlessApp::has_active_ambient_animations(Self) -> Bool
@@ -1015,6 +1016,7 @@ pub fn HeadlessApp::pointer_up(Self, Float, Float, button? : Byte, modifiers? : 
 pub fn HeadlessApp::pointer_velocity(Self) -> (Float, Float)
 pub fn HeadlessApp::press_key(Self, UInt32, modifiers? : Byte, repeat? : Bool) -> Bool
 pub fn HeadlessApp::query_rect(Self, String) -> Rect?
+pub fn HeadlessApp::query_screen_rect(Self, String) -> Rect?
 pub fn HeadlessApp::record_causal_trace(Self, Array[CausalMutation], frame_ms? : Double) -> CausalFrameTrace
 pub fn HeadlessApp::release_key(Self, UInt32, modifiers? : Byte) -> Bool
 pub fn HeadlessApp::render_framebuffer(Self, bg? : @ui_protocol.Color) -> Framebuffer

@@ -102,7 +102,15 @@ fn main {
   ] {
     let p = join_path(cwd, top)
     if @fs.exists(p) {
-      md_files.push(p)
+      let raw = @fs.read_text(p).trim(char_set=" \t\r\n").to_owned()
+      if raw.has_suffix(".md") &&
+        !raw.contains("\n") &&
+        !raw.contains(" ") &&
+        @fs.exists(join_path(cwd, raw)) {
+        md_files.push(join_path(cwd, raw))
+      } else {
+        md_files.push(p)
+      }
     }
   }
   collect_markdown_files(join_path(cwd, "docs"), "", md_files)

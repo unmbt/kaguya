@@ -243,8 +243,6 @@ fn embedded_mcp_governance_demo(
   ctx : @core.StudioContext,
   is_zh : Bool,
 ) -> @ui_dsl.Node {
-  let access_text = mcp_access_label(ctx.mcp.server.access_level(), is_zh)
-  let ui_mode_text = mcp_ui_mode_label(ctx.mcp.server.ui_tool_mode())
   let server_title = "\{ctx.mcp.server.name()} v\{ctx.mcp.server.version()}"
   let code =
     #|// Embed ready-made MCP governance & client config widget:
@@ -278,24 +276,39 @@ fn embedded_mcp_governance_demo(
           align=@ui_protocol.Align::Center,
           justify=@ui_protocol.Justify::SpaceBetween,
           children=[
-            @ui_dsl.row(
-              gap=8.0,
-              flex_wrap=@ui_protocol.FlexWrap::Wrap,
-              align=@ui_protocol.Align::Center,
-              children=[
-                @ui_widgets.badge(
-                  server_title,
-                  variant=@ui_widgets.BadgeVariant::Accent,
-                ),
-                @ui_widgets.badge(
-                  access_text,
-                  variant=@ui_widgets.BadgeVariant::Success,
-                ),
-                @ui_widgets.badge(
-                  "UI Tools: \{ui_mode_text}",
-                  variant=@ui_widgets.BadgeVariant::Neutral,
-                ),
-              ],
+            @ui_dsl.for_each(
+              fn() { [ctx.mcp.server.governance_revision()] },
+              key=fn(rev) { "mcp-gov-badges-\{rev}" },
+              fn(_) {
+                let access_text = mcp_access_label(
+                  ctx.mcp.server.access_level(),
+                  is_zh,
+                )
+                let ui_mode_text = mcp_ui_mode_label(
+                  ctx.mcp.server.ui_tool_mode(),
+                )
+                @ui_dsl.row(
+                  gap=8.0,
+                  flex_wrap=@ui_protocol.FlexWrap::Wrap,
+                  align=@ui_protocol.Align::Center,
+                  children=[
+                    @ui_widgets.badge(
+                      server_title,
+                      variant=@ui_widgets.BadgeVariant::Accent,
+                    ),
+                    @ui_widgets.badge(
+                      access_text,
+                      variant=@ui_widgets.BadgeVariant::Success,
+                      test_id="doc-mcp-access-badge",
+                    ),
+                    @ui_widgets.badge(
+                      "UI Tools: \{ui_mode_text}",
+                      variant=@ui_widgets.BadgeVariant::Neutral,
+                      test_id="doc-mcp-uimode-badge",
+                    ),
+                  ],
+                )
+              },
             ),
             @ui_widgets.button(
               if is_zh {

@@ -5882,8 +5882,8 @@ pub fn watermark(
   gap_y~ : Float = 56.0,
   test_id? : String,
 ) -> @ui_dsl.Node {
-  let row_count = if rows < 1 { 1 } else if rows > 20 { 20 } else { rows }
-  let col_count = if columns < 1 {
+  let min_rows = if rows < 1 { 1 } else if rows > 20 { 20 } else { rows }
+  let min_cols = if columns < 1 {
     1
   } else if columns > 20 {
     20
@@ -5891,61 +5891,18 @@ pub fn watermark(
     columns
   }
   let text_lines = if lines.is_empty() { [content] } else { lines }
-  let grid_rows : Array[@ui_dsl.Node] = []
-  for r in 0..<row_count {
-    let row_cells : Array[@ui_dsl.Node] = []
-    for _ in 0..<col_count {
-      let cell_lines : Array[@ui_dsl.Node] = []
-      for line in text_lines {
-        let mark = @ui_dsl.text(
-          line,
-          size=font_size,
-          weight=@ui_protocol.FontWeight::Medium,
-          color=@ui_dsl.use_theme_peek().text_muted,
-          align=@ui_protocol.TextAlign::Center,
-        )
-        @ui_dsl.bind_text_style(mark, fn() {
-          let t = @ui_dsl.use_theme()
-          {
-            font_size,
-            weight: @ui_protocol.FontWeight::Medium,
-            color: t.text_muted,
-            align: @ui_protocol.TextAlign::Center,
-            monospace: false,
-          }
-        })
-        cell_lines.push(mark)
-      }
-      let cell_node = @ui_dsl.column(
-        gap=2.0,
-        align=@ui_protocol.Align::Center,
-        children=cell_lines,
-      )
-      if rotate != (0.0 : Float) {
-        @ui_protocol.emit_set_transform(cell_node.id(), {
-          tx: (0.0 : Float),
-          ty: (0.0 : Float),
-          sx: (1.0 : Float),
-          sy: (1.0 : Float),
-          rotation: rotate,
-        })
-      }
-      row_cells.push(cell_node)
+  let mut max_chars = 6
+  for line in text_lines {
+    if line.length() > max_chars {
+      max_chars = line.length()
     }
-    let stagger_left : Float = if r % 2 == 1 { gap_x * 0.5 } else { 0.0 }
-    grid_rows.push(
-      @ui_dsl.row(
-        style=@ui_dsl.Style::of([
-          @ui_dsl.w_fill(),
-          @ui_dsl.gap(gap_x),
-          @ui_dsl.pad_edge(@ui_protocol.Edge::only(left=stagger_left)),
-          @ui_dsl.justify(@ui_protocol.Justify::SpaceAround),
-          @ui_dsl.align(@ui_protocol.Align::Center),
-        ]),
-        children=row_cells,
-      ),
-    )
   }
+  let est_cell_w = Float::from_int(max_chars) * font_size * (0.62 : Float) +
+    gap_x
+  let est_cell_h = Float::from_int(text_lines.length()) *
+    font_size *
+    (1.4 : Float) +
+    gap_y
   let overlay_tid = test_id.map(fn(p) { "\{p}-overlay" })
   let wm_overlay = @ui_dsl.overlay(
     position=if fullscreen {
@@ -5967,11 +5924,11 @@ pub fn watermark(
       @ui_dsl.clip_overflow(),
     ]),
     test_id?=overlay_tid,
-    children=grid_rows,
+    children=[],
   )
   let all_children = children.copy()
   all_children.push(wm_overlay)
-  @ui_dsl.column(
+  let host = @ui_dsl.column(
     style=@ui_dsl.Style::of([
       @ui_dsl.position(@ui_protocol.PositionMode::Relative),
       @ui_dsl.clip_overflow(),
@@ -5980,4 +5937,104 @@ pub fn watermark(
     test_id?,
     children=all_children,
   )
+  let host_rect = @ui_dsl.use_node_rect(host)
+  let grid_dims = @ui_reactive.use_memo(fn() -> (Int32, Int32) {
+    let r = host_rect.get()
+    if r.width <= (1.0 : Float) || r.height <= (1.0 : Float) {
+      (min_rows, min_cols)
+    } else {
+      let calc_cols = (r.width / est_cell_w).to_int() + 1
+      let calc_rows = (r.height / est_cell_h).to_int() + 1
+      let eff_c = if calc_cols < min_cols {
+        min_cols
+      } else if calc_cols > 14 {
+        14
+      } else {
+        calc_cols
+      }
+      let eff_r = if calc_rows < min_rows {
+        min_rows
+      } else if calc_rows > 16 {
+        16
+      } else {
+        calc_rows
+      }
+      (eff_r, eff_c)
+    }
+  })
+  let tiles = @ui_dsl.for_each(
+    fn() {
+      let (rc, cc) = grid_dims.get()
+      let out : Array[(Int32, Int32)] = []
+      for r in 0..<rc {
+        out.push((r, cc))
+      }
+      out
+    },
+    key=fn(pair) { "\{pair.0}:\{pair.1}" },
+    gap=gap_y,
+    width=@ui_protocol.Size::Fill,
+    fn(pair) {
+      let (r, col_count) = pair
+      let row_cells : Array[@ui_dsl.Node] = []
+      for _ in 0..<col_count {
+        let cell_lines : Array[@ui_dsl.Node] = []
+        for line in text_lines {
+          let mark = @ui_dsl.text(
+            line,
+            size=font_size,
+            weight=@ui_protocol.FontWeight::Medium,
+            color=@ui_dsl.use_theme_peek().text_muted,
+            align=@ui_protocol.TextAlign::Center,
+          )
+          @ui_dsl.bind_text_style(mark, fn() {
+            let t = @ui_dsl.use_theme()
+            {
+              font_size,
+              weight: @ui_protocol.FontWeight::Medium,
+              color: t.text_muted,
+              align: @ui_protocol.TextAlign::Center,
+              monospace: false,
+            }
+          })
+          cell_lines.push(mark)
+        }
+        let cell_node = @ui_dsl.column(
+          gap=2.0,
+          align=@ui_protocol.Align::Center,
+          children=cell_lines,
+        )
+        if rotate != (0.0 : Float) {
+          @ui_protocol.emit_set_transform(cell_node.id(), {
+            tx: (0.0 : Float),
+            ty: (0.0 : Float),
+            sx: (1.0 : Float),
+            sy: (1.0 : Float),
+            rotation: rotate,
+          })
+        }
+        row_cells.push(cell_node)
+      }
+      let stagger_left : Float = if r % 2 == 1 { gap_x * 0.5 } else { 0.0 }
+      @ui_dsl.row(
+        style=@ui_dsl.Style::of([
+          @ui_dsl.w_fill(),
+          @ui_dsl.gap(gap_x),
+          @ui_dsl.pad_edge(@ui_protocol.Edge::only(left=stagger_left)),
+          @ui_dsl.justify(@ui_protocol.Justify::SpaceAround),
+          @ui_dsl.align(@ui_protocol.Align::Center),
+          @ui_dsl.clip_overflow(),
+          @ui_dsl.pointer_events_none(),
+        ]),
+        children=row_cells,
+      )
+    },
+  )
+  @ui_protocol.emit_set_visual(tiles.id(), {
+    ..@ui_protocol.VisualStyle::empty(),
+    clip_overflow: Some(true),
+    pointer_events_none: Some(true),
+  })
+  @ui_protocol.emit_insert_child(wm_overlay.id(), tiles.id(), index=-1)
+  host
 }

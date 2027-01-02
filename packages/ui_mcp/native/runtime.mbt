@@ -450,6 +450,7 @@ pub struct McpProxyRouter {
   selector : @local_ipc.InstanceSelector
   mut active_record : @local_ipc.InstanceRecord?
   mut client : @local_ipc.IpcClient?
+  mut on_notification : (String) -> Unit
   priv list_instances_fn : () -> Array[@local_ipc.InstanceRecord]
 }
 
@@ -478,8 +479,19 @@ pub fn McpProxyRouter::new(
     selector: eff_sel,
     active_record: None,
     client: None,
+    on_notification: fn(_) { () },
     list_instances_fn: lister,
   }
+}
+
+///|
+/// Install a callback invoked whenever an upstream JSON-RPC 2.0 notification
+/// (e.g. `notifications/resources/updated`) arrives over IPC while waiting for a response.
+pub fn McpProxyRouter::set_notification_hook(
+  self : McpProxyRouter,
+  hook : (String) -> Unit,
+) -> Unit {
+  self.on_notification = hook
 }
 
 ///|
@@ -538,6 +550,77 @@ fn McpProxyRouter::resolve_upstream(
 }
 
 ///|
+fn is_jsonrpc_notification_line(line : String) -> Bool {
+  let parsed = @json.parse(line) catch { _ => return false }
+  match parsed {
+    Json::Object(o) => !o.contains("id") && o.contains("method")
+    _ => false
+  }
+}
+
+///|
+fn response_matches_request_id(line : String, expected_id : Json) -> Bool {
+  let parsed = @json.parse(line) catch { _ => return true }
+  match parsed {
+    Json::Object(o) =>
+      match o.get("id") {
+        Some(resp_id) => resp_id == expected_id || resp_id == Json::null()
+        None => false
+      }
+    _ => true
+  }
+}
+
+///|
+fn McpProxyRouter::recv_matching_response(
+  self : McpProxyRouter,
+  client : @local_ipc.IpcClient,
+  expected_id : Json,
+  timeout_ms~ : Int32 = 10000,
+) -> String? {
+  let deadline = @local_ipc.now_epoch_ms() + timeout_ms.to_int64()
+  while true {
+    let remaining_i64 = deadline - @local_ipc.now_epoch_ms()
+    if remaining_i64 <= 0L {
+      return None
+    }
+    let rem_ms = if remaining_i64 > 2147483647L {
+      2147483647
+    } else {
+      remaining_i64.to_int()
+    }
+    match client.recv_line(timeout_ms=rem_ms) {
+      None => return None
+      Some(incoming) =>
+        if is_jsonrpc_notification_line(incoming) {
+          (self.on_notification)(incoming)
+          continue
+        } else if response_matches_request_id(incoming, expected_id) {
+          return Some(incoming)
+        } else {
+          // Discard any stale out-of-band response whose id does not match this request.
+          continue
+        }
+    }
+  }
+  None
+}
+
+///|
+fn McpProxyRouter::forward_and_recv_response(
+  self : McpProxyRouter,
+  client : @local_ipc.IpcClient,
+  forwarded : String,
+  expected_id : Json,
+  timeout_ms~ : Int32 = 10000,
+) -> String? {
+  if !client.send_line(forwarded) {
+    return None
+  }
+  self.recv_matching_response(client, expected_id, timeout_ms~)
+}
+
+///|
 /// Process one JSON-RPC 2.0 line in the thin proxy, handling multi-instance meta-tools locally
 /// and forwarding business/UI requests to the bound live GUI instance over IPC.
 pub fn McpProxyRouter::handle_jsonrpc_line(
@@ -575,9 +658,12 @@ pub fn McpProxyRouter::handle_jsonrpc_line(
     "ping" => return Some(proxy_jsonrpc_ok(req_id, Json::empty_object()))
     "initialize" => {
       let caps : Map[String, Json] = Map([])
-      caps["tools"] = Json::empty_object()
+      let tool_caps : Map[String, Json] = Map([])
+      tool_caps["listChanged"] = Json::boolean(true)
+      caps["tools"] = Json::object(tool_caps)
       let res_caps : Map[String, Json] = Map([])
       res_caps["subscribe"] = Json::boolean(true)
+      res_caps["listChanged"] = Json::boolean(true)
       caps["resources"] = Json::object(res_caps)
       let prompt_caps : Map[String, Json] = Map([])
       prompt_caps["listChanged"] = Json::boolean(true)
@@ -602,7 +688,7 @@ pub fn McpProxyRouter::handle_jsonrpc_line(
       }
       if tool_name == "kaguya_list_instances" {
         let live = (self.list_instances_fn)()
-        let payload = Json::array(live.map(fn(r) { r.to_json() })).stringify()
+        let payload = Json::array(live.map(fn(r) { r.to_public_json() })).stringify()
         let item : Map[String, Json] = Map([])
         item["type"] = Json::string("text")
         item["text"] = Json::string(payload)
@@ -650,7 +736,9 @@ pub fn McpProxyRouter::handle_jsonrpc_line(
           Ambiguous(candidates~, message~) => {
             let d : Map[String, Json] = Map([])
             d["code"] = Json::string("AMBIGUOUS_INSTANCE")
-            d["candidates"] = Json::array(candidates.map(fn(c) { c.to_json() }))
+            d["candidates"] = Json::array(
+              candidates.map(fn(c) { c.to_public_json() }),
+            )
             return Some(
               proxy_jsonrpc_err(
                 req_id,
@@ -664,6 +752,11 @@ pub fn McpProxyRouter::handle_jsonrpc_line(
       }
     }
     _ => ()
+  }
+
+  // Per JSON-RPC 2.0, client notifications without `id` expect no response.
+  if !has_id {
+    return None
   }
 
   // Resolve target GUI instance deterministically (NEVER guess across >= 2 instances!).
@@ -684,7 +777,9 @@ pub fn McpProxyRouter::handle_jsonrpc_line(
       } else {
         let d : Map[String, Json] = Map([])
         d["code"] = Json::string("AMBIGUOUS_INSTANCE")
-        d["candidates"] = Json::array(candidates.map(fn(c) { c.to_json() }))
+        d["candidates"] = Json::array(
+          candidates.map(fn(c) { c.to_public_json() }),
+        )
         Some(
           proxy_jsonrpc_err(req_id, -32001, message, data=Some(Json::object(d))),
         )
@@ -701,7 +796,13 @@ pub fn McpProxyRouter::handle_jsonrpc_line(
           } else {
             line
           }
-          match client.request(forwarded, timeout_ms=10000) {
+          match
+            self.forward_and_recv_response(
+              client,
+              forwarded,
+              req_id,
+              timeout_ms=10000,
+            ) {
             None => {
               self.close()
               Some(
@@ -939,6 +1040,9 @@ pub fn maybe_run_stdio_proxy(
     version=server.version(),
     selector~,
   )
+  router.set_notification_hook(fn(notif) {
+    let _ = c_stdout_write_line(@utf8.encode(notif))
+  })
   while true {
     let raw = c_stdin_read_line()
     if raw.length() == 0 {

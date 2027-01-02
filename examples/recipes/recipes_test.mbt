@@ -57,3 +57,57 @@ test "all 8 golden recipes pass audit_layout with 0 defects in both Light and Da
     @recipes.agent_governance_view(srv)
   })
 }
+
+///|
+test "upgraded recipes support interactive section switching, command palette, and form wizard" {
+  let app1 = @engine_core.HeadlessApp::new(width=1024, height=768)
+  @ui_protocol.reset_bridge()
+  @ui_dsl.reset_dsl_mounts()
+  @ui_protocol.clear_batch_sink()
+  @ui_protocol.set_direct_sink(fn(cmd) { app1.apply_command(cmd) })
+  let (_, scope1) = @ui_reactive.with_scope(fn() {
+    let theme_sig = @ui_reactive.use_signal(@ui_dsl.ThemeTokens::dark())
+    @ui_dsl.provide_theme(theme_sig, @recipes.master_detail_settings)
+  })
+  app1.advance()
+  assert_true(app1.query_rect("settings-pane-General") is Some(_))
+  app1.click_by_id("settings-nav-Security")
+  let _ = app1.settle(max_frames=20, step_ms=16.0)
+  assert_true(app1.query_rect("settings-pane-Security") is Some(_))
+  assert_true(app1.query_rect("settings-timeout-slider") is Some(_))
+  scope1.dispose()
+
+  let app2 = @engine_core.HeadlessApp::new(width=1024, height=768)
+  @ui_protocol.reset_bridge()
+  @ui_dsl.reset_dsl_mounts()
+  @ui_protocol.set_direct_sink(fn(cmd) { app2.apply_command(cmd) })
+  let (_, scope2) = @ui_reactive.with_scope(fn() {
+    let theme_sig = @ui_reactive.use_signal(@ui_dsl.ThemeTokens::dark())
+    @ui_dsl.provide_theme(theme_sig, @recipes.command_palette_panel)
+  })
+  app2.advance()
+  app2.click_by_id("cmd-palette-open-btn")
+  let _ = app2.settle(max_frames=20, step_ms=16.0)
+  assert_true(app2.query_rect("cmd-palette-overlay-search") is Some(_))
+  scope2.dispose()
+
+  let app3 = @engine_core.HeadlessApp::new(width=1024, height=768)
+  @ui_protocol.reset_bridge()
+  @ui_dsl.reset_dsl_mounts()
+  @ui_protocol.set_direct_sink(fn(cmd) { app3.apply_command(cmd) })
+  let (_, scope3) = @ui_reactive.with_scope(fn() {
+    let theme_sig = @ui_reactive.use_signal(@ui_dsl.ThemeTokens::dark())
+    @ui_dsl.provide_theme(theme_sig, @recipes.form_wizard_with_toast)
+  })
+  app3.advance()
+  assert_true(app3.query_rect("wizard-steps") is Some(_))
+  assert_true(app3.query_rect("wizard-project-input") is Some(_))
+  app3.click_by_id("wizard-next")
+  let _ = app3.settle(max_frames=20, step_ms=16.0)
+  assert_true(app3.query_rect("wizard-target-radio") is Some(_))
+  app3.click_by_id("wizard-next")
+  let _ = app3.settle(max_frames=20, step_ms=16.0)
+  assert_true(app3.query_rect("wizard-toast-host") is Some(_))
+  scope3.dispose()
+  @ui_protocol.clear_direct_sink()
+}

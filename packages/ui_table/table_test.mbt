@@ -539,14 +539,18 @@ test "virtual_table renders uniform 40px clipped ellipsis headers, hairline divi
   assert_eq(heights.get(hdr_row_id), Some(@ui_protocol.Size::Px(40.0)))
   assert_eq(heights.get(hdr_div_id), Some(@ui_protocol.Size::Px(1.0)))
 
-  // Every header cell (expand, checkbox, data columns) has exact 40px height, flex_shrink=0,
-  // and NO 4-sided borders (no ugly double borders).
+  // Header row has 3 top-level bands: expand (fixed), checkbox (fixed), and scrollable middle viewport
+  // containing both non-fixed columns — all exact 40px height with NO 4-sided borders.
   let hdr_cells = parent_children.get(hdr_row_id).unwrap()
-  assert_eq(hdr_cells.length(), 4)
+  assert_eq(hdr_cells.length(), 3)
   for cid in hdr_cells {
     assert_eq(heights.get(cid), Some(@ui_protocol.Size::Px(40.0)))
-    assert_eq(shrinks.get(cid), Some((0.0 : Float)))
-    assert_eq(visuals.get(cid).unwrap().border_width, None)
+    if node_kinds.get(cid) != Some(@ui_protocol.NodeKind::Scroll) {
+      assert_eq(shrinks.get(cid), Some((0.0 : Float)))
+    }
+    if visuals.get(cid) is Some(v) {
+      assert_eq(v.border_width, None)
+    }
   }
 
   // Column header cells clip overflow and apply TextOverflow::Ellipsis to header text.

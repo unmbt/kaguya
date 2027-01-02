@@ -345,3 +345,76 @@ test "Phase 12 parse_cli_launch_mode supports myapp mcp shorthand, --mcp-stdio, 
     @native.CliLaunchMode::McpStdio,
   )
 }
+
+///|
+test "McpProxyRouter redacts IPC session tokens from kaguya_list_instances and AMBIGUOUS_INSTANCE responses" {
+  let pid = @local_ipc.current_pid()
+  let secret_ro = "ro_secret_token_0123456789abcdef0123456789abcdef0123456789abcdef"
+  let secret_ctrl = "ctrl_secret_token_fedcba9876543210fedcba9876543210fedcba9876543210"
+  let rec1 : @local_ipc.InstanceRecord = {
+    app_id: "redact_test",
+    instance_id: "inst-1",
+    display_name: "App One",
+    pid,
+    cwd: @local_ipc.current_cwd(),
+    mode: "gui",
+    endpoint: "ep-1",
+    started_at_ms: 10L,
+    readonly_token: secret_ro,
+    control_token: secret_ctrl,
+  }
+  let rec2 : @local_ipc.InstanceRecord = {
+    ..rec1,
+    instance_id: "inst-2",
+    display_name: "App Two",
+    endpoint: "ep-2",
+  }
+
+  let pub_str = rec1.to_public_json().stringify()
+  assert_true(pub_str.contains("\"instance_id\":\"inst-1\""))
+  assert_eq(pub_str.contains("readonly_token"), false)
+  assert_eq(pub_str.contains("control_token"), false)
+  assert_eq(pub_str.contains(secret_ro), false)
+  assert_eq(pub_str.contains(secret_ctrl), false)
+
+  let router = @native.McpProxyRouter::new(
+    app_id="redact_test",
+    list_instances=Some(fn() { [rec1, rec2] }),
+  )
+  let listed = router
+    .handle_jsonrpc_line(
+      "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"kaguya_list_instances\",\"arguments\":{}}}",
+    )
+    .unwrap_or("")
+  assert_true(listed.contains("inst-1"))
+  assert_true(listed.contains("inst-2"))
+  assert_eq(listed.contains(secret_ro), false)
+  assert_eq(listed.contains(secret_ctrl), false)
+  assert_eq(listed.contains("control_token"), false)
+  assert_eq(listed.contains("readonly_token"), false)
+
+  let amb = router
+    .handle_jsonrpc_line(
+      "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}",
+    )
+    .unwrap_or("")
+  assert_true(amb.contains("kaguya_list_instances"))
+
+  let amb_call = router
+    .handle_jsonrpc_line(
+      "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"some_tool\",\"arguments\":{}}}",
+    )
+    .unwrap_or("")
+  assert_true(amb_call.contains("AMBIGUOUS_INSTANCE"))
+  assert_eq(amb_call.contains(secret_ro), false)
+  assert_eq(amb_call.contains(secret_ctrl), false)
+
+  // Client-sent notification without `id` returns None cleanly.
+  assert_eq(
+    router.handle_jsonrpc_line(
+      "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/roots/list_changed\"}",
+    ),
+    None,
+  )
+  router.close()
+}

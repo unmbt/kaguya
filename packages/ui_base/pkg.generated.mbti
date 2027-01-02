@@ -9,7 +9,9 @@ import {
 }
 
 // Values
-pub fn compute_floating_position(anchor~ : @ui_dsl.NodeRect, floating_width~ : Float, floating_height~ : Float, viewport_width~ : Float, viewport_height~ : Float, placement? : FloatingPlacement, offset? : Float, padding? : Float, flip? : Bool, shift? : Bool) -> FloatingPosition
+pub fn compute_floating_arrow(FloatingPlacement, @ui_dsl.NodeRect, Float, Float, Float, Float, arrow_size? : Float, edge_padding? : Float) -> (Float, Float)
+
+pub fn compute_floating_position(anchor~ : @ui_dsl.NodeRect, floating_width~ : Float, floating_height~ : Float, viewport_width~ : Float, viewport_height~ : Float, placement? : FloatingPlacement, offset? : Float, padding? : Float, flip? : Bool, shift? : Bool, overlap? : Bool) -> FloatingPosition
 
 pub fn handle_roving_key(UInt32, Int32, Int32, orientation? : NavOrientation, wrap? : Bool) -> RovingKeyAction
 
@@ -25,7 +27,7 @@ pub fn headless_dialog(@ui_reactive.Signal[Bool], title? : String, focus_trap? :
 
 pub fn headless_disclosure(expanded? : @ui_reactive.Signal[Bool], default_expanded? : Bool, label? : String, disabled? : Bool, on_change? : (Bool) -> Unit, render_trigger~ : (@ui_reactive.Signal[Bool], @ui_reactive.Signal[Bool], () -> Unit) -> @ui_dsl.Node, render_content~ : (@ui_reactive.Signal[Bool]) -> @ui_dsl.Node, render_container~ : (@ui_dsl.Node, @ui_dsl.Node) -> @ui_dsl.Node) -> @ui_dsl.Node
 
-pub fn headless_floating_popover(open? : @ui_reactive.Signal[Bool], trigger_mode? : FloatingTriggerMode, placement? : FloatingPlacement, offset? : Float, padding? : Float, flip? : Bool, shift? : Bool, delay_ms? : Float, leave_delay_ms? : Float, close_on_outside_click? : Bool, fallback_width? : Float, fallback_height? : Float, trigger_label? : String, backdrop_z_index? : Int32, exit_transition? : @ui_protocol.Transition, exit_opacity? : Float, exit_sx? : Float, exit_sy? : Float, on_open_change? : (Bool) -> Unit, test_id? : String, render_trigger~ : (@ui_reactive.Signal[Bool]) -> @ui_dsl.Node, render_content~ : (() -> Unit, @ui_reactive.Signal[FloatingPlacement]) -> @ui_dsl.Node) -> @ui_dsl.Node
+pub fn headless_floating_popover(open? : @ui_reactive.Signal[Bool], trigger_mode? : FloatingTriggerMode, placement? : FloatingPlacement, offset? : Float, padding? : Float, flip? : Bool, shift? : Bool, overlap? : Bool, overlap_signal? : @ui_reactive.Signal[Bool], keep_alive_on_hover? : Bool, match_trigger_width? : Bool, anchor_point? : @ui_reactive.Signal[(Float, Float)], delay_ms? : Float, leave_delay_ms? : Float, close_on_outside_click? : Bool, fallback_width? : Float, fallback_height? : Float, trigger_label? : String, backdrop_z_index? : Int32, exit_transition? : @ui_protocol.Transition, exit_opacity? : Float, exit_sx? : Float, exit_sy? : Float, on_open_change? : (Bool) -> Unit, on_position_computed? : (FloatingPosition, @ui_dsl.NodeRect, Float, Float) -> Unit, test_id? : String, render_trigger~ : (@ui_reactive.Signal[Bool]) -> @ui_dsl.Node, render_content~ : (() -> Unit, @ui_reactive.Signal[FloatingPlacement]) -> @ui_dsl.Node) -> @ui_dsl.Node
 
 pub fn headless_menu(@ui_reactive.Signal[Bool], Array[HeadlessMenuItem], label? : String, non_closing_ids? : Array[String], on_select? : (String) -> Unit, exit_transition? : @ui_protocol.Transition, exit_opacity? : Float, exit_tx? : Float, exit_ty? : Float, exit_sx? : Float, exit_sy? : Float, render_item~ : (HeadlessMenuItem, () -> Bool) -> @ui_dsl.Node, render_container? : (Array[@ui_dsl.Node]) -> @ui_dsl.Node) -> @ui_dsl.Node
 
@@ -43,7 +45,7 @@ pub fn headless_switch(checked? : @ui_reactive.Signal[Bool], default_checked? : 
 
 pub fn headless_tabs(active? : @ui_reactive.Signal[String], default_tab? : String, Array[HeadlessTabSpec], orientation? : NavOrientation, on_change? : (String) -> Unit, render_tab~ : (HeadlessTabSpec, () -> Bool) -> @ui_dsl.Node, render_panel~ : (String) -> @ui_dsl.Node, render_list? : (Array[@ui_dsl.Node]) -> @ui_dsl.Node, test_id? : String) -> @ui_dsl.Node
 
-pub fn headless_tooltip(placement? : FloatingPlacement, offset? : Float, padding? : Float, flip? : Bool, shift? : Bool, delay_ms? : Float, fallback_width? : Float, fallback_height? : Float, z_index? : Int32, exit_transition? : @ui_protocol.Transition, exit_opacity? : Float, exit_ty? : Float, test_id? : String, render_trigger~ : (@ui_reactive.Signal[Bool]) -> @ui_dsl.Node, render_content~ : (@ui_reactive.Signal[FloatingPlacement]) -> @ui_dsl.Node) -> @ui_dsl.Node
+pub fn headless_tooltip(placement? : FloatingPlacement, offset? : Float, padding? : Float, flip? : Bool, shift? : Bool, delay_ms? : Float, fallback_width? : Float, fallback_height? : Float, z_index? : Int32, exit_transition? : @ui_protocol.Transition, exit_opacity? : Float, exit_ty? : Float, on_position_computed? : (FloatingPosition, @ui_dsl.NodeRect, Float, Float) -> Unit, test_id? : String, render_trigger~ : (@ui_reactive.Signal[Bool]) -> @ui_dsl.Node, render_content~ : (@ui_reactive.Signal[FloatingPlacement]) -> @ui_dsl.Node) -> @ui_dsl.Node
 
 pub fn headless_tree(Array[HeadlessTreeItem], selected? : @ui_reactive.Signal[String], expanded? : @ui_reactive.Signal[Array[String]], disabled_ids? : Array[String], label? : String, on_select? : (String) -> Unit, on_toggle_expand? : (String, Bool) -> Unit, render_item~ : (HeadlessTreeItem, () -> Bool, () -> Bool) -> @ui_dsl.Node, test_id? : String) -> @ui_dsl.Node
 

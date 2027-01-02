@@ -86,6 +86,7 @@ pub(all) struct InstanceRecord {
 pub fn InstanceRecord::from_json_string(String) -> Self?
 pub fn InstanceRecord::to_json(Self) -> @json.Json
 pub fn InstanceRecord::to_json_string(Self) -> String
+pub fn InstanceRecord::to_public_json(Self) -> @json.Json
 pub fn InstanceRecord::tokens(Self) -> IpcSessionTokens
 
 #derive(Eq, @debug.Debug)

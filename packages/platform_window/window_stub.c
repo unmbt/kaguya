@@ -555,6 +555,32 @@ static void kgy_push_wide_text(KgyNativeWindow *win, int32_t kind, const wchar_t
   free(buf);
 }
 
+static void kgy_win32_apply_ime_rect(KgyNativeWindow *win, HIMC himc) {
+  if (!win || !himc) return;
+  float sc = win->scale_factor > 0.0f ? win->scale_factor : 1.0f;
+  LONG cx = (LONG)(win->ime_x * sc);
+  LONG cy = (LONG)(win->ime_y * sc);
+  LONG cw = (LONG)((win->ime_w > 0.0f ? win->ime_w : 1.0f) * sc);
+  LONG ch = (LONG)((win->ime_h > 0.0f ? win->ime_h : 20.0f) * sc);
+  COMPOSITIONFORM cf;
+  memset(&cf, 0, sizeof(cf));
+  cf.dwStyle = CFS_POINT;
+  cf.ptCurrentPos.x = cx;
+  cf.ptCurrentPos.y = cy;
+  ImmSetCompositionWindow(himc, &cf);
+  CANDIDATEFORM cand;
+  memset(&cand, 0, sizeof(cand));
+  cand.dwIndex = 0;
+  cand.dwStyle = CFS_EXCLUDE;
+  cand.ptCurrentPos.x = cx;
+  cand.ptCurrentPos.y = cy + ch;
+  cand.rcArea.left = cx;
+  cand.rcArea.top = cy;
+  cand.rcArea.right = cx + cw;
+  cand.rcArea.bottom = cy + ch + (LONG)(4.0f * sc);
+  ImmSetCandidateWindow(himc, &cand);
+}
+
 /* ========================================================================= */
 /* Win32 Native File Drag-and-Drop (OLE IDropTarget + WM_DROPFILES fallback) */
 /* Dynamic ole32.dll / shell32.dll loading: zero extra linker flags required */
@@ -1292,12 +1318,12 @@ static LRESULT CALLBACK kgy_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
       }
       return 0;
     case WM_KEYDOWN:
-      if (win) {
+      if (win && wp != VK_PROCESSKEY) {
         kgy_queue_push(win, KGY_EVT_KEY_DOWN, 0.0f, 0.0f, (uint32_t)wp, kgy_win32_modifiers(), NULL, 0);
       }
       return 0;
     case WM_KEYUP:
-      if (win) {
+      if (win && wp != VK_PROCESSKEY) {
         kgy_queue_push(win, KGY_EVT_KEY_UP, 0.0f, 0.0f, (uint32_t)wp, kgy_win32_modifiers(), NULL, 0);
       }
       return 0;
@@ -1317,39 +1343,45 @@ static LRESULT CALLBACK kgy_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
     case WM_CHAR:
       if (win && wp >= 0x20) {
         wchar_t ch = (wchar_t)wp;
-        kgy_push_wide_text(win, KGY_EVT_TEXT_INPUT, &ch, 1);
+        if (ch >= 0xD800 && ch <= 0xDBFF) {
+          win->win32_high_surrogate = (uint16_t)ch;
+        } else if (ch >= 0xDC00 && ch <= 0xDFFF) {
+          if (win->win32_high_surrogate != 0) {
+            wchar_t pair[2];
+            pair[0] = (wchar_t)win->win32_high_surrogate;
+            pair[1] = ch;
+            win->win32_high_surrogate = 0;
+            kgy_push_wide_text(win, KGY_EVT_TEXT_INPUT, pair, 2);
+          }
+        } else {
+          win->win32_high_surrogate = 0;
+          kgy_push_wide_text(win, KGY_EVT_TEXT_INPUT, &ch, 1);
+        }
       }
       return 0;
+    case WM_IME_SETCONTEXT:
+      /* Keep OS candidate list windows enabled, but hide the legacy IMM32 floating
+       * composition box since Kaguya renders IME preedit inline at the caret. */
+      lp &= ~(LPARAM)ISC_SHOWUICOMPOSITIONWINDOW;
+      return DefWindowProcW(hwnd, msg, wp, lp);
     case WM_IME_STARTCOMPOSITION:
       if (win) {
         HIMC himc = ImmGetContext(hwnd);
         if (himc) {
-          float sc = win->scale_factor > 0.0f ? win->scale_factor : 1.0f;
-          COMPOSITIONFORM cf;
-          memset(&cf, 0, sizeof(cf));
-          cf.dwStyle = CFS_POINT;
-          cf.ptCurrentPos.x = (LONG)(win->ime_x * sc);
-          cf.ptCurrentPos.y = (LONG)((win->ime_y + win->ime_h) * sc);
-          ImmSetCompositionWindow(himc, &cf);
+          kgy_win32_apply_ime_rect(win, himc);
           ImmReleaseContext(hwnd, himc);
         }
       }
-      break;
+      return 0;
     case WM_IME_COMPOSITION:
       if (win) {
+        if (lp == 0) {
+          kgy_queue_push(win, KGY_EVT_IME_END, 0.0f, 0.0f, 0, 0, NULL, 0);
+          return 0;
+        }
         HIMC himc = ImmGetContext(hwnd);
         if (himc) {
-          if (lp & GCS_COMPSTR) {
-            LONG bytes = ImmGetCompositionStringW(himc, GCS_COMPSTR, NULL, 0);
-            if (bytes > 0) {
-              wchar_t *wbuf = (wchar_t *)malloc((size_t)bytes + sizeof(wchar_t));
-              if (wbuf) {
-                ImmGetCompositionStringW(himc, GCS_COMPSTR, wbuf, (DWORD)bytes);
-                kgy_push_wide_text(win, KGY_EVT_IME_PREEDIT, wbuf, (int)(bytes / (LONG)sizeof(wchar_t)));
-                free(wbuf);
-              }
-            }
-          }
+          /* Commit result string BEFORE updating remaining composition preedit. */
           if (lp & GCS_RESULTSTR) {
             LONG bytes = ImmGetCompositionStringW(himc, GCS_RESULTSTR, NULL, 0);
             if (bytes > 0) {
@@ -1361,15 +1393,41 @@ static LRESULT CALLBACK kgy_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
               }
             }
           }
+          if (lp & GCS_COMPSTR) {
+            LONG bytes = ImmGetCompositionStringW(himc, GCS_COMPSTR, NULL, 0);
+            if (bytes > 0) {
+              wchar_t *wbuf = (wchar_t *)malloc((size_t)bytes + sizeof(wchar_t));
+              if (wbuf) {
+                ImmGetCompositionStringW(himc, GCS_COMPSTR, wbuf, (DWORD)bytes);
+                kgy_push_wide_text(win, KGY_EVT_IME_PREEDIT, wbuf, (int)(bytes / (LONG)sizeof(wchar_t)));
+                free(wbuf);
+              }
+            } else {
+              /* Preedit became empty (e.g. user backspaced all pinyin characters). */
+              kgy_queue_push(win, KGY_EVT_IME_END, 0.0f, 0.0f, 0, 0, NULL, 0);
+            }
+          }
+          kgy_win32_apply_ime_rect(win, himc);
           ImmReleaseContext(hwnd, himc);
         }
+        /* Strip handled GCS_RESULT* and GCS_COMP* flags so DefWindowProcW does NOT
+         * synthesize duplicate WM_IME_CHAR / WM_CHAR messages for committed text. */
+        LPARAM rem = lp & ~(LPARAM)(
+          GCS_RESULTSTR | GCS_RESULTCLAUSE | GCS_RESULTREADSTR | GCS_RESULTREADCLAUSE |
+          GCS_COMPSTR | GCS_COMPATTR | GCS_COMPCLAUSE | GCS_COMPREADSTR | GCS_COMPREADATTR | GCS_COMPREADCLAUSE |
+          GCS_CURSORPOS
+        );
+        if (rem == 0) {
+          return 0;
+        }
+        return DefWindowProcW(hwnd, msg, wp, rem);
       }
       break;
     case WM_IME_ENDCOMPOSITION:
       if (win) {
         kgy_queue_push(win, KGY_EVT_IME_END, 0.0f, 0.0f, 0, 0, NULL, 0);
       }
-      break;
+      return 0;
     case WM_DROPFILES:
       if (win) {
         kgy_win32_load_dnd_api();
@@ -3786,6 +3844,9 @@ void kaguya_win_set_ime_rect(
   float h
 ) {
   if (!win) return;
+  if (win->ime_x == x && win->ime_y == y && win->ime_w == w && win->ime_h == h) {
+    return;
+  }
   win->ime_x = x;
   win->ime_y = y;
   win->ime_w = w;
@@ -3794,13 +3855,7 @@ void kaguya_win_set_ime_rect(
   if (!win->headless && win->hwnd) {
     HIMC himc = ImmGetContext(win->hwnd);
     if (himc) {
-      float sc = win->scale_factor > 0.0f ? win->scale_factor : 1.0f;
-      COMPOSITIONFORM cf;
-      memset(&cf, 0, sizeof(cf));
-      cf.dwStyle = CFS_POINT;
-      cf.ptCurrentPos.x = (LONG)(x * sc);
-      cf.ptCurrentPos.y = (LONG)((y + h) * sc);
-      ImmSetCompositionWindow(himc, &cf);
+      kgy_win32_apply_ime_rect(win, himc);
       ImmReleaseContext(win->hwnd, himc);
     }
   }

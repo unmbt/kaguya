@@ -11,7 +11,7 @@ import {
 // Values
 pub fn api_table(@core.StudioContext, title~ : String, Array[(String, String, String, String)]) -> @ui_dsl.Node
 
-pub fn bind_toc_scroll_container(TocScrollController, @ui_dsl.Node) -> Unit
+pub fn bind_toc_scroll_container(TocScrollController, @ui_dsl.Node, on_scroll_y? : (Float) -> Unit) -> Unit
 
 pub fn demo_card(@core.StudioContext, title~ : String, description? : String, code~ : String, test_id? : String, () -> @ui_dsl.Node) -> @ui_dsl.Node
 
@@ -34,6 +34,8 @@ pub fn doc_p(String) -> @ui_dsl.Node
 pub fn page_animated_shell(Array[@ui_dsl.Node], test_id? : String) -> @ui_dsl.Node
 
 pub fn page_header(title~ : String, subtitle~ : String, badge? : String, test_id? : String) -> @ui_dsl.Node
+
+pub fn props_playground(@core.StudioContext, title~ : String, description? : String, test_id? : String, code_fn~ : () -> String, controls~ : () -> @ui_dsl.Node, preview~ : () -> @ui_dsl.Node) -> @ui_dsl.Node
 
 pub fn register_toc_anchor(String, @ui_dsl.Node) -> Unit
 

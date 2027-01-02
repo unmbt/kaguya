@@ -293,7 +293,23 @@ pub fn InstanceRecord::to_json_string(self : InstanceRecord) -> String {
 }
 
 ///|
-/// Convert an `InstanceRecord` to a `Json` object.
+/// Convert an `InstanceRecord` to a sanitized `Json` object safe for external LLM / MCP
+/// responses, omitting secret `readonly_token` and `control_token` credentials.
+pub fn InstanceRecord::to_public_json(self : InstanceRecord) -> Json {
+  let m : Map[String, Json] = Map([])
+  m["app_id"] = Json::string(self.app_id)
+  m["instance_id"] = Json::string(self.instance_id)
+  m["display_name"] = Json::string(self.display_name)
+  m["pid"] = Json::number(self.pid.to_double())
+  m["cwd"] = Json::string(self.cwd)
+  m["mode"] = Json::string(self.mode)
+  m["endpoint"] = Json::string(self.endpoint)
+  m["started_at_ms"] = Json::number(self.started_at_ms.to_double())
+  Json::object(m)
+}
+
+///|
+/// Convert an `InstanceRecord` to a `Json` object (including session tokens for private registry persistence).
 pub fn InstanceRecord::to_json(self : InstanceRecord) -> Json {
   let m : Map[String, Json] = Map([])
   m["app_id"] = Json::string(self.app_id)

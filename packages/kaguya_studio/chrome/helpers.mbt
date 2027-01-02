@@ -120,12 +120,17 @@ fn themed_text_dyn(
   weight~ : @ui_protocol.FontWeight = @ui_protocol.FontWeight::Regular,
   align~ : @ui_protocol.TextAlign = @ui_protocol.TextAlign::Left,
   overflow? : @ui_protocol.TextOverflow,
+  animate? : @ui_protocol.Transition,
   color_fn~ : (@ui_dsl.ThemeTokens) -> @ui_protocol.Color,
   weight_fn? : () -> @ui_protocol.FontWeight,
   test_id? : String,
 ) -> @ui_dsl.Node {
   let t0 = @ui_dsl.use_theme_peek()
   let init_color = @ui_reactive.untracked(fn() { color_fn(t0) })
+  let eff_anim = match animate {
+    Some(tr) => tr
+    None => @ui_dsl.theme_transition()
+  }
   let node = @ui_dsl.text_dyn(
     content,
     size~,
@@ -133,7 +138,7 @@ fn themed_text_dyn(
     color=init_color,
     align~,
     overflow?,
-    animate=@ui_dsl.theme_transition(),
+    animate=eff_anim,
     test_id?,
   )
   @ui_dsl.bind_text_style(node, fn() {

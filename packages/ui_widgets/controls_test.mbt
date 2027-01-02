@@ -346,3 +346,168 @@ test "Naive UI parity: loading_signal scale-in/out, notification height-collapse
   @ui_protocol.clear_direct_sink()
   @ui_reactive.set_diagnostics_enabled(false)
 }
+
+///|
+test "Naive UI visual parity: Switch visible dark rail, Ghost focus without Gaussian blur, and true dashed Button border" {
+  @ui_protocol.reset_bridge()
+  let tid_to_id : Map[String, UInt32] = Map([])
+  let visuals : Map[UInt32, @ui_protocol.VisualStyle] = Map([])
+  let focus_handlers : Map[UInt32, @ui_protocol.HandlerId] = Map([])
+  let layout_handlers : Map[UInt32, @ui_protocol.HandlerId] = Map([])
+  let images : Map[UInt32, (Int32, Int32, Bytes)] = Map([])
+  let children_by_parent : Map[UInt32, Array[UInt32]] = Map([])
+  @ui_protocol.set_direct_sink(fn(cmd) {
+    match cmd {
+      @ui_protocol.Command::SetTestId(id~, test_id~) =>
+        tid_to_id[test_id] = id.value
+      @ui_protocol.Command::InsertChild(parent~, child~, ..) =>
+        match children_by_parent.get(parent.value) {
+          Some(arr) => arr.push(child.value)
+          None => children_by_parent[parent.value] = [child.value]
+        }
+      @ui_protocol.Command::SetVisualStyle(id~, style~) =>
+        visuals[id.value] = style
+      @ui_protocol.Command::BindEvent(
+        id~,
+        kind=@ui_protocol.EventKind::FocusChange,
+        handler_id~,
+      ) => focus_handlers[id.value] = handler_id
+      @ui_protocol.Command::BindEvent(
+        id~,
+        kind=@ui_protocol.EventKind::LayoutChanged,
+        handler_id~,
+      ) => layout_handlers[id.value] = handler_id
+      @ui_protocol.Command::SetImage(id~, width~, height~, rgba~, ..) =>
+        images[id.value] = (width, height, rgba)
+      _ => ()
+    }
+  })
+
+  let theme_sig = @ui_reactive.use_signal(@ui_dsl.ThemeTokens::dark())
+  let sw_off = @ui_reactive.use_signal(false)
+  let sw_dis = @ui_reactive.use_signal(false)
+  let (_, scope) = @ui_reactive.with_scope(fn() {
+    let _ = @ui_dsl.provide_theme(theme_sig, fn() {
+      @ui_dsl.row(children=[
+        @ui_widgets.switch_toggle(sw_off, label="Off", test_id="parity-sw-off"),
+        @ui_widgets.switch_toggle(
+          sw_dis,
+          label="Disabled",
+          disabled=true,
+          test_id="parity-sw-dis",
+        ),
+        @ui_widgets.button(
+          "Ghost",
+          variant=@ui_widgets.ButtonVariant::Ghost,
+          test_id="parity-btn-ghost",
+        ),
+        @ui_widgets.button(
+          "Dashed",
+          variant=@ui_widgets.ButtonVariant::Danger,
+          dashed=true,
+          test_id="parity-btn-dashed",
+        ),
+      ])
+    })
+  })
+
+  // 1) Switch unchecked rail in Dark mode uses translucent white (clearly visible against dark cards, NOT bg_surface_secondary)
+  let sw_off_id = tid_to_id.get("parity-sw-off").unwrap()
+  let sw_track_id = children_by_parent.get(sw_off_id).unwrap()[0]
+  let dark_rail = visuals.get(sw_track_id).unwrap().bg_color.unwrap()
+  assert_true(dark_rail != @ui_dsl.ThemeTokens::dark().bg_surface_secondary)
+  assert_eq(dark_rail.r, b'\xFF')
+  assert_true(dark_rail.a.to_int() >= 45 && dark_rail.a.to_int() <= 70)
+
+  // Disabled switch applies clean 0.45 opacity on the whole control
+  let sw_dis_id = tid_to_id.get("parity-sw-dis").unwrap()
+  assert_eq(visuals.get(sw_dis_id).unwrap().opacity, Some((0.45 : Float)))
+
+  // Switching to Light theme switches rail to translucent black
+  theme_sig.set(@ui_dsl.ThemeTokens::light())
+  let light_rail = visuals.get(sw_track_id).unwrap().bg_color.unwrap()
+  assert_eq(light_rail.r, b'\x00')
+  assert_true(light_rail.a.to_int() >= 30 && light_rail.a.to_int() <= 55)
+
+  // 2) Ghost button emits NO Gaussian blur focus shadow on Focus(true), using crisp flat bg tint instead
+  let ghost_id = tid_to_id.get("parity-btn-ghost").unwrap()
+  let ghost_foc_hid = focus_handlers.get(ghost_id).unwrap()
+  assert_true(
+    @ui_protocol.dispatch_event(
+      ghost_foc_hid,
+      @ui_protocol.EventFrame::Focus(focused=true),
+    ),
+  )
+  let ghost_vis = visuals.get(ghost_id).unwrap()
+  assert_true(ghost_vis.shadow is None)
+  assert_true(ghost_vis.bg_color.unwrap().a > b'\x00')
+
+  // 3) Dashed button has border_width == 0 (no solid border), no Gaussian blur shadow on focus,
+  //    and renders a real dashed RGBA border texture with alternating opaque dashes & transparent gaps!
+  let dashed_id = tid_to_id.get("parity-btn-dashed").unwrap()
+  let dashed_img_id = tid_to_id.get("parity-btn-dashed-dashed-border").unwrap()
+  let dashed_foc_hid = focus_handlers.get(dashed_id).unwrap()
+  assert_true(
+    @ui_protocol.dispatch_event(
+      dashed_foc_hid,
+      @ui_protocol.EventFrame::Focus(focused=true),
+    ),
+  )
+  let dashed_vis = visuals.get(dashed_id).unwrap()
+  assert_eq(dashed_vis.border_width, Some((0.0 : Float)))
+  assert_true(dashed_vis.shadow is None)
+
+  // Simulate layout pass reporting 100x34 button bounds -> dashed border RGBA texture rasterizes
+  let dashed_lay_hid = layout_handlers.get(dashed_id).unwrap()
+  assert_true(
+    @ui_protocol.dispatch_event(
+      dashed_lay_hid,
+      @ui_protocol.EventFrame::LayoutChanged(
+        x=0.0,
+        y=0.0,
+        width=100.0,
+        height=34.0,
+      ),
+    ),
+  )
+  let (img_w, img_h, rgba) = images.get(dashed_img_id).unwrap()
+  assert_true(img_w >= 100 && img_h >= 34)
+  // Scan top border row (y=1 at 2x scale) across the middle straight segment: must see BOTH dashes and gaps!
+  let mut opaque_count = 0
+  let mut gap_count = 0
+  let mut transitions = 0
+  let mut prev_on = false
+  let y_scan = 1
+  for x in (img_w / 6)..<(img_w * 5 / 6) {
+    let a = rgba[(y_scan * img_w + x) * 4 + 3].to_int()
+    let on = a > 128
+    if on {
+      opaque_count = opaque_count + 1
+    } else if a == 0 {
+      gap_count = gap_count + 1
+    }
+    if x > img_w / 6 && on != prev_on {
+      transitions = transitions + 1
+    }
+    prev_on = on
+  }
+  assert_true(opaque_count > 10)
+  assert_true(gap_count > 10)
+  assert_true(transitions >= 6)
+
+  // 4. Card embedded=true removes border & elevation shadow (matching Naive UI embedded card)
+  let embedded_card = @ui_widgets.card(
+    title="Embedded",
+    elevated=true,
+    bordered=true,
+    embedded=true,
+    test_id="emb-card",
+    children=[@ui_dsl.text("Body")],
+  )
+  let emb_vis = visuals.get(embedded_card.id().value).unwrap()
+  assert_eq(emb_vis.border_width, Some((0.0 : Float)))
+  assert_true(emb_vis.shadow is None)
+
+  scope.dispose()
+  @ui_protocol.clear_direct_sink()
+}
